@@ -1,20 +1,33 @@
 package com.adamstudio.workspace.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,14 +42,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardCommandKey
 import androidx.compose.material.icons.filled.Layers
-import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Palette
@@ -67,10 +81,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
@@ -124,6 +143,7 @@ fun StudioHeader(
     onOpenDialog: (StudioDialog) -> Unit,
 ) {
     val colors = LocalStudioColors.current
+    val haptic = LocalHapticFeedback.current
     var showSessionMenu by remember { mutableStateOf(false) }
     var showContextMenu by remember { mutableStateOf(false) }
     var showHubMenu by remember { mutableStateOf(false) }
@@ -139,362 +159,467 @@ fun StudioHeader(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(colors.background.copy(alpha = 0.96f)),
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        colors.background,
+                        colors.background.copy(alpha = 0.94f),
+                    ),
+                ),
+            ),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(56.dp)
-                .padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        BoxWithConstraints(
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            // Left rounded-square hamburger menu button matching Screenshot 2 & 4
-            if (!zenMode && showDrawerButton) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = colors.card,
-                    border = BorderStroke(1.dp, colors.border),
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { onOpenDrawer() }
-                        .testTag("drawer_menu_button"),
+            val isTight = maxWidth < 370.dp
+            val isWide = maxWidth >= 640.dp
+            val barHeight = if (isTight) 50.dp else 54.dp
+            val itemGap = if (isTight) 5.dp else 7.dp
+            val pillHeight = if (isTight) 32.dp else 34.dp
+            val iconBtnSize = if (isTight) 34.dp else 36.dp
+
+            // Smart auto-shrink rules so right telemetry & actions never clip the session capsule
+            val showIdeBadgeInsideCapsule = activeConversation?.builderMode == BuilderMode.EMERGENT &&
+                (!isTight || (workspaceFilesCount == 0 && !streamState.isStreaming))
+            val showContextNumber = !isTight || (!streamState.isStreaming && workspaceFilesCount == 0 && artifactsCount == 0)
+            val showStreamTps = !isTight && workspaceFilesCount == 0 && artifactsCount == 0
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(barHeight)
+                    .padding(horizontal = if (isTight) 10.dp else 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(itemGap),
+            ) {
+                // Left Drawer Toggle Button
+                if (!zenMode && showDrawerButton) {
+                    HeaderIconButton(
+                        icon = Icons.Filled.Menu,
+                        contentDescription = stringResource(R.string.action_open_drawer),
+                        size = iconBtnSize,
+                        shape = RoundedCornerShape(11.dp),
+                        active = false,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenDrawer()
+                        },
+                        testTag = "drawer_menu_button",
+                    )
+                }
+
+                // Auto-Shrinking Brand / Session Capsule Pill
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.CenterStart,
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Filled.Menu,
-                            contentDescription = stringResource(R.string.action_open_drawer),
-                            tint = colors.foreground,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
-            }
+                    val capsuleInteraction = remember { MutableInteractionSource() }
+                    val capsulePressed by capsuleInteraction.collectIsPressedAsState()
+                    val capsuleScale by animateFloatAsState(
+                        targetValue = if (capsulePressed) 0.97f else 1f,
+                        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                        label = "capsule_scale",
+                    )
+                    val capsuleArrowRot by animateFloatAsState(
+                        targetValue = if (showSessionMenu) 180f else 0f,
+                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                        label = "capsule_arrow",
+                    )
+                    val capsuleBorder by animateColorAsState(
+                        targetValue = if (showSessionMenu) colors.primary.copy(alpha = 0.55f) else colors.border,
+                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                        label = "capsule_border",
+                    )
 
-            // Brand / Session Capsule Pill
-            Box(modifier = Modifier.weight(1f)) {
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = colors.card,
-                    border = BorderStroke(1.dp, colors.border),
-                    modifier = Modifier
-                        .widthIn(max = 240.dp)
-                        .height(36.dp)
-                        .clip(RoundedCornerShape(50))
-                        .clickable {
-                            if (activeConversation != null) showSessionMenu = true
-                            else onOpenDialog(StudioDialog.ModelSelector)
-                        }
-                        .testTag("header_session_capsule"),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (activeConversation?.pinned == true) Icons.Filled.PushPin else Icons.Filled.AutoAwesome,
-                            contentDescription = null,
-                            tint = if (activeConversation?.pinned == true) colors.amber else colors.primary,
-                            modifier = Modifier.size(15.dp),
-                        )
-                        Text(
-                            text = activeConversation?.title ?: "Adam Studio",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.foreground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        if (activeConversation?.builderMode == BuilderMode.EMERGENT) {
-                            Text(
-                                text = "IDE",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.emerald,
-                                fontFamily = JetBrainsMonoFontFamily,
-                                modifier = Modifier
-                                    .background(colors.emerald.copy(alpha = 0.14f), RoundedCornerShape(6.dp))
-                                    .padding(horizontal = 5.dp, vertical = 1.dp),
-                            )
-                        }
-                    }
-                }
-
-                if (activeConversation != null) {
-                    DropdownMenu(
-                        expanded = showSessionMenu,
-                        onDismissRequest = { showSessionMenu = false },
-                        modifier = Modifier
-                            .widthIn(min = 250.dp, max = 300.dp)
-                            .background(colors.popover),
-                    ) {
-                        val totalPrompt = activeConversation.messages.sumOf { it.usage?.promptTokenCount ?: 0 }
-                        val totalOut = activeConversation.messages.sumOf { it.usage?.candidatesTokenCount ?: 0 }
-                        val totalCost = activeConversation.messages.sumOf {
-                            ModelCatalog.estimateCostNumber(it.model ?: activeConversation.model, it.usage)
-                        }
-                        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
-                            Text(
-                                text = activeConversation.title,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = colors.foreground,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(colors.muted, RoundedCornerShape(10.dp))
-                                    .padding(8.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                StatMiniCol("Pesan", "${activeConversation.messages.size}")
-                                StatMiniCol("Token", StudioFormatUtils.formatCompactTokens(totalPrompt + totalOut))
-                                StatMiniCol("Est. Biaya", if (totalCost <= 0) "$0.00" else "$${"%.4f".format(totalCost)}")
-                            }
-                        }
-                        HorizontalDivider(color = colors.border)
-                        DropdownMenuItem(
-                            text = { Text("Ubah Judul Sesi") },
-                            leadingIcon = { Icon(Icons.Filled.Edit, null, modifier = Modifier.size(18.dp)) },
-                            onClick = {
-                                showSessionMenu = false
-                                renameDraft = activeConversation.title
-                                showRenameDialog = true
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(if (activeConversation.pinned) "Lepas Pin" else "Sematkan Sesi") },
-                            leadingIcon = { Icon(Icons.Filled.PushPin, null, modifier = Modifier.size(18.dp)) },
-                            onClick = {
-                                showSessionMenu = false
-                                onTogglePinConversation(activeConversation.id)
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Export Markdown (.md)") },
-                            leadingIcon = { Icon(Icons.Filled.FileUpload, null, modifier = Modifier.size(18.dp)) },
-                            onClick = {
-                                showSessionMenu = false
-                                onExportMarkdown()
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Export JSON (.json)") },
-                            leadingIcon = { Icon(Icons.Filled.Code, null, modifier = Modifier.size(18.dp)) },
-                            onClick = {
-                                showSessionMenu = false
-                                onExportJson()
-                            },
-                        )
-                    }
-                }
-            }
-
-            // Streaming pill with equalizer & stop button
-            if (streamState.isStreaming) {
-                StreamEqualizerStopPill(
-                    tps = streamState.metrics?.tokensPerSec,
-                    statusText = streamState.statusText,
-                    onStop = onStopStream,
-                )
-            }
-
-            // Emergent IDE quick trigger pill
-            if (workspaceFilesCount > 0) {
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = colors.emerald.copy(alpha = 0.14f),
-                    border = BorderStroke(1.dp, colors.emerald.copy(alpha = 0.35f)),
-                    modifier = Modifier
-                        .height(34.dp)
-                        .clip(RoundedCornerShape(50))
-                        .clickable { onOpenWorkspace() }
-                        .testTag("header_open_ide_button"),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Code,
-                            contentDescription = stringResource(R.string.action_open_ide),
-                            tint = colors.emerald,
-                            modifier = Modifier.size(15.dp),
-                        )
-                        Text(
-                            text = "$workspaceFilesCount",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontFamily = JetBrainsMonoFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            color = colors.emerald,
-                        )
-                    }
-                }
-            }
-
-            // Canvas quick pill
-            if (artifactsCount > 0) {
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = colors.primary.copy(alpha = 0.14f),
-                    border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.35f)),
-                    modifier = Modifier
-                        .height(34.dp)
-                        .clip(RoundedCornerShape(50))
-                        .clickable { onOpenLatestArtifact() }
-                        .testTag("header_open_canvas_button"),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Layers,
-                            contentDescription = "Open Artifact Canvas",
-                            tint = colors.primary,
-                            modifier = Modifier.size(15.dp),
-                        )
-                        Text(
-                            text = "$artifactsCount",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontFamily = JetBrainsMonoFontFamily,
-                            color = colors.primary,
-                        )
-                    }
-                }
-            }
-
-            // Context Telemetry Gauge Ring
-            if (activeConversation != null) {
-                Box {
                     Surface(
                         shape = RoundedCornerShape(50),
-                        color = when {
-                            contextTelemetry.isOverFreeTier -> colors.amber.copy(alpha = 0.14f)
-                            contextTelemetry.isCompacted -> colors.emerald.copy(alpha = 0.14f)
-                            else -> colors.card
-                        },
-                        border = BorderStroke(1.dp, colors.border),
+                        color = colors.card,
+                        border = BorderStroke(1.dp, capsuleBorder),
                         modifier = Modifier
-                            .height(34.dp)
+                            .scale(capsuleScale)
+                            .widthIn(max = if (isWide) 320.dp else 250.dp)
+                            .height(pillHeight)
                             .clip(RoundedCornerShape(50))
-                            .clickable { showContextMenu = true }
-                            .testTag("header_context_ring_button"),
+                            .clickable(
+                                interactionSource = capsuleInteraction,
+                                indication = null,
+                            ) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                if (activeConversation != null) showSessionMenu = true
+                                else onOpenDialog(StudioDialog.ModelSelector)
+                            }
+                            .testTag("header_session_capsule"),
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 8.dp),
+                            modifier = Modifier.padding(horizontal = if (isTight) 10.dp else 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            ContextGaugeRing(
-                                pct = contextTelemetry.usagePct,
-                                warning = contextTelemetry.isOverFreeTier,
-                                compacted = contextTelemetry.isCompacted,
+                            Icon(
+                                imageVector = if (activeConversation?.pinned == true) Icons.Filled.PushPin else Icons.Filled.AutoAwesome,
+                                contentDescription = null,
+                                tint = if (activeConversation?.pinned == true) colors.amber else colors.primary,
+                                modifier = Modifier.size(14.dp),
                             )
                             Text(
-                                text = StudioFormatUtils.formatCompactTokens(contextTelemetry.tokenEstimate),
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = JetBrainsMonoFontFamily,
-                                color = if (contextTelemetry.isOverFreeTier) colors.amber else colors.mutedForeground,
+                                text = activeConversation?.title ?: "Adam Studio",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontSize = if (isTight) 12.5.sp else 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.foreground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
                             )
+                            if (showIdeBadgeInsideCapsule) {
+                                Text(
+                                    text = "IDE",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontSize = 10.sp,
+                                    color = colors.emerald,
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    modifier = Modifier
+                                        .background(colors.emerald.copy(alpha = 0.14f), RoundedCornerShape(6.dp))
+                                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                                )
+                            }
+                            if (activeConversation != null && !isTight) {
+                                Icon(
+                                    imageVector = Icons.Filled.KeyboardArrowDown,
+                                    contentDescription = null,
+                                    tint = colors.mutedForeground,
+                                    modifier = Modifier
+                                        .size(14.dp)
+                                        .rotate(capsuleArrowRot),
+                                )
+                            }
                         }
                     }
 
-                    DropdownMenu(
-                        expanded = showContextMenu,
-                        onDismissRequest = { showContextMenu = false },
-                        modifier = Modifier
-                            .widthIn(min = 260.dp, max = 310.dp)
-                            .background(colors.popover),
+                    if (activeConversation != null) {
+                        DropdownMenu(
+                            expanded = showSessionMenu,
+                            onDismissRequest = { showSessionMenu = false },
+                            modifier = Modifier
+                                .widthIn(min = 250.dp, max = 300.dp)
+                                .background(colors.popover),
+                        ) {
+                            val totalPrompt = activeConversation.messages.sumOf { it.usage?.promptTokenCount ?: 0 }
+                            val totalOut = activeConversation.messages.sumOf { it.usage?.candidatesTokenCount ?: 0 }
+                            val totalCost = activeConversation.messages.sumOf {
+                                ModelCatalog.estimateCostNumber(it.model ?: activeConversation.model, it.usage)
+                            }
+                            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+                                Text(
+                                    text = activeConversation.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = colors.foreground,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(colors.muted, RoundedCornerShape(10.dp))
+                                        .padding(8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    StatMiniCol("Pesan", "${activeConversation.messages.size}")
+                                    StatMiniCol("Token", StudioFormatUtils.formatCompactTokens(totalPrompt + totalOut))
+                                    StatMiniCol("Est. Biaya", if (totalCost <= 0) "$0.00" else "$${"%.4f".format(totalCost)}")
+                                }
+                            }
+                            HorizontalDivider(color = colors.border)
+                            DropdownMenuItem(
+                                text = { Text("Ubah Judul Sesi") },
+                                leadingIcon = { Icon(Icons.Filled.Edit, null, modifier = Modifier.size(18.dp)) },
+                                onClick = {
+                                    showSessionMenu = false
+                                    renameDraft = activeConversation.title
+                                    showRenameDialog = true
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (activeConversation.pinned) "Lepas Pin" else "Sematkan Sesi") },
+                                leadingIcon = { Icon(Icons.Filled.PushPin, null, modifier = Modifier.size(18.dp)) },
+                                onClick = {
+                                    showSessionMenu = false
+                                    onTogglePinConversation(activeConversation.id)
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Export Markdown (.md)") },
+                                leadingIcon = { Icon(Icons.Filled.FileUpload, null, modifier = Modifier.size(18.dp)) },
+                                onClick = {
+                                    showSessionMenu = false
+                                    onExportMarkdown()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Export JSON (.json)") },
+                                leadingIcon = { Icon(Icons.Filled.Code, null, modifier = Modifier.size(18.dp)) },
+                                onClick = {
+                                    showSessionMenu = false
+                                    onExportJson()
+                                },
+                            )
+                        }
+                    }
+                }
+
+                // Right Adaptive Cluster: Streaming Equalizer + Unified IDE/Context Pill + Canvas + Hub
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(itemGap),
+                ) {
+                    AnimatedVisibility(
+                        visible = streamState.isStreaming,
+                        enter = fadeIn(tween(150)) + expandHorizontally(spring(stiffness = Spring.StiffnessMediumLow)),
+                        exit = fadeOut(tween(120)) + shrinkHorizontally(),
                     ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        StreamEqualizerStopPill(
+                            tps = streamState.metrics?.tokensPerSec,
+                            showTps = showStreamTps,
+                            statusText = streamState.statusText,
+                            height = pillHeight,
+                            onStop = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onStopStream()
+                            },
+                        )
+                    }
+
+                    // Canvas quick pill when artifacts exist
+                    if (artifactsCount > 0) {
+                        val canvasInteraction = remember { MutableInteractionSource() }
+                        val canvasPressed by canvasInteraction.collectIsPressedAsState()
+                        val canvasScale by animateFloatAsState(
+                            targetValue = if (canvasPressed) 0.93f else 1f,
+                            animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                            label = "canvas_scale",
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = colors.primary.copy(alpha = 0.13f),
+                            border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.35f)),
+                            modifier = Modifier
+                                .scale(canvasScale)
+                                .height(pillHeight)
+                                .clip(RoundedCornerShape(50))
+                                .clickable(
+                                    interactionSource = canvasInteraction,
+                                    indication = null,
+                                ) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onOpenLatestArtifact()
+                                }
+                                .testTag("header_open_canvas_button"),
                         ) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.padding(horizontal = if (isTight) 7.dp else 9.dp),
                                 verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                Text("Context Telemetry", style = MaterialTheme.typography.titleSmall)
+                                Icon(
+                                    imageVector = Icons.Filled.Layers,
+                                    contentDescription = "Open Artifact Canvas",
+                                    tint = colors.primary,
+                                    modifier = Modifier.size(14.dp),
+                                )
                                 Text(
-                                    text = "${contextTelemetry.usagePct}%",
+                                    text = "$artifactsCount",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontFamily = JetBrainsMonoFontFamily,
+                                    fontWeight = FontWeight.SemiBold,
                                     color = colors.primary,
                                 )
                             }
-                            Text(
-                                text = "${contextTelemetry.modeLabel} • ${contextTelemetry.tokenEstimate} / ${StudioFormatUtils.formatCompactTokens(contextTelemetry.contextLimit)} tok",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.mutedForeground,
-                            )
-                            LinearProgressIndicator(
-                                progress = { (contextTelemetry.usagePct / 100f).coerceIn(0.02f, 1f) },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(6.dp)
-                                    .clip(RoundedCornerShape(50)),
-                                color = when {
-                                    contextTelemetry.isOverFreeTier -> colors.amber
-                                    contextTelemetry.isCompacted -> colors.emerald
-                                    else -> colors.primary
+                        }
+                    }
+
+                    // Unified Workspace Files + Context Gauge Pill matching Web Screenshot ([📄 125 | ○ 7.3k])
+                    if (workspaceFilesCount > 0 || activeConversation != null) {
+                        Box {
+                            val pillBg by animateColorAsState(
+                                targetValue = when {
+                                    contextTelemetry.isOverFreeTier -> colors.amber.copy(alpha = 0.12f)
+                                    contextTelemetry.isCompacted -> colors.emerald.copy(alpha = 0.10f)
+                                    else -> colors.card
                                 },
-                                trackColor = colors.muted,
+                                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                label = "telemetry_pill_bg",
                             )
-                            if (contextTelemetry.isOverFreeTier) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = pillBg,
+                                border = BorderStroke(1.dp, colors.border),
+                                modifier = Modifier.height(pillHeight),
+                            ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    Icon(Icons.Filled.Warning, null, tint = colors.amber, modifier = Modifier.size(14.dp))
-                                    Text(
-                                        text = "Melebihi batas 250k TPM Free Tier. Aktifkan Smart Rolling atau ringkas konteks.",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.amber,
-                                    )
+                                    if (workspaceFilesCount > 0) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxHeight()
+                                                .clip(RoundedCornerShape(50))
+                                                .clickable {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    onOpenWorkspace()
+                                                }
+                                                .padding(
+                                                    start = if (isTight) 8.dp else 10.dp,
+                                                    end = if (activeConversation != null) 7.dp else 10.dp,
+                                                )
+                                                .testTag("header_open_ide_button"),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Description,
+                                                contentDescription = stringResource(R.string.action_open_ide),
+                                                tint = colors.emerald,
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                            Text(
+                                                text = "$workspaceFilesCount",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                fontWeight = FontWeight.Bold,
+                                                color = colors.emerald,
+                                            )
+                                        }
+                                    }
+
+                                    if (workspaceFilesCount > 0 && activeConversation != null) {
+                                        Box(
+                                            modifier = Modifier
+                                                .width(1.dp)
+                                                .height(16.dp)
+                                                .background(colors.border),
+                                        )
+                                    }
+
+                                    if (activeConversation != null) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxHeight()
+                                                .clip(RoundedCornerShape(50))
+                                                .clickable {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    showContextMenu = true
+                                                }
+                                                .padding(
+                                                    start = if (workspaceFilesCount > 0) 7.dp else if (isTight) 8.dp else 9.dp,
+                                                    end = if (isTight) 8.dp else 10.dp,
+                                                )
+                                                .testTag("header_context_ring_button"),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        ) {
+                                            ContextGaugeRing(
+                                                pct = contextTelemetry.usagePct,
+                                                warning = contextTelemetry.isOverFreeTier,
+                                                compacted = contextTelemetry.isCompacted,
+                                            )
+                                            if (showContextNumber) {
+                                                Text(
+                                                    text = StudioFormatUtils.formatCompactTokens(contextTelemetry.tokenEstimate),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontFamily = JetBrainsMonoFontFamily,
+                                                    color = if (contextTelemetry.isOverFreeTier) colors.amber else colors.mutedForeground,
+                                                    maxLines = 1,
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
-                            Button(
-                                onClick = {
-                                    showContextMenu = false
-                                    onOpenDialog(StudioDialog.ContextManager)
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text("Buka Context Manager")
+
+                            if (activeConversation != null) {
+                                DropdownMenu(
+                                    expanded = showContextMenu,
+                                    onDismissRequest = { showContextMenu = false },
+                                    modifier = Modifier
+                                        .widthIn(min = 260.dp, max = 310.dp)
+                                        .background(colors.popover),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text("Context Telemetry", style = MaterialTheme.typography.titleSmall)
+                                            Text(
+                                                text = "${contextTelemetry.usagePct}%",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                color = colors.primary,
+                                            )
+                                        }
+                                        Text(
+                                            text = "${contextTelemetry.modeLabel} • ${contextTelemetry.tokenEstimate} / ${StudioFormatUtils.formatCompactTokens(contextTelemetry.contextLimit)} tok",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.mutedForeground,
+                                        )
+                                        LinearProgressIndicator(
+                                            progress = { (contextTelemetry.usagePct / 100f).coerceIn(0.02f, 1f) },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(6.dp)
+                                                .clip(RoundedCornerShape(50)),
+                                            color = when {
+                                                contextTelemetry.isOverFreeTier -> colors.amber
+                                                contextTelemetry.isCompacted -> colors.emerald
+                                                else -> colors.primary
+                                            },
+                                            trackColor = colors.muted,
+                                        )
+                                        if (contextTelemetry.isOverFreeTier) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Icon(Icons.Filled.Warning, null, tint = colors.amber, modifier = Modifier.size(14.dp))
+                                                Text(
+                                                    text = "Melebihi batas 250k TPM Free Tier. Aktifkan Smart Rolling atau ringkas konteks.",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colors.amber,
+                                                )
+                                            }
+                                        }
+                                        Button(
+                                            onClick = {
+                                                showContextMenu = false
+                                                onOpenDialog(StudioDialog.ContextManager)
+                                            },
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Text("Buka Context Manager")
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
-                }
-            }
 
-            // Right Circular 3-dot Studio Hub Button matching Screenshot 2 & 4
-            Surface(
-                shape = CircleShape,
-                color = colors.card,
-                border = BorderStroke(
-                    width = 1.dp,
-                    color = if (showHubMenu) colors.primary.copy(alpha = 0.6f) else colors.border,
-                ),
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .clickable { showHubMenu = true }
-                    .testTag("header_studio_hub_button"),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Filled.MoreVert,
+                    // Right Circular Studio Hub Button
+                    HeaderIconButton(
+                        icon = Icons.Filled.MoreVert,
                         contentDescription = "Menu Studio",
-                        tint = colors.foreground,
-                        modifier = Modifier.size(18.dp),
+                        size = iconBtnSize,
+                        shape = CircleShape,
+                        active = showHubMenu,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showHubMenu = true
+                        },
+                        testTag = "header_studio_hub_button",
                     )
                 }
             }
@@ -513,7 +638,7 @@ fun StudioHeader(
         }
     }
 
-    // Floating Studio Hub Popover matching Screenshot 2
+    // Floating Studio Hub Popover
     if (showHubMenu) {
         StudioHubPopoverDialog(
             currentModelInfo = currentModelInfo,
@@ -601,6 +726,61 @@ fun StudioHeader(
 }
 
 @Composable
+private fun HeaderIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    size: androidx.compose.ui.unit.Dp,
+    shape: androidx.compose.ui.graphics.Shape,
+    active: Boolean,
+    onClick: () -> Unit,
+    testTag: String,
+) {
+    val colors = LocalStudioColors.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.90f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "hdr_btn_scale",
+    )
+    val border by animateColorAsState(
+        targetValue = if (active) colors.primary.copy(alpha = 0.65f) else colors.border,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "hdr_btn_border",
+    )
+    val bg by animateColorAsState(
+        targetValue = if (active) colors.primary.copy(alpha = 0.12f) else colors.card,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "hdr_btn_bg",
+    )
+
+    Surface(
+        shape = shape,
+        color = bg,
+        border = BorderStroke(1.dp, border),
+        modifier = Modifier
+            .scale(scale)
+            .size(size)
+            .clip(shape)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick,
+            )
+            .testTag(testTag),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = if (active) colors.primary else colors.foreground,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+@Composable
 private fun StudioHubPopoverDialog(
     currentModelInfo: ModelInfo,
     thinkingLevel: ThinkingLevel,
@@ -649,7 +829,7 @@ private fun StudioHubPopoverDialog(
                 border = BorderStroke(1.dp, colors.border),
                 shadowElevation = 24.dp,
                 modifier = Modifier
-                    .widthIn(min = 290.dp, max = 355.dp)
+                    .widthIn(min = 280.dp, max = 355.dp)
                     .fillMaxWidth()
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
@@ -803,7 +983,6 @@ private fun StudioHubPopoverDialog(
                     )
 
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        // Command Palette row
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = colors.background.copy(alpha = 0.65f),
@@ -841,7 +1020,6 @@ private fun StudioHubPopoverDialog(
                             }
                         }
 
-                        // Skin & Zen Mode 2-column row
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -922,7 +1100,6 @@ private fun StudioHubPopoverDialog(
                             }
                         }
 
-                        // Context Manager or Slash Shortcuts row
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = colors.background.copy(alpha = 0.65f),
@@ -954,7 +1131,6 @@ private fun StudioHubPopoverDialog(
 
                     HorizontalDivider(color = colors.border.copy(alpha = 0.65f))
 
-                    // Footer row inside popover: Key Pool dot + Settings button
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1012,13 +1188,26 @@ private fun HubToolTile(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalStudioColors.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.96f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "hub_tile_scale",
+    )
+
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = colors.background.copy(alpha = 0.65f),
         border = BorderStroke(1.dp, colors.border),
         modifier = modifier
+            .scale(scale)
             .clip(RoundedCornerShape(14.dp))
-            .clickable { onClick() },
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick,
+            ),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
@@ -1072,21 +1261,25 @@ private fun ContextGaugeRing(pct: Int, warning: Boolean, compacted: Boolean) {
         compacted -> colors.emerald
         else -> colors.primary
     }
-    val sweep = ((pct.coerceIn(5, 100)) / 100f) * 360f
-    Canvas(modifier = Modifier.size(16.dp)) {
+    val animatedSweep by animateFloatAsState(
+        targetValue = ((pct.coerceIn(5, 100)) / 100f) * 360f,
+        animationSpec = spring(stiffness = Spring.StiffnessLow),
+        label = "gauge_sweep",
+    )
+    Canvas(modifier = Modifier.size(15.dp)) {
         drawArc(
             color = strokeColor.copy(alpha = 0.22f),
             startAngle = 0f,
             sweepAngle = 360f,
             useCenter = false,
-            style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round),
+            style = Stroke(width = 2.3.dp.toPx(), cap = StrokeCap.Round),
         )
         drawArc(
             color = strokeColor,
             startAngle = -90f,
-            sweepAngle = sweep,
+            sweepAngle = animatedSweep,
             useCenter = false,
-            style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round),
+            style = Stroke(width = 2.3.dp.toPx(), cap = StrokeCap.Round),
         )
     }
 }
@@ -1094,7 +1287,9 @@ private fun ContextGaugeRing(pct: Int, warning: Boolean, compacted: Boolean) {
 @Composable
 private fun StreamEqualizerStopPill(
     tps: Double?,
+    showTps: Boolean,
     statusText: String,
+    height: androidx.compose.ui.unit.Dp,
     onStop: () -> Unit,
 ) {
     val colors = LocalStudioColors.current
@@ -1108,15 +1303,15 @@ private fun StreamEqualizerStopPill(
         color = colors.primary.copy(alpha = 0.12f),
         border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.38f)),
         modifier = Modifier
-            .height(34.dp)
+            .height(height)
             .clip(RoundedCornerShape(50))
             .clickable { onStop() }
             .testTag("header_stop_stream_button"),
     ) {
         Row(
-            modifier = Modifier.padding(start = 10.dp, end = 6.dp),
+            modifier = Modifier.padding(start = 9.dp, end = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             Row(
                 modifier = Modifier.height(12.dp),
@@ -1132,7 +1327,7 @@ private fun StreamEqualizerStopPill(
                     )
                 }
             }
-            if (tps != null && tps > 0.0 && statusText.isBlank()) {
+            if (showTps && tps != null && tps > 0.0 && statusText.isBlank()) {
                 Text(
                     text = "${tps.toInt()}/s",
                     style = MaterialTheme.typography.labelSmall,

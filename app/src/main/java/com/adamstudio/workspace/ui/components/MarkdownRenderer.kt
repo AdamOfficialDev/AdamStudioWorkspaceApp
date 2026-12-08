@@ -31,10 +31,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -202,11 +204,16 @@ fun MarkdownRenderer(
             when (block) {
                 is MdBlock.Heading -> {
                     val style = when (block.level) {
-                        1 -> MaterialTheme.typography.titleLarge
-                        2 -> MaterialTheme.typography.titleMedium
-                        else -> MaterialTheme.typography.titleSmall
+                        1 -> MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                        2 -> MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                        else -> MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
                     }
-                    InlineFormattedText(text = block.text, style = style, color = colors.foreground)
+                    InlineFormattedText(
+                        text = block.text,
+                        style = style,
+                        color = colors.foreground,
+                        modifier = Modifier.padding(top = 4.dp, bottom = 2.dp),
+                    )
                 }
 
                 is MdBlock.Paragraph -> {
@@ -336,6 +343,13 @@ private fun MarkdownCodeFenceCard(
     val colors = LocalStudioColors.current
     val context = LocalContext.current
     var copied by remember { mutableStateOf(false) }
+
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1800)
+            copied = false
+        }
+    }
 
     val canOpenArtifact = remember(language, code) {
         ArtifactEngine.isArtifactCandidate(language, code)
@@ -485,9 +499,10 @@ private fun InlineFormattedText(
                     token.startsWith("`") && token.endsWith("`") && token.length > 2 -> {
                         withStyle(
                             SpanStyle(
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 13.sp,
                                 background = colors.secondary,
-                                color = colors.primary,
+                                color = colors.foreground.copy(alpha = 0.94f),
                             )
                         ) {
                             append(" ${token.substring(1, token.length - 1)} ")

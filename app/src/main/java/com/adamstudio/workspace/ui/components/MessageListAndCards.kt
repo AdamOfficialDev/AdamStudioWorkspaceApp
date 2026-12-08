@@ -5,12 +5,32 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.util.Base64
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,32 +52,36 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.AttachFile
-import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Error
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.FormatQuote
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RocketLaunch
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.ShowChart
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -66,25 +90,36 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.adamstudio.workspace.data.model.ActiveStreamState
 import com.adamstudio.workspace.data.model.ArtifactItem
+import com.adamstudio.workspace.data.model.Attachment
 import com.adamstudio.workspace.data.model.ChatMessage
 import com.adamstudio.workspace.data.model.EmergentClarification
 import com.adamstudio.workspace.data.model.EmergentPlan
@@ -97,6 +132,9 @@ import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
 import com.adamstudio.workspace.ui.viewmodel.StudioDialog
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.util.Locale
 
 @Composable
 fun ChatMessageList(
@@ -116,65 +154,129 @@ fun ChatMessageList(
     onOpenDialog: (StudioDialog) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val colors = LocalStudioColors.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
-    LaunchedEffect(messages.size, streamState.content.length, streamState.toolEvents.size) {
+    val showScrollToBottom by remember {
+        derivedStateOf { listState.canScrollForward && messages.isNotEmpty() }
+    }
+
+    LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) {
+            listState.animateScrollToItem(messages.lastIndex)
+        }
+    }
+
+    LaunchedEffect(streamState.content.length, streamState.toolEvents.size) {
+        if (messages.isNotEmpty() && !listState.canScrollForward) {
             listState.scrollToItem(messages.lastIndex)
         }
     }
 
-    LazyColumn(
-        state = listState,
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        items(messages, key = { it.id }) { msg ->
-            val isActiveStreaming = streamState.isStreaming && streamState.messageId == msg.id
-            if (msg.role == "user") {
-                UserMessageBubble(
-                    message = msg,
-                    onEdit = { newText -> onEditUserMessage(msg.id, newText) },
-                    onPreviewImage = { att ->
-                        if (!att.data.isNullOrBlank()) {
-                            onOpenDialog(StudioDialog.ImagePreview(att.data, att.mimeType, att.name))
-                        }
-                    },
-                )
-            } else {
-                val effectiveContent = if (isActiveStreaming) streamState.content else msg.content
-                val effectiveThought = if (isActiveStreaming) streamState.thought else msg.thought.orEmpty()
-                val effectiveTools = if (isActiveStreaming) streamState.toolEvents else msg.toolEvents.orEmpty()
-                val effectiveClarification = if (isActiveStreaming) streamState.clarification else msg.clarification
-                val effectivePlan = if (isActiveStreaming) streamState.plan else msg.plan
-                val effectiveGrounding = if (isActiveStreaming) streamState.grounding else msg.grounding
-                val effectiveUsage = if (isActiveStreaming) streamState.usage else msg.usage
-                val effectiveMetrics = if (isActiveStreaming) streamState.metrics else msg.metrics
+    Box(modifier = modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+        ) {
+            items(messages, key = { it.id }) { msg ->
+                val isActiveStreaming = streamState.isStreaming && streamState.messageId == msg.id
+                if (msg.role == "user") {
+                    UserMessageBubble(
+                        message = msg,
+                        onEdit = { newText -> onEditUserMessage(msg.id, newText) },
+                        onPreviewImage = { att ->
+                            if (!att.data.isNullOrBlank()) {
+                                onOpenDialog(StudioDialog.ImagePreview(att.data, att.mimeType, att.name))
+                            }
+                        },
+                    )
+                } else {
+                    val effectiveContent = if (isActiveStreaming) streamState.content else msg.content
+                    val effectiveThought = if (isActiveStreaming) streamState.thought else msg.thought.orEmpty()
+                    val effectiveTools = if (isActiveStreaming) streamState.toolEvents else msg.toolEvents.orEmpty()
+                    val effectiveClarification = if (isActiveStreaming) streamState.clarification else msg.clarification
+                    val effectivePlan = if (isActiveStreaming) streamState.plan else msg.plan
+                    val effectiveGrounding = if (isActiveStreaming) streamState.grounding else msg.grounding
+                    val effectiveUsage = if (isActiveStreaming) streamState.usage else msg.usage
+                    val effectiveMetrics = if (isActiveStreaming) streamState.metrics else msg.metrics
 
-                AssistantMessageCard(
-                    message = msg,
-                    isStreaming = isActiveStreaming,
-                    statusText = if (isActiveStreaming) streamState.statusText else "",
-                    content = effectiveContent,
-                    thought = effectiveThought,
-                    toolEvents = effectiveTools,
-                    clarification = effectiveClarification,
-                    plan = effectivePlan,
-                    grounding = effectiveGrounding,
-                    usage = effectiveUsage,
-                    metrics = effectiveMetrics,
-                    isSpeaking = playingTtsMessageId == msg.id,
-                    hasWorkspaceFiles = hasWorkspaceFiles,
-                    onOpenArtifact = onOpenArtifact,
-                    onOpenWorkspace = onOpenWorkspace,
-                    onSubmitClarification = { summary -> onSubmitClarification(msg.id, summary) },
-                    onContinue = { onContinueMessage(msg.id) },
-                    onRegenerate = { onRegenerateAssistant(msg.id) },
-                    onQuote = { explain -> onQuoteText(effectiveContent, explain) },
-                    onToggleStar = { onToggleStar(msg.id) },
-                    onToggleSpeak = { onToggleSpeak(msg.id, effectiveContent) },
-                )
+                    AssistantMessageCard(
+                        message = msg,
+                        isStreaming = isActiveStreaming,
+                        statusText = if (isActiveStreaming) streamState.statusText else "",
+                        content = effectiveContent,
+                        thought = effectiveThought,
+                        toolEvents = effectiveTools,
+                        clarification = effectiveClarification,
+                        plan = effectivePlan,
+                        grounding = effectiveGrounding,
+                        usage = effectiveUsage,
+                        metrics = effectiveMetrics,
+                        isSpeaking = playingTtsMessageId == msg.id,
+                        hasWorkspaceFiles = hasWorkspaceFiles,
+                        onOpenArtifact = onOpenArtifact,
+                        onOpenWorkspace = onOpenWorkspace,
+                        onSubmitClarification = { summary -> onSubmitClarification(msg.id, summary) },
+                        onContinue = { onContinueMessage(msg.id) },
+                        onRegenerate = { onRegenerateAssistant(msg.id) },
+                        onQuote = { explain -> onQuoteText(effectiveContent, explain) },
+                        onToggleStar = { onToggleStar(msg.id) },
+                        onToggleSpeak = { onToggleSpeak(msg.id, effectiveContent) },
+                    )
+                }
+            }
+        }
+
+        // Floating Scroll-to-Bottom Pill Button matching Web Studio UI
+        AnimatedVisibility(
+            visible = showScrollToBottom,
+            enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.78f, animationSpec = spring(stiffness = Spring.StiffnessMedium)),
+            exit = fadeOut(tween(150)) + scaleOut(targetScale = 0.78f),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 10.dp),
+        ) {
+            val scrollInteraction = remember { MutableInteractionSource() }
+            val scrollPressed by scrollInteraction.collectIsPressedAsState()
+            val scrollScale by animateFloatAsState(
+                targetValue = if (scrollPressed) 0.88f else 1f,
+                animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                label = "scroll_btn_scale",
+            )
+            Surface(
+                shape = CircleShape,
+                color = colors.cardElevated,
+                border = BorderStroke(1.dp, colors.border),
+                shadowElevation = 10.dp,
+                modifier = Modifier
+                    .scale(scrollScale)
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .clickable(
+                        interactionSource = scrollInteraction,
+                        indication = null,
+                    ) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        scope.launch {
+                            if (messages.isNotEmpty()) {
+                                listState.animateScrollToItem(messages.lastIndex)
+                            }
+                        }
+                    }
+                    .testTag("scroll_to_bottom_button"),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Filled.ArrowDownward,
+                        contentDescription = "Gulir ke bawah",
+                        tint = colors.foreground,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
         }
     }
@@ -184,116 +286,190 @@ fun ChatMessageList(
 private fun UserMessageBubble(
     message: ChatMessage,
     onEdit: (String) -> Unit,
-    onPreviewImage: (com.adamstudio.workspace.data.model.Attachment) -> Unit,
+    onPreviewImage: (Attachment) -> Unit,
 ) {
     val colors = LocalStudioColors.current
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     var editing by remember { mutableStateOf(false) }
     var editDraft by remember(message.id, message.content) { mutableStateOf(message.content) }
+    var copied by remember { mutableStateOf(false) }
+
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1800)
+            copied = false
+        }
+    }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Surface(
-            shape = RoundedCornerShape(18.dp, 18.dp, 6.dp, 18.dp),
-            color = colors.userBubbleEnd,
-            border = BorderStroke(1.dp, colors.border),
-            modifier = Modifier
-                .widthIn(max = 540.dp)
-                .background(
-                    Brush.linearGradient(listOf(colors.userBubbleStart, colors.userBubbleEnd)),
-                    RoundedCornerShape(18.dp, 18.dp, 6.dp, 18.dp),
-                ),
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+            verticalAlignment = Alignment.Top,
         ) {
             Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f, fill = false),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(7.dp),
             ) {
-                message.visualTarget?.let { vt ->
-                    Row(
-                        modifier = Modifier
-                            .background(colors.primary.copy(alpha = 0.14f), RoundedCornerShape(8.dp))
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                val bubbleShape = RoundedCornerShape(18.dp, 18.dp, 6.dp, 18.dp)
+                Surface(
+                    shape = bubbleShape,
+                    color = Color.Transparent,
+                    border = BorderStroke(1.dp, colors.border),
+                    shadowElevation = 4.dp,
+                    modifier = Modifier
+                        .widthIn(max = 520.dp)
+                        .background(
+                            Brush.linearGradient(listOf(colors.userBubbleStart, colors.userBubbleEnd)),
+                            bubbleShape,
+                        ),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 15.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Icon(Icons.Filled.Code, null, tint = colors.primary, modifier = Modifier.size(13.dp))
+                        message.visualTarget?.let { vt ->
+                            Row(
+                                modifier = Modifier
+                                    .background(colors.primary.copy(alpha = 0.14f), RoundedCornerShape(8.dp))
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(Icons.Filled.Code, null, tint = colors.primary, modifier = Modifier.size(13.dp))
+                                Text(
+                                    text = "<${vt.selector}>",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    color = colors.primary,
+                                )
+                            }
+                        }
+
+                        if (!message.attachments.isNullOrEmpty()) {
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                message.attachments.forEach { att ->
+                                    if (att.kind == "image" && !att.data.isNullOrBlank()) {
+                                        val bmp = remember(att.id) {
+                                            runCatching {
+                                                val bytes = Base64.decode(att.data, Base64.DEFAULT)
+                                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                                            }.getOrNull()
+                                        }
+                                        if (bmp != null) {
+                                            Image(
+                                                bitmap = bmp,
+                                                contentDescription = att.name,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .size(72.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clickable { onPreviewImage(att) },
+                                            )
+                                        }
+                                    } else {
+                                        Row(
+                                            modifier = Modifier
+                                                .background(colors.secondary, RoundedCornerShape(10.dp))
+                                                .padding(horizontal = 9.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        ) {
+                                            Icon(Icons.Filled.AttachFile, null, tint = colors.primary, modifier = Modifier.size(13.dp))
+                                            Text(
+                                                text = att.name,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         Text(
-                            text = "<${vt.selector}>",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontFamily = JetBrainsMonoFontFamily,
-                            color = colors.primary,
+                            text = message.content,
+                            style = MaterialTheme.typography.bodyLarge,
+                            lineHeight = 22.sp,
+                            color = colors.foreground,
                         )
                     }
                 }
 
-                if (!message.attachments.isNullOrEmpty()) {
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        message.attachments.forEach { att ->
-                            if (att.kind == "image" && !att.data.isNullOrBlank()) {
-                                val bmp = remember(att.id) {
-                                    runCatching {
-                                        val bytes = Base64.decode(att.data, Base64.DEFAULT)
-                                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-                                    }.getOrNull()
-                                }
-                                if (bmp != null) {
-                                    Image(
-                                        bitmap = bmp,
-                                        contentDescription = att.name,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .size(72.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .clickable { onPreviewImage(att) },
-                                    )
-                                }
-                            } else {
-                                Row(
-                                    modifier = Modifier
-                                        .background(colors.secondary, RoundedCornerShape(10.dp))
-                                        .padding(horizontal = 9.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                ) {
-                                    Icon(Icons.Filled.AttachFile, null, tint = colors.primary, modifier = Modifier.size(13.dp))
-                                    Text(
-                                        text = att.name,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontFamily = JetBrainsMonoFontFamily,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Text(
-                    text = message.content,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = colors.foreground,
-                )
-
-                Row(
-                    modifier = Modifier.align(Alignment.End),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                // Floating Pill Action Bar below User Bubble: [📋 Salin | ✏️ Edit]
+                Surface(
+                    shape = RoundedCornerShape(13.dp),
+                    color = colors.card,
+                    border = BorderStroke(1.dp, colors.border),
+                    shadowElevation = 2.dp,
                 ) {
-                    Text(
-                        text = "Edit & Resend",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.mutedForeground,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        BubbleActionPillItem(
+                            icon = if (copied) Icons.Filled.Check else Icons.Filled.ContentCopy,
+                            label = if (copied) "Tersalin" else "Salin",
+                            active = copied,
+                            activeColor = colors.emerald,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("prompt", message.content))
+                                copied = true
+                            },
+                            testTag = "user_copy_button_${message.id}",
+                        )
+
+                        Box(
+                            modifier = Modifier
+                                .width(1.dp)
+                                .height(14.dp)
+                                .background(colors.border),
+                        )
+
+                        BubbleActionPillItem(
+                            icon = Icons.Filled.Edit,
+                            label = "Edit",
+                            active = false,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 editDraft = message.content
                                 editing = true
-                            }
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                            },
+                            testTag = "user_edit_button_${message.id}",
+                        )
+                    }
+                }
+            }
+
+            // Right-side Circular User Avatar matching Web Screenshot 2
+            Surface(
+                shape = CircleShape,
+                color = colors.primary.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.42f)),
+                modifier = Modifier
+                    .padding(top = 2.dp)
+                    .size(30.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Outlined.Person,
+                        contentDescription = "Pengguna",
+                        tint = colors.primary,
+                        modifier = Modifier.size(16.dp),
                     )
                 }
             }
@@ -355,7 +531,19 @@ private fun AssistantMessageCard(
 ) {
     val colors = LocalStudioColors.current
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     var copied by remember { mutableStateOf(false) }
+
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1800)
+            copied = false
+        }
+    }
+
+    val modelLabel = remember(message.model) {
+        message.model?.takeIf { it.isNotBlank() } ?: "gemini-4-hydrogen"
+    }
 
     Column(
         modifier = Modifier
@@ -363,180 +551,305 @@ private fun AssistantMessageCard(
             .padding(vertical = 2.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // Header badge row
+        // Top Header Row: Circular [A✦] + [CPU icon + model-id pill] + streaming status
         Row(
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(26.dp)
-                    .background(colors.primary.copy(alpha = 0.16f), CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Filled.AutoAwesome, null, tint = colors.primary, modifier = Modifier.size(14.dp))
-            }
-            Text(
-                text = message.model?.let { ModelCatalog.getModelInfo(it).name } ?: "Adam Studio AI",
-                style = MaterialTheme.typography.labelLarge,
-                color = colors.foreground,
+            AdamStudioBrandMark(
+                size = 30.dp,
+                cornerRadius = 15.dp,
+                showGlow = isStreaming,
             )
-            if (isStreaming && statusText.isNotBlank()) {
-                Text(
-                    text = statusText,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.primary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
 
-        if (thought.isNotBlank()) {
-            ThinkingCard(thought = thought, isStreaming = isStreaming && content.isBlank())
-        }
-
-        if (toolEvents.isNotEmpty()) {
-            ToolTraceCard(events = toolEvents)
-        }
-
-        if (clarification != null) {
-            EmergentClarificationCard(
-                clarification = clarification,
-                onSubmit = onSubmitClarification,
-            )
-        }
-
-        if (plan != null) {
-            EmergentPlanCard(
-                plan = plan,
-                hasWorkspaceFiles = hasWorkspaceFiles,
-                onOpenIde = onOpenWorkspace,
-            )
-        }
-
-        if (content.isNotBlank()) {
-            MarkdownRenderer(
-                markdown = content,
-                messageId = message.id,
-                onOpenArtifact = onOpenArtifact,
-            )
-        } else if (isStreaming && thought.isBlank() && toolEvents.isEmpty()) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(vertical = 6.dp),
-            ) {
-                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.primary)
-                Text(
-                    text = statusText.ifBlank { "Menghubungkan ke Gemini SSE…" },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.mutedForeground,
-                )
-            }
-        }
-
-        if (grounding != null) {
-            GroundingSourcesBlock(grounding = grounding)
-        }
-
-        if (!message.error.isNullOrBlank()) {
             Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = colors.destructive.copy(alpha = 0.12f),
-                border = BorderStroke(1.dp, colors.destructive.copy(alpha = 0.45f)),
-                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(50),
+                color = colors.card,
+                border = BorderStroke(1.dp, if (isStreaming) colors.primary.copy(alpha = 0.45f) else colors.border),
             ) {
                 Row(
-                    modifier = Modifier.padding(12.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Icon(Icons.Filled.Error, null, tint = colors.destructive, modifier = Modifier.size(18.dp))
-                    Text(
-                        text = message.error,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.destructive,
-                        modifier = Modifier.weight(1f),
+                    Icon(
+                        imageVector = Icons.Filled.Memory,
+                        contentDescription = null,
+                        tint = colors.primary,
+                        modifier = Modifier.size(13.dp),
                     )
-                    TextButton(onClick = onContinue) {
-                        Text("Lanjutkan")
-                    }
+                    Text(
+                        text = modelLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 11.5.sp,
+                        color = colors.foreground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            if (isStreaming && statusText.isNotBlank()) {
+                val pulseTransition = rememberInfiniteTransition(label = "stream_status")
+                val dotAlpha by pulseTransition.animateFloat(
+                    initialValue = 0.35f,
+                    targetValue = 1f,
+                    animationSpec = infiniteRepeatable(tween(650), RepeatMode.Reverse),
+                    label = "dot_alpha",
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .alpha(dotAlpha)
+                            .background(colors.primary, CircleShape),
+                    )
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }
 
-        if (!isStreaming) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
+        // Indented Process & Content Body aligned cleanly under the header
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (thought.isNotBlank()) {
+                ThinkingCard(
+                    thought = thought,
+                    isStreaming = isStreaming && content.isBlank(),
+                    durationMs = metrics?.thinkingDurationMs,
+                )
+            }
+
+            if (toolEvents.isNotEmpty()) {
+                ToolTraceCard(events = toolEvents)
+            }
+
+            if (clarification != null) {
+                EmergentClarificationCard(
+                    clarification = clarification,
+                    onSubmit = onSubmitClarification,
+                )
+            }
+
+            if (plan != null) {
+                EmergentPlanCard(
+                    plan = plan,
+                    hasWorkspaceFiles = hasWorkspaceFiles,
+                    onOpenIde = onOpenWorkspace,
+                )
+            }
+
+            if (content.isNotBlank()) {
+                MarkdownRenderer(
+                    markdown = content,
+                    messageId = message.id,
+                    onOpenArtifact = onOpenArtifact,
+                )
+            } else if (isStreaming && thought.isBlank() && toolEvents.isEmpty()) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(9.dp),
+                    modifier = Modifier.padding(vertical = 8.dp),
                 ) {
-                    IconButton(
-                        onClick = {
-                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cm.setPrimaryClip(ClipData.newPlainText("reply", content))
-                            copied = true
-                        },
-                        modifier = Modifier.size(40.dp),
+                    StreamingTypingDots(color = colors.primary)
+                    Text(
+                        text = statusText.ifBlank { "Menghubungkan ke Gemini SSE…" },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.mutedForeground,
+                    )
+                }
+            }
+
+            if (grounding != null) {
+                GroundingSourcesBlock(grounding = grounding)
+            }
+
+            if (!message.error.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(13.dp),
+                    color = colors.destructive.copy(alpha = 0.11f),
+                    border = BorderStroke(1.dp, colors.destructive.copy(alpha = 0.42f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Icon(
-                            imageVector = if (copied) Icons.Filled.Check else Icons.Filled.ContentCopy,
-                            contentDescription = "Copy response",
-                            tint = if (copied) colors.emerald else colors.mutedForeground,
-                            modifier = Modifier.size(16.dp),
+                        Icon(Icons.Filled.Error, null, tint = colors.destructive, modifier = Modifier.size(18.dp))
+                        Text(
+                            text = message.error,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.destructive,
+                            modifier = Modifier.weight(1f),
                         )
-                    }
-                    IconButton(onClick = onRegenerate, modifier = Modifier.size(40.dp)) {
-                        Icon(Icons.Filled.Refresh, "Regenerate", tint = colors.mutedForeground, modifier = Modifier.size(16.dp))
-                    }
-                    IconButton(onClick = { onQuote(false) }, modifier = Modifier.size(40.dp)) {
-                        Icon(Icons.Filled.FormatQuote, "Quote in composer", tint = colors.mutedForeground, modifier = Modifier.size(16.dp))
-                    }
-                    IconButton(onClick = onToggleSpeak, modifier = Modifier.size(40.dp)) {
-                        Icon(
-                            imageVector = if (isSpeaking) Icons.Filled.Stop else Icons.AutoMirrored.Filled.VolumeUp,
-                            contentDescription = "Read aloud",
-                            tint = if (isSpeaking) colors.primary else colors.mutedForeground,
-                            modifier = Modifier.size(17.dp),
-                        )
-                    }
-                    IconButton(onClick = onToggleStar, modifier = Modifier.size(40.dp)) {
-                        Icon(
-                            imageVector = if (message.starred) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
-                            contentDescription = "Bookmark message",
-                            tint = if (message.starred) colors.amber else colors.mutedForeground,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                    if (message.stopped) {
                         TextButton(onClick = onContinue) {
-                            Icon(Icons.Filled.PlayArrow, null, modifier = Modifier.size(14.dp))
-                            Spacer(Modifier.width(3.dp))
-                            Text("Lanjutkan", style = MaterialTheme.typography.labelSmall)
+                            Text("Lanjutkan")
                         }
                     }
                 }
+            }
 
-                // Telemetry badge
-                val costStr = ModelCatalog.estimateCostUsd(message.model.orEmpty(), usage)
-                val tpsStr = metrics?.tokensPerSec?.let { if (it > 0) "${it.toInt()} tok/s" else null }
-                val metaParts = listOfNotNull(
-                    usage?.totalTokenCount?.let { "${StudioFormatUtils.formatCompactTokens(it)} tok" },
-                    tpsStr,
-                    costStr,
-                )
-                if (metaParts.isNotEmpty()) {
-                    Text(
-                        text = metaParts.joinToString(" • "),
-                        style = MaterialTheme.typography.labelSmall,
-                        fontFamily = JetBrainsMonoFontFamily,
-                        color = colors.mutedForeground,
-                    )
+            // Footer Action Bar + Telemetry Chips matching Web Screenshot 2
+            AnimatedVisibility(
+                visible = !isStreaming,
+                enter = fadeIn(tween(220)),
+                exit = fadeOut(tween(120)),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // Unified Action Pill Container: [Copy] [Read] [Star] [Regen] [Quote] [Resume]
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.card,
+                        border = BorderStroke(1.dp, colors.border),
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            BubbleActionPillItem(
+                                icon = if (copied) Icons.Filled.Check else Icons.Filled.ContentCopy,
+                                label = if (copied) "Copied" else "Copy",
+                                active = copied,
+                                activeColor = colors.emerald,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    cm.setPrimaryClip(ClipData.newPlainText("reply", content))
+                                    copied = true
+                                },
+                                testTag = "assistant_copy_button_${message.id}",
+                            )
+
+                            BubbleActionPillItem(
+                                icon = if (isSpeaking) Icons.Filled.Stop else Icons.AutoMirrored.Filled.VolumeUp,
+                                label = if (isSpeaking) "Stop" else "Read",
+                                active = isSpeaking,
+                                activeColor = colors.primary,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onToggleSpeak()
+                                },
+                                testTag = "assistant_read_button_${message.id}",
+                            )
+
+                            BubbleActionPillItem(
+                                icon = if (message.starred) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+                                label = if (message.starred) "Starred" else "Star",
+                                active = message.starred,
+                                activeColor = colors.amber,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onToggleStar()
+                                },
+                                testTag = "assistant_star_button_${message.id}",
+                            )
+
+                            BubbleActionPillItem(
+                                icon = Icons.Filled.Refresh,
+                                label = "Regen",
+                                active = false,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onRegenerate()
+                                },
+                                testTag = "assistant_regen_button_${message.id}",
+                            )
+
+                            BubbleActionPillItem(
+                                icon = Icons.Filled.FormatQuote,
+                                label = "Quote",
+                                active = false,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onQuote(false)
+                                },
+                                testTag = "assistant_quote_button_${message.id}",
+                            )
+
+                            if (message.stopped) {
+                                BubbleActionPillItem(
+                                    icon = Icons.Filled.PlayArrow,
+                                    label = "Lanjut",
+                                    active = true,
+                                    activeColor = colors.emerald,
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onContinue()
+                                    },
+                                    testTag = "assistant_continue_button_${message.id}",
+                                )
+                            }
+                        }
+                    }
+
+                    // Separate Telemetry Pill Badges: [⚡ 30911ms] [📈 199.1 tok/s] [41927/994 • $0.0703]
+                    val durationMs = metrics?.durationMs
+                    val tps = metrics?.tokensPerSec
+                    val costStr = ModelCatalog.estimateCostUsd(message.model.orEmpty(), usage)
+                    val tokenLabel = remember(usage) {
+                        val p = usage?.promptTokenCount
+                        val c = usage?.candidatesTokenCount
+                        when {
+                            p != null && c != null -> "$p/$c"
+                            usage?.totalTokenCount != null -> "${StudioFormatUtils.formatCompactTokens(usage.totalTokenCount)} tok"
+                            else -> null
+                        }
+                    }
+                    val tokenAndCost = listOfNotNull(tokenLabel, costStr).joinToString(" • ")
+
+                    if ((durationMs != null && durationMs > 0L) || (tps != null && tps > 0.0) || tokenAndCost.isNotBlank()) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (durationMs != null && durationMs > 0L) {
+                                TelemetryBadgePill(
+                                    icon = Icons.Filled.Bolt,
+                                    iconTint = colors.amber,
+                                    text = "${durationMs}ms",
+                                    textColor = colors.mutedForeground,
+                                )
+                            }
+
+                            if (tps != null && tps > 0.0) {
+                                TelemetryBadgePill(
+                                    icon = Icons.Filled.ShowChart,
+                                    iconTint = colors.emerald,
+                                    text = String.format(Locale.US, "%.1f tok/s", tps),
+                                    textColor = colors.emerald,
+                                )
+                            }
+
+                            if (tokenAndCost.isNotBlank()) {
+                                TelemetryBadgePill(
+                                    icon = null,
+                                    iconTint = colors.mutedForeground,
+                                    text = tokenAndCost,
+                                    textColor = colors.mutedForeground,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -544,53 +857,275 @@ private fun AssistantMessageCard(
 }
 
 @Composable
-fun ThinkingCard(thought: String, isStreaming: Boolean) {
+private fun BubbleActionPillItem(
+    icon: ImageVector,
+    label: String,
+    active: Boolean,
+    activeColor: Color? = null,
+    onClick: () -> Unit,
+    testTag: String,
+) {
     val colors = LocalStudioColors.current
+    val highlight = activeColor ?: colors.primary
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.92f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "action_pill_scale",
+    )
+    val bg by animateColorAsState(
+        targetValue = if (active) highlight.copy(alpha = 0.13f) else Color.Transparent,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "action_pill_bg",
+    )
+    val fg by animateColorAsState(
+        targetValue = if (active) highlight else colors.mutedForeground,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "action_pill_fg",
+    )
+
+    Row(
+        modifier = Modifier
+            .scale(scale)
+            .clip(RoundedCornerShape(10.dp))
+            .background(bg)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick,
+            )
+            .padding(horizontal = 9.dp, vertical = 6.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        AnimatedContent(
+            targetState = icon,
+            transitionSpec = {
+                (fadeIn(tween(120)) + scaleIn(initialScale = 0.78f))
+                    .togetherWith(fadeOut(tween(100)) + scaleOut(targetScale = 0.78f))
+            },
+            label = "action_icon_anim",
+        ) { targetIcon ->
+            Icon(
+                imageVector = targetIcon,
+                contentDescription = label,
+                tint = fg,
+                modifier = Modifier.size(14.dp),
+            )
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (active) fg else colors.foreground.copy(alpha = 0.85f),
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun TelemetryBadgePill(
+    icon: ImageVector?,
+    iconTint: Color,
+    text: String,
+    textColor: Color,
+) {
+    val colors = LocalStudioColors.current
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = colors.card,
+        border = BorderStroke(1.dp, colors.border),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.size(12.dp),
+                )
+            }
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = JetBrainsMonoFontFamily,
+                fontSize = 10.5.sp,
+                color = textColor,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun StreamingTypingDots(color: Color) {
+    val inf = rememberInfiniteTransition(label = "typing_dots")
+    val a1 by inf.animateFloat(0.25f, 1f, infiniteRepeatable(tween(420, 0, FastOutSlowInEasing), RepeatMode.Reverse), label = "d1")
+    val a2 by inf.animateFloat(0.25f, 1f, infiniteRepeatable(tween(420, 140, FastOutSlowInEasing), RepeatMode.Reverse), label = "d2")
+    val a3 by inf.animateFloat(0.25f, 1f, infiniteRepeatable(tween(420, 280, FastOutSlowInEasing), RepeatMode.Reverse), label = "d3")
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        listOf(a1, a2, a3).forEach { alpha ->
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .alpha(alpha)
+                    .background(color, CircleShape),
+            )
+        }
+    }
+}
+
+@Composable
+fun ThinkingCard(
+    thought: String,
+    isStreaming: Boolean,
+    durationMs: Long? = null,
+) {
+    val colors = LocalStudioColors.current
+    val haptic = LocalHapticFeedback.current
     var expanded by remember(isStreaming) { mutableStateOf(isStreaming) }
+    val chevronRot by animateFloatAsState(
+        targetValue = if (expanded) 90f else 0f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "thinking_chevron",
+    )
+
+    val badgeLabel = remember(durationMs, thought.length, isStreaming) {
+        when {
+            isStreaming -> "Live"
+            durationMs != null && durationMs > 0L -> String.format(Locale.US, "%.1fs", durationMs / 1000.0)
+            else -> "${StudioFormatUtils.formatCompactTokens(StudioFormatUtils.estimateTokens(thought))} tok"
+        }
+    }
 
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = colors.violet.copy(alpha = 0.08f),
-        border = BorderStroke(1.dp, colors.violet.copy(alpha = 0.28f)),
+        shape = RoundedCornerShape(15.dp),
+        color = colors.card,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isStreaming) colors.primary.copy(alpha = 0.45f) else colors.border,
+        ),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .clickable { expanded = !expanded },
+            .clip(RoundedCornerShape(15.dp))
+            .clickable {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                expanded = !expanded
+            },
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Filled.Psychology, null, tint = colors.violet, modifier = Modifier.size(16.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .background(colors.primary.copy(alpha = 0.14f), CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Psychology,
+                            contentDescription = null,
+                            tint = colors.primary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
                     Text(
-                        text = if (isStreaming) "Thinking Process (Live)…" else "Thinking Trace",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = colors.violet,
+                        text = if (isStreaming) "Reasoning Process…" else "Reasoning Process",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.foreground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = colors.background.copy(alpha = 0.65f),
+                        border = BorderStroke(1.dp, colors.border),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Schedule,
+                                contentDescription = null,
+                                tint = if (isStreaming) colors.primary else colors.mutedForeground,
+                                modifier = Modifier.size(11.dp),
+                            )
+                            Text(
+                                text = badgeLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 10.5.sp,
+                                color = if (isStreaming) colors.primary else colors.mutedForeground,
+                            )
+                        }
+                    }
+                }
+
+                Surface(
+                    shape = CircleShape,
+                    color = colors.secondary,
+                    border = BorderStroke(1.dp, colors.border),
+                    modifier = Modifier.size(26.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.ChevronRight,
+                            contentDescription = "Toggle reasoning",
+                            tint = colors.mutedForeground,
+                            modifier = Modifier
+                                .size(16.dp)
+                                .rotate(chevronRot),
+                        )
+                    }
+                }
+            }
+
+            AnimatedVisibility(
+                visible = expanded,
+                enter = fadeIn(tween(160)) + expandVertically(spring(stiffness = Spring.StiffnessMediumLow)),
+                exit = fadeOut(tween(120)) + shrinkVertically(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(2.dp)
+                            .height(24.dp)
+                            .background(colors.primary.copy(alpha = 0.45f), CircleShape),
                     )
                     Text(
-                        text = "${thought.length} chars",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontFamily = JetBrainsMonoFontFamily,
+                        text = thought.trim(),
+                        style = MaterialTheme.typography.bodySmall,
+                        lineHeight = 19.sp,
                         color = colors.mutedForeground,
+                        modifier = Modifier.weight(1f),
                     )
                 }
-                Icon(
-                    imageVector = if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                    contentDescription = "Toggle thinking",
-                    tint = colors.mutedForeground,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-            AnimatedVisibility(visible = expanded) {
-                Text(
-                    text = thought.trim(),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.mutedForeground,
-                    modifier = Modifier.padding(top = 8.dp),
-                )
             }
         }
     }
@@ -599,43 +1134,128 @@ fun ThinkingCard(thought: String, isStreaming: Boolean) {
 @Composable
 fun ToolTraceCard(events: List<ToolTraceItem>) {
     val colors = LocalStudioColors.current
-    var expanded by remember { mutableStateOf(true) }
+    val haptic = LocalHapticFeedback.current
+    val hasRunning = remember(events) { events.any { it.status == "running" } }
+    var expanded by remember(hasRunning) { mutableStateOf(hasRunning) }
+    val chevronRot by animateFloatAsState(
+        targetValue = if (expanded) 90f else 0f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "tool_chevron",
+    )
+
+    val isGitHubTrace = remember(events) {
+        events.any {
+            it.name.contains("github", ignoreCase = true) ||
+                it.name.contains("repo", ignoreCase = true) ||
+                it.name.contains("file", ignoreCase = true)
+        }
+    }
+    val doneCount = remember(events) { events.count { it.status != "running" } }
 
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = colors.cardElevated,
-        border = BorderStroke(1.dp, colors.border),
-        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(15.dp),
+        color = colors.card,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (hasRunning) colors.emerald.copy(alpha = 0.45f) else colors.border,
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(15.dp))
+            .clickable {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                expanded = !expanded
+            },
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { expanded = !expanded },
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Filled.Terminal, null, tint = colors.primary, modifier = Modifier.size(16.dp))
-                    Text("Agentic Tool Execution (${events.size})", style = MaterialTheme.typography.labelMedium, color = colors.foreground)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .background(colors.emerald.copy(alpha = 0.14f), CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (hasRunning) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                color = colors.emerald,
+                            )
+                        } else {
+                            Icon(
+                                imageVector = if (isGitHubTrace) Icons.Filled.FolderOpen else Icons.Filled.Terminal,
+                                contentDescription = null,
+                                tint = colors.emerald,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+                    }
+                    Text(
+                        text = if (isGitHubTrace) "GitHub MCP Trace" else "Agentic Tool Trace",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.foreground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = colors.background.copy(alpha = 0.65f),
+                        border = BorderStroke(1.dp, colors.border),
+                    ) {
+                        Text(
+                            text = "$doneCount/${events.size} step",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 10.5.sp,
+                            color = if (hasRunning) colors.emerald else colors.mutedForeground,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                    }
                 }
-                Icon(
-                    imageVector = if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                    contentDescription = null,
-                    tint = colors.mutedForeground,
-                    modifier = Modifier.size(18.dp),
-                )
+
+                Surface(
+                    shape = CircleShape,
+                    color = colors.secondary,
+                    border = BorderStroke(1.dp, colors.border),
+                    modifier = Modifier.size(26.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.ChevronRight,
+                            contentDescription = "Toggle tool trace",
+                            tint = colors.mutedForeground,
+                            modifier = Modifier
+                                .size(16.dp)
+                                .rotate(chevronRot),
+                        )
+                    }
+                }
             }
-            AnimatedVisibility(visible = expanded) {
+
+            AnimatedVisibility(
+                visible = expanded,
+                enter = fadeIn(tween(160)) + expandVertically(spring(stiffness = Spring.StiffnessMediumLow)),
+                exit = fadeOut(tween(120)) + shrinkVertically(),
+            ) {
                 Column(
-                    modifier = Modifier.padding(top = 8.dp),
+                    modifier = Modifier.padding(top = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     events.forEach { ev ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(colors.background.copy(alpha = 0.6f), RoundedCornerShape(9.dp))
+                                .background(colors.background.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
                                 .padding(horizontal = 10.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -864,7 +1484,6 @@ fun EmergentPlanCard(
                 Text(plan.summary, style = MaterialTheme.typography.bodySmall, color = colors.mutedForeground)
             }
 
-            // 4-phase stepper
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -887,7 +1506,6 @@ fun EmergentPlanCard(
                 }
             }
 
-            // Tasks
             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 plan.tasks.forEach { task ->
                     Row(
