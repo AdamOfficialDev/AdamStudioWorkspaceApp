@@ -6,7 +6,7 @@ import kotlinx.serialization.Serializable
 @Serializable
 enum class ThemeSkin(val id: String, val label: String, val tagline: String) {
     @SerialName("obsidian")
-    OBSIDIAN("obsidian", "Obsidian Pro", "Hitam karbon studio, fokus kode maksimal"),
+    OBSIDIAN("obsidian", "Obsidian", "Hitam karbon studio, fokus kode maksimal"),
 
     @SerialName("claude")
     CLAUDE("claude", "Claude Dusk", "Abu hangat nyaman untuk sesi baca panjang"),
@@ -73,6 +73,18 @@ enum class SttMode(val id: String, val label: String) {
 
     @SerialName("browser")
     BROWSER("browser", "Android Speech"),
+}
+
+@Serializable
+enum class DeviceSafetyMode(val id: String, val label: String) {
+    @SerialName("high-risk")
+    HIGH_RISK_ASK("high-risk", "High-Risk Ask"),
+
+    @SerialName("always")
+    ALWAYS_ASK("always", "Always Ask"),
+
+    @SerialName("autonomous")
+    AUTONOMOUS("autonomous", "Autonomous"),
 }
 
 @Serializable
@@ -348,6 +360,7 @@ data class AppSettings(
     val density: DensityMode = DensityMode.COMFORTABLE,
     val autoContinueOnError: Boolean = false,
     val autoContinueMaxRetries: Int = 5,
+    val deviceSafetyMode: DeviceSafetyMode = DeviceSafetyMode.HIGH_RISK_ASK,
 )
 
 @Serializable

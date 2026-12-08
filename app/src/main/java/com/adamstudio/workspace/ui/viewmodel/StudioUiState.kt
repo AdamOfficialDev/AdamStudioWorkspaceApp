@@ -44,5 +44,16 @@ data class ContextTelemetry(
     val isCompacted: Boolean = false,
 )
 
+data class WorkspaceTelemetrySummary(
+    val totalSessions: Int = 0,
+    val totalMessages: Int = 0,
+    val totalTokens: Int = 0,
+    val totalCostUsd: Double = 0.0,
+    val pinnedCount: Int = 0,
+    val emergentCount: Int = 0,
+    val githubCount: Int = 0,
+    val canvasCount: Int = 0,
+)
+
 fun VirtualWorkspace?.fileCount(): Int = this?.files?.size ?: 0
 fun Conversation?.effectiveMode(fallback: BuilderMode): BuilderMode = this?.builderMode ?: fallback

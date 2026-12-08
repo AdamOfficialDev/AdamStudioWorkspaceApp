@@ -14,8 +14,8 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 enum class SidebarFilter(val id: String, val label: String) {
-    ALL("all", "All"),
-    PINNED("pinned", "Pinned"),
+    ALL("all", "Semua"),
+    PINNED("pinned", "Pin"),
     EMERGENT("emergent", "Emergent"),
     GITHUB("github", "GitHub"),
     CANVAS("canvas", "Canvas"),

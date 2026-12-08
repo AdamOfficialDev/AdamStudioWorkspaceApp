@@ -5,47 +5,47 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Code
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.KeyboardCommandKey
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PushPin
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Source
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -53,10 +53,8 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -69,13 +67,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.adamstudio.workspace.R
 import com.adamstudio.workspace.data.model.ActiveStreamState
 import com.adamstudio.workspace.data.model.BuilderMode
@@ -128,43 +134,52 @@ fun StudioHeader(
 
     val workspaceFilesCount = activeConversation?.workspace?.files?.size ?: 0
     val githubProject = activeConversation?.githubProject
+    val readyCount = keyPoolSummary?.ready ?: activeKeyCount
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(colors.card.copy(alpha = 0.96f)),
+            .background(colors.background.copy(alpha = 0.96f)),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(56.dp)
-                .padding(horizontal = 8.dp),
+                .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            // Left rounded-square hamburger menu button matching Screenshot 2 & 4
             if (!zenMode && showDrawerButton) {
-                IconButton(
-                    onClick = onOpenDrawer,
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.card,
+                    border = BorderStroke(1.dp, colors.border),
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onOpenDrawer() }
                         .testTag("drawer_menu_button"),
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Menu,
-                        contentDescription = stringResource(R.string.action_open_drawer),
-                        tint = colors.foreground,
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.Menu,
+                            contentDescription = stringResource(R.string.action_open_drawer),
+                            tint = colors.foreground,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
             }
 
-            // Session Capsule Pill
+            // Brand / Session Capsule Pill
             Box(modifier = Modifier.weight(1f)) {
                 Surface(
                     shape = RoundedCornerShape(50),
-                    color = colors.background.copy(alpha = 0.72f),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, colors.border),
+                    color = colors.card,
+                    border = BorderStroke(1.dp, colors.border),
                     modifier = Modifier
-                        .widthIn(max = 260.dp)
+                        .widthIn(max = 240.dp)
                         .height(36.dp)
                         .clip(RoundedCornerShape(50))
                         .clickable {
@@ -176,17 +191,18 @@ fun StudioHeader(
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
                     ) {
                         Icon(
                             imageVector = if (activeConversation?.pinned == true) Icons.Filled.PushPin else Icons.Filled.AutoAwesome,
                             contentDescription = null,
                             tint = if (activeConversation?.pinned == true) colors.amber else colors.primary,
-                            modifier = Modifier.size(14.dp),
+                            modifier = Modifier.size(15.dp),
                         )
                         Text(
                             text = activeConversation?.title ?: "Adam Studio",
                             style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
                             color = colors.foreground,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -292,7 +308,7 @@ fun StudioHeader(
                 Surface(
                     shape = RoundedCornerShape(50),
                     color = colors.emerald.copy(alpha = 0.14f),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, colors.emerald.copy(alpha = 0.35f)),
+                    border = BorderStroke(1.dp, colors.emerald.copy(alpha = 0.35f)),
                     modifier = Modifier
                         .height(34.dp)
                         .clip(RoundedCornerShape(50))
@@ -326,7 +342,7 @@ fun StudioHeader(
                 Surface(
                     shape = RoundedCornerShape(50),
                     color = colors.primary.copy(alpha = 0.14f),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, colors.primary.copy(alpha = 0.35f)),
+                    border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.35f)),
                     modifier = Modifier
                         .height(34.dp)
                         .clip(RoundedCornerShape(50))
@@ -362,8 +378,9 @@ fun StudioHeader(
                         color = when {
                             contextTelemetry.isOverFreeTier -> colors.amber.copy(alpha = 0.14f)
                             contextTelemetry.isCompacted -> colors.emerald.copy(alpha = 0.14f)
-                            else -> colors.secondary
+                            else -> colors.card
                         },
+                        border = BorderStroke(1.dp, colors.border),
                         modifier = Modifier
                             .height(34.dp)
                             .clip(RoundedCornerShape(50))
@@ -458,113 +475,26 @@ fun StudioHeader(
                 }
             }
 
-            // Studio Command Hub (3-dot overflow)
-            Box {
-                IconButton(
-                    onClick = { showHubMenu = true },
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("header_studio_hub_button"),
-                ) {
+            // Right Circular 3-dot Studio Hub Button matching Screenshot 2 & 4
+            Surface(
+                shape = CircleShape,
+                color = colors.card,
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (showHubMenu) colors.primary.copy(alpha = 0.6f) else colors.border,
+                ),
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .clickable { showHubMenu = true }
+                    .testTag("header_studio_hub_button"),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.Filled.MoreVert,
                         contentDescription = "Menu Studio",
                         tint = colors.foreground,
-                    )
-                }
-
-                DropdownMenu(
-                    expanded = showHubMenu,
-                    onDismissRequest = { showHubMenu = false },
-                    modifier = Modifier
-                        .widthIn(min = 250.dp, max = 300.dp)
-                        .background(colors.popover),
-                ) {
-                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
-                        Text(
-                            text = currentModelInfo.name,
-                            style = MaterialTheme.typography.titleSmall,
-                            color = colors.foreground,
-                        )
-                        val readyText = when {
-                            keyPoolSummary != null && keyPoolSummary.total > 0 ->
-                                "${keyPoolSummary.ready}/${keyPoolSummary.total} Keys Ready"
-                            activeKeyCount > 0 -> "$activeKeyCount Key Tersedia"
-                            else -> "API Key Belum Diisi"
-                        }
-                        Text(
-                            text = "$readyText • Think: ${thinkingLevel.id}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.mutedForeground,
-                            fontFamily = JetBrainsMonoFontFamily,
-                        )
-                    }
-                    HorizontalDivider(color = colors.border)
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.action_new_chat)) },
-                        leadingIcon = { Icon(Icons.Filled.Add, null, modifier = Modifier.size(18.dp)) },
-                        onClick = { showHubMenu = false; onNewChat() },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Pilih Model AI") },
-                        leadingIcon = { Icon(Icons.Filled.Memory, null, modifier = Modifier.size(18.dp)) },
-                        onClick = { showHubMenu = false; onOpenDialog(StudioDialog.ModelSelector) },
-                    )
-                    DropdownMenuItem(
-                        text = {
-                            Text(if (githubProject != null) "GitHub: ${githubProject.repo}" else "Hubungkan GitHub")
-                        },
-                        leadingIcon = { Icon(Icons.Filled.Source, null, modifier = Modifier.size(18.dp)) },
-                        onClick = { showHubMenu = false; onOpenDialog(StudioDialog.GitHubConnector) },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Impor Chat (.json / .md)") },
-                        leadingIcon = { Icon(Icons.Filled.FileUpload, null, modifier = Modifier.size(18.dp)) },
-                        onClick = { showHubMenu = false; onOpenDialog(StudioDialog.ImportChat) },
-                    )
-                    if (activeConversation != null) {
-                        DropdownMenuItem(
-                            text = { Text("Context Window Manager") },
-                            leadingIcon = { Icon(Icons.Filled.Terminal, null, modifier = Modifier.size(18.dp)) },
-                            onClick = { showHubMenu = false; onOpenDialog(StudioDialog.ContextManager) },
-                        )
-                    }
-                    DropdownMenuItem(
-                        text = { Text("Pesan Ditandai (Bookmarks)") },
-                        leadingIcon = { Icon(Icons.Filled.Bookmark, null, modifier = Modifier.size(18.dp)) },
-                        onClick = { showHubMenu = false; onOpenDialog(StudioDialog.Bookmarks) },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Command Palette") },
-                        leadingIcon = { Icon(Icons.Filled.Search, null, modifier = Modifier.size(18.dp)) },
-                        onClick = { showHubMenu = false; onOpenDialog(StudioDialog.CommandPalette) },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Tema: ${skin.label}") },
-                        leadingIcon = { Icon(Icons.Filled.Palette, null, modifier = Modifier.size(18.dp)) },
-                        onClick = { showHubMenu = false; onCycleSkin() },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(if (zenMode) "Keluar Zen Focus" else "Zen Focus Mode") },
-                        leadingIcon = {
-                            Icon(
-                                if (zenMode) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
-                                null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        },
-                        onClick = { showHubMenu = false; onToggleZenMode() },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Tips & Pintasan") },
-                        leadingIcon = { Icon(Icons.Filled.Keyboard, null, modifier = Modifier.size(18.dp)) },
-                        onClick = { showHubMenu = false; onOpenDialog(StudioDialog.Shortcuts) },
-                    )
-                    HorizontalDivider(color = colors.border)
-                    DropdownMenuItem(
-                        text = { Text("Pengaturan & API Keys") },
-                        leadingIcon = { Icon(Icons.Filled.Settings, null, modifier = Modifier.size(18.dp)) },
-                        onClick = { showHubMenu = false; onOpenDialog(StudioDialog.Settings()) },
+                        modifier = Modifier.size(18.dp),
                     )
                 }
             }
@@ -578,9 +508,67 @@ fun StudioHeader(
                 color = colors.primary,
                 trackColor = colors.border,
             )
-        } else {
-            HorizontalDivider(color = colors.border.copy(alpha = 0.7f), thickness = 1.dp)
+        } else if (activeConversation != null) {
+            HorizontalDivider(color = colors.border.copy(alpha = 0.55f), thickness = 1.dp)
         }
+    }
+
+    // Floating Studio Hub Popover matching Screenshot 2
+    if (showHubMenu) {
+        StudioHubPopoverDialog(
+            currentModelInfo = currentModelInfo,
+            thinkingLevel = thinkingLevel,
+            readyCount = readyCount,
+            activeKeyCount = activeKeyCount,
+            skin = skin,
+            zenMode = zenMode,
+            hasActiveConversation = activeConversation != null,
+            githubRepoLabel = githubProject?.repo,
+            onDismiss = { showHubMenu = false },
+            onSelectModel = {
+                showHubMenu = false
+                onOpenDialog(StudioDialog.ModelSelector)
+            },
+            onOpenWorkspace = {
+                showHubMenu = false
+                onOpenWorkspace()
+            },
+            onOpenGitHub = {
+                showHubMenu = false
+                onOpenDialog(StudioDialog.GitHubConnector)
+            },
+            onOpenImport = {
+                showHubMenu = false
+                onOpenDialog(StudioDialog.ImportChat)
+            },
+            onOpenBookmarks = {
+                showHubMenu = false
+                onOpenDialog(StudioDialog.Bookmarks)
+            },
+            onOpenCommandPalette = {
+                showHubMenu = false
+                onOpenDialog(StudioDialog.CommandPalette)
+            },
+            onCycleSkin = {
+                onCycleSkin()
+            },
+            onToggleZenMode = {
+                showHubMenu = false
+                onToggleZenMode()
+            },
+            onOpenContextOrShortcuts = {
+                showHubMenu = false
+                if (activeConversation != null) {
+                    onOpenDialog(StudioDialog.ContextManager)
+                } else {
+                    onOpenDialog(StudioDialog.Shortcuts)
+                }
+            },
+            onOpenSettings = {
+                showHubMenu = false
+                onOpenDialog(StudioDialog.Settings())
+            },
+        )
     }
 
     if (showRenameDialog && activeConversation != null) {
@@ -609,6 +597,461 @@ fun StudioHeader(
                 TextButton(onClick = { showRenameDialog = false }) { Text("Batal") }
             },
         )
+    }
+}
+
+@Composable
+private fun StudioHubPopoverDialog(
+    currentModelInfo: ModelInfo,
+    thinkingLevel: ThinkingLevel,
+    readyCount: Int,
+    activeKeyCount: Int,
+    skin: ThemeSkin,
+    zenMode: Boolean,
+    hasActiveConversation: Boolean,
+    githubRepoLabel: String?,
+    onDismiss: () -> Unit,
+    onSelectModel: () -> Unit,
+    onOpenWorkspace: () -> Unit,
+    onOpenGitHub: () -> Unit,
+    onOpenImport: () -> Unit,
+    onOpenBookmarks: () -> Unit,
+    onOpenCommandPalette: () -> Unit,
+    onCycleSkin: () -> Unit,
+    onToggleZenMode: () -> Unit,
+    onOpenContextOrShortcuts: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    val colors = LocalStudioColors.current
+    val keysSummaryText = if (activeKeyCount > 0) "$readyCount Keys" else "0 Keys"
+    val thinkLabel = ModelCatalog.THINKING_LEVEL_META[thinkingLevel]?.label ?: thinkingLevel.id
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.45f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss,
+                )
+                .statusBarsPadding()
+                .padding(top = 54.dp, end = 12.dp, start = 16.dp),
+            contentAlignment = Alignment.TopEnd,
+        ) {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = colors.popover,
+                border = BorderStroke(1.dp, colors.border),
+                shadowElevation = 24.dp,
+                modifier = Modifier
+                    .widthIn(min = 290.dp, max = 355.dp)
+                    .fillMaxWidth()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    ),
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    // Header inside popover: Model badge + Skin Pill
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { onSelectModel() }
+                            .padding(2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .background(colors.primary.copy(alpha = 0.16f), CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = colors.primary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            Column {
+                                Text(
+                                    text = currentModelInfo.name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.foreground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = buildAnnotatedString {
+                                        append("$keysSummaryText  •  ")
+                                        withStyle(SpanStyle(color = colors.primary, fontWeight = FontWeight.Medium)) {
+                                            append("Think: $thinkLabel")
+                                        }
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontSize = 11.5.sp,
+                                    color = colors.mutedForeground,
+                                )
+                            }
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = colors.background.copy(alpha = 0.7f),
+                            border = BorderStroke(1.dp, colors.border),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .clickable { onCycleSkin() },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .background(colors.primary, CircleShape),
+                                )
+                                Text(
+                                    text = skin.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.foreground,
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = colors.border.copy(alpha = 0.65f))
+
+                    // Section: WORKSPACE & TOOLS
+                    Text(
+                        text = "WORKSPACE & TOOLS",
+                        style = MaterialTheme.typography.labelSmall,
+                        letterSpacing = 0.9.sp,
+                        color = colors.mutedForeground,
+                    )
+
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            HubToolTile(
+                                icon = Icons.Filled.Code,
+                                title = "IDE & VM",
+                                subtitle = "Workspace File",
+                                accent = colors.primary,
+                                onClick = onOpenWorkspace,
+                                modifier = Modifier.weight(1f),
+                            )
+                            HubToolTile(
+                                icon = Icons.Filled.Source,
+                                title = "GitHub",
+                                subtitle = githubRepoLabel ?: "Hubungkan Repo",
+                                accent = colors.primary,
+                                onClick = onOpenGitHub,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            HubToolTile(
+                                icon = Icons.Filled.UploadFile,
+                                title = "Import",
+                                subtitle = ".json / .md",
+                                accent = colors.primary,
+                                onClick = onOpenImport,
+                                modifier = Modifier.weight(1f),
+                            )
+                            HubToolTile(
+                                icon = Icons.Filled.Bookmark,
+                                title = "Bookmarks",
+                                subtitle = "Pesan Ditandai",
+                                accent = colors.amber,
+                                onClick = onOpenBookmarks,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+
+                    // Section: TAMPILAN & AKSI CEPAT
+                    Text(
+                        text = "TAMPILAN & AKSI CEPAT",
+                        style = MaterialTheme.typography.labelSmall,
+                        letterSpacing = 0.9.sp,
+                        color = colors.mutedForeground,
+                    )
+
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        // Command Palette row
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = colors.background.copy(alpha = 0.65f),
+                            border = BorderStroke(1.dp, colors.border),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { onOpenCommandPalette() },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Icon(Icons.Filled.KeyboardCommandKey, null, tint = colors.primary, modifier = Modifier.size(17.dp))
+                                    Text("Command Palette", style = MaterialTheme.typography.labelLarge, color = colors.foreground)
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(7.dp),
+                                    color = colors.secondary,
+                                    border = BorderStroke(1.dp, colors.border),
+                                ) {
+                                    Text(
+                                        text = "Ctrl+K",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        color = colors.mutedForeground,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        // Skin & Zen Mode 2-column row
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = colors.background.copy(alpha = 0.65f),
+                                border = BorderStroke(1.dp, colors.border),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { onCycleSkin() },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 11.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(Icons.Filled.Palette, null, tint = colors.primary, modifier = Modifier.size(16.dp))
+                                        Text(
+                                            text = skin.label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = colors.foreground,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .background(colors.primary, CircleShape),
+                                    )
+                                }
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (zenMode) colors.primary.copy(alpha = 0.14f) else colors.background.copy(alpha = 0.65f),
+                                border = BorderStroke(1.dp, if (zenMode) colors.primary.copy(alpha = 0.45f) else colors.border),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { onToggleZenMode() },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 11.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (zenMode) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                                            contentDescription = null,
+                                            tint = if (zenMode) colors.primary else colors.mutedForeground,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Text(
+                                            text = "Zen Mode",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (zenMode) colors.primary else colors.foreground,
+                                        )
+                                    }
+                                    Text(
+                                        text = "Ctrl+\\",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontSize = 9.5.sp,
+                                        color = colors.mutedForeground,
+                                    )
+                                }
+                            }
+                        }
+
+                        // Context Manager or Slash Shortcuts row
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = colors.background.copy(alpha = 0.65f),
+                            border = BorderStroke(1.dp, colors.border),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { onOpenContextOrShortcuts() },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (hasActiveConversation) Icons.Filled.Terminal else Icons.Filled.Keyboard,
+                                    contentDescription = null,
+                                    tint = colors.primary,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                                Text(
+                                    text = if (hasActiveConversation) "Context Window Manager" else "Slash Templates & Pintasan",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = colors.foreground,
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = colors.border.copy(alpha = 0.65f))
+
+                    // Footer row inside popover: Key Pool dot + Settings button
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .background(if (readyCount > 0) colors.emerald else colors.amber, CircleShape),
+                            )
+                            Text(
+                                text = keysSummaryText,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontFamily = JetBrainsMonoFontFamily,
+                                color = colors.mutedForeground,
+                            )
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.secondary,
+                            border = BorderStroke(1.dp, colors.border),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onOpenSettings() }
+                                .testTag("hub_settings_button"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(Icons.Filled.Settings, null, tint = colors.primary, modifier = Modifier.size(15.dp))
+                                Text("Settings", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = colors.foreground)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HubToolTile(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    accent: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalStudioColors.current
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = colors.background.copy(alpha = 0.65f),
+        border = BorderStroke(1.dp, colors.border),
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .clickable { onClick() },
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(9.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .background(accent.copy(alpha = 0.14f), RoundedCornerShape(9.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(icon, null, tint = accent, modifier = Modifier.size(16.dp))
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.foreground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontSize = 10.5.sp,
+                    color = colors.mutedForeground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
     }
 }
 
@@ -663,9 +1106,10 @@ private fun StreamEqualizerStopPill(
     Surface(
         shape = RoundedCornerShape(50),
         color = colors.primary.copy(alpha = 0.12f),
-        border = androidx.compose.foundation.BorderStroke(1.dp, colors.primary.copy(alpha = 0.38f)),
+        border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.38f)),
         modifier = Modifier
             .height(34.dp)
+            .clip(RoundedCornerShape(50))
             .clickable { onStop() }
             .testTag("header_stop_stream_button"),
     ) {

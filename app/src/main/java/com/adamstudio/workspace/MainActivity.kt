@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
@@ -248,6 +247,42 @@ private fun AdamStudioRootScreen(
             ?.flatMap { ArtifactEngine.extractArtifactsFromMarkdown(it.id, it.content) }
             .orEmpty()
     }
+    val workspaceTelemetrySummary = remember(conversations) {
+        var totalMessages = 0
+        var totalTokens = 0
+        var totalCost = 0.0
+        var pinnedCount = 0
+        var emergentCount = 0
+        var githubCount = 0
+        var canvasCount = 0
+        conversations.forEach { conv ->
+            totalMessages += conv.messages.size
+            if (conv.pinned) pinnedCount += 1
+            if (com.adamstudio.workspace.domain.StudioFormatUtils.convIsEmergent(conv)) emergentCount += 1
+            if (com.adamstudio.workspace.domain.StudioFormatUtils.convHasGitHub(conv)) githubCount += 1
+            if (com.adamstudio.workspace.domain.StudioFormatUtils.convHasCanvas(conv)) canvasCount += 1
+            conv.messages.forEach { msg ->
+                val u = msg.usage
+                if (u != null) {
+                    val msgTok = u.totalTokenCount ?: ((u.promptTokenCount ?: 0) + (u.candidatesTokenCount ?: 0) + (u.thoughtsTokenCount ?: 0))
+                    totalTokens += msgTok
+                    totalCost += ModelCatalog.estimateCostNumber(msg.model ?: conv.model, u)
+                } else {
+                    totalTokens += com.adamstudio.workspace.domain.StudioFormatUtils.estimateTokens(msg.content)
+                }
+            }
+        }
+        com.adamstudio.workspace.ui.viewmodel.WorkspaceTelemetrySummary(
+            totalSessions = conversations.size,
+            totalMessages = totalMessages,
+            totalTokens = totalTokens,
+            totalCostUsd = totalCost,
+            pinnedCount = pinnedCount,
+            emergentCount = emergentCount,
+            githubCount = githubCount,
+            canvasCount = canvasCount,
+        )
+    }
 
     BoxWithConstraints(
         modifier = Modifier
@@ -265,6 +300,9 @@ private fun AdamStudioRootScreen(
                 searchQuery = sidebarSearch,
                 activeFilter = sidebarFilter,
                 skin = settings.skin,
+                telemetrySummary = workspaceTelemetrySummary,
+                keyPoolSummary = keyPoolSummary,
+                activeKeyCount = activeKeyCount,
                 onSearchChange = viewModel::updateSidebarSearch,
                 onFilterChange = viewModel::updateSidebarFilter,
                 onSelectConversation = { id ->
@@ -283,6 +321,23 @@ private fun AdamStudioRootScreen(
                     if (closeDrawerAfterAction) scope.launch { drawerState.close() }
                     viewModel.openDialog(StudioDialog.Settings(0))
                 },
+                onOpenImport = {
+                    if (closeDrawerAfterAction) scope.launch { drawerState.close() }
+                    viewModel.openDialog(StudioDialog.ImportChat)
+                },
+                onOpenCommandPalette = {
+                    if (closeDrawerAfterAction) scope.launch { drawerState.close() }
+                    viewModel.openDialog(StudioDialog.CommandPalette)
+                },
+                onOpenBookmarks = {
+                    if (closeDrawerAfterAction) scope.launch { drawerState.close() }
+                    viewModel.openDialog(StudioDialog.Bookmarks)
+                },
+                onCloseDrawer = if (closeDrawerAfterAction) {
+                    { scope.launch { drawerState.close() } }
+                } else {
+                    null
+                },
             )
         }
 
@@ -296,7 +351,6 @@ private fun AdamStudioRootScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .imePadding()
                         .padding(innerPadding),
                 ) {
                     StudioHeader(
@@ -333,20 +387,19 @@ private fun AdamStudioRootScreen(
                         onOpenDialog = viewModel::openDialog,
                     )
 
-                    HorizontalDivider(color = colors.border)
-
                     Box(modifier = Modifier.weight(1f)) {
                         val conv = activeConversation
                         if (conv == null || conv.messages.isEmpty()) {
                             val thinkingCaps = ModelCatalog.getModelThinkingCapabilities(effectiveModelId)
                             WelcomeScreen(
                                 currentModelInfo = currentModelInfo,
-                                thinkingEnabled = thinkingCaps.supported && settings.thinkingLevel != com.adamstudio.workspace.data.model.ThinkingLevel.OFF,
+                                thinkingEnabled = thinkingCaps.supported && settings.includeThoughts && settings.thinkingLevel != com.adamstudio.workspace.data.model.ThinkingLevel.OFF,
                                 thinkingLevel = settings.thinkingLevel,
                                 activeKeyCount = activeKeyCount,
                                 keyPoolSummary = keyPoolSummary,
                                 builderMode = effectiveBuilderMode,
                                 onSelectBuilderMode = viewModel::switchBuilderMode,
+                                onOpenWorkspace = { viewModel.setWorkspaceSheetOpen(true) },
                                 onSendPrompt = { prompt -> viewModel.sendMessage(overrideText = prompt) },
                                 onPrefillPrompt = viewModel::setComposerDraftFromTemplate,
                                 onOpenDialog = viewModel::openDialog,
@@ -428,7 +481,8 @@ private fun AdamStudioRootScreen(
                 drawerContent = {
                     ModalDrawerSheet(
                         drawerContainerColor = colors.card,
-                        modifier = Modifier.width(304.dp),
+                        windowInsets = WindowInsets(0, 0, 0, 0),
+                        modifier = Modifier.width(316.dp),
                     ) {
                         RenderSidebar(closeDrawerAfterAction = true)
                     }
