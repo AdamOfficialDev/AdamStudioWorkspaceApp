@@ -1,0 +1,1594 @@
+package com.adamstudio.workspace.ui.viewmodel
+
+import android.app.Application
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.util.Base64
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.adamstudio.workspace.audio.AndroidSpeechHelper
+import com.adamstudio.workspace.audio.SoundChimePlayer
+import com.adamstudio.workspace.audio.StudioTtsController
+import com.adamstudio.workspace.audio.WavAudioRecorder
+import com.adamstudio.workspace.data.local.SettingsStore
+import com.adamstudio.workspace.data.local.StudioDatabase
+import com.adamstudio.workspace.data.local.StudioRepository
+import com.adamstudio.workspace.data.model.ActiveStreamState
+import com.adamstudio.workspace.data.model.AppSettings
+import com.adamstudio.workspace.data.model.ArtifactItem
+import com.adamstudio.workspace.data.model.Attachment
+import com.adamstudio.workspace.data.model.BuilderMode
+import com.adamstudio.workspace.data.model.ChatMessage
+import com.adamstudio.workspace.data.model.CompactedContextState
+import com.adamstudio.workspace.data.model.ContextMode
+import com.adamstudio.workspace.data.model.Conversation
+import com.adamstudio.workspace.data.model.ConversationContextConfig
+import com.adamstudio.workspace.data.model.EmergentClarification
+import com.adamstudio.workspace.data.model.EmergentPlan
+import com.adamstudio.workspace.data.model.GitHubProjectContext
+import com.adamstudio.workspace.data.model.GitHubProjectFile
+import com.adamstudio.workspace.data.model.GroundingMetadataInfo
+import com.adamstudio.workspace.data.model.KeyPoolStatusSummary
+import com.adamstudio.workspace.data.model.ModelCatalog
+import com.adamstudio.workspace.data.model.PersonaCatalog
+import com.adamstudio.workspace.data.model.SttMode
+import com.adamstudio.workspace.data.model.ThemeSkin
+import com.adamstudio.workspace.data.model.ThinkingLevel
+import com.adamstudio.workspace.data.model.TokenUsage
+import com.adamstudio.workspace.data.model.ToolTraceItem
+import com.adamstudio.workspace.data.model.VirtualWorkspace
+import com.adamstudio.workspace.data.model.VisualTarget
+import com.adamstudio.workspace.data.remote.DaytonaClient
+import com.adamstudio.workspace.data.remote.DaytonaSandboxSummary
+import com.adamstudio.workspace.data.remote.GeminiEngine
+import com.adamstudio.workspace.data.remote.GeminiStreamCallbacks
+import com.adamstudio.workspace.data.remote.GitHubClient
+import com.adamstudio.workspace.data.remote.GitHubDiffSummary
+import com.adamstudio.workspace.data.remote.GitHubPushResult
+import com.adamstudio.workspace.data.remote.GitHubRepoSummary
+import com.adamstudio.workspace.data.remote.KeyPoolCooldownManager
+import com.adamstudio.workspace.domain.ArtifactEngine
+import com.adamstudio.workspace.domain.ContextManagerEngine
+import com.adamstudio.workspace.domain.ParsedImportResult
+import com.adamstudio.workspace.domain.SidebarDateBucket
+import com.adamstudio.workspace.domain.SidebarFilter
+import com.adamstudio.workspace.domain.StudioFormatUtils
+import com.adamstudio.workspace.domain.UniversalChatImporter
+import com.adamstudio.workspace.domain.WorkspaceEngine
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import java.io.ByteArrayOutputStream
+import java.nio.charset.StandardCharsets
+import kotlin.math.max
+import kotlin.math.min
+
+class StudioViewModel(application: Application) : AndroidViewModel(application) {
+    private val db = StudioDatabase.getInstance(application)
+    private val repository = StudioRepository(db.conversationDao())
+    private val settingsStore = SettingsStore(application)
+    val keyPoolManager = KeyPoolCooldownManager(settingsStore)
+    val gitHubClient = GitHubClient()
+    val daytonaClient = DaytonaClient()
+    val geminiEngine = GeminiEngine(keyPoolManager, gitHubClient, daytonaClient)
+
+    private val wavRecorder = WavAudioRecorder()
+    private val speechHelper = AndroidSpeechHelper(application)
+    private val ttsController = StudioTtsController(application)
+
+    val settings: StateFlow<AppSettings> = settingsStore.settingsFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings())
+
+    val conversations: StateFlow<List<Conversation>> = repository.conversationsFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val activeConversationId: StateFlow<String?> = settingsStore.activeConversationIdFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    val activeModelId: StateFlow<String> = settingsStore.activeModelIdFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, ModelCatalog.DEFAULT_MODEL_ID)
+
+    val activeConversation: StateFlow<Conversation?> = combine(
+        conversations,
+        activeConversationId,
+    ) { list, activeId ->
+        if (activeId == null) null else list.find { it.id == activeId }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    private val _streamState = MutableStateFlow(ActiveStreamState())
+    val streamState: StateFlow<ActiveStreamState> = _streamState.asStateFlow()
+
+    private val _keyPoolSummary = MutableStateFlow<KeyPoolStatusSummary?>(null)
+    val keyPoolSummary: StateFlow<KeyPoolStatusSummary?> = _keyPoolSummary.asStateFlow()
+
+    private val _builderModeDraft = MutableStateFlow(BuilderMode.CHAT)
+    val builderModeDraft: StateFlow<BuilderMode> = _builderModeDraft.asStateFlow()
+
+    private val _composerDraft = MutableStateFlow("")
+    val composerDraft: StateFlow<String> = _composerDraft.asStateFlow()
+
+    private val _previousDraftBeforeEnhance = MutableStateFlow<String?>(null)
+    val previousDraftBeforeEnhance: StateFlow<String?> = _previousDraftBeforeEnhance.asStateFlow()
+
+    private val _isEnhancingPrompt = MutableStateFlow(false)
+    val isEnhancingPrompt: StateFlow<Boolean> = _isEnhancingPrompt.asStateFlow()
+
+    private val _composerAttachments = MutableStateFlow<List<Attachment>>(emptyList())
+    val composerAttachments: StateFlow<List<Attachment>> = _composerAttachments.asStateFlow()
+
+    private val _visualTarget = MutableStateFlow<VisualTarget?>(null)
+    val visualTarget: StateFlow<VisualTarget?> = _visualTarget.asStateFlow()
+
+    private val _zenMode = MutableStateFlow(false)
+    val zenMode: StateFlow<Boolean> = _zenMode.asStateFlow()
+
+    private val _sidebarSearch = MutableStateFlow("")
+    val sidebarSearch: StateFlow<String> = _sidebarSearch.asStateFlow()
+
+    private val _sidebarFilter = MutableStateFlow(SidebarFilter.ALL)
+    val sidebarFilter: StateFlow<SidebarFilter> = _sidebarFilter.asStateFlow()
+
+    val sidebarGroups: StateFlow<List<SidebarGroup>> = combine(
+        conversations,
+        _sidebarSearch,
+        _sidebarFilter,
+    ) { list, query, filter ->
+        val q = query.trim().lowercase()
+        val filtered = list.filter { conv ->
+            val passFilter = when (filter) {
+                SidebarFilter.ALL -> true
+                SidebarFilter.PINNED -> conv.pinned
+                SidebarFilter.EMERGENT -> StudioFormatUtils.convIsEmergent(conv)
+                SidebarFilter.GITHUB -> StudioFormatUtils.convHasGitHub(conv)
+                SidebarFilter.CANVAS -> StudioFormatUtils.convHasCanvas(conv)
+            }
+            if (!passFilter) return@filter false
+            if (q.isEmpty()) return@filter true
+            conv.title.lowercase().contains(q) ||
+                conv.githubProject?.let { "${it.owner}/${it.repo}".lowercase().contains(q) } == true ||
+                conv.messages.any { it.content.lowercase().contains(q) }
+        }
+        val bucketOrder = listOf(
+            SidebarDateBucket.TODAY,
+            SidebarDateBucket.YESTERDAY,
+            SidebarDateBucket.LAST_7_DAYS,
+            SidebarDateBucket.THIS_MONTH,
+            SidebarDateBucket.OLDER,
+        )
+        val grouped = filtered.groupBy { StudioFormatUtils.getDateBucket(it.updatedAt) }
+        bucketOrder.mapNotNull { bucket ->
+            grouped[bucket]?.takeIf { it.isNotEmpty() }?.let { SidebarGroup(bucket, it) }
+        }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val contextTelemetry: StateFlow<ContextTelemetry> = combine(
+        activeConversation,
+        settings,
+        activeModelId,
+    ) { conv, cfg, modelId ->
+        val modelInfo = ModelCatalog.getModelInfo(conv?.model ?: modelId)
+        val resolved = ContextManagerEngine.resolveEffectiveContextConfig(cfg, conv)
+        val est = if (conv != null) {
+            val effective = ContextManagerEngine.buildEffectiveApiHistory(
+                conv.messages,
+                conv.compactedContext,
+                resolved,
+            )
+            StudioFormatUtils.estimateMessagesTokenTotal(effective) +
+                (conv.githubProject?.pinnedFiles?.sumOf { it.tokens } ?: 0)
+        } else {
+            0
+        }
+        val pct = min(100, max(0, ((est.toDouble() / modelInfo.contextLimit) * 100.0).toInt()))
+        val modeLabel = when (resolved.contextMode) {
+            ContextMode.SMART_ROLLING -> "Smart Rolling (${resolved.recentMessages})"
+            ContextMode.SLIDING_WINDOW -> "Sliding Window (${resolved.recentMessages})"
+            ContextMode.FULL -> "Full History"
+        }
+        ContextTelemetry(
+            tokenEstimate = est,
+            contextLimit = modelInfo.contextLimit,
+            usagePct = pct,
+            isOverFreeTier = est > 250_000,
+            modeLabel = modeLabel,
+            isCompacted = conv?.compactedContext != null,
+        )
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, ContextTelemetry())
+
+    private val _activeDialog = MutableStateFlow<StudioDialog?>(null)
+    val activeDialog: StateFlow<StudioDialog?> = _activeDialog.asStateFlow()
+
+    private val _activeArtifact = MutableStateFlow<ArtifactItem?>(null)
+    val activeArtifact: StateFlow<ArtifactItem?> = _activeArtifact.asStateFlow()
+
+    private val _workspaceSheetOpen = MutableStateFlow(false)
+    val workspaceSheetOpen: StateFlow<Boolean> = _workspaceSheetOpen.asStateFlow()
+
+    private val _isRecordingAudio = MutableStateFlow(false)
+    val isRecordingAudio: StateFlow<Boolean> = _isRecordingAudio.asStateFlow()
+
+    private val _recordingSeconds = MutableStateFlow(0)
+    val recordingSeconds: StateFlow<Int> = _recordingSeconds.asStateFlow()
+
+    private val _isTranscribing = MutableStateFlow(false)
+    val isTranscribing: StateFlow<Boolean> = _isTranscribing.asStateFlow()
+
+    private val _transcribeStatus = MutableStateFlow("")
+    val transcribeStatus: StateFlow<String> = _transcribeStatus.asStateFlow()
+
+    private val _playingTtsMessageId = MutableStateFlow<String?>(null)
+    val playingTtsMessageId: StateFlow<String?> = _playingTtsMessageId.asStateFlow()
+
+    private val _toastMessage = MutableStateFlow<String?>(null)
+    val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
+
+    private val _terminalEntries = MutableStateFlow(
+        listOf(
+            TerminalEntry(
+                id = "welcome",
+                kind = "system",
+                output = "Daytona Cloud Terminal siap. Tekan Run in Daytona atau ketik perintah bash.",
+            )
+        )
+    )
+    val terminalEntries: StateFlow<List<TerminalEntry>> = _terminalEntries.asStateFlow()
+
+    private val _daytonaBusy = MutableStateFlow(false)
+    val daytonaBusy: StateFlow<Boolean> = _daytonaBusy.asStateFlow()
+
+    private val _daytonaCommandLabel = MutableStateFlow("")
+    val daytonaCommandLabel: StateFlow<String> = _daytonaCommandLabel.asStateFlow()
+
+    private val _contextCompacting = MutableStateFlow(false)
+    val contextCompacting: StateFlow<Boolean> = _contextCompacting.asStateFlow()
+
+    private val _contextCompactProgress = MutableStateFlow("")
+    val contextCompactProgress: StateFlow<String> = _contextCompactProgress.asStateFlow()
+
+    private var streamJob: Job? = null
+    private var recordingTimerJob: Job? = null
+    private var usingAndroidRecognizer = false
+
+    init {
+        ttsController.setStateListener { playingId ->
+            _playingTtsMessageId.value = playingId
+        }
+        viewModelScope.launch {
+            settingsStore.settingsFlow.collect { cfg ->
+                if (cfg.apiKey.isNotBlank()) {
+                    refreshKeyPoolStatus(probe = false)
+                } else {
+                    _keyPoolSummary.value = null
+                }
+            }
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        streamJob?.cancel()
+        wavRecorder.cancel()
+        speechHelper.stop()
+        ttsController.shutdown()
+    }
+
+    fun showToast(msg: String) {
+        _toastMessage.value = msg
+    }
+
+    fun consumeToast() {
+        _toastMessage.value = null
+    }
+
+    fun openDialog(dialog: StudioDialog?) {
+        _activeDialog.value = dialog
+    }
+
+    fun toggleZenMode() {
+        _zenMode.value = !_zenMode.value
+    }
+
+    fun updateSidebarSearch(q: String) {
+        _sidebarSearch.value = q
+    }
+
+    fun updateSidebarFilter(filter: SidebarFilter) {
+        _sidebarFilter.value = filter
+    }
+
+    fun updateComposerDraft(text: String) {
+        _composerDraft.value = text
+    }
+
+    fun clearVisualTarget() {
+        _visualTarget.value = null
+    }
+
+    fun attachVisualTarget(target: VisualTarget) {
+        _visualTarget.value = target
+        _activeArtifact.value = null
+        showToast("Elemen <${target.selector}> ditandai ke Composer")
+    }
+
+    fun quoteTextIntoComposer(rawQuote: String, explainMode: Boolean = false) {
+        val clean = rawQuote.trim()
+        if (clean.isEmpty()) return
+        val quoted = clean.lines().joinToString("\n") { "> $it" }
+        val suffix = if (explainMode) {
+            "\n\nJelaskan bagian di atas secara ringkas dan jelas beserta contoh konkret."
+        } else {
+            "\n\n"
+        }
+        val prev = _composerDraft.value.trimEnd()
+        _composerDraft.value = if (prev.isNotEmpty()) "$prev\n\n$quoted$suffix" else "$quoted$suffix"
+        showToast(if (explainMode) "Dimasukkan ke Composer untuk dijelaskan" else "Kutipan disisipkan ke Composer")
+    }
+
+    fun setComposerDraftFromTemplate(template: String) {
+        _composerDraft.value = template
+    }
+
+    fun selectConversation(id: String?) {
+        viewModelScope.launch {
+            settingsStore.saveActiveConversationId(id)
+        }
+        _activeArtifact.value = null
+        _workspaceSheetOpen.value = false
+    }
+
+    fun newConversation() {
+        viewModelScope.launch {
+            settingsStore.saveActiveConversationId(null)
+        }
+        _activeArtifact.value = null
+        _workspaceSheetOpen.value = false
+        _visualTarget.value = null
+    }
+
+    fun switchBuilderMode(mode: BuilderMode) {
+        _builderModeDraft.value = mode
+        val current = activeConversation.value ?: return
+        val updatedWs = if (mode == BuilderMode.EMERGENT && current.workspace == null) {
+            WorkspaceEngine.createEmptyWorkspace()
+        } else {
+            current.workspace
+        }
+        viewModelScope.launch {
+            repository.saveConversation(
+                current.copy(
+                    builderMode = mode,
+                    workspace = updatedWs,
+                    updatedAt = System.currentTimeMillis(),
+                )
+            )
+        }
+    }
+
+    fun selectModel(modelId: String) {
+        val clean = modelId.trim().ifBlank { ModelCatalog.DEFAULT_MODEL_ID }
+        viewModelScope.launch {
+            settingsStore.saveActiveModelId(clean)
+            activeConversation.value?.let { conv ->
+                repository.saveConversation(conv.copy(model = clean, updatedAt = System.currentTimeMillis()))
+            }
+            val currentCfg = settings.value
+            val validLevel = ModelCatalog.resolveValidThinkingLevel(clean, currentCfg.thinkingLevel)
+            if (validLevel != currentCfg.thinkingLevel) {
+                settingsStore.saveSettings(currentCfg.copy(thinkingLevel = validLevel))
+            }
+        }
+    }
+
+    fun selectPersona(personaId: String) {
+        val preset = PersonaCatalog.PRESETS.find { it.id == personaId } ?: return
+        viewModelScope.launch {
+            val cur = settings.value
+            val validLevel = ModelCatalog.resolveValidThinkingLevel(
+                activeConversation.value?.model ?: activeModelId.value,
+                preset.recommendedThinkingLevel,
+            )
+            settingsStore.saveSettings(
+                cur.copy(
+                    activePersonaId = preset.id,
+                    systemInstruction = preset.systemInstruction,
+                    thinkingLevel = validLevel,
+                )
+            )
+        }
+        showToast("Persona beralih ke ${preset.name}")
+    }
+
+    fun updateSettings(next: AppSettings) {
+        viewModelScope.launch {
+            settingsStore.saveSettings(next)
+        }
+    }
+
+    fun cycleThemeSkin() {
+        val skins = ThemeSkin.entries
+        val cur = settings.value.skin
+        val next = skins[(skins.indexOf(cur) + 1) % skins.size]
+        updateSettings(settings.value.copy(skin = next))
+        showToast("Tema: ${next.label}")
+    }
+
+    fun togglePinConversation(id: String) {
+        val target = conversations.value.find { it.id == id } ?: return
+        viewModelScope.launch {
+            repository.saveConversation(target.copy(pinned = !target.pinned))
+        }
+    }
+
+    fun renameConversation(id: String, newTitle: String) {
+        val clean = newTitle.trim()
+        if (clean.isEmpty()) return
+        val target = conversations.value.find { it.id == id } ?: return
+        viewModelScope.launch {
+            repository.saveConversation(target.copy(title = clean, updatedAt = System.currentTimeMillis()))
+        }
+    }
+
+    fun deleteConversation(id: String) {
+        viewModelScope.launch {
+            repository.deleteConversation(id)
+            if (activeConversationId.value == id) {
+                settingsStore.saveActiveConversationId(null)
+            }
+        }
+    }
+
+    fun clearAllConversations() {
+        viewModelScope.launch {
+            repository.clearAllConversations()
+            settingsStore.saveActiveConversationId(null)
+            showToast("Semua riwayat percakapan dihapus")
+        }
+    }
+
+    fun toggleStarMessage(conversationId: String, messageId: String) {
+        val conv = conversations.value.find { it.id == conversationId } ?: return
+        val nextMsgs = conv.messages.map { m ->
+            if (m.id == messageId) m.copy(starred = !m.starred) else m
+        }
+        viewModelScope.launch {
+            repository.saveConversation(conv.copy(messages = nextMsgs))
+        }
+    }
+
+    fun refreshKeyPoolStatus(probe: Boolean) {
+        viewModelScope.launch {
+            val summary = keyPoolManager.getStatusSnapshot(
+                rawKeys = settings.value.apiKey,
+                targetModel = activeConversation.value?.model ?: activeModelId.value,
+                probe = probe,
+            )
+            _keyPoolSummary.value = summary
+            if (probe) {
+                showToast("Key Pool Probe: ${summary.ready}/${summary.total} keys ready")
+            }
+        }
+    }
+
+    fun clearAllKeyCooldowns() {
+        viewModelScope.launch {
+            keyPoolManager.clearAllCooldowns()
+            refreshKeyPoolStatus(probe = false)
+            showToast("Semua cooldown API key di-reset")
+        }
+    }
+
+    // =========================================================================
+    // Prompt Enhancement & Voice / TTS
+    // =========================================================================
+
+    fun enhanceDraftPrompt() {
+        if (_isEnhancingPrompt.value) return
+        val raw = _composerDraft.value.trim()
+        if (raw.length < 3) {
+            showToast("Tulis minimal beberapa kata sebelum Enhance")
+            return
+        }
+        _previousDraftBeforeEnhance.value = _composerDraft.value
+        _isEnhancingPrompt.value = true
+        viewModelScope.launch {
+            val res = geminiEngine.enhancePrompt(
+                draft = raw,
+                rawApiKeys = settings.value.apiKey,
+                model = activeConversation.value?.model ?: activeModelId.value,
+            )
+            _isEnhancingPrompt.value = false
+            res.onSuccess { enhanced ->
+                _composerDraft.value = enhanced
+                showToast("Prompt disempurnakan oleh AI")
+            }.onFailure { err ->
+                showToast(err.message ?: "Gagal menyempurnakan prompt")
+            }
+        }
+    }
+
+    fun undoEnhancedPrompt() {
+        _previousDraftBeforeEnhance.value?.let { prev ->
+            _composerDraft.value = prev
+            _previousDraftBeforeEnhance.value = null
+        }
+    }
+
+    fun toggleSpeechRecording() {
+        if (_isRecordingAudio.value) {
+            stopAndProcessRecording()
+            return
+        }
+        if (_isTranscribing.value) return
+        val useAi = settings.value.sttMode == SttMode.AI && settings.value.apiKey.isNotBlank()
+        if (useAi) {
+            val ok = wavRecorder.start()
+            if (!ok) {
+                showToast("Gagal mengakses mikrofon perangkat")
+                return
+            }
+            usingAndroidRecognizer = false
+            _isRecordingAudio.value = true
+            startRecordingTimer()
+        } else {
+            if (!speechHelper.isAvailable()) {
+                showToast("SpeechRecognizer tidak tersedia. Gunakan mode Gemini AI Audio di Settings.")
+                return
+            }
+            usingAndroidRecognizer = true
+            _isRecordingAudio.value = true
+            startRecordingTimer()
+            speechHelper.startListening(
+                onResult = { text ->
+                    _isRecordingAudio.value = false
+                    recordingTimerJob?.cancel()
+                    _composerDraft.value = if (_composerDraft.value.isBlank()) text else "${_composerDraft.value.trimEnd()} $text"
+                },
+                onError = { err ->
+                    _isRecordingAudio.value = false
+                    recordingTimerJob?.cancel()
+                    showToast(err)
+                },
+            )
+        }
+    }
+
+    fun cancelRecording() {
+        recordingTimerJob?.cancel()
+        _isRecordingAudio.value = false
+        _recordingSeconds.value = 0
+        if (usingAndroidRecognizer) {
+            speechHelper.stop()
+        } else {
+            wavRecorder.cancel()
+        }
+    }
+
+    private fun startRecordingTimer() {
+        recordingTimerJob?.cancel()
+        _recordingSeconds.value = 0
+        recordingTimerJob = viewModelScope.launch {
+            while (_isRecordingAudio.value) {
+                delay(1000)
+                _recordingSeconds.value += 1
+            }
+        }
+    }
+
+    private fun stopAndProcessRecording() {
+        recordingTimerJob?.cancel()
+        _isRecordingAudio.value = false
+        if (usingAndroidRecognizer) {
+            speechHelper.stop()
+            return
+        }
+        val wavBytes = wavRecorder.stopAndEncodeWav()
+        if (wavBytes.size < 1200) {
+            showToast("Rekaman suara terlalu singkat")
+            return
+        }
+        _isTranscribing.value = true
+        _transcribeStatus.value = "Mentranskrip WAV via Gemini AI…"
+        viewModelScope.launch {
+            val res = geminiEngine.transcribeWavAudio(
+                wavBytes = wavBytes,
+                rawApiKeys = settings.value.apiKey,
+                model = activeModelId.value,
+            )
+            _isTranscribing.value = false
+            _transcribeStatus.value = ""
+            res.onSuccess { text ->
+                _composerDraft.value = if (_composerDraft.value.isBlank()) text else "${_composerDraft.value.trimEnd()} $text"
+            }.onFailure { err ->
+                showToast(err.message ?: "Transkripsi AI Audio gagal")
+            }
+        }
+    }
+
+    fun toggleSpeakMessage(messageId: String, markdown: String) {
+        ttsController.speakMessage(messageId, markdown)
+    }
+
+    // =========================================================================
+    // Attachments Ingestion (Photo Picker & SAF)
+    // =========================================================================
+
+    fun removeAttachment(id: String) {
+        _composerAttachments.value = _composerAttachments.value.filterNot { it.id == id }
+    }
+
+    fun addAttachmentsFromUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                uris.take(6).mapNotNull { readAttachmentFromUri(it) }
+            }
+            if (loaded.isEmpty()) {
+                showToast("File tidak dapat dibaca atau melewati batas ukuran aman")
+                return@launch
+            }
+            _composerAttachments.value = (_composerAttachments.value + loaded).take(8)
+            showToast("${loaded.size} lampiran ditambahkan")
+            loaded.forEach { att ->
+                launch {
+                    val exact = geminiEngine.countAttachmentTokensExact(
+                        model = activeConversation.value?.model ?: activeModelId.value,
+                        attachment = att,
+                        rawApiKeys = settings.value.apiKey,
+                    )
+                    if (exact != null) {
+                        _composerAttachments.value = _composerAttachments.value.map { cur ->
+                            if (cur.id == att.id) cur.copy(tokenCount = exact, tokenExact = true) else cur
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun readAttachmentFromUri(uri: Uri): Attachment? {
+        val cr = getApplication<Application>().contentResolver
+        var fileName = "attachment"
+        var size = 0L
+        runCatching {
+            cr.query(uri, null, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (nameIdx >= 0) fileName = cursor.getString(nameIdx) ?: fileName
+                    if (sizeIdx >= 0) size = cursor.getLong(sizeIdx)
+                }
+            }
+        }
+        val mime = cr.getType(uri) ?: "application/octet-stream"
+        val ext = fileName.substringAfterLast('.', "").lowercase()
+        val rawBytes = runCatching {
+            cr.openInputStream(uri)?.use { it.readBytes() }
+        }.getOrNull() ?: return null
+        if (size == 0L) size = rawBytes.size.toLong()
+
+        val textExts = setOf("txt", "md", "ts", "tsx", "js", "jsx", "json", "py", "css", "html", "sql", "yaml", "yml", "sh", "csv", "xml", "kt", "java")
+        return when {
+            mime.startsWith("image/") -> {
+                val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
+                val (finalBytes, finalMime, w, h) = if (decoded != null) {
+                    val maxDim = max(decoded.width, decoded.height)
+                    val bmp = if (maxDim > 1600) {
+                        val scale = 1600f / maxDim
+                        Bitmap.createScaledBitmap(decoded, max(1, (decoded.width * scale).toInt()), max(1, (decoded.height * scale).toInt()), true)
+                    } else {
+                        decoded
+                    }
+                    val baos = ByteArrayOutputStream()
+                    bmp.compress(Bitmap.CompressFormat.JPEG, 85, baos)
+                    val out = baos.toByteArray()
+                    if (out.size < rawBytes.size) {
+                        Quadruple(out, "image/jpeg", bmp.width, bmp.height)
+                    } else {
+                        Quadruple(rawBytes, mime, decoded.width, decoded.height)
+                    }
+                } else {
+                    Quadruple(rawBytes, mime, 0, 0)
+                }
+                if (finalBytes.size > 3_200_000) return null
+                Attachment(
+                    id = StudioFormatUtils.generateId(),
+                    kind = "image",
+                    name = fileName,
+                    mimeType = finalMime,
+                    size = finalBytes.size.toLong(),
+                    data = Base64.encodeToString(finalBytes, Base64.NO_WRAP),
+                    tokenCount = StudioFormatUtils.estimateAttachmentTokensLocal("image", finalBytes.size.toLong(), width = w, height = h),
+                )
+            }
+            mime.startsWith("video/") || ext in setOf("mp4", "webm", "mov") -> {
+                if (rawBytes.size > 3_200_000) return null
+                Attachment(
+                    id = StudioFormatUtils.generateId(),
+                    kind = "video",
+                    name = fileName,
+                    mimeType = if (mime.startsWith("video/")) mime else "video/mp4",
+                    size = rawBytes.size.toLong(),
+                    data = Base64.encodeToString(rawBytes, Base64.NO_WRAP),
+                    tokenCount = StudioFormatUtils.estimateAttachmentTokensLocal("video", rawBytes.size.toLong()),
+                )
+            }
+            mime.startsWith("audio/") || ext in setOf("mp3", "wav", "ogg", "m4a") -> {
+                if (rawBytes.size > 3_200_000) return null
+                Attachment(
+                    id = StudioFormatUtils.generateId(),
+                    kind = "audio",
+                    name = fileName,
+                    mimeType = if (mime.startsWith("audio/")) mime else "audio/mpeg",
+                    size = rawBytes.size.toLong(),
+                    data = Base64.encodeToString(rawBytes, Base64.NO_WRAP),
+                    tokenCount = StudioFormatUtils.estimateAttachmentTokensLocal("audio", rawBytes.size.toLong()),
+                )
+            }
+            mime == "application/pdf" || ext == "pdf" -> {
+                if (rawBytes.size > 3_200_000) return null
+                Attachment(
+                    id = StudioFormatUtils.generateId(),
+                    kind = "pdf",
+                    name = fileName,
+                    mimeType = "application/pdf",
+                    size = rawBytes.size.toLong(),
+                    data = Base64.encodeToString(rawBytes, Base64.NO_WRAP),
+                    tokenCount = StudioFormatUtils.estimateAttachmentTokensLocal("pdf", rawBytes.size.toLong()),
+                )
+            }
+            mime.startsWith("text/") || ext in textExts -> {
+                val txt = String(rawBytes, StandardCharsets.UTF_8).take(120_000)
+                Attachment(
+                    id = StudioFormatUtils.generateId(),
+                    kind = "text",
+                    name = fileName,
+                    mimeType = if (mime.startsWith("text/")) mime else "text/plain",
+                    size = txt.length.toLong(),
+                    textContent = txt,
+                    tokenCount = StudioFormatUtils.estimateAttachmentTokensLocal("text", txt.length.toLong(), textContent = txt),
+                )
+            }
+            else -> null
+        }
+    }
+
+    private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+
+    // =========================================================================
+    // Core Chat Streaming & Emergent Loop
+    // =========================================================================
+
+    fun sendMessage(overrideText: String? = null) {
+        if (_streamState.value.isStreaming) return
+        val text = (overrideText ?: _composerDraft.value).trim()
+        val atts = if (overrideText == null) _composerAttachments.value else emptyList()
+        val vTarget = if (overrideText == null) _visualTarget.value else null
+        if (text.isBlank() && atts.isEmpty()) return
+
+        if (overrideText == null) {
+            _composerDraft.value = ""
+            _previousDraftBeforeEnhance.value = null
+            _composerAttachments.value = emptyList()
+            _visualTarget.value = null
+        }
+
+        val currentCfg = settings.value
+        val now = System.currentTimeMillis()
+        val userMsg = ChatMessage(
+            id = StudioFormatUtils.generateId(),
+            role = "user",
+            content = text.ifBlank { "[Lampiran]" },
+            attachments = atts.ifEmpty { null },
+            visualTarget = vTarget,
+            createdAt = now,
+        )
+
+        val targetConv = activeConversation.value ?: Conversation(
+            id = StudioFormatUtils.generateId(),
+            title = text.take(44).ifBlank { "Percakapan Baru" },
+            model = activeModelId.value,
+            personaId = currentCfg.activePersonaId,
+            builderMode = _builderModeDraft.value,
+            workspace = if (_builderModeDraft.value == BuilderMode.EMERGENT) WorkspaceEngine.createEmptyWorkspace() else null,
+            createdAt = now,
+            updatedAt = now,
+        )
+
+        val withUser = targetConv.copy(
+            messages = targetConv.messages + userMsg,
+            updatedAt = now,
+        )
+        startAssistantGeneration(withUser, continueFromMsg = null)
+    }
+
+    fun submitEmergentClarification(messageId: String, summaryText: String) {
+        val conv = activeConversation.value ?: return
+        val updatedMsgs = conv.messages.map { msg ->
+            if (msg.id == messageId && msg.clarification != null) {
+                msg.copy(
+                    clarification = msg.clarification.copy(
+                        submitted = true,
+                        submittedSummary = summaryText,
+                    )
+                )
+            } else {
+                msg
+            }
+        }
+        viewModelScope.launch {
+            repository.saveConversation(conv.copy(messages = updatedMsgs))
+            sendMessage(overrideText = summaryText)
+        }
+    }
+
+    fun continueFromMessage(messageId: String) {
+        if (_streamState.value.isStreaming) return
+        val conv = activeConversation.value ?: return
+        val target = conv.messages.find { it.id == messageId && it.role == "assistant" } ?: return
+        startAssistantGeneration(conv, continueFromMsg = target)
+    }
+
+    fun editAndResendMessage(messageId: String, editedText: String) {
+        if (_streamState.value.isStreaming) return
+        val conv = activeConversation.value ?: return
+        val idx = conv.messages.indexOfFirst { it.id == messageId }
+        if (idx < 0) return
+        val oldMsg = conv.messages[idx]
+        val nextMsgs = conv.messages.take(idx) + oldMsg.copy(content = editedText.trim(), createdAt = System.currentTimeMillis())
+        startAssistantGeneration(conv.copy(messages = nextMsgs, updatedAt = System.currentTimeMillis()), continueFromMsg = null)
+    }
+
+    fun regenerateFromAssistant(assistantMsgId: String) {
+        if (_streamState.value.isStreaming) return
+        val conv = activeConversation.value ?: return
+        val idx = conv.messages.indexOfFirst { it.id == assistantMsgId }
+        if (idx <= 0) return
+        val trimmed = conv.messages.take(idx)
+        startAssistantGeneration(conv.copy(messages = trimmed, updatedAt = System.currentTimeMillis()), continueFromMsg = null)
+    }
+
+    fun fixErrorWithAi(errorMsg: String, contextTitle: String) {
+        _activeArtifact.value = null
+        val prompt = "Terjadi runtime/build error pada `$contextTitle`:\n```\n${errorMsg.take(2500)}\n```\nTolong analisis penyebabnya dan berikan perbaikan lengkap."
+        sendMessage(overrideText = prompt)
+    }
+
+    fun stopStreaming() {
+        streamJob?.cancel()
+    }
+
+    private fun startAssistantGeneration(baseConv: Conversation, continueFromMsg: ChatMessage?) {
+        streamJob?.cancel()
+        val currentCfg = settings.value
+        val assistantMsgId = continueFromMsg?.id ?: StudioFormatUtils.generateId()
+        val placeholderAssistant = continueFromMsg?.copy(isStreaming = true, stopped = false, error = null)
+            ?: ChatMessage(
+                id = assistantMsgId,
+                role = "assistant",
+                content = "",
+                model = baseConv.model,
+                isStreaming = true,
+                createdAt = System.currentTimeMillis(),
+            )
+
+        val savedMessages = if (continueFromMsg != null) {
+            baseConv.messages.map { if (it.id == assistantMsgId) placeholderAssistant else it }
+        } else {
+            baseConv.messages + placeholderAssistant
+        }
+        val initialConv = baseConv.copy(messages = savedMessages, updatedAt = System.currentTimeMillis())
+
+        streamJob = viewModelScope.launch {
+            settingsStore.saveActiveConversationId(initialConv.id)
+            repository.saveConversation(initialConv)
+
+            // Auto Smart-Rolling Compaction if needed
+            var workingConv = initialConv
+            val resolvedCtx = ContextManagerEngine.resolveEffectiveContextConfig(currentCfg, workingConv)
+            val historyMsgs = workingConv.messages.dropLast(1)
+            if (resolvedCtx.contextMode == ContextMode.SMART_ROLLING && resolvedCtx.autoSummarize) {
+                val windowStart = max(0, historyMsgs.size - resolvedCtx.recentMessages)
+                val archived = workingConv.compactedContext?.archivedCount ?: 0
+                if (windowStart - archived >= resolvedCtx.compactBatchSize) {
+                    val sliceToArchive = historyMsgs.subList(archived, windowStart)
+                    geminiEngine.compactContextIncremental(
+                        messagesToCompact = sliceToArchive,
+                        existingSummary = workingConv.compactedContext?.summaryPrefix,
+                        model = workingConv.model,
+                        rawApiKeys = currentCfg.apiKey,
+                        onProgress = { p ->
+                            _streamState.value = _streamState.value.copy(
+                                conversationId = workingConv.id,
+                                messageId = assistantMsgId,
+                                isStreaming = true,
+                                statusText = p,
+                            )
+                        },
+                    ).onSuccess { mergedSummary ->
+                        val nextCompacted = CompactedContextState(
+                            mode = "ai-summary",
+                            summaryPrefix = mergedSummary,
+                            keepRecentCount = resolvedCtx.recentMessages,
+                            archivedCount = windowStart,
+                            estimatedTokens = StudioFormatUtils.estimateTokens(mergedSummary),
+                        )
+                        workingConv = workingConv.copy(compactedContext = nextCompacted)
+                        repository.saveConversation(workingConv)
+                    }
+                }
+            }
+
+            val startMs = System.currentTimeMillis()
+            var firstTokenAt: Long? = null
+            val contentBuf = StringBuilder(continueFromMsg?.content.orEmpty())
+            val thoughtBuf = StringBuilder(continueFromMsg?.thought.orEmpty())
+            var toolEvents = continueFromMsg?.toolEvents.orEmpty()
+            var clarification: EmergentClarification? = continueFromMsg?.clarification
+            var plan: EmergentPlan? = continueFromMsg?.plan
+            var grounding: GroundingMetadataInfo? = continueFromMsg?.grounding
+            var usage: TokenUsage? = continueFromMsg?.usage
+            var latestWs: VirtualWorkspace? = workingConv.workspace
+            var usedModel = workingConv.model
+            var finishedWithError: String? = null
+
+            _streamState.value = ActiveStreamState(
+                conversationId = workingConv.id,
+                messageId = assistantMsgId,
+                isStreaming = true,
+                content = contentBuf.toString(),
+                thought = thoughtBuf.toString(),
+                toolEvents = toolEvents,
+                clarification = clarification,
+                plan = plan,
+                grounding = grounding,
+                usage = usage,
+                workspace = latestWs,
+            )
+
+            fun emitSnapshot(status: String? = null) {
+                val nowMs = System.currentTimeMillis()
+                val elapsed = max(1L, nowMs - startMs)
+                val approxOutTokens = StudioFormatUtils.estimateTokens(contentBuf.toString() + thoughtBuf.toString())
+                val tps = (approxOutTokens * 1000.0) / elapsed
+                _streamState.value = ActiveStreamState(
+                    conversationId = workingConv.id,
+                    messageId = assistantMsgId,
+                    isStreaming = true,
+                    content = contentBuf.toString(),
+                    thought = thoughtBuf.toString(),
+                    statusText = status.orEmpty(),
+                    toolEvents = toolEvents,
+                    clarification = clarification,
+                    plan = plan,
+                    grounding = grounding,
+                    usage = usage,
+                    metrics = com.adamstudio.workspace.data.model.StreamMetrics(
+                        ttftMs = firstTokenAt?.let { it - startMs },
+                        durationMs = elapsed,
+                        tokensPerSec = tps,
+                    ),
+                    workspace = latestWs,
+                )
+            }
+
+            val latestPrompt = historyMsgs.lastOrNull()?.content.orEmpty()
+            val apiHistory = ContextManagerEngine.buildEffectiveApiHistory(
+                messages = historyMsgs,
+                compacted = workingConv.compactedContext,
+                cfg = resolvedCtx,
+                latestUserPrompt = latestPrompt,
+            )
+
+            val maxAttemptRetries = if (currentCfg.autoContinueOnError) currentCfg.autoContinueMaxRetries else 1
+            var attempt = 0
+            try {
+                while (attempt < maxAttemptRetries) {
+                    attempt += 1
+                    finishedWithError = null
+                    var retryRequested = false
+
+                    geminiEngine.runChatStream(
+                        model = workingConv.model,
+                        messages = apiHistory,
+                        settings = currentCfg,
+                        builderMode = workingConv.builderMode,
+                        workspaceInitial = latestWs,
+                        githubProject = workingConv.githubProject,
+                        sessionSystemInstruction = workingConv.sessionSystemInstruction,
+                        continueFrom = if (attempt > 1 || continueFromMsg != null) contentBuf.toString() else null,
+                        callbacks = object : GeminiStreamCallbacks {
+                            override fun onDelta(text: String) {
+                                if (firstTokenAt == null) firstTokenAt = System.currentTimeMillis()
+                                contentBuf.append(text)
+                                emitSnapshot()
+                            }
+
+                            override fun onThought(text: String) {
+                                if (firstTokenAt == null) firstTokenAt = System.currentTimeMillis()
+                                thoughtBuf.append(text)
+                                emitSnapshot()
+                            }
+
+                            override fun onStatus(message: String) {
+                                emitSnapshot(message)
+                            }
+
+                            override fun onToolEvent(event: ToolTraceItem) {
+                                val existingIdx = toolEvents.indexOfFirst { it.id == event.id }
+                                toolEvents = if (existingIdx >= 0) {
+                                    toolEvents.toMutableList().apply { set(existingIdx, event) }
+                                } else {
+                                    toolEvents + event
+                                }
+                                emitSnapshot()
+                            }
+
+                            override fun onClarification(c: EmergentClarification) {
+                                clarification = c
+                                emitSnapshot()
+                            }
+
+                            override fun onPlan(p: EmergentPlan) {
+                                plan = p
+                                emitSnapshot()
+                            }
+
+                            override fun onWorkspaceChanged(workspace: VirtualWorkspace) {
+                                latestWs = workspace
+                                emitSnapshot()
+                            }
+
+                            override fun onGrounding(g: GroundingMetadataInfo) {
+                                grounding = g
+                                emitSnapshot()
+                            }
+
+                            override fun onUsage(u: TokenUsage) {
+                                usage = u
+                                emitSnapshot()
+                            }
+
+                            override fun onFinish(m: String, finishReason: String?) {
+                                usedModel = m
+                            }
+
+                            override fun onError(message: String, retryable: Boolean) {
+                                finishedWithError = message
+                                if (retryable && attempt < maxAttemptRetries) {
+                                    retryRequested = true
+                                }
+                            }
+                        },
+                    )
+
+                    if (!retryRequested) break
+                    emitSnapshot("Auto-Continue ($attempt/$maxAttemptRetries)…")
+                    delay(1200)
+                }
+
+                val elapsed = max(1L, System.currentTimeMillis() - startMs)
+                val finalAssistant = ChatMessage(
+                    id = assistantMsgId,
+                    role = "assistant",
+                    content = contentBuf.toString(),
+                    thought = thoughtBuf.toString().ifBlank { null },
+                    toolEvents = toolEvents.ifEmpty { null },
+                    clarification = clarification,
+                    plan = plan,
+                    grounding = grounding,
+                    createdAt = placeholderAssistant.createdAt,
+                    model = usedModel,
+                    usage = usage,
+                    metrics = com.adamstudio.workspace.data.model.StreamMetrics(
+                        ttftMs = firstTokenAt?.let { it - startMs },
+                        durationMs = elapsed,
+                        tokensPerSec = (StudioFormatUtils.estimateTokens(contentBuf.toString() + thoughtBuf.toString()) * 1000.0) / elapsed,
+                    ),
+                    isStreaming = false,
+                    stopped = false,
+                    error = finishedWithError,
+                )
+                val finalConv = workingConv.copy(
+                    workspace = latestWs,
+                    messages = workingConv.messages.map { if (it.id == assistantMsgId) finalAssistant else it },
+                    updatedAt = System.currentTimeMillis(),
+                )
+                repository.saveConversation(finalConv)
+                refreshKeyPoolStatus(probe = false)
+
+                if (finishedWithError == null && currentCfg.soundChime) {
+                    SoundChimePlayer.playCompletionChime()
+                }
+                if (finishedWithError == null && currentCfg.autoOpenArtifacts) {
+                    val arts = ArtifactEngine.extractArtifactsFromMarkdown(assistantMsgId, finalAssistant.content)
+                    if (arts.isNotEmpty()) _activeArtifact.value = arts.first()
+                }
+            } catch (_: CancellationException) {
+                val stoppedAssistant = ChatMessage(
+                    id = assistantMsgId,
+                    role = "assistant",
+                    content = contentBuf.toString(),
+                    thought = thoughtBuf.toString().ifBlank { null },
+                    toolEvents = toolEvents.ifEmpty { null },
+                    clarification = clarification,
+                    plan = plan,
+                    grounding = grounding,
+                    createdAt = placeholderAssistant.createdAt,
+                    model = usedModel,
+                    usage = usage,
+                    isStreaming = false,
+                    stopped = true,
+                )
+                val stoppedConv = workingConv.copy(
+                    workspace = latestWs,
+                    messages = workingConv.messages.map { if (it.id == assistantMsgId) stoppedAssistant else it },
+                    updatedAt = System.currentTimeMillis(),
+                )
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    repository.saveConversation(stoppedConv)
+                }
+            } finally {
+                _streamState.value = ActiveStreamState()
+            }
+        }
+    }
+
+    // =========================================================================
+    // Artifacts & Emergent Workspace IDE Actions
+    // =========================================================================
+
+    fun openArtifact(artifact: ArtifactItem) {
+        _activeArtifact.value = artifact
+    }
+
+    fun closeArtifact() {
+        _activeArtifact.value = null
+    }
+
+    fun openLatestArtifact() {
+        val conv = activeConversation.value ?: return
+        val all = conv.messages.filter { it.role == "assistant" }
+            .flatMap { ArtifactEngine.extractArtifactsFromMarkdown(it.id, it.content) }
+        if (all.isNotEmpty()) _activeArtifact.value = all.last()
+    }
+
+    fun getAllArtifactsInActiveConversation(): List<ArtifactItem> {
+        val conv = activeConversation.value ?: return emptyList()
+        return conv.messages.filter { it.role == "assistant" }
+            .flatMap { ArtifactEngine.extractArtifactsFromMarkdown(it.id, it.content) }
+    }
+
+    fun setWorkspaceSheetOpen(open: Boolean) {
+        _workspaceSheetOpen.value = open
+    }
+
+    fun selectWorkspaceActiveFile(path: String) {
+        val conv = activeConversation.value ?: return
+        val ws = conv.workspace ?: return
+        if (!ws.files.containsKey(path)) return
+        viewModelScope.launch {
+            repository.saveConversation(conv.copy(workspace = ws.copy(activePath = path)))
+        }
+    }
+
+    fun updateWorkspaceFileContent(path: String, content: String) {
+        val conv = activeConversation.value ?: return
+        val nextWs = WorkspaceEngine.upsertWorkspaceFile(conv.workspace, path, content)
+        viewModelScope.launch {
+            repository.saveConversation(conv.copy(workspace = nextWs, updatedAt = System.currentTimeMillis()))
+        }
+    }
+
+    fun createWorkspaceFile(path: String) {
+        val conv = activeConversation.value ?: return
+        val nextWs = WorkspaceEngine.upsertWorkspaceFile(conv.workspace, path, "")
+        viewModelScope.launch {
+            repository.saveConversation(conv.copy(workspace = nextWs, updatedAt = System.currentTimeMillis()))
+        }
+    }
+
+    fun deleteWorkspaceFile(path: String) {
+        val conv = activeConversation.value ?: return
+        val nextWs = WorkspaceEngine.removeWorkspaceFile(conv.workspace, path)
+        viewModelScope.launch {
+            repository.saveConversation(conv.copy(workspace = nextWs, updatedAt = System.currentTimeMillis()))
+        }
+    }
+
+    fun buildWorkspaceZipBytes(): ByteArray? {
+        val ws = activeConversation.value?.workspace ?: return null
+        if (ws.files.isEmpty()) return null
+        return WorkspaceEngine.buildProjectZipBytes(ws.files, ws.plan?.title)
+    }
+
+    // =========================================================================
+    // Daytona Cloud VM Terminal & Live Preview
+    // =========================================================================
+
+    fun clearTerminal() {
+        _terminalEntries.value = listOf(
+            TerminalEntry(id = StudioFormatUtils.generateId(), kind = "system", output = "Terminal dibersihkan.")
+        )
+    }
+
+    fun runDaytonaCommand(command: String) {
+        val clean = command.trim()
+        if (clean.isEmpty() || _daytonaBusy.value) return
+        if (clean == "clear") {
+            clearTerminal()
+            return
+        }
+        val cfg = settings.value
+        if (cfg.daytonaApiKey.isBlank()) {
+            showToast("DAYTONA_API_KEY belum diisi di Settings")
+            return
+        }
+        val conv = activeConversation.value ?: return
+        val ws = conv.workspace ?: WorkspaceEngine.createEmptyWorkspace()
+
+        _daytonaBusy.value = true
+        _daytonaCommandLabel.value = clean
+        viewModelScope.launch {
+            val started = System.currentTimeMillis()
+            val outRes = runCatching {
+                val sbId = daytonaClient.ensureSandbox(ws.daytonaSandboxId, ws.projectId.orEmpty(), cfg.daytonaApiKey, cfg.daytonaApiUrl).getOrThrow()
+                var tb = daytonaClient.resolveToolboxBaseUrl(sbId, cfg.daytonaApiKey, cfg.daytonaApiUrl)
+                if (ws.files.isNotEmpty()) {
+                    tb = daytonaClient.syncFiles(
+                        sandboxId = sbId,
+                        toolboxBaseUrl = tb,
+                        files = ws.files.values.map { it.path to it.content },
+                        deletedPaths = ws.deletedPaths,
+                        projectId = ws.projectId.orEmpty(),
+                        apiKey = cfg.daytonaApiKey,
+                        apiUrl = cfg.daytonaApiUrl,
+                    )
+                }
+                val exec = daytonaClient.execCommand(sbId, tb, clean, cwd = "\$HOME/adam-app", apiKey = cfg.daytonaApiKey, apiUrl = cfg.daytonaApiUrl)
+                repository.saveConversation(conv.copy(workspace = ws.copy(daytonaSandboxId = sbId)))
+                exec
+            }
+            _daytonaBusy.value = false
+            _daytonaCommandLabel.value = ""
+            val duration = System.currentTimeMillis() - started
+            outRes.onSuccess { exec ->
+                _terminalEntries.value = (_terminalEntries.value + TerminalEntry(
+                    id = StudioFormatUtils.generateId(),
+                    kind = if (exec.exitCode == 0) "success" else "error",
+                    command = clean,
+                    output = exec.output.ifBlank { "(exit ${exec.exitCode})" },
+                    durationMs = duration,
+                    exitCode = exec.exitCode,
+                )).takeLast(100)
+            }.onFailure { err ->
+                _terminalEntries.value = (_terminalEntries.value + TerminalEntry(
+                    id = StudioFormatUtils.generateId(),
+                    kind = "error",
+                    command = clean,
+                    output = err.message ?: "Daytona command error",
+                    durationMs = duration,
+                    exitCode = 1,
+                )).takeLast(100)
+            }
+        }
+    }
+
+    fun deployDaytonaPreview(port: Int = 5173) {
+        val cfg = settings.value
+        if (cfg.daytonaApiKey.isBlank()) {
+            showToast("DAYTONA_API_KEY belum diisi di Settings")
+            return
+        }
+        val conv = activeConversation.value ?: return
+        val ws = conv.workspace ?: return
+        if (ws.files.isEmpty()) {
+            showToast("Workspace masih kosong")
+            return
+        }
+        _daytonaBusy.value = true
+        _daytonaCommandLabel.value = "Deploy & Start Preview :$port"
+        viewModelScope.launch {
+            val res = daytonaClient.deployAndPreview(
+                sandboxId = ws.daytonaSandboxId,
+                projectId = ws.projectId.orEmpty(),
+                files = WorkspaceEngine.scaffoldRunnableProjectFiles(ws.files, ws.plan?.title),
+                deletedPaths = ws.deletedPaths,
+                port = port,
+                apiKey = cfg.daytonaApiKey,
+                apiUrl = cfg.daytonaApiUrl,
+            )
+            _daytonaBusy.value = false
+            _daytonaCommandLabel.value = ""
+            _terminalEntries.value = (_terminalEntries.value + TerminalEntry(
+                id = StudioFormatUtils.generateId(),
+                kind = if (res.ok) "success" else "error",
+                command = "deploy-preview :$port",
+                output = res.output ?: res.message.orEmpty(),
+            )).takeLast(100)
+
+            if (res.ok) {
+                repository.saveConversation(
+                    conv.copy(
+                        workspace = ws.copy(
+                            daytonaSandboxId = res.sandboxId,
+                            daytonaPreviewUrl = res.previewUrl,
+                            daytonaPreviewToken = res.previewToken,
+                        )
+                    )
+                )
+                showToast("Daytona Preview aktif!")
+            } else {
+                showToast(res.message ?: "Gagal start Daytona Preview")
+            }
+        }
+    }
+
+    fun stopDaytonaSandbox() {
+        val cfg = settings.value
+        val conv = activeConversation.value ?: return
+        val sbId = conv.workspace?.daytonaSandboxId ?: return
+        viewModelScope.launch {
+            val ok = daytonaClient.stopSandbox(sbId, cfg.daytonaApiKey, cfg.daytonaApiUrl)
+            if (ok) {
+                repository.saveConversation(conv.copy(workspace = conv.workspace.copy(daytonaPreviewUrl = null)))
+                showToast("Daytona VM dihentikan (hemat kredit)")
+            } else {
+                showToast("Gagal menghentikan Daytona VM")
+            }
+        }
+    }
+
+    suspend fun listDaytonaSandboxes(): List<DaytonaSandboxSummary> {
+        val cfg = settings.value
+        if (cfg.daytonaApiKey.isBlank()) return emptyList()
+        return daytonaClient.listSandboxes(cfg.daytonaApiKey, cfg.daytonaApiUrl)
+    }
+
+    // =========================================================================
+    // GitHub Connector & Smart Diff Push
+    // =========================================================================
+
+    suspend fun listUserGitHubRepos(): Result<List<GitHubRepoSummary>> =
+        gitHubClient.listRepos(settings.value.githubToken)
+
+    suspend fun connectGitHubRepo(owner: String, repo: String, branch: String?): Result<GitHubProjectContext> {
+        val res = gitHubClient.getRepoTree(owner, repo, branch, settings.value.githubToken)
+        res.onSuccess { ctx ->
+            val current = activeConversation.value ?: Conversation(
+                id = StudioFormatUtils.generateId(),
+                title = "${ctx.owner}/${ctx.repo}",
+                model = activeModelId.value,
+                personaId = settings.value.activePersonaId,
+                builderMode = _builderModeDraft.value,
+            )
+            repository.saveConversation(current.copy(githubProject = ctx, updatedAt = System.currentTimeMillis()))
+            settingsStore.saveActiveConversationId(current.id)
+        }
+        return res
+    }
+
+    fun pinGitHubFilesToContext(paths: List<String>) {
+        val conv = activeConversation.value ?: return
+        val gh = conv.githubProject ?: return
+        viewModelScope.launch {
+            val fetched = gitHubClient.readFiles(gh.owner, gh.repo, gh.branch, paths, settings.value.githubToken)
+            val merged = (gh.pinnedFiles.filterNot { existing -> fetched.any { it.path == existing.path } } + fetched).take(16)
+            repository.saveConversation(conv.copy(githubProject = gh.copy(pinnedFiles = merged)))
+            showToast("${fetched.size} file disematkan ke konteks AI")
+        }
+    }
+
+    fun cloneGitHubRepoIntoEmergentWorkspace() {
+        val conv = activeConversation.value ?: return
+        val gh = conv.githubProject ?: return
+        viewModelScope.launch {
+            showToast("Mengklon ${gh.owner}/${gh.repo} ke Workspace…")
+            val res = gitHubClient.cloneRepoFiles(gh.owner, gh.repo, gh.branch, settings.value.githubToken)
+            res.onSuccess { files ->
+                var ws = conv.workspace ?: WorkspaceEngine.createEmptyWorkspace()
+                files.forEach { (p, c) ->
+                    ws = WorkspaceEngine.upsertWorkspaceFile(ws, p, c)
+                }
+                repository.saveConversation(
+                    conv.copy(
+                        builderMode = BuilderMode.EMERGENT,
+                        workspace = ws,
+                        updatedAt = System.currentTimeMillis(),
+                    )
+                )
+                _workspaceSheetOpen.value = true
+                showToast("${files.size} file siap di Emergent IDE")
+            }.onFailure { err ->
+                showToast(err.message ?: "Gagal klon repo")
+            }
+        }
+    }
+
+    fun disconnectGitHubRepo() {
+        val conv = activeConversation.value ?: return
+        viewModelScope.launch {
+            repository.saveConversation(conv.copy(githubProject = null))
+            showToast("Repository GitHub dilepas dari sesi ini")
+        }
+    }
+
+    suspend fun analyzeGitHubPushDiff(
+        owner: String,
+        repo: String,
+        branch: String,
+        includeWorkflows: Boolean,
+        createBranch: Boolean,
+    ): Result<GitHubDiffSummary> {
+        val ws = activeConversation.value?.workspace ?: return Result.failure(IllegalStateException("Workspace kosong"))
+        val files = WorkspaceEngine.scaffoldRunnableProjectFiles(ws.files, ws.plan?.title)
+        return gitHubClient.analyzeWorkspaceDiff(
+            token = settings.value.githubToken,
+            owner = owner,
+            repo = repo,
+            branch = branch,
+            files = files,
+            deletedPaths = ws.deletedPaths,
+            includeWorkflows = includeWorkflows,
+            createBranch = createBranch,
+        )
+    }
+
+    suspend fun generateAiCommitMessage(diff: GitHubDiffSummary, detailMode: Boolean): Result<String> {
+        return geminiEngine.generateCommitMessage(
+            owner = diff.owner,
+            repo = diff.repo,
+            branch = diff.targetBranch,
+            addedPaths = diff.addedPaths,
+            modifiedPaths = diff.modifiedPaths,
+            deletedPaths = diff.deletedPaths,
+            detailMode = detailMode,
+            rawApiKeys = settings.value.apiKey,
+            model = activeConversation.value?.model ?: activeModelId.value,
+        )
+    }
+
+    suspend fun executeGitHubPush(
+        owner: String,
+        repo: String,
+        branch: String,
+        commitMessage: String,
+        includeWorkflows: Boolean,
+        createBranch: Boolean,
+    ): GitHubPushResult {
+        val ws = activeConversation.value?.workspace ?: return GitHubPushResult(false, "Workspace kosong")
+        val files = WorkspaceEngine.scaffoldRunnableProjectFiles(ws.files, ws.plan?.title)
+        return gitHubClient.pushWorkspace(
+            token = settings.value.githubToken,
+            owner = owner,
+            repo = repo,
+            branch = branch,
+            commitMessage = commitMessage,
+            files = files,
+            deletedPaths = ws.deletedPaths,
+            includeWorkflows = includeWorkflows,
+            createBranch = createBranch,
+        )
+    }
+
+    // =========================================================================
+    // Context Manager, Import & Export
+    // =========================================================================
+
+    fun updateConversationContextConfig(config: ConversationContextConfig) {
+        val conv = activeConversation.value ?: return
+        viewModelScope.launch {
+            repository.saveConversation(conv.copy(contextConfig = config))
+            showToast("Konfigurasi memori sesi disimpan")
+        }
+    }
+
+    fun compactActiveContextWithAi(keepRecentCount: Int) {
+        val conv = activeConversation.value ?: return
+        if (_contextCompacting.value) return
+        val splitIdx = max(0, conv.messages.size - keepRecentCount)
+        if (splitIdx <= 0) {
+            showToast("Belum cukup pesan lama untuk dirangkum")
+            return
+        }
+        _contextCompacting.value = true
+        viewModelScope.launch {
+            val res = geminiEngine.compactContextIncremental(
+                messagesToCompact = conv.messages.take(splitIdx),
+                existingSummary = conv.compactedContext?.summaryPrefix,
+                model = conv.model,
+                rawApiKeys = settings.value.apiKey,
+                onProgress = { _contextCompactProgress.value = it },
+            )
+            _contextCompacting.value = false
+            _contextCompactProgress.value = ""
+            res.onSuccess { summary ->
+                repository.saveConversation(
+                    conv.copy(
+                        compactedContext = CompactedContextState(
+                            mode = "ai-summary",
+                            summaryPrefix = summary,
+                            keepRecentCount = keepRecentCount,
+                            archivedCount = splitIdx,
+                            estimatedTokens = StudioFormatUtils.estimateTokens(summary),
+                        )
+                    )
+                )
+                showToast("Konteks berhasil dipadatkan")
+            }.onFailure { err ->
+                showToast(err.message ?: "Gagal meringkas konteks")
+            }
+        }
+    }
+
+    fun resetCompactedContext() {
+        val conv = activeConversation.value ?: return
+        viewModelScope.launch {
+            repository.saveConversation(conv.copy(compactedContext = null))
+            showToast("Ringkasan memori dihapus (mode riwayat penuh)")
+        }
+    }
+
+    fun createImportedConversation(parsed: ParsedImportResult) {
+        if (!parsed.ok || parsed.messages.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val conv = Conversation(
+            id = StudioFormatUtils.generateId(),
+            title = parsed.title ?: "Imported Session",
+            model = parsed.model ?: activeModelId.value,
+            importedSource = parsed.sourceLabel,
+            sessionSystemInstruction = parsed.sessionSystemInstruction,
+            messages = parsed.messages,
+            createdAt = now,
+            updatedAt = now,
+        )
+        viewModelScope.launch {
+            repository.saveConversation(conv)
+            settingsStore.saveActiveConversationId(conv.id)
+            showToast("Sesi diimpor (${parsed.messages.size} pesan)")
+        }
+    }
+
+    fun exportActiveConversationMarkdown(): String {
+        val conv = activeConversation.value ?: return ""
+        return buildString {
+            appendLine("# ${conv.title}")
+            appendLine("Model: ${conv.model}")
+            appendLine()
+            conv.messages.forEach { m ->
+                appendLine(if (m.role == "user") "## User" else "## Assistant")
+                appendLine(m.content)
+                appendLine()
+            }
+        }
+    }
+
+    fun exportActiveConversationJson(): String {
+        val conv = activeConversation.value ?: return "{}"
+        return repository.json.encodeToString(conv)
+    }
+
+    suspend fun exportFullBackupJson(): String = repository.exportBackupJson(settings.value)
+
+    suspend fun importFullBackupJson(rawJson: String): Result<Int> {
+        return runCatching {
+            val (convs, restoredSettings) = repository.importBackupJson(rawJson)
+            if (restoredSettings != null) {
+                settingsStore.saveSettings(restoredSettings)
+            }
+            convs.size
+        }
+    }
+}

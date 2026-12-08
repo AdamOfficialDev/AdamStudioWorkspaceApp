@@ -1,0 +1,599 @@
+package com.adamstudio.workspace
+
+import android.net.Uri
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.adamstudio.workspace.data.model.ModelCatalog
+import com.adamstudio.workspace.domain.ArtifactEngine
+import com.adamstudio.workspace.ui.components.ChatComposer
+import com.adamstudio.workspace.ui.components.ChatMessageList
+import com.adamstudio.workspace.ui.components.SidebarContent
+import com.adamstudio.workspace.ui.components.StudioHeader
+import com.adamstudio.workspace.ui.components.WelcomeScreen
+import com.adamstudio.workspace.ui.dialogs.BookmarksDialog
+import com.adamstudio.workspace.ui.dialogs.CommandPaletteDialog
+import com.adamstudio.workspace.ui.dialogs.ContextManagerDialog
+import com.adamstudio.workspace.ui.dialogs.GitHubConnectorDialog
+import com.adamstudio.workspace.ui.dialogs.GitHubPushDialog
+import com.adamstudio.workspace.ui.dialogs.ImagePreviewDialog
+import com.adamstudio.workspace.ui.dialogs.ImportChatDialog
+import com.adamstudio.workspace.ui.dialogs.ModelSelectorDialog
+import com.adamstudio.workspace.ui.dialogs.SettingsDialog
+import com.adamstudio.workspace.ui.dialogs.ShortcutsDialog
+import com.adamstudio.workspace.ui.sheets.ArtifactPanelSheet
+import com.adamstudio.workspace.ui.sheets.WorkspacePanelSheet
+import com.adamstudio.workspace.ui.theme.AdamStudioTheme
+import com.adamstudio.workspace.ui.theme.LocalStudioColors
+import com.adamstudio.workspace.ui.viewmodel.StudioDialog
+import com.adamstudio.workspace.ui.viewmodel.StudioViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.nio.charset.StandardCharsets
+
+class MainActivity : ComponentActivity() {
+    private val viewModel: StudioViewModel by viewModels()
+
+    private var pendingExportBytes: ByteArray? = null
+    private var pendingImportCallback: ((String) -> Unit)? = null
+    private var pendingRestoreBackup = false
+
+    private val pickVisualMediaLauncher = registerForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(maxItems = 6)
+    ) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
+            viewModel.addAttachmentsFromUris(uris)
+        }
+    }
+
+    private val openDocumentsLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
+            viewModel.addAttachmentsFromUris(uris)
+        }
+    }
+
+    private val createExportDocumentLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("*/*")
+    ) { uri: Uri? ->
+        val bytes = pendingExportBytes
+        pendingExportBytes = null
+        if (uri != null && bytes != null) {
+            runCatching {
+                contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+            }.onSuccess {
+                viewModel.showToast("File berhasil disimpan")
+            }.onFailure { err ->
+                viewModel.showToast(err.message ?: "Gagal menyimpan file")
+            }
+        }
+    }
+
+    private val openSingleImportDocumentLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) {
+            pendingRestoreBackup = false
+            pendingImportCallback = null
+            return@registerForActivityResult
+        }
+        val isBackup = pendingRestoreBackup
+        val cb = pendingImportCallback
+        pendingRestoreBackup = false
+        pendingImportCallback = null
+
+        val raw = runCatching {
+            contentResolver.openInputStream(uri)?.use { String(it.readBytes(), StandardCharsets.UTF_8) }
+        }.getOrNull()
+
+        if (raw == null) {
+            viewModel.showToast("Gagal membaca file terpilih")
+            return@registerForActivityResult
+        }
+
+        if (isBackup) {
+            kotlinx.coroutines.MainScope().launch {
+                viewModel.importFullBackupJson(raw)
+                    .onSuccess { count -> viewModel.showToast("Backup dipulihkan ($count percakapan)") }
+                    .onFailure { err -> viewModel.showToast(err.message ?: "File backup tidak valid") }
+            }
+        } else {
+            cb?.invoke(raw)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+
+        setContent {
+            val settings by viewModel.settings.collectAsStateWithLifecycle()
+            AdamStudioTheme(skin = settings.skin, density = settings.density) {
+                AdamStudioRootScreen(
+                    viewModel = viewModel,
+                    onPickVisualMedia = {
+                        pickVisualMediaLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                        )
+                    },
+                    onPickDocuments = {
+                        openDocumentsLauncher.launch(
+                            arrayOf(
+                                "application/pdf",
+                                "audio/*",
+                                "text/*",
+                                "application/json",
+                            )
+                        )
+                    },
+                    onExportBytes = { suggestedName, bytes ->
+                        pendingExportBytes = bytes
+                        createExportDocumentLauncher.launch(suggestedName)
+                    },
+                    onPickTextFileForImport = { cb ->
+                        pendingRestoreBackup = false
+                        pendingImportCallback = cb
+                        openSingleImportDocumentLauncher.launch(arrayOf("application/json", "text/*"))
+                    },
+                    onPickBackupJsonForRestore = {
+                        pendingRestoreBackup = true
+                        pendingImportCallback = null
+                        openSingleImportDocumentLauncher.launch(arrayOf("application/json", "text/*"))
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdamStudioRootScreen(
+    viewModel: StudioViewModel,
+    onPickVisualMedia: () -> Unit,
+    onPickDocuments: () -> Unit,
+    onExportBytes: (String, ByteArray) -> Unit,
+    onPickTextFileForImport: ((String) -> Unit) -> Unit,
+    onPickBackupJsonForRestore: () -> Unit,
+) {
+    val colors = LocalStudioColors.current
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val conversations by viewModel.conversations.collectAsStateWithLifecycle()
+    val activeConversation by viewModel.activeConversation.collectAsStateWithLifecycle()
+    val activeConversationId by viewModel.activeConversationId.collectAsStateWithLifecycle()
+    val activeModelId by viewModel.activeModelId.collectAsStateWithLifecycle()
+    val streamState by viewModel.streamState.collectAsStateWithLifecycle()
+    val keyPoolSummary by viewModel.keyPoolSummary.collectAsStateWithLifecycle()
+    val builderModeDraft by viewModel.builderModeDraft.collectAsStateWithLifecycle()
+    val composerDraft by viewModel.composerDraft.collectAsStateWithLifecycle()
+    val prevDraft by viewModel.previousDraftBeforeEnhance.collectAsStateWithLifecycle()
+    val isEnhancing by viewModel.isEnhancingPrompt.collectAsStateWithLifecycle()
+    val attachments by viewModel.composerAttachments.collectAsStateWithLifecycle()
+    val visualTarget by viewModel.visualTarget.collectAsStateWithLifecycle()
+    val zenMode by viewModel.zenMode.collectAsStateWithLifecycle()
+    val sidebarSearch by viewModel.sidebarSearch.collectAsStateWithLifecycle()
+    val sidebarFilter by viewModel.sidebarFilter.collectAsStateWithLifecycle()
+    val sidebarGroups by viewModel.sidebarGroups.collectAsStateWithLifecycle()
+    val contextTelemetry by viewModel.contextTelemetry.collectAsStateWithLifecycle()
+    val activeDialog by viewModel.activeDialog.collectAsStateWithLifecycle()
+    val activeArtifact by viewModel.activeArtifact.collectAsStateWithLifecycle()
+    val workspaceSheetOpen by viewModel.workspaceSheetOpen.collectAsStateWithLifecycle()
+    val isRecordingAudio by viewModel.isRecordingAudio.collectAsStateWithLifecycle()
+    val recordingSeconds by viewModel.recordingSeconds.collectAsStateWithLifecycle()
+    val isTranscribing by viewModel.isTranscribing.collectAsStateWithLifecycle()
+    val transcribeStatus by viewModel.transcribeStatus.collectAsStateWithLifecycle()
+    val playingTtsId by viewModel.playingTtsMessageId.collectAsStateWithLifecycle()
+    val toastMsg by viewModel.toastMessage.collectAsStateWithLifecycle()
+    val terminalEntries by viewModel.terminalEntries.collectAsStateWithLifecycle()
+    val daytonaBusy by viewModel.daytonaBusy.collectAsStateWithLifecycle()
+    val daytonaCommandLabel by viewModel.daytonaCommandLabel.collectAsStateWithLifecycle()
+    val contextCompacting by viewModel.contextCompacting.collectAsStateWithLifecycle()
+    val contextCompactProgress by viewModel.contextCompactProgress.collectAsStateWithLifecycle()
+
+    LaunchedEffect(toastMsg) {
+        val msg = toastMsg
+        if (!msg.isNullOrBlank()) {
+            viewModel.consumeToast()
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    val effectiveModelId = activeConversation?.model ?: activeModelId
+    val currentModelInfo = remember(effectiveModelId) { ModelCatalog.getModelInfo(effectiveModelId) }
+    val effectiveBuilderMode = activeConversation?.builderMode ?: builderModeDraft
+    val activeKeyCount = remember(settings.apiKey) {
+        com.adamstudio.workspace.domain.StudioFormatUtils.countApiKeys(settings.apiKey)
+    }
+    val allArtifacts = remember(activeConversation?.messages) {
+        activeConversation?.messages
+            ?.filter { it.role == "assistant" }
+            ?.flatMap { ArtifactEngine.extractArtifactsFromMarkdown(it.id, it.content) }
+            .orEmpty()
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.background),
+    ) {
+        val isWideTablet = maxWidth >= 840.dp
+        val showPermanentSidebar = isWideTablet && !zenMode
+
+        @Composable
+        fun RenderSidebar(closeDrawerAfterAction: Boolean) {
+            SidebarContent(
+                groups = sidebarGroups,
+                activeConversationId = activeConversationId,
+                searchQuery = sidebarSearch,
+                activeFilter = sidebarFilter,
+                skin = settings.skin,
+                onSearchChange = viewModel::updateSidebarSearch,
+                onFilterChange = viewModel::updateSidebarFilter,
+                onSelectConversation = { id ->
+                    viewModel.selectConversation(id)
+                    if (closeDrawerAfterAction) scope.launch { drawerState.close() }
+                },
+                onNewChat = {
+                    viewModel.newConversation()
+                    if (closeDrawerAfterAction) scope.launch { drawerState.close() }
+                },
+                onTogglePin = viewModel::togglePinConversation,
+                onRename = viewModel::renameConversation,
+                onDelete = viewModel::deleteConversation,
+                onCycleSkin = viewModel::cycleThemeSkin,
+                onOpenSettings = {
+                    if (closeDrawerAfterAction) scope.launch { drawerState.close() }
+                    viewModel.openDialog(StudioDialog.Settings(0))
+                },
+            )
+        }
+
+        @Composable
+        fun MainStudioScaffold() {
+            Scaffold(
+                containerColor = colors.background,
+                contentWindowInsets = WindowInsets.safeDrawing,
+                snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+            ) { innerPadding ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .imePadding()
+                        .padding(innerPadding),
+                ) {
+                    StudioHeader(
+                        zenMode = zenMode,
+                        showDrawerButton = !showPermanentSidebar,
+                        activeConversation = activeConversation,
+                        currentModelInfo = currentModelInfo,
+                        thinkingLevel = settings.thinkingLevel,
+                        streamState = streamState,
+                        contextTelemetry = contextTelemetry,
+                        artifactsCount = allArtifacts.size,
+                        keyPoolSummary = keyPoolSummary,
+                        activeKeyCount = activeKeyCount,
+                        skin = settings.skin,
+                        onOpenDrawer = { scope.launch { drawerState.open() } },
+                        onToggleZenMode = viewModel::toggleZenMode,
+                        onRenameConversation = viewModel::renameConversation,
+                        onTogglePinConversation = viewModel::togglePinConversation,
+                        onExportMarkdown = {
+                            val md = viewModel.exportActiveConversationMarkdown()
+                            val slug = (activeConversation?.title ?: "chat").replace(Regex("[^a-zA-Z0-9-_]+"), "_")
+                            onExportBytes("$slug.md", md.toByteArray(StandardCharsets.UTF_8))
+                        },
+                        onExportJson = {
+                            val json = viewModel.exportActiveConversationJson()
+                            val slug = (activeConversation?.title ?: "chat").replace(Regex("[^a-zA-Z0-9-_]+"), "_")
+                            onExportBytes("$slug.json", json.toByteArray(StandardCharsets.UTF_8))
+                        },
+                        onStopStream = viewModel::stopStreaming,
+                        onOpenWorkspace = { viewModel.setWorkspaceSheetOpen(true) },
+                        onOpenLatestArtifact = viewModel::openLatestArtifact,
+                        onCycleSkin = viewModel::cycleThemeSkin,
+                        onNewChat = viewModel::newConversation,
+                        onOpenDialog = viewModel::openDialog,
+                    )
+
+                    HorizontalDivider(color = colors.border)
+
+                    Box(modifier = Modifier.weight(1f)) {
+                        val conv = activeConversation
+                        if (conv == null || conv.messages.isEmpty()) {
+                            val thinkingCaps = ModelCatalog.getModelThinkingCapabilities(effectiveModelId)
+                            WelcomeScreen(
+                                currentModelInfo = currentModelInfo,
+                                thinkingEnabled = thinkingCaps.supported && settings.thinkingLevel != com.adamstudio.workspace.data.model.ThinkingLevel.OFF,
+                                thinkingLevel = settings.thinkingLevel,
+                                activeKeyCount = activeKeyCount,
+                                keyPoolSummary = keyPoolSummary,
+                                builderMode = effectiveBuilderMode,
+                                onSelectBuilderMode = viewModel::switchBuilderMode,
+                                onSendPrompt = { prompt -> viewModel.sendMessage(overrideText = prompt) },
+                                onPrefillPrompt = viewModel::setComposerDraftFromTemplate,
+                                onOpenDialog = viewModel::openDialog,
+                            )
+                        } else {
+                            val activeWsFiles = (streamState.workspace ?: conv.workspace)?.files?.isNotEmpty() == true
+                            ChatMessageList(
+                                messages = conv.messages,
+                                streamState = streamState,
+                                playingTtsMessageId = playingTtsId,
+                                hasWorkspaceFiles = activeWsFiles,
+                                onOpenArtifact = viewModel::openArtifact,
+                                onOpenWorkspace = { viewModel.setWorkspaceSheetOpen(true) },
+                                onSubmitClarification = viewModel::submitEmergentClarification,
+                                onContinueMessage = viewModel::continueFromMessage,
+                                onEditUserMessage = viewModel::editAndResendMessage,
+                                onRegenerateAssistant = viewModel::regenerateFromAssistant,
+                                onQuoteText = viewModel::quoteTextIntoComposer,
+                                onToggleStar = { msgId -> viewModel.toggleStarMessage(conv.id, msgId) },
+                                onToggleSpeak = viewModel::toggleSpeakMessage,
+                                onOpenDialog = viewModel::openDialog,
+                            )
+                        }
+                    }
+
+                    ChatComposer(
+                        draft = composerDraft,
+                        previousDraftBeforeEnhance = prevDraft,
+                        isEnhancingPrompt = isEnhancing,
+                        attachments = attachments,
+                        visualTarget = visualTarget,
+                        modelId = effectiveModelId,
+                        builderMode = effectiveBuilderMode,
+                        isStreaming = streamState.isStreaming,
+                        isRecordingAudio = isRecordingAudio,
+                        recordingSeconds = recordingSeconds,
+                        isTranscribing = isTranscribing,
+                        transcribeStatus = transcribeStatus,
+                        settings = settings,
+                        onDraftChange = viewModel::updateComposerDraft,
+                        onSend = { viewModel.sendMessage() },
+                        onStop = viewModel::stopStreaming,
+                        onClearVisualTarget = viewModel::clearVisualTarget,
+                        onRemoveAttachment = viewModel::removeAttachment,
+                        onPickVisualMedia = onPickVisualMedia,
+                        onPickDocuments = onPickDocuments,
+                        onToggleVoiceInput = viewModel::toggleSpeechRecording,
+                        onCancelRecording = viewModel::cancelRecording,
+                        onEnhancePrompt = viewModel::enhanceDraftPrompt,
+                        onUndoEnhance = viewModel::undoEnhancedPrompt,
+                        onToggleBuilderMode = viewModel::switchBuilderMode,
+                        onUpdateSettings = viewModel::updateSettings,
+                        onSelectPersona = viewModel::selectPersona,
+                        onOpenDialog = viewModel::openDialog,
+                        onVoicePermissionDenied = { viewModel.showToast("Izin mikrofon ditolak") },
+                    )
+                }
+            }
+        }
+
+        if (showPermanentSidebar) {
+            Row(modifier = Modifier.fillMaxSize()) {
+                Box(
+                    modifier = Modifier
+                        .width(296.dp)
+                        .fillMaxHeight(),
+                ) {
+                    RenderSidebar(closeDrawerAfterAction = false)
+                }
+                VerticalDivider(color = colors.border)
+                Box(modifier = Modifier.weight(1f)) {
+                    MainStudioScaffold()
+                }
+            }
+        } else {
+            ModalNavigationDrawer(
+                drawerState = drawerState,
+                gesturesEnabled = !zenMode && activeArtifact == null && !workspaceSheetOpen,
+                drawerContent = {
+                    ModalDrawerSheet(
+                        drawerContainerColor = colors.card,
+                        modifier = Modifier.width(304.dp),
+                    ) {
+                        RenderSidebar(closeDrawerAfterAction = true)
+                    }
+                },
+            ) {
+                MainStudioScaffold()
+            }
+        }
+
+        // Fullscreen Artifact Live Canvas Sheet
+        activeArtifact?.let { artifact ->
+            ArtifactPanelSheet(
+                artifact = artifact,
+                allArtifacts = allArtifacts,
+                onSelectArtifact = viewModel::openArtifact,
+                onClose = viewModel::closeArtifact,
+                onAttachVisualTarget = viewModel::attachVisualTarget,
+                onFixWithAi = viewModel::fixErrorWithAi,
+                onExportArtifact = { item, ext ->
+                    val slug = item.title.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
+                    onExportBytes("$slug.$ext", item.content.toByteArray(StandardCharsets.UTF_8))
+                },
+                onToast = viewModel::showToast,
+            )
+        }
+
+        // Fullscreen Emergent Multi-File Workspace IDE Sheet
+        if (workspaceSheetOpen) {
+            val activeWs = streamState.workspace
+                ?: activeConversation?.workspace
+                ?: com.adamstudio.workspace.domain.WorkspaceEngine.createEmptyWorkspace()
+            WorkspacePanelSheet(
+                workspace = activeWs,
+                terminalEntries = terminalEntries,
+                daytonaBusy = daytonaBusy,
+                daytonaCommandLabel = daytonaCommandLabel,
+                hasDaytonaKey = settings.daytonaApiKey.isNotBlank(),
+                onClose = { viewModel.setWorkspaceSheetOpen(false) },
+                onSelectActiveFile = viewModel::selectWorkspaceActiveFile,
+                onEditFile = viewModel::updateWorkspaceFileContent,
+                onCreateFile = viewModel::createWorkspaceFile,
+                onDeleteFile = viewModel::deleteWorkspaceFile,
+                onExportZip = {
+                    val zip = viewModel.buildWorkspaceZipBytes()
+                    if (zip == null) {
+                        viewModel.showToast("Workspace masih kosong")
+                    } else {
+                        val slug = (activeWs.plan?.title ?: "emergent-app").lowercase().replace(Regex("[^a-z0-9-]+"), "-").trim('-')
+                        onExportBytes("$slug.zip", zip)
+                    }
+                },
+                onOpenGitHubPush = {
+                    viewModel.openDialog(StudioDialog.GitHubPush)
+                },
+                onRunCommand = viewModel::runDaytonaCommand,
+                onDeployPreview = { viewModel.deployDaytonaPreview(5173) },
+                onStopSandbox = viewModel::stopDaytonaSandbox,
+                onClearTerminal = viewModel::clearTerminal,
+                onFixWithAi = viewModel::fixErrorWithAi,
+            )
+        }
+
+        // Active Dialogs
+        when (val dlg = activeDialog) {
+            StudioDialog.ModelSelector -> ModelSelectorDialog(
+                activeModelId = effectiveModelId,
+                onSelectModel = viewModel::selectModel,
+                onDismiss = { viewModel.openDialog(null) },
+            )
+
+            is StudioDialog.Settings -> SettingsDialog(
+                initialTab = dlg.initialTab,
+                settings = settings,
+                activeModelId = effectiveModelId,
+                keyPoolSummary = keyPoolSummary,
+                onSaveSettings = viewModel::updateSettings,
+                onSelectPersona = viewModel::selectPersona,
+                onProbeKeys = { viewModel.refreshKeyPoolStatus(probe = true) },
+                onClearKeyCooldowns = viewModel::clearAllKeyCooldowns,
+                onExportBackup = {
+                    scope.launch {
+                        val backupJson = withContext(Dispatchers.IO) { viewModel.exportFullBackupJson() }
+                        onExportBytes("adam-studio-backup.json", backupJson.toByteArray(StandardCharsets.UTF_8))
+                    }
+                },
+                onImportBackup = onPickBackupJsonForRestore,
+                onClearAllConversations = viewModel::clearAllConversations,
+                onDismiss = { viewModel.openDialog(null) },
+            )
+
+            StudioDialog.ContextManager -> ContextManagerDialog(
+                conversation = activeConversation,
+                settings = settings,
+                telemetry = contextTelemetry,
+                isCompacting = contextCompacting,
+                compactProgress = contextCompactProgress,
+                onUpdateConfig = viewModel::updateConversationContextConfig,
+                onCompactWithAi = viewModel::compactActiveContextWithAi,
+                onResetCompacted = viewModel::resetCompactedContext,
+                onDismiss = { viewModel.openDialog(null) },
+            )
+
+            StudioDialog.GitHubConnector -> GitHubConnectorDialog(
+                hasToken = settings.githubToken.isNotBlank(),
+                connectedProject = activeConversation?.githubProject,
+                onListRepos = viewModel::listUserGitHubRepos,
+                onConnectRepo = viewModel::connectGitHubRepo,
+                onPinFiles = viewModel::pinGitHubFilesToContext,
+                onCloneToIde = viewModel::cloneGitHubRepoIntoEmergentWorkspace,
+                onDisconnect = viewModel::disconnectGitHubRepo,
+                onOpenSettingsKeys = { viewModel.openDialog(StudioDialog.Settings(0)) },
+                onDismiss = { viewModel.openDialog(null) },
+            )
+
+            StudioDialog.GitHubPush -> {
+                val gh = activeConversation?.githubProject
+                GitHubPushDialog(
+                    hasToken = settings.githubToken.isNotBlank(),
+                    defaultRepoSlug = gh?.let { "${it.owner}/${it.repo}" }.orEmpty(),
+                    defaultBranch = gh?.branch ?: "main",
+                    onAnalyzeDiff = viewModel::analyzeGitHubPushDiff,
+                    onGenerateCommit = viewModel::generateAiCommitMessage,
+                    onExecutePush = viewModel::executeGitHubPush,
+                    onOpenSettingsKeys = { viewModel.openDialog(StudioDialog.Settings(0)) },
+                    onDismiss = { viewModel.openDialog(null) },
+                )
+            }
+
+            StudioDialog.ImportChat -> ImportChatDialog(
+                onPickImportFile = onPickTextFileForImport,
+                onImportParsed = viewModel::createImportedConversation,
+                onDismiss = { viewModel.openDialog(null) },
+            )
+
+            StudioDialog.Bookmarks -> BookmarksDialog(
+                conversations = conversations,
+                onSelectConversation = viewModel::selectConversation,
+                onUnstarMessage = viewModel::toggleStarMessage,
+                onDismiss = { viewModel.openDialog(null) },
+            )
+
+            StudioDialog.CommandPalette -> CommandPaletteDialog(
+                conversations = conversations,
+                builderMode = effectiveBuilderMode,
+                onNewChat = viewModel::newConversation,
+                onToggleBuilderMode = viewModel::switchBuilderMode,
+                onCycleSkin = viewModel::cycleThemeSkin,
+                onToggleZen = viewModel::toggleZenMode,
+                onOpenDialog = viewModel::openDialog,
+                onSelectConversation = viewModel::selectConversation,
+                onDismiss = { viewModel.openDialog(null) },
+            )
+
+            StudioDialog.Shortcuts -> ShortcutsDialog(
+                onInsertSlashTemplate = viewModel::setComposerDraftFromTemplate,
+                onDismiss = { viewModel.openDialog(null) },
+            )
+
+            is StudioDialog.ImagePreview -> ImagePreviewDialog(
+                dataBase64 = dlg.dataBase64,
+                title = dlg.title,
+                onDismiss = { viewModel.openDialog(null) },
+            )
+
+            null -> Unit
+        }
+    }
+}

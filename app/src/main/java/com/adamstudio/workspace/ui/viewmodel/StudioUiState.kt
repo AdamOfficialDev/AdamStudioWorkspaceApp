@@ -1,0 +1,48 @@
+package com.adamstudio.workspace.ui.viewmodel
+
+import com.adamstudio.workspace.data.model.ArtifactItem
+import com.adamstudio.workspace.data.model.BuilderMode
+import com.adamstudio.workspace.data.model.Conversation
+import com.adamstudio.workspace.data.model.VirtualWorkspace
+import com.adamstudio.workspace.domain.SidebarDateBucket
+import com.adamstudio.workspace.domain.SidebarFilter
+
+sealed interface StudioDialog {
+    data object ModelSelector : StudioDialog
+    data class Settings(val initialTab: Int = 0) : StudioDialog
+    data object ContextManager : StudioDialog
+    data object GitHubConnector : StudioDialog
+    data object GitHubPush : StudioDialog
+    data object ImportChat : StudioDialog
+    data object Bookmarks : StudioDialog
+    data object CommandPalette : StudioDialog
+    data object Shortcuts : StudioDialog
+    data class ImagePreview(val dataBase64: String, val mimeType: String, val title: String) : StudioDialog
+}
+
+data class TerminalEntry(
+    val id: String,
+    val kind: String, // system | info | success | error
+    val command: String? = null,
+    val output: String,
+    val timestamp: Long = System.currentTimeMillis(),
+    val durationMs: Long? = null,
+    val exitCode: Int? = null,
+)
+
+data class SidebarGroup(
+    val bucket: SidebarDateBucket,
+    val items: List<Conversation>,
+)
+
+data class ContextTelemetry(
+    val tokenEstimate: Int = 0,
+    val contextLimit: Int = 1_000_000,
+    val usagePct: Int = 0,
+    val isOverFreeTier: Boolean = false,
+    val modeLabel: String = "Full History",
+    val isCompacted: Boolean = false,
+)
+
+fun VirtualWorkspace?.fileCount(): Int = this?.files?.size ?: 0
+fun Conversation?.effectiveMode(fallback: BuilderMode): BuilderMode = this?.builderMode ?: fallback

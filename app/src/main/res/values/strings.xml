@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Adam Studio</string>
+    <string name="app_subtitle">AI Engineering Workspace</string>
+    <string name="mode_chat">AI Chat</string>
+    <string name="mode_emergent">Emergent E1</string>
+    <string name="action_new_chat">New Chat</string>
+    <string name="action_settings">Settings</string>
+    <string name="action_context">Context</string>
+    <string name="action_github">GitHub</string>
+    <string name="action_import">Import</string>
+    <string name="action_bookmarks">Bookmarks</string>
+    <string name="action_commands">Commands</string>
+    <string name="action_shortcuts">Shortcuts</string>
+    <string name="action_send">Send message</string>
+    <string name="action_stop">Stop streaming</string>
+    <string name="action_enhance_prompt">Enhance prompt</string>
+    <string name="action_voice_input">Voice input</string>
+    <string name="action_attach">Attach files or images</string>
+    <string name="action_open_drawer">Open workspace drawer</string>
+    <string name="action_open_ide">Open Emergent IDE</string>
+    <string name="action_zen_mode">Toggle Zen Mode</string>
+    <string name="composer_placeholder_chat">Tulis prompt, tempel gambar, atau ketik / untuk template…</string>
+    <string name="composer_placeholder_emergent">Jelaskan aplikasi/fitur yang ingin dibangun Emergent E1…</string>
+    <string name="missing_keys_banner_title">Tambahkan Gemini API Key di Pengaturan</string>
+    <string name="missing_keys_banner_desc">Aplikasi berjalan langsung di Android tanpa server. Masukkan 1 atau beberapa API Key untuk mulai streaming AI.</string>
+</resources>
