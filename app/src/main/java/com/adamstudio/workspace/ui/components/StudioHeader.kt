@@ -1,7 +1,11 @@
 package com.adamstudio.workspace.ui.components
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -15,6 +19,7 @@ import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -41,6 +46,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
@@ -74,6 +81,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -83,10 +91,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -113,8 +123,10 @@ import com.adamstudio.workspace.data.model.ThinkingLevel
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
+import com.adamstudio.workspace.ui.theme.paletteForSkin
 import com.adamstudio.workspace.ui.viewmodel.ContextTelemetry
 import com.adamstudio.workspace.ui.viewmodel.StudioDialog
+import kotlinx.coroutines.launch
 
 @Composable
 fun StudioHeader(
@@ -261,16 +273,24 @@ fun StudioHeader(
                                 tint = if (activeConversation?.pinned == true) colors.amber else colors.primary,
                                 modifier = Modifier.size(14.dp),
                             )
-                            Text(
-                                text = activeConversation?.title ?: "Adam Studio",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontSize = if (isTight) 12.5.sp else 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.foreground,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                            AnimatedContent(
+                                targetState = activeConversation?.title ?: "Adam Studio",
+                                transitionSpec = {
+                                    fadeIn(tween(180)) togetherWith fadeOut(tween(120))
+                                },
+                                label = "header_session_title",
                                 modifier = Modifier.weight(1f, fill = false),
-                            )
+                            ) { title ->
+                                Text(
+                                    text = title,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontSize = if (isTight) 12.5.sp else 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.foreground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                             if (showIdeBadgeInsideCapsule) {
                                 Text(
                                     text = "IDE",
@@ -626,12 +646,9 @@ fun StudioHeader(
         }
 
         if (streamState.isStreaming) {
-            LinearProgressIndicator(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.dp),
-                color = colors.primary,
-                trackColor = colors.border,
+            HeaderStreamingShimmerBar(
+                accent = if (activeConversation?.builderMode == BuilderMode.EMERGENT) colors.emerald else colors.primary,
+                trackColor = colors.border.copy(alpha = 0.45f),
             )
         } else if (activeConversation != null) {
             HorizontalDivider(color = colors.border.copy(alpha = 0.55f), thickness = 1.dp)
@@ -803,8 +820,25 @@ private fun StudioHubPopoverDialog(
     onOpenSettings: () -> Unit,
 ) {
     val colors = LocalStudioColors.current
-    val keysSummaryText = if (activeKeyCount > 0) "$readyCount Keys" else "0 Keys"
+    val haptic = LocalHapticFeedback.current
+    val keysSummaryText = if (activeKeyCount > 0) "$readyCount Keys Ready" else "0 Keys"
     val thinkLabel = ModelCatalog.THINKING_LEVEL_META[thinkingLevel]?.label ?: thinkingLevel.id
+    val skinPalette = remember(skin) { paletteForSkin(skin) }
+
+    val animProgress = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        launch {
+            animProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioLowBouncy,
+                    stiffness = Spring.StiffnessMediumLow,
+                ),
+            )
+        }
+    }
+    val p = animProgress.value
+    val popScale = 0.94f + (0.06f * p)
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -813,7 +847,7 @@ private fun StudioHubPopoverDialog(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.45f))
+                .background(Color.Black.copy(alpha = 0.48f * p.coerceIn(0f, 1f)))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -829,352 +863,418 @@ private fun StudioHubPopoverDialog(
                 border = BorderStroke(1.dp, colors.border),
                 shadowElevation = 24.dp,
                 modifier = Modifier
-                    .widthIn(min = 280.dp, max = 355.dp)
+                    .widthIn(min = 280.dp, max = 365.dp)
                     .fillMaxWidth()
+                    .graphicsLayer {
+                        scaleX = popScale
+                        scaleY = popScale
+                        alpha = p.coerceIn(0f, 1f)
+                    }
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                         onClick = {},
                     ),
             ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    // Header inside popover: Model badge + Skin Pill
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable { onSelectModel() }
-                            .padding(2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    StudioGradientHairline(accent = colors.primary, alpha = 0.72f)
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
+                        // Model selector card + Skin Swatch Pill
                         Row(
+                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .background(colors.primary.copy(alpha = 0.16f), CircleShape),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.AutoAwesome,
-                                    contentDescription = null,
-                                    tint = colors.primary,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                            Column {
-                                Text(
-                                    text = currentModelInfo.name,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = colors.foreground,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = buildAnnotatedString {
-                                        append("$keysSummaryText  •  ")
-                                        withStyle(SpanStyle(color = colors.primary, fontWeight = FontWeight.Medium)) {
-                                            append("Think: $thinkLabel")
-                                        }
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontSize = 11.5.sp,
-                                    color = colors.mutedForeground,
-                                )
-                            }
-                        }
-
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = colors.background.copy(alpha = 0.7f),
-                            border = BorderStroke(1.dp, colors.border),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .clickable { onCycleSkin() },
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .background(colors.primary, CircleShape),
-                                )
-                                Text(
-                                    text = skin.label,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.foreground,
-                                )
-                            }
-                        }
-                    }
-
-                    HorizontalDivider(color = colors.border.copy(alpha = 0.65f))
-
-                    // Section: WORKSPACE & TOOLS
-                    Text(
-                        text = "WORKSPACE & TOOLS",
-                        style = MaterialTheme.typography.labelSmall,
-                        letterSpacing = 0.9.sp,
-                        color = colors.mutedForeground,
-                    )
-
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            HubToolTile(
-                                icon = Icons.Filled.Code,
-                                title = "IDE & VM",
-                                subtitle = "Workspace File",
-                                accent = colors.primary,
-                                onClick = onOpenWorkspace,
-                                modifier = Modifier.weight(1f),
-                            )
-                            HubToolTile(
-                                icon = Icons.Filled.Source,
-                                title = "GitHub",
-                                subtitle = githubRepoLabel ?: "Hubungkan Repo",
-                                accent = colors.primary,
-                                onClick = onOpenGitHub,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            HubToolTile(
-                                icon = Icons.Filled.UploadFile,
-                                title = "Import",
-                                subtitle = ".json / .md",
-                                accent = colors.primary,
-                                onClick = onOpenImport,
-                                modifier = Modifier.weight(1f),
-                            )
-                            HubToolTile(
-                                icon = Icons.Filled.Bookmark,
-                                title = "Bookmarks",
-                                subtitle = "Pesan Ditandai",
-                                accent = colors.amber,
-                                onClick = onOpenBookmarks,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    }
-
-                    // Section: TAMPILAN & AKSI CEPAT
-                    Text(
-                        text = "TAMPILAN & AKSI CEPAT",
-                        style = MaterialTheme.typography.labelSmall,
-                        letterSpacing = 0.9.sp,
-                        color = colors.mutedForeground,
-                    )
-
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = colors.background.copy(alpha = 0.65f),
-                            border = BorderStroke(1.dp, colors.border),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable { onOpenCommandPalette() },
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    Icon(Icons.Filled.KeyboardCommandKey, null, tint = colors.primary, modifier = Modifier.size(17.dp))
-                                    Text("Command Palette", style = MaterialTheme.typography.labelLarge, color = colors.foreground)
-                                }
-                                Surface(
-                                    shape = RoundedCornerShape(7.dp),
-                                    color = colors.secondary,
-                                    border = BorderStroke(1.dp, colors.border),
-                                ) {
-                                    Text(
-                                        text = "Ctrl+K",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontFamily = JetBrainsMonoFontFamily,
-                                        color = colors.mutedForeground,
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                                    )
-                                }
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Surface(
+                            StudioInteractiveSurface(
+                                onClick = onSelectModel,
                                 shape = RoundedCornerShape(14.dp),
                                 color = colors.background.copy(alpha = 0.65f),
-                                border = BorderStroke(1.dp, colors.border),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .clickable { onCycleSkin() },
+                                borderColor = colors.border,
+                                modifier = Modifier.weight(1f),
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 11.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    horizontalArrangement = Arrangement.spacedBy(9.dp),
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .background(colors.primary.copy(alpha = 0.16f), CircleShape),
+                                        contentAlignment = Alignment.Center,
                                     ) {
-                                        Icon(Icons.Filled.Palette, null, tint = colors.primary, modifier = Modifier.size(16.dp))
+                                        Icon(
+                                            imageVector = Icons.Filled.AutoAwesome,
+                                            contentDescription = null,
+                                            tint = colors.primary,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = skin.label,
-                                            style = MaterialTheme.typography.labelMedium,
+                                            text = currentModelInfo.name,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
                                             color = colors.foreground,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
+                                        Text(
+                                            text = buildAnnotatedString {
+                                                append(if (activeKeyCount > 0) "$readyCount Keys  •  " else "0 Keys  •  ")
+                                                withStyle(SpanStyle(color = colors.primary, fontWeight = FontWeight.Medium)) {
+                                                    append(thinkLabel)
+                                                }
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontSize = 11.sp,
+                                            color = colors.mutedForeground,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
                                     }
-                                    Box(
-                                        modifier = Modifier
-                                            .size(8.dp)
-                                            .background(colors.primary, CircleShape),
+                                    Icon(
+                                        imageVector = Icons.Filled.ChevronRight,
+                                        contentDescription = null,
+                                        tint = colors.mutedForeground,
+                                        modifier = Modifier.size(16.dp),
                                     )
                                 }
                             }
 
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = if (zenMode) colors.primary.copy(alpha = 0.14f) else colors.background.copy(alpha = 0.65f),
-                                border = BorderStroke(1.dp, if (zenMode) colors.primary.copy(alpha = 0.45f) else colors.border),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .clickable { onToggleZenMode() },
+                            StudioInteractiveSurface(
+                                onClick = onCycleSkin,
+                                shape = RoundedCornerShape(50),
+                                color = colors.background.copy(alpha = 0.72f),
+                                borderColor = colors.border,
+                                pressedScale = 0.93f,
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 11.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Box(modifier = Modifier.size(7.dp).background(skinPalette.primary, CircleShape))
+                                        Box(modifier = Modifier.size(7.dp).background(skinPalette.emerald, CircleShape))
+                                    }
+                                    Text(
+                                        text = skin.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Medium,
+                                        color = colors.foreground,
+                                    )
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(color = colors.border.copy(alpha = 0.65f))
+
+                        // Section: WORKSPACE & TOOLS
+                        Text(
+                            text = "WORKSPACE & TOOLS",
+                            style = MaterialTheme.typography.labelSmall,
+                            letterSpacing = 0.9.sp,
+                            color = colors.mutedForeground,
+                        )
+
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                HubToolTile(
+                                    icon = Icons.Filled.Code,
+                                    title = "IDE & VM",
+                                    subtitle = "Workspace File",
+                                    accent = colors.emerald,
+                                    onClick = onOpenWorkspace,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                HubToolTile(
+                                    icon = Icons.Filled.Source,
+                                    title = "GitHub",
+                                    subtitle = githubRepoLabel ?: "Hubungkan Repo",
+                                    accent = colors.primary,
+                                    onClick = onOpenGitHub,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                HubToolTile(
+                                    icon = Icons.Filled.UploadFile,
+                                    title = "Import",
+                                    subtitle = ".json / .md",
+                                    accent = colors.violet,
+                                    onClick = onOpenImport,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                HubToolTile(
+                                    icon = Icons.Filled.Bookmark,
+                                    title = "Bookmarks",
+                                    subtitle = "Pesan Ditandai",
+                                    accent = colors.amber,
+                                    onClick = onOpenBookmarks,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+
+                        // Section: TAMPILAN & AKSI CEPAT
+                        Text(
+                            text = "TAMPILAN & AKSI CEPAT",
+                            style = MaterialTheme.typography.labelSmall,
+                            letterSpacing = 0.9.sp,
+                            color = colors.mutedForeground,
+                        )
+
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            StudioInteractiveSurface(
+                                onClick = onOpenCommandPalette,
+                                shape = RoundedCornerShape(14.dp),
+                                color = colors.background.copy(alpha = 0.65f),
+                                borderColor = colors.border,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {
-                                        Icon(
-                                            imageVector = if (zenMode) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
-                                            contentDescription = null,
-                                            tint = if (zenMode) colors.primary else colors.mutedForeground,
-                                            modifier = Modifier.size(16.dp),
-                                        )
+                                        Icon(Icons.Filled.KeyboardCommandKey, null, tint = colors.primary, modifier = Modifier.size(17.dp))
+                                        Text("Command Palette", style = MaterialTheme.typography.labelLarge, color = colors.foreground)
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(7.dp),
+                                        color = colors.secondary,
+                                        border = BorderStroke(1.dp, colors.border),
+                                    ) {
                                         Text(
-                                            text = "Zen Mode",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = if (zenMode) colors.primary else colors.foreground,
+                                            text = "Ctrl+K",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            color = colors.mutedForeground,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
                                         )
                                     }
-                                    Text(
-                                        text = "Ctrl+\\",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontFamily = JetBrainsMonoFontFamily,
-                                        fontSize = 9.5.sp,
-                                        color = colors.mutedForeground,
-                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                StudioInteractiveSurface(
+                                    onClick = onCycleSkin,
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = colors.background.copy(alpha = 0.65f),
+                                    borderColor = colors.border,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 11.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Icon(Icons.Filled.Palette, null, tint = colors.primary, modifier = Modifier.size(16.dp))
+                                            Text(
+                                                text = skin.label,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = colors.foreground,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            Box(modifier = Modifier.size(7.dp).background(skinPalette.background, CircleShape))
+                                            Box(modifier = Modifier.size(7.dp).background(skinPalette.primary, CircleShape))
+                                        }
+                                    }
+                                }
+
+                                StudioInteractiveSurface(
+                                    onClick = onToggleZenMode,
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = if (zenMode) colors.primary.copy(alpha = 0.14f) else colors.background.copy(alpha = 0.65f),
+                                    borderColor = if (zenMode) colors.primary.copy(alpha = 0.52f) else colors.border,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 11.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = if (zenMode) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                                                contentDescription = null,
+                                                tint = if (zenMode) colors.primary else colors.mutedForeground,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            Text(
+                                                text = "Zen Mode",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = if (zenMode) colors.primary else colors.foreground,
+                                            )
+                                        }
+                                        if (zenMode) {
+                                            Icon(Icons.Filled.Check, null, tint = colors.primary, modifier = Modifier.size(14.dp))
+                                        } else {
+                                            Text(
+                                                text = "Ctrl+\\",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                fontSize = 9.5.sp,
+                                                color = colors.mutedForeground,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            StudioInteractiveSurface(
+                                onClick = onOpenContextOrShortcuts,
+                                shape = RoundedCornerShape(14.dp),
+                                color = colors.background.copy(alpha = 0.65f),
+                                borderColor = colors.border,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (hasActiveConversation) Icons.Filled.Terminal else Icons.Filled.Keyboard,
+                                            contentDescription = null,
+                                            tint = colors.primary,
+                                            modifier = Modifier.size(17.dp),
+                                        )
+                                        Text(
+                                            text = if (hasActiveConversation) "Context Window Manager" else "Slash Templates & Pintasan",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = colors.foreground,
+                                        )
+                                    }
+                                    Icon(Icons.Filled.ChevronRight, null, tint = colors.mutedForeground, modifier = Modifier.size(16.dp))
                                 }
                             }
                         }
 
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = colors.background.copy(alpha = 0.65f),
-                            border = BorderStroke(1.dp, colors.border),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable { onOpenContextOrShortcuts() },
+                        HorizontalDivider(color = colors.border.copy(alpha = 0.65f))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Icon(
-                                    imageVector = if (hasActiveConversation) Icons.Filled.Terminal else Icons.Filled.Keyboard,
-                                    contentDescription = null,
-                                    tint = colors.primary,
-                                    modifier = Modifier.size(17.dp),
+                                PulsingStatusDot(
+                                    color = if (readyCount > 0) colors.emerald else colors.amber,
+                                    active = readyCount > 0,
+                                    size = 8.dp,
                                 )
                                 Text(
-                                    text = if (hasActiveConversation) "Context Window Manager" else "Slash Templates & Pintasan",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = colors.foreground,
+                                    text = keysSummaryText,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    color = if (readyCount > 0) colors.emerald else colors.amber,
                                 )
                             }
-                        }
-                    }
 
-                    HorizontalDivider(color = colors.border.copy(alpha = 0.65f))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .background(if (readyCount > 0) colors.emerald else colors.amber, CircleShape),
-                            )
-                            Text(
-                                text = keysSummaryText,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontFamily = JetBrainsMonoFontFamily,
-                                color = colors.mutedForeground,
-                            )
-                        }
-
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = colors.secondary,
-                            border = BorderStroke(1.dp, colors.border),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable { onOpenSettings() }
-                                .testTag("hub_settings_button"),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            StudioInteractiveSurface(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onOpenSettings()
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                color = colors.secondary,
+                                borderColor = colors.border,
+                                pressedScale = 0.94f,
+                                modifier = Modifier.testTag("hub_settings_button"),
                             ) {
-                                Icon(Icons.Filled.Settings, null, tint = colors.primary, modifier = Modifier.size(15.dp))
-                                Text("Settings", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = colors.foreground)
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(Icons.Filled.Settings, null, tint = colors.primary, modifier = Modifier.size(15.dp))
+                                    Text("Settings", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = colors.foreground)
+                                }
                             }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun HeaderStreamingShimmerBar(
+    accent: Color,
+    trackColor: Color,
+) {
+    val inf = rememberInfiniteTransition(label = "header_stream_bar")
+    val offset by inf.animateFloat(
+        initialValue = -0.35f,
+        targetValue = 1.35f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1150, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "stream_shimmer_x",
+    )
+    Canvas(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(2.dp),
+    ) {
+        drawRect(color = trackColor)
+        val bandWidth = size.width * 0.42f
+        val startX = (size.width * offset) - bandWidth / 2f
+        drawRect(
+            brush = Brush.horizontalGradient(
+                colors = listOf(
+                    Color.Transparent,
+                    accent.copy(alpha = 0.85f),
+                    accent,
+                    accent.copy(alpha = 0.85f),
+                    Color.Transparent,
+                ),
+                startX = startX,
+                endX = startX + bandWidth,
+            ),
+            topLeft = Offset(startX.coerceAtLeast(0f), 0f),
+            size = size.copy(
+                width = (bandWidth).coerceAtMost(size.width),
+            ),
+        )
     }
 }
 
@@ -1188,26 +1288,37 @@ private fun HubToolTile(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalStudioColors.current
+    val haptic = LocalHapticFeedback.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.96f else 1f,
-        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        targetValue = if (pressed) 0.95f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium,
+        ),
         label = "hub_tile_scale",
+    )
+    val border by animateColorAsState(
+        targetValue = if (pressed) accent.copy(alpha = 0.55f) else colors.border,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "hub_tile_border",
     )
 
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = colors.background.copy(alpha = 0.65f),
-        border = BorderStroke(1.dp, colors.border),
+        border = BorderStroke(1.dp, border),
         modifier = modifier
             .scale(scale)
             .clip(RoundedCornerShape(14.dp))
             .clickable(
                 interactionSource = interaction,
                 indication = null,
-                onClick = onClick,
-            ),
+            ) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            },
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),

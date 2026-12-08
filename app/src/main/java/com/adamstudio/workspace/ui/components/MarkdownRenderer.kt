@@ -1,11 +1,7 @@
 package com.adamstudio.workspace.ui.components
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,32 +11,18 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.ClickableText
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Layers
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -247,25 +229,30 @@ fun MarkdownRenderer(
                 }
 
                 is MdBlock.Blockquote -> {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(colors.primary.copy(alpha = 0.08f), RoundedCornerShape(10.dp))
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    Surface(
+                        shape = RoundedCornerShape(11.dp),
+                        color = colors.primary.copy(alpha = 0.07f),
+                        border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.2f)),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .width(3.dp)
-                                .height(22.dp)
-                                .background(colors.primary, RoundedCornerShape(2.dp)),
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        InlineFormattedText(
-                            text = block.text,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.mutedForeground,
-                            modifier = Modifier.weight(1f),
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(3.dp)
+                                    .height(22.dp)
+                                    .background(colors.primary, RoundedCornerShape(2.dp)),
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            InlineFormattedText(
+                                text = block.text,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.mutedForeground,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
                 }
 
@@ -340,129 +327,35 @@ private fun MarkdownCodeFenceCard(
     index: Int,
     onOpenArtifact: (ArtifactItem) -> Unit,
 ) {
-    val colors = LocalStudioColors.current
-    val context = LocalContext.current
-    var copied by remember { mutableStateOf(false) }
-
-    LaunchedEffect(copied) {
-        if (copied) {
-            delay(1800)
-            copied = false
-        }
-    }
-
     val canOpenArtifact = remember(language, code) {
         ArtifactEngine.isArtifactCandidate(language, code)
     }
     val kind = remember(language) { ArtifactEngine.detectArtifactKind(language) }
     val previewable = kind == "html" || kind == "svg" || kind == "mermaid" || kind == "markdown"
 
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = colors.codeBackground,
-        border = BorderStroke(1.dp, colors.border),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(colors.cardElevated)
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = language.uppercase(),
-                    style = MaterialTheme.typography.labelSmall,
-                    fontFamily = JetBrainsMonoFontFamily,
-                    color = colors.mutedForeground,
-                )
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (canOpenArtifact) {
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(colors.primary.copy(alpha = 0.16f))
-                                .clickable {
-                                    onOpenArtifact(
-                                        ArtifactItem(
-                                            id = "$messageId-artifact-$index",
-                                            title = when (kind) {
-                                                "html" -> "HTML Preview #$index"
-                                                "svg" -> "SVG Graphic #$index"
-                                                "mermaid" -> "Mermaid Diagram #$index"
-                                                "markdown" -> "Markdown Doc #$index"
-                                                else -> "${language.uppercase()} #$index"
-                                            },
-                                            language = language,
-                                            content = code,
-                                            kind = kind,
-                                        )
-                                    )
-                                }
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Icon(
-                                imageVector = if (previewable) Icons.Filled.PlayArrow else Icons.Filled.Layers,
-                                contentDescription = "Open in Canvas",
-                                tint = colors.primary,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            Text(
-                                text = if (previewable) "Live Canvas" else "IDE",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.primary,
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable {
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                cm.setPrimaryClip(ClipData.newPlainText("code", code))
-                                copied = true
-                            }
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (copied) Icons.Filled.Check else Icons.Filled.ContentCopy,
-                            contentDescription = "Copy code",
-                            tint = if (copied) colors.emerald else colors.mutedForeground,
-                            modifier = Modifier.size(13.dp),
-                        )
-                        Text(
-                            text = if (copied) "Copied" else "Copy",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (copied) colors.emerald else colors.mutedForeground,
-                        )
-                    }
-                }
-            }
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(12.dp),
-            ) {
-                Text(
-                    text = code,
-                    fontFamily = JetBrainsMonoFontFamily,
-                    fontSize = 12.sp,
-                    lineHeight = 18.sp,
-                    color = colors.foreground,
-                )
-            }
-        }
-    }
+    IdeCodeBlockCard(
+        language = language,
+        code = code,
+        canOpenArtifact = canOpenArtifact,
+        previewable = previewable,
+        onOpenArtifact = {
+            onOpenArtifact(
+                ArtifactItem(
+                    id = "$messageId-artifact-$index",
+                    title = when (kind) {
+                        "html" -> "HTML Preview #$index"
+                        "svg" -> "SVG Graphic #$index"
+                        "mermaid" -> "Mermaid Diagram #$index"
+                        "markdown" -> "Markdown Doc #$index"
+                        else -> "${language.uppercase()} #$index"
+                    },
+                    language = language,
+                    content = code,
+                    kind = kind,
+                ),
+            )
+        },
+    )
 }
 
 @Suppress("DEPRECATION")

@@ -184,49 +184,51 @@ fun ChatMessageList(
         ) {
             items(messages, key = { it.id }) { msg ->
                 val isActiveStreaming = streamState.isStreaming && streamState.messageId == msg.id
-                if (msg.role == "user") {
-                    UserMessageBubble(
-                        message = msg,
-                        onEdit = { newText -> onEditUserMessage(msg.id, newText) },
-                        onPreviewImage = { att ->
-                            if (!att.data.isNullOrBlank()) {
-                                onOpenDialog(StudioDialog.ImagePreview(att.data, att.mimeType, att.name))
-                            }
-                        },
-                    )
-                } else {
-                    val effectiveContent = if (isActiveStreaming) streamState.content else msg.content
-                    val effectiveThought = if (isActiveStreaming) streamState.thought else msg.thought.orEmpty()
-                    val effectiveTools = if (isActiveStreaming) streamState.toolEvents else msg.toolEvents.orEmpty()
-                    val effectiveClarification = if (isActiveStreaming) streamState.clarification else msg.clarification
-                    val effectivePlan = if (isActiveStreaming) streamState.plan else msg.plan
-                    val effectiveGrounding = if (isActiveStreaming) streamState.grounding else msg.grounding
-                    val effectiveUsage = if (isActiveStreaming) streamState.usage else msg.usage
-                    val effectiveMetrics = if (isActiveStreaming) streamState.metrics else msg.metrics
+                Box(modifier = Modifier.animateItem()) {
+                    if (msg.role == "user") {
+                        UserMessageBubble(
+                            message = msg,
+                            onEdit = { newText -> onEditUserMessage(msg.id, newText) },
+                            onPreviewImage = { att ->
+                                if (!att.data.isNullOrBlank()) {
+                                    onOpenDialog(StudioDialog.ImagePreview(att.data, att.mimeType, att.name))
+                                }
+                            },
+                        )
+                    } else {
+                        val effectiveContent = if (isActiveStreaming) streamState.content else msg.content
+                        val effectiveThought = if (isActiveStreaming) streamState.thought else msg.thought.orEmpty()
+                        val effectiveTools = if (isActiveStreaming) streamState.toolEvents else msg.toolEvents.orEmpty()
+                        val effectiveClarification = if (isActiveStreaming) streamState.clarification else msg.clarification
+                        val effectivePlan = if (isActiveStreaming) streamState.plan else msg.plan
+                        val effectiveGrounding = if (isActiveStreaming) streamState.grounding else msg.grounding
+                        val effectiveUsage = if (isActiveStreaming) streamState.usage else msg.usage
+                        val effectiveMetrics = if (isActiveStreaming) streamState.metrics else msg.metrics
 
-                    AssistantMessageCard(
-                        message = msg,
-                        isStreaming = isActiveStreaming,
-                        statusText = if (isActiveStreaming) streamState.statusText else "",
-                        content = effectiveContent,
-                        thought = effectiveThought,
-                        toolEvents = effectiveTools,
-                        clarification = effectiveClarification,
-                        plan = effectivePlan,
-                        grounding = effectiveGrounding,
-                        usage = effectiveUsage,
-                        metrics = effectiveMetrics,
-                        isSpeaking = playingTtsMessageId == msg.id,
-                        hasWorkspaceFiles = hasWorkspaceFiles,
-                        onOpenArtifact = onOpenArtifact,
-                        onOpenWorkspace = onOpenWorkspace,
-                        onSubmitClarification = { summary -> onSubmitClarification(msg.id, summary) },
-                        onContinue = { onContinueMessage(msg.id) },
-                        onRegenerate = { onRegenerateAssistant(msg.id) },
-                        onQuote = { explain -> onQuoteText(effectiveContent, explain) },
-                        onToggleStar = { onToggleStar(msg.id) },
-                        onToggleSpeak = { onToggleSpeak(msg.id, effectiveContent) },
-                    )
+                        AssistantMessageCard(
+                            message = msg,
+                            isStreaming = isActiveStreaming,
+                            statusText = if (isActiveStreaming) streamState.statusText else "",
+                            content = effectiveContent,
+                            thought = effectiveThought,
+                            toolEvents = effectiveTools,
+                            clarification = effectiveClarification,
+                            plan = effectivePlan,
+                            grounding = effectiveGrounding,
+                            usage = effectiveUsage,
+                            metrics = effectiveMetrics,
+                            isSpeaking = playingTtsMessageId == msg.id,
+                            hasWorkspaceFiles = hasWorkspaceFiles,
+                            onOpenArtifact = onOpenArtifact,
+                            onOpenWorkspace = onOpenWorkspace,
+                            onSubmitClarification = { summary -> onSubmitClarification(msg.id, summary) },
+                            onContinue = { onContinueMessage(msg.id) },
+                            onRegenerate = { onRegenerateAssistant(msg.id) },
+                            onQuote = { explain -> onQuoteText(effectiveContent, explain) },
+                            onToggleStar = { onToggleStar(msg.id) },
+                            onToggleSpeak = { onToggleSpeak(msg.id, effectiveContent) },
+                        )
+                    }
                 }
             }
         }
@@ -592,31 +594,26 @@ private fun AssistantMessageCard(
             }
 
             if (isStreaming && statusText.isNotBlank()) {
-                val pulseTransition = rememberInfiniteTransition(label = "stream_status")
-                val dotAlpha by pulseTransition.animateFloat(
-                    initialValue = 0.35f,
-                    targetValue = 1f,
-                    animationSpec = infiniteRepeatable(tween(650), RepeatMode.Reverse),
-                    label = "dot_alpha",
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    modifier = Modifier.weight(1f),
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = colors.primary.copy(alpha = 0.11f),
+                    border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.3f)),
+                    modifier = Modifier.weight(1f, fill = false),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .alpha(dotAlpha)
-                            .background(colors.primary, CircleShape),
-                    )
-                    Text(
-                        text = statusText,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.primary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        PulsingStatusDot(color = colors.primary, active = true, size = 6.dp)
+                        Text(
+                            text = statusText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
@@ -994,10 +991,26 @@ fun ThinkingCard(
     val colors = LocalStudioColors.current
     val haptic = LocalHapticFeedback.current
     var expanded by remember(isStreaming) { mutableStateOf(isStreaming) }
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val cardScale by animateFloatAsState(
+        targetValue = if (pressed) 0.982f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "thinking_card_scale",
+    )
     val chevronRot by animateFloatAsState(
         targetValue = if (expanded) 90f else 0f,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "thinking_chevron",
+    )
+    val borderTint by animateColorAsState(
+        targetValue = when {
+            isStreaming -> colors.primary.copy(alpha = 0.55f)
+            expanded -> colors.primary.copy(alpha = 0.35f)
+            else -> colors.border
+        },
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "thinking_border",
     )
 
     val badgeLabel = remember(durationMs, thought.length, isStreaming) {
@@ -1011,14 +1024,15 @@ fun ThinkingCard(
     Surface(
         shape = RoundedCornerShape(15.dp),
         color = colors.card,
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (isStreaming) colors.primary.copy(alpha = 0.45f) else colors.border,
-        ),
+        border = BorderStroke(1.dp, borderTint),
         modifier = Modifier
             .fillMaxWidth()
+            .scale(cardScale)
             .clip(RoundedCornerShape(15.dp))
-            .clickable {
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+            ) {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 expanded = !expanded
             },
@@ -1137,10 +1151,26 @@ fun ToolTraceCard(events: List<ToolTraceItem>) {
     val haptic = LocalHapticFeedback.current
     val hasRunning = remember(events) { events.any { it.status == "running" } }
     var expanded by remember(hasRunning) { mutableStateOf(hasRunning) }
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val cardScale by animateFloatAsState(
+        targetValue = if (pressed) 0.982f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "tool_card_scale",
+    )
     val chevronRot by animateFloatAsState(
         targetValue = if (expanded) 90f else 0f,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "tool_chevron",
+    )
+    val borderTint by animateColorAsState(
+        targetValue = when {
+            hasRunning -> colors.emerald.copy(alpha = 0.55f)
+            expanded -> colors.emerald.copy(alpha = 0.35f)
+            else -> colors.border
+        },
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "tool_border",
     )
 
     val isGitHubTrace = remember(events) {
@@ -1155,14 +1185,15 @@ fun ToolTraceCard(events: List<ToolTraceItem>) {
     Surface(
         shape = RoundedCornerShape(15.dp),
         color = colors.card,
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (hasRunning) colors.emerald.copy(alpha = 0.45f) else colors.border,
-        ),
+        border = BorderStroke(1.dp, borderTint),
         modifier = Modifier
             .fillMaxWidth()
+            .scale(cardScale)
             .clip(RoundedCornerShape(15.dp))
-            .clickable {
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+            ) {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 expanded = !expanded
             },
@@ -1312,122 +1343,153 @@ fun EmergentClarificationCard(
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = colors.cardElevated,
-        border = BorderStroke(1.dp, colors.emerald.copy(alpha = 0.4f)),
+        border = BorderStroke(1.dp, colors.emerald.copy(alpha = 0.42f)),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Filled.RocketLaunch, null, tint = colors.emerald, modifier = Modifier.size(18.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(clarification.title, style = MaterialTheme.typography.titleSmall, color = colors.foreground)
-                    clarification.subtitle?.let {
-                        Text(it, style = MaterialTheme.typography.bodySmall, color = colors.mutedForeground)
-                    }
-                }
-            }
-
-            if (clarification.submitted) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = colors.emerald.copy(alpha = 0.1f),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        Column(modifier = Modifier.fillMaxWidth()) {
+            StudioGradientHairline(accent = colors.emerald, alpha = 0.65f)
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .background(colors.emerald.copy(alpha = 0.14f), RoundedCornerShape(10.dp)),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Icons.Filled.CheckCircle, null, tint = colors.emerald, modifier = Modifier.size(16.dp))
-                        Text(
-                            text = clarification.submittedSummary ?: "Jawaban klarifikasi dikirim.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.foreground,
-                        )
+                        Icon(Icons.Filled.RocketLaunch, null, tint = colors.emerald, modifier = Modifier.size(17.dp))
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(clarification.title, style = MaterialTheme.typography.titleSmall, color = colors.foreground)
+                        clarification.subtitle?.let {
+                            Text(it, style = MaterialTheme.typography.bodySmall, color = colors.mutedForeground)
+                        }
                     }
                 }
-            } else {
-                clarification.questions.forEach { q ->
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(q.question, style = MaterialTheme.typography.labelLarge, color = colors.foreground)
-                        q.options.forEach { opt ->
-                            val curSet = selectedOptions[q.id].orEmpty()
-                            val isChosen = curSet.contains(opt.id)
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (isChosen) colors.emerald.copy(alpha = 0.14f) else colors.background,
-                                border = BorderStroke(1.dp, if (isChosen) colors.emerald else colors.border),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable {
+
+                if (clarification.submitted) {
+                    Surface(
+                        shape = RoundedCornerShape(11.dp),
+                        color = colors.emerald.copy(alpha = 0.11f),
+                        border = BorderStroke(1.dp, colors.emerald.copy(alpha = 0.3f)),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Filled.CheckCircle, null, tint = colors.emerald, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = clarification.submittedSummary ?: "Jawaban klarifikasi dikirim.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.foreground,
+                            )
+                        }
+                    }
+                } else {
+                    clarification.questions.forEach { q ->
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(q.question, style = MaterialTheme.typography.labelLarge, color = colors.foreground)
+                            q.options.forEach { opt ->
+                                val curSet = selectedOptions[q.id].orEmpty()
+                                val isChosen = curSet.contains(opt.id)
+                                val optBg by animateColorAsState(
+                                    targetValue = if (isChosen) colors.emerald.copy(alpha = 0.14f) else colors.background.copy(alpha = 0.72f),
+                                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                    label = "clar_opt_bg",
+                                )
+                                val optBorder by animateColorAsState(
+                                    targetValue = if (isChosen) colors.emerald else colors.border,
+                                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                    label = "clar_opt_border",
+                                )
+                                StudioInteractiveSurface(
+                                    onClick = {
                                         selectedOptions[q.id] = if (q.type == "multiple") {
                                             if (isChosen) curSet - opt.id else curSet + opt.id
                                         } else {
                                             setOf(opt.id)
                                         }
                                     },
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    shape = RoundedCornerShape(11.dp),
+                                    color = optBg,
+                                    borderColor = optBorder,
+                                    borderWidth = if (isChosen) 1.4.dp else 1.dp,
+                                    pressedScale = 0.975f,
+                                    modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            Text(opt.label, style = MaterialTheme.typography.labelMedium, color = colors.foreground)
-                                            if (opt.recommended) {
-                                                Text(
-                                                    "Rekomendasi",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = colors.emerald,
-                                                )
+                                    Row(
+                                        modifier = Modifier.padding(11.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                Text(opt.label, style = MaterialTheme.typography.labelMedium, color = colors.foreground)
+                                                if (opt.recommended) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(50),
+                                                        color = colors.emerald.copy(alpha = 0.14f),
+                                                    ) {
+                                                        Text(
+                                                            "Rekomendasi",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontSize = 10.sp,
+                                                            color = colors.emerald,
+                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            opt.description?.let {
+                                                Text(it, style = MaterialTheme.typography.bodySmall, color = colors.mutedForeground)
                                             }
                                         }
-                                        opt.description?.let {
-                                            Text(it, style = MaterialTheme.typography.bodySmall, color = colors.mutedForeground)
+                                        if (isChosen) {
+                                            Icon(Icons.Filled.Check, null, tint = colors.emerald, modifier = Modifier.size(16.dp))
                                         }
                                     }
-                                    if (isChosen) {
-                                        Icon(Icons.Filled.Check, null, tint = colors.emerald, modifier = Modifier.size(16.dp))
-                                    }
                                 }
                             }
-                        }
-                        if (q.allowCustomInput || q.type == "input") {
-                            OutlinedTextField(
-                                value = customInputs[q.id].orEmpty(),
-                                onValueChange = { customInputs[q.id] = it },
-                                singleLine = true,
-                                placeholder = { Text(q.placeholder ?: "Tambahkan detail kustom (opsional)…") },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+                            if (q.allowCustomInput || q.type == "input") {
+                                OutlinedTextField(
+                                    value = customInputs[q.id].orEmpty(),
+                                    onValueChange = { customInputs[q.id] = it },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(11.dp),
+                                    placeholder = { Text(q.placeholder ?: "Tambahkan detail kustom (opsional)…") },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
                         }
                     }
-                }
 
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = { onSubmit("Langsung bangun aplikasi dengan semua rekomendasi arsitektur AI terbaikmu.") },
-                        modifier = Modifier.weight(1f),
-                    ) { Text("Pakai Rekomendasi") }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { onSubmit("Langsung bangun aplikasi dengan semua rekomendasi arsitektur AI terbaikmu.") },
+                            shape = RoundedCornerShape(11.dp),
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Pakai Rekomendasi") }
 
-                    Button(
-                        onClick = {
-                            val summary = clarification.questions.joinToString("\n") { q ->
-                                val picked = selectedOptions[q.id].orEmpty().mapNotNull { id ->
-                                    q.options.find { it.id == id }?.label
+                        Button(
+                            onClick = {
+                                val summary = clarification.questions.joinToString("\n") { q ->
+                                    val picked = selectedOptions[q.id].orEmpty().mapNotNull { id ->
+                                        q.options.find { it.id == id }?.label
+                                    }
+                                    val custom = customInputs[q.id]?.trim().orEmpty()
+                                    val combined = (picked + listOfNotNull(custom.ifBlank { null })).ifEmpty {
+                                        listOf(q.options.firstOrNull { it.recommended }?.label ?: "Rekomendasi default")
+                                    }
+                                    "- ${q.question}: ${combined.joinToString(", ")}"
                                 }
-                                val custom = customInputs[q.id]?.trim().orEmpty()
-                                val combined = (picked + listOfNotNull(custom.ifBlank { null })).ifEmpty {
-                                    listOf(q.options.firstOrNull { it.recommended }?.label ?: "Rekomendasi default")
-                                }
-                                "- ${q.question}: ${combined.joinToString(", ")}"
-                            }
-                            onSubmit("Berikut spesifikasi yang saya pilih:\n$summary\n\nSilakan bangun aplikasinya sekarang.")
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("submit_clarification_button"),
-                    ) { Text("Bangun Sekarang") }
+                                onSubmit("Berikut spesifikasi yang saya pilih:\n$summary\n\nSilakan bangun aplikasinya sekarang.")
+                            },
+                            shape = RoundedCornerShape(11.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("submit_clarification_button"),
+                        ) { Text("Bangun Sekarang") }
+                    }
                 }
             }
         }
@@ -1446,88 +1508,116 @@ fun EmergentPlanCard(
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = colors.cardElevated,
-        border = BorderStroke(1.dp, colors.emerald.copy(alpha = 0.35f)),
+        border = BorderStroke(1.dp, colors.emerald.copy(alpha = 0.38f)),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Filled.RocketLaunch, null, tint = colors.emerald, modifier = Modifier.size(18.dp))
-                    Text(plan.title, style = MaterialTheme.typography.titleSmall, color = colors.foreground)
-                }
-                if (hasWorkspaceFiles) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = colors.emerald,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { onOpenIde() }
-                            .testTag("plan_card_open_ide_button"),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Icon(Icons.Filled.Code, null, tint = colors.primaryForeground, modifier = Modifier.size(14.dp))
-                            Text("Buka IDE", style = MaterialTheme.typography.labelSmall, color = colors.primaryForeground)
-                        }
-                    }
-                }
-            }
-
-            if (plan.summary.isNotBlank()) {
-                Text(plan.summary, style = MaterialTheme.typography.bodySmall, color = colors.mutedForeground)
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                val activeIdx = phases.indexOfFirst { it.first == plan.status }.coerceAtLeast(0)
-                phases.forEachIndexed { idx, (_, label) ->
-                    val reached = idx <= activeIdx
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = if (reached) colors.emerald.copy(alpha = 0.16f) else colors.background,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (reached) colors.emerald else colors.mutedForeground,
-                            modifier = Modifier.padding(vertical = 5.dp, horizontal = 4.dp),
-                        )
-                    }
-                }
-            }
-
-            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                plan.tasks.forEach { task ->
+        Column(modifier = Modifier.fillMaxWidth()) {
+            StudioGradientHairline(accent = colors.emerald, alpha = 0.65f)
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f),
                     ) {
-                        when (task.status) {
-                            "completed" -> Icon(Icons.Filled.CheckCircle, null, tint = colors.emerald, modifier = Modifier.size(15.dp))
-                            "in_progress" -> CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 2.dp, color = colors.primary)
-                            "failed" -> Icon(Icons.Filled.Error, null, tint = colors.destructive, modifier = Modifier.size(15.dp))
-                            else -> Box(
-                                modifier = Modifier
-                                    .size(10.dp)
-                                    .background(colors.border, CircleShape),
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .background(colors.emerald.copy(alpha = 0.14f), RoundedCornerShape(9.dp)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Filled.RocketLaunch, null, tint = colors.emerald, modifier = Modifier.size(16.dp))
+                        }
+                        Text(plan.title, style = MaterialTheme.typography.titleSmall, color = colors.foreground)
+                    }
+                    if (hasWorkspaceFiles) {
+                        StudioInteractiveSurface(
+                            onClick = onOpenIde,
+                            shape = RoundedCornerShape(10.dp),
+                            color = colors.emerald,
+                            borderColor = colors.emerald,
+                            pressedScale = 0.94f,
+                            modifier = Modifier.testTag("plan_card_open_ide_button"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(Icons.Filled.Code, null, tint = colors.primaryForeground, modifier = Modifier.size(14.dp))
+                                Text("Buka IDE", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = colors.primaryForeground)
+                            }
+                        }
+                    }
+                }
+
+                if (plan.summary.isNotBlank()) {
+                    Text(plan.summary, style = MaterialTheme.typography.bodySmall, color = colors.mutedForeground)
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    val activeIdx = phases.indexOfFirst { it.first == plan.status }.coerceAtLeast(0)
+                    phases.forEachIndexed { idx, (_, label) ->
+                        val reached = idx <= activeIdx
+                        val bg by animateColorAsState(
+                            targetValue = if (reached) colors.emerald.copy(alpha = 0.16f) else colors.background,
+                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                            label = "plan_phase_bg",
+                        )
+                        val fg by animateColorAsState(
+                            targetValue = if (reached) colors.emerald else colors.mutedForeground,
+                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                            label = "plan_phase_fg",
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = bg,
+                            border = BorderStroke(1.dp, if (reached) colors.emerald.copy(alpha = 0.35f) else colors.border),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (reached) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = fg,
+                                    modifier = Modifier.padding(vertical = 5.dp, horizontal = 4.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    plan.tasks.forEach { task ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            when (task.status) {
+                                "completed" -> Icon(Icons.Filled.CheckCircle, null, tint = colors.emerald, modifier = Modifier.size(15.dp))
+                                "in_progress" -> CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 2.dp, color = colors.primary)
+                                "failed" -> Icon(Icons.Filled.Error, null, tint = colors.destructive, modifier = Modifier.size(15.dp))
+                                else -> Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .background(colors.border, CircleShape),
+                                )
+                            }
+                            Text(
+                                text = task.title,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (task.status == "completed") colors.mutedForeground else colors.foreground,
+                                modifier = Modifier.weight(1f),
                             )
                         }
-                        Text(
-                            text = task.title,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (task.status == "completed") colors.mutedForeground else colors.foreground,
-                            modifier = Modifier.weight(1f),
-                        )
                     }
                 }
             }
@@ -1571,13 +1661,12 @@ private fun GroundingSourcesBlock(grounding: GroundingMetadataInfo) {
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 grounding.sources.forEach { src ->
-                    Surface(
+                    StudioInteractiveSurface(
+                        onClick = { runCatching { uriHandler.openUri(src.uri) } },
                         shape = RoundedCornerShape(10.dp),
                         color = colors.cardElevated,
-                        border = BorderStroke(1.dp, colors.border),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { runCatching { uriHandler.openUri(src.uri) } },
+                        borderColor = colors.border,
+                        pressedScale = 0.95f,
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),

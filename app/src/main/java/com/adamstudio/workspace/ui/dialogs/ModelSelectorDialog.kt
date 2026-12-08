@@ -1,9 +1,15 @@
 package com.adamstudio.workspace.ui.dialogs
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -15,16 +21,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material3.Button
+import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -33,17 +37,26 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.unit.sp
 import com.adamstudio.workspace.data.model.ModelCatalog
 import com.adamstudio.workspace.data.model.ModelCategory
+import com.adamstudio.workspace.domain.StudioFormatUtils
+import com.adamstudio.workspace.ui.components.StudioAnimatedDialogShell
+import com.adamstudio.workspace.ui.components.StudioDialogHeader
+import com.adamstudio.workspace.ui.components.StudioGradientHairline
+import com.adamstudio.workspace.ui.components.StudioInputField
+import com.adamstudio.workspace.ui.components.StudioInteractiveSurface
+import com.adamstudio.workspace.ui.components.StudioPrimaryButton
+import com.adamstudio.workspace.ui.components.StudioSectionSurface
+import com.adamstudio.workspace.ui.components.StudioSegmentedTabBar
+import com.adamstudio.workspace.ui.components.StudioTabItem
 import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ModelSelectorDialog(
     activeModelId: String,
@@ -54,157 +67,222 @@ fun ModelSelectorDialog(
     var selectedCategory by remember { mutableStateOf(ModelCategory.FEATURED) }
     var customModelInput by remember(activeModelId) { mutableStateOf(activeModelId) }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+    val tabItems = remember {
+        ModelCategory.entries.mapIndexed { idx, cat ->
+            val icon = when (cat) {
+                ModelCategory.FEATURED -> Icons.Filled.AutoAwesome
+                ModelCategory.GEMINI -> Icons.Filled.Bolt
+                ModelCategory.CUSTOM -> Icons.Filled.Tune
+            }
+            StudioTabItem(
+                index = idx,
+                label = cat.label,
+                icon = icon,
+            )
+        }
+    }
+
+    StudioAnimatedDialogShell(
+        onDismiss = onDismiss,
+        maxWidth = 540.dp,
+        maxHeight = 670.dp,
+        accentColor = colors.primary,
     ) {
-        Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = colors.popover,
-            border = BorderStroke(1.dp, colors.border),
+        StudioDialogHeader(
+            icon = Icons.Filled.AutoAwesome,
+            title = "Pilih Model Gemini",
+            subtitle = "Model flagship, penalaran mendalam, flash ultra-cepat, atau custom ID.",
+            badgeText = StudioFormatUtils.shortModelTag(activeModelId),
+            accent = colors.primary,
+            onDismiss = onDismiss,
+        )
+
+        StudioSegmentedTabBar(
+            tabs = tabItems,
+            selectedIndex = ModelCategory.entries.indexOf(selectedCategory),
+            onSelect = { idx -> selectedCategory = ModelCategory.entries[idx] },
+            accent = colors.primary,
+            fillEvenly = true,
+            modifier = Modifier.padding(horizontal = 16.dp),
+        )
+
+        Spacer(Modifier.height(8.dp))
+
+        Column(
             modifier = Modifier
-                .fillMaxWidth(0.94f)
-                .padding(vertical = 24.dp),
+                .weight(1f, fill = false)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Filled.AutoAwesome, null, tint = colors.primary, modifier = Modifier.size(20.dp))
-                        Text("Pilih Model Gemini", style = MaterialTheme.typography.titleMedium, color = colors.foreground)
-                    }
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(40.dp)) {
-                        Icon(Icons.Filled.Close, contentDescription = "Tutup", tint = colors.mutedForeground)
-                    }
+            if (selectedCategory == ModelCategory.CUSTOM) {
+                StudioSectionSurface(accent = colors.primary) {
+                    Text(
+                        text = "Masukkan ID model Gemini apa saja (misalnya gemini-2.5-pro, gemini-2.5-flash, gemini-4-hydrogen) untuk diteruskan ke endpoint SSE.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.mutedForeground,
+                    )
+                    StudioInputField(
+                        value = customModelInput,
+                        onValueChange = { customModelInput = it },
+                        label = "Custom Model ID",
+                        placeholder = "gemini-2.5-pro",
+                        leadingIcon = Icons.Filled.Tune,
+                        monospace = true,
+                        singleLine = true,
+                        inputTestTag = "custom_model_input",
+                        accent = colors.primary,
+                    )
+                    StudioPrimaryButton(
+                        text = "Terapkan Model Kustom",
+                        icon = Icons.Filled.CheckCircle,
+                        enabled = customModelInput.isNotBlank(),
+                        onClick = {
+                            if (customModelInput.isNotBlank()) {
+                                onSelectModel(customModelInput.trim())
+                                onDismiss()
+                            }
+                        },
+                        modifier = Modifier.testTag("custom_model_apply_button"),
+                    )
                 }
-
-                TabRow(
-                    selectedTabIndex = ModelCategory.entries.indexOf(selectedCategory),
-                    containerColor = colors.card,
-                    contentColor = colors.primary,
-                ) {
-                    ModelCategory.entries.forEach { cat ->
-                        Tab(
-                            selected = selectedCategory == cat,
-                            onClick = { selectedCategory = cat },
-                            text = { Text(cat.label) },
-                        )
-                    }
-                }
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    if (selectedCategory == ModelCategory.CUSTOM) {
-                        Text(
-                            text = "Masukkan ID model Gemini apa saja (misalnya gemini-2.5-pro, gemini-2.5-flash, gemini-4-hydrogen) untuk diteruskan ke endpoint SSE.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.mutedForeground,
-                        )
-                        OutlinedTextField(
-                            value = customModelInput,
-                            onValueChange = { customModelInput = it },
-                            label = { Text("Custom Model ID") },
-                            singleLine = true,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("custom_model_input"),
-                        )
-                        Button(
-                            onClick = {
-                                if (customModelInput.isNotBlank()) {
-                                    onSelectModel(customModelInput.trim())
-                                    onDismiss()
-                                }
-                            },
-                            enabled = customModelInput.isNotBlank(),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("custom_model_apply_button"),
-                        ) {
-                            Text("Terapkan Model Kustom")
-                        }
-                    } else {
-                        val models = ModelCatalog.PRESET_MODELS.filter { it.categories.contains(selectedCategory) }
-                        models.forEach { model ->
-                            val isSelected = model.id == activeModelId
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = if (isSelected) colors.primary.copy(alpha = 0.12f) else colors.card,
-                                border = BorderStroke(1.dp, if (isSelected) colors.primary else colors.border),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .clickable {
-                                        onSelectModel(model.id)
-                                        onDismiss()
-                                    }
-                                    .testTag("model_card_${model.id}"),
+            } else {
+                val models = ModelCatalog.PRESET_MODELS.filter { it.categories.contains(selectedCategory) }
+                models.forEach { model ->
+                    val isSelected = model.id == activeModelId
+                    val cardBg by animateColorAsState(
+                        targetValue = if (isSelected) colors.primary.copy(alpha = 0.13f) else colors.card,
+                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                        label = "model_card_bg",
+                    )
+                    val cardBorder by animateColorAsState(
+                        targetValue = if (isSelected) colors.primary else colors.border,
+                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                        label = "model_card_border",
+                    )
+                    StudioInteractiveSurface(
+                        onClick = {
+                            onSelectModel(model.id)
+                            onDismiss()
+                        },
+                        shape = RoundedCornerShape(17.dp),
+                        color = cardBg,
+                        borderColor = cardBorder,
+                        borderWidth = if (isSelected) 1.5.dp else 1.dp,
+                        pressedScale = 0.975f,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("model_card_${model.id}"),
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            if (isSelected) {
+                                StudioGradientHairline(accent = colors.primary, alpha = 0.75f, height = 1.5.dp)
+                            }
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(7.dp),
                             ) {
-                                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
                                     Row(
-                                        modifier = Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.weight(1f),
                                     ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            Text(model.name, style = MaterialTheme.typography.titleSmall, color = colors.foreground)
-                                            if (model.isNew) {
-                                                Surface(shape = RoundedCornerShape(50), color = colors.emerald.copy(alpha = 0.18f)) {
-                                                    Text(
-                                                        text = "NEW",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = colors.emerald,
-                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                                    )
-                                                }
+                                        Box(
+                                            modifier = Modifier
+                                                .size(30.dp)
+                                                .background(
+                                                    if (isSelected) colors.primary.copy(alpha = 0.22f) else colors.secondary,
+                                                    RoundedCornerShape(9.dp),
+                                                ),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Memory,
+                                                contentDescription = null,
+                                                tint = if (isSelected) colors.primary else colors.mutedForeground,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                        Text(
+                                            text = model.name,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colors.foreground,
+                                        )
+                                        if (model.isNew) {
+                                            Surface(
+                                                shape = RoundedCornerShape(50),
+                                                color = colors.emerald.copy(alpha = 0.18f),
+                                                border = BorderStroke(1.dp, colors.emerald.copy(alpha = 0.35f)),
+                                            ) {
+                                                Text(
+                                                    text = "NEW",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = colors.emerald,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                )
                                             }
                                         }
-                                        if (isSelected) {
-                                            Icon(Icons.Filled.CheckCircle, null, tint = colors.primary, modifier = Modifier.size(18.dp))
-                                        }
                                     }
+                                    if (isSelected) {
+                                        Icon(
+                                            imageVector = Icons.Filled.CheckCircle,
+                                            contentDescription = "Aktif",
+                                            tint = colors.primary,
+                                            modifier = Modifier.size(19.dp),
+                                        )
+                                    }
+                                }
 
-                                    Text(
-                                        text = model.id,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontFamily = JetBrainsMonoFontFamily,
-                                        color = colors.primary,
+                                Text(
+                                    text = model.id,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    color = colors.primary,
+                                )
+                                Text(
+                                    text = model.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.mutedForeground,
+                                )
+
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    ModelMetricChip(
+                                        text = "In $${model.inputPricePerMillion}/1M",
+                                        tint = colors.mutedForeground,
                                     )
-                                    Text(
-                                        text = model.description,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.mutedForeground,
+                                    ModelMetricChip(
+                                        text = "Out $${model.outputPricePerMillion}/1M",
+                                        tint = colors.mutedForeground,
                                     )
-                                    Spacer(Modifier.height(2.dp))
-                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        Text(
-                                            text = "In: $${model.inputPricePerMillion}/1M",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = colors.mutedForeground,
+                                    ModelMetricChip(
+                                        text = model.contextLabel,
+                                        tint = colors.emerald,
+                                    )
+                                }
+
+                                model.thinking?.let { caps ->
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Psychology,
+                                            contentDescription = null,
+                                            tint = colors.primary,
+                                            modifier = Modifier.size(13.dp),
                                         )
-                                        Text(
-                                            text = "Out: $${model.outputPricePerMillion}/1M",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = colors.mutedForeground,
-                                        )
-                                        Text(
-                                            text = model.contextLabel,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = colors.emerald,
-                                        )
-                                    }
-                                    model.thinking?.let { caps ->
                                         Text(
                                             text = caps.note,
                                             style = MaterialTheme.typography.labelSmall,
@@ -218,5 +296,27 @@ fun ModelSelectorDialog(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ModelMetricChip(
+    text: String,
+    tint: androidx.compose.ui.graphics.Color,
+) {
+    val colors = LocalStudioColors.current
+    Surface(
+        shape = RoundedCornerShape(7.dp),
+        color = colors.background.copy(alpha = 0.72f),
+        border = BorderStroke(1.dp, colors.border),
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            fontFamily = JetBrainsMonoFontFamily,
+            fontSize = 10.5.sp,
+            color = tint,
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+        )
     }
 }

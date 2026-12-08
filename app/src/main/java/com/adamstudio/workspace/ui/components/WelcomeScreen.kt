@@ -1,12 +1,16 @@
 package com.adamstudio.workspace.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,8 +53,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -133,14 +140,13 @@ fun WelcomeScreen(
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
             ) {
-                Surface(
+                StudioInteractiveSurface(
+                    onClick = { onOpenDialog(StudioDialog.ModelSelector) },
                     shape = RoundedCornerShape(50),
                     color = colors.card,
-                    border = BorderStroke(1.dp, colors.border),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .clickable { onOpenDialog(StudioDialog.ModelSelector) }
-                        .testTag("welcome_model_pill"),
+                    borderColor = colors.border,
+                    pressedScale = 0.95f,
+                    modifier = Modifier.testTag("welcome_model_pill"),
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
@@ -173,27 +179,24 @@ fun WelcomeScreen(
                     }
                 }
 
-                Surface(
+                StudioInteractiveSurface(
+                    onClick = { onOpenDialog(StudioDialog.Settings(initialTab = 0)) },
                     shape = RoundedCornerShape(50),
                     color = if (activeKeyCount > 0) colors.emerald.copy(alpha = 0.10f) else colors.amber.copy(alpha = 0.12f),
-                    border = BorderStroke(
-                        1.dp,
-                        if (activeKeyCount > 0) colors.emerald.copy(alpha = 0.32f) else colors.amber.copy(alpha = 0.4f),
-                    ),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .clickable { onOpenDialog(StudioDialog.Settings(initialTab = 0)) }
-                        .testTag("welcome_key_status_pill"),
+                    borderColor = if (activeKeyCount > 0) colors.emerald.copy(alpha = 0.34f) else colors.amber.copy(alpha = 0.42f),
+                    pressedBorderColor = if (activeKeyCount > 0) colors.emerald else colors.amber,
+                    pressedScale = 0.95f,
+                    modifier = Modifier.testTag("welcome_key_status_pill"),
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .background(if (readyCount > 0) colors.emerald else colors.amber, CircleShape),
+                        PulsingStatusDot(
+                            color = if (readyCount > 0) colors.emerald else colors.amber,
+                            active = readyCount > 0,
+                            size = 7.dp,
                         )
                         Text(
                             text = if (activeKeyCount > 0) "$readyCount/$totalCount Keys Ready" else "Setup API Key",
@@ -280,17 +283,18 @@ fun WelcomeScreen(
                                 color = colors.mutedForeground,
                             )
                         }
-                        Surface(
+                        StudioInteractiveSurface(
+                            onClick = { onOpenDialog(StudioDialog.Settings(initialTab = 0)) },
                             shape = RoundedCornerShape(10.dp),
                             color = colors.amber.copy(alpha = 0.22f),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { onOpenDialog(StudioDialog.Settings(initialTab = 0)) }
-                                .testTag("welcome_setup_key_button"),
+                            borderColor = colors.amber.copy(alpha = 0.45f),
+                            pressedScale = 0.94f,
+                            modifier = Modifier.testTag("welcome_setup_key_button"),
                         ) {
                             Text(
                                 text = "Atur",
                                 style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
                                 color = colors.amber,
                                 modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
                             )
@@ -391,8 +395,16 @@ fun WelcomeScreen(
                     horizontalArrangement = Arrangement.spacedBy(3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    val haptic = LocalHapticFeedback.current
                     categories.forEach { (catId, label) ->
                         val selected = selectedCategory == catId
+                        val interaction = remember { MutableInteractionSource() }
+                        val pressed by interaction.collectIsPressedAsState()
+                        val catScale by animateFloatAsState(
+                            targetValue = if (pressed) 0.93f else 1f,
+                            animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                            label = "cat_scale",
+                        )
                         val bg by animateColorAsState(
                             targetValue = if (selected) colors.primary else Color.Transparent,
                             animationSpec = spring(stiffness = Spring.StiffnessMedium),
@@ -405,9 +417,16 @@ fun WelcomeScreen(
                         )
                         Box(
                             modifier = Modifier
+                                .scale(catScale)
                                 .clip(RoundedCornerShape(50))
                                 .background(bg)
-                                .clickable { selectedCategory = catId }
+                                .clickable(
+                                    interactionSource = interaction,
+                                    indication = null,
+                                ) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    selectedCategory = catId
+                                }
                                 .padding(horizontal = 13.dp, vertical = 7.dp)
                                 .testTag("welcome_cat_$catId"),
                             contentAlignment = Alignment.Center,
@@ -457,52 +476,59 @@ private fun CompactModeTile(
 ) {
     val colors = LocalStudioColors.current
     val bgColor by animateColorAsState(
-        targetValue = if (selected) accent.copy(alpha = 0.08f) else colors.card,
+        targetValue = if (selected) accent.copy(alpha = 0.10f) else colors.card,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "mode_bg",
     )
     val borderColor by animateColorAsState(
-        targetValue = if (selected) accent.copy(alpha = 0.72f) else colors.border,
+        targetValue = if (selected) accent.copy(alpha = 0.78f) else colors.border,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "mode_border",
     )
-    Surface(
+    StudioInteractiveSurface(
+        onClick = onClick,
         shape = RoundedCornerShape(16.dp),
         color = bgColor,
-        border = BorderStroke(if (selected) 1.5.dp else 1.dp, borderColor),
-        modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .clickable { onClick() },
+        borderColor = borderColor,
+        pressedBorderColor = accent,
+        borderWidth = if (selected) 1.5.dp else 1.dp,
+        pressedScale = 0.96f,
+        modifier = modifier,
     ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(11.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .background(
-                        if (selected) accent else colors.secondary,
-                        RoundedCornerShape(10.dp),
-                    ),
-                contentAlignment = Alignment.Center,
+        Column(modifier = Modifier.fillMaxWidth()) {
+            AnimatedVisibility(visible = selected) {
+                StudioGradientHairline(accent = accent, alpha = 0.7f)
+            }
+            Column(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(11.dp),
             ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = if (selected) colors.primaryForeground else colors.mutedForeground,
-                    modifier = Modifier.size(17.dp),
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .background(
+                            if (selected) accent else colors.secondary,
+                            RoundedCornerShape(10.dp),
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = if (selected) colors.primaryForeground else colors.mutedForeground,
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontSize = 13.5.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    color = colors.foreground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-                fontSize = 13.5.sp,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                color = colors.foreground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
     }
 }
@@ -517,17 +543,14 @@ private fun QuickActionPill(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalStudioColors.current
-    Surface(
+    StudioInteractiveSurface(
+        onClick = onClick,
         shape = RoundedCornerShape(13.dp),
-        color = if (highlighted) accent.copy(alpha = 0.08f) else colors.card,
-        border = BorderStroke(
-            width = 1.dp,
-            color = if (highlighted) accent.copy(alpha = 0.45f) else colors.border,
-        ),
-        modifier = modifier
-            .height(42.dp)
-            .clip(RoundedCornerShape(13.dp))
-            .clickable { onClick() },
+        color = if (highlighted) accent.copy(alpha = 0.09f) else colors.card,
+        borderColor = if (highlighted) accent.copy(alpha = 0.45f) else colors.border,
+        pressedBorderColor = accent,
+        pressedScale = 0.95f,
+        modifier = modifier.height(42.dp),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 9.dp),
@@ -554,6 +577,7 @@ private fun StarterPromptCard(
     onPrefill: () -> Unit,
 ) {
     val colors = LocalStudioColors.current
+    val haptic = LocalHapticFeedback.current
     val accent = when {
         item.builderMode == BuilderMode.EMERGENT -> colors.emerald
         item.category == "design" -> colors.primary
@@ -573,14 +597,15 @@ private fun StarterPromptCard(
         else -> item.category
     }
 
-    Surface(
+    StudioInteractiveSurface(
+        onClick = onSend,
         shape = RoundedCornerShape(18.dp),
         color = colors.card,
-        border = BorderStroke(1.dp, colors.border),
+        borderColor = colors.border,
+        pressedBorderColor = accent.copy(alpha = 0.6f),
+        pressedScale = 0.975f,
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .clickable { onSend() }
             .testTag("starter_card_${item.id}"),
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -625,22 +650,35 @@ private fun StarterPromptCard(
                         )
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
-                        onClick = onPrefill,
-                        modifier = Modifier.size(36.dp),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = colors.secondary,
+                        border = BorderStroke(1.dp, colors.border),
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onPrefill()
+                            },
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.Edit,
-                            contentDescription = "Edit di Composer",
-                            tint = colors.mutedForeground,
-                            modifier = Modifier.size(16.dp),
-                        )
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.Edit,
+                                contentDescription = "Edit di Composer",
+                                tint = colors.mutedForeground,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
                     }
                     Icon(
                         imageVector = Icons.Filled.NorthEast,
                         contentDescription = "Kirim Prompt",
-                        tint = colors.mutedForeground,
+                        tint = accent,
                         modifier = Modifier.size(17.dp),
                     )
                 }

@@ -1,17 +1,24 @@
 package com.adamstudio.workspace.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -52,18 +59,14 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.UploadFile
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -74,9 +77,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
@@ -94,6 +103,7 @@ import com.adamstudio.workspace.domain.SidebarFilter
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
+import com.adamstudio.workspace.ui.theme.paletteForSkin
 import com.adamstudio.workspace.ui.viewmodel.SidebarGroup
 import com.adamstudio.workspace.ui.viewmodel.WorkspaceTelemetrySummary
 import java.text.NumberFormat
@@ -125,9 +135,11 @@ fun SidebarContent(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalStudioColors.current
+    val haptic = LocalHapticFeedback.current
     var renamingConv by remember { mutableStateOf<Conversation?>(null) }
     var renameText by remember { mutableStateOf("") }
     var telemetryExpanded by remember { mutableStateOf(true) }
+    var searchFocused by remember { mutableStateOf(false) }
     val collapsedBuckets = remember { mutableStateMapOf<String, Boolean>() }
 
     Column(
@@ -150,7 +162,7 @@ fun SidebarContent(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.weight(1f),
             ) {
-                AdamStudioBrandMark(size = 38.dp, cornerRadius = 11.dp)
+                AdamStudioBrandMark(size = 38.dp, cornerRadius = 11.dp, showGlow = true)
                 Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -187,16 +199,22 @@ fun SidebarContent(
             }
 
             if (onCloseDrawer != null) {
-                IconButton(
+                StudioInteractiveSurface(
                     onClick = onCloseDrawer,
-                    modifier = Modifier.size(40.dp),
+                    shape = CircleShape,
+                    color = colors.secondary,
+                    borderColor = colors.border,
+                    pressedScale = 0.88f,
+                    modifier = Modifier.size(36.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Close,
-                        contentDescription = "Tutup drawer",
-                        tint = colors.mutedForeground,
-                        modifier = Modifier.size(20.dp),
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Tutup drawer",
+                            tint = colors.mutedForeground,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
             }
         }
@@ -209,20 +227,50 @@ fun SidebarContent(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Surface(
-                shape = RoundedCornerShape(13.dp),
-                color = colors.primary,
+            val newChatInteraction = remember { MutableInteractionSource() }
+            val newChatPressed by newChatInteraction.collectIsPressedAsState()
+            val newChatScale by animateFloatAsState(
+                targetValue = if (newChatPressed) 0.96f else 1f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessMedium,
+                ),
+                label = "new_chat_scale",
+            )
+            val newChatShape = RoundedCornerShape(13.dp)
+            val newChatGradientEnd = remember(colors.primary, colors.violet) {
+                lerp(colors.primary, colors.violet, 0.22f)
+            }
+            Box(
                 modifier = Modifier
                     .weight(1f)
+                    .scale(newChatScale)
                     .height(42.dp)
-                    .clip(RoundedCornerShape(13.dp))
-                    .clickable { onNewChat() }
+                    .clip(newChatShape)
+                    .background(
+                        Brush.horizontalGradient(
+                            colors = listOf(colors.primary, newChatGradientEnd),
+                        ),
+                    )
+                    .border(
+                        width = 1.dp,
+                        color = Color.White.copy(alpha = 0.16f),
+                        shape = newChatShape,
+                    )
+                    .clickable(
+                        interactionSource = newChatInteraction,
+                        indication = null,
+                    ) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onNewChat()
+                    }
                     .testTag("sidebar_new_chat_button"),
+                contentAlignment = Alignment.Center,
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Add,
@@ -257,11 +305,16 @@ fun SidebarContent(
 
         Spacer(Modifier.height(10.dp))
 
-        // Sleek Search Bar
+        // Focus-Reactive Search Bar
+        val searchBorder by animateColorAsState(
+            targetValue = if (searchFocused || searchQuery.isNotEmpty()) colors.primary.copy(alpha = 0.6f) else colors.border,
+            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+            label = "sidebar_search_border",
+        )
         Surface(
             shape = RoundedCornerShape(12.dp),
-            color = colors.background.copy(alpha = 0.72f),
-            border = BorderStroke(1.dp, colors.border),
+            color = colors.background.copy(alpha = 0.78f),
+            border = BorderStroke(if (searchFocused) 1.3.dp else 1.dp, searchBorder),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp)
@@ -277,7 +330,7 @@ fun SidebarContent(
                 Icon(
                     imageVector = Icons.Filled.Search,
                     contentDescription = null,
-                    tint = colors.mutedForeground,
+                    tint = if (searchFocused || searchQuery.isNotEmpty()) colors.primary else colors.mutedForeground,
                     modifier = Modifier.size(17.dp),
                 )
                 Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
@@ -297,26 +350,40 @@ fun SidebarContent(
                         cursorBrush = SolidColor(colors.primary),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .onFocusChanged { searchFocused = it.isFocused }
                             .testTag("sidebar_search_input"),
                     )
                 }
-                if (searchQuery.isNotEmpty()) {
-                    Icon(
-                        imageVector = Icons.Filled.Close,
-                        contentDescription = "Bersihkan pencarian",
-                        tint = colors.mutedForeground,
+                AnimatedVisibility(
+                    visible = searchQuery.isNotEmpty(),
+                    enter = fadeIn() + scaleIn(initialScale = 0.7f),
+                    exit = fadeOut() + scaleOut(targetScale = 0.7f),
+                ) {
+                    Box(
                         modifier = Modifier
-                            .size(16.dp)
+                            .size(20.dp)
                             .clip(CircleShape)
-                            .clickable { onSearchChange("") },
-                    )
+                            .background(colors.secondary)
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSearchChange("")
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Bersihkan pencarian",
+                            tint = colors.mutedForeground,
+                            modifier = Modifier.size(13.dp),
+                        )
+                    }
                 }
             }
         }
 
         Spacer(Modifier.height(10.dp))
 
-        // Filter Pills with live counts
+        // Filter Pills with animated states & live counts
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -334,14 +401,39 @@ fun SidebarContent(
                     SidebarFilter.CANVAS -> telemetrySummary.canvasCount
                 }
                 val selected = activeFilter == filter
+                val pillBg by animateColorAsState(
+                    targetValue = if (selected) colors.primary else colors.background.copy(alpha = 0.55f),
+                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                    label = "filter_bg",
+                )
+                val pillBorder by animateColorAsState(
+                    targetValue = if (selected) colors.primary else colors.border,
+                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                    label = "filter_border",
+                )
+                val pillInteraction = remember { MutableInteractionSource() }
+                val pillPressed by pillInteraction.collectIsPressedAsState()
+                val pillScale by animateFloatAsState(
+                    targetValue = if (pillPressed) 0.93f else 1f,
+                    animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                    label = "filter_scale",
+                )
+
                 Surface(
                     shape = RoundedCornerShape(50),
-                    color = if (selected) colors.primary else colors.background.copy(alpha = 0.55f),
-                    border = BorderStroke(1.dp, if (selected) colors.primary else colors.border),
+                    color = pillBg,
+                    border = BorderStroke(1.dp, pillBorder),
                     modifier = Modifier
+                        .scale(pillScale)
                         .height(30.dp)
                         .clip(RoundedCornerShape(50))
-                        .clickable { onFilterChange(filter) }
+                        .clickable(
+                            interactionSource = pillInteraction,
+                            indication = null,
+                        ) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onFilterChange(filter)
+                        }
                         .testTag("sidebar_filter_${filter.id}"),
                 ) {
                     Row(
@@ -451,6 +543,7 @@ fun SidebarContent(
                                     renameText = conv.title
                                 },
                                 onDelete = { onDelete(conv.id) },
+                                modifier = Modifier.animateItem(),
                             )
                         }
                     }
@@ -515,6 +608,7 @@ fun SidebarContent(
                         label = "Key Pool",
                         value = keyStatusLabel,
                         valueColor = if (readyKeys > 0) colors.emerald else colors.amber,
+                        liveActive = readyKeys > 0,
                         modifier = Modifier.weight(1f),
                         onClick = onOpenSettings,
                     )
@@ -524,6 +618,7 @@ fun SidebarContent(
                         label = "Storage · Skin",
                         value = "Room · ${skin.label}",
                         valueColor = colors.foreground,
+                        skinPreview = skin,
                         modifier = Modifier.weight(1f),
                         onClick = onCycleSkin,
                     )
@@ -553,7 +648,10 @@ fun SidebarContent(
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
-                    .clickable { telemetryExpanded = !telemetryExpanded }
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        telemetryExpanded = !telemetryExpanded
+                    }
                     .padding(horizontal = 6.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -583,76 +681,123 @@ fun SidebarContent(
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                IconButton(
+                SidebarFooterIconBtn(
+                    icon = Icons.Filled.BookmarkBorder,
+                    contentDescription = "Bookmarks",
                     onClick = onOpenBookmarks,
-                    modifier = Modifier
-                        .size(38.dp)
-                        .testTag("sidebar_bookmarks_button"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.BookmarkBorder,
-                        contentDescription = "Bookmarks",
-                        tint = colors.mutedForeground,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-                IconButton(
+                    testTag = "sidebar_bookmarks_button",
+                )
+                SidebarFooterIconBtn(
+                    icon = Icons.Filled.Palette,
+                    contentDescription = "Ganti Tema",
                     onClick = onCycleSkin,
-                    modifier = Modifier
-                        .size(38.dp)
-                        .testTag("sidebar_theme_cycle_button"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Palette,
-                        contentDescription = "Ganti Tema",
-                        tint = colors.mutedForeground,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-                IconButton(
+                    testTag = "sidebar_theme_cycle_button",
+                )
+                SidebarFooterIconBtn(
+                    icon = Icons.Filled.Settings,
+                    contentDescription = stringResource(R.string.action_settings),
                     onClick = onOpenSettings,
-                    modifier = Modifier
-                        .size(38.dp)
-                        .testTag("sidebar_settings_button"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Settings,
-                        contentDescription = stringResource(R.string.action_settings),
-                        tint = colors.mutedForeground,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
+                    testTag = "sidebar_settings_button",
+                )
             }
         }
     }
 
     renamingConv?.let { target ->
-        AlertDialog(
-            onDismissRequest = { renamingConv = null },
-            containerColor = colors.card,
-            title = { Text("Ubah Nama Sesi") },
-            text = {
-                OutlinedTextField(
+        StudioAnimatedDialogShell(
+            onDismiss = { renamingConv = null },
+            maxWidth = 440.dp,
+            maxHeight = 360.dp,
+            accentColor = colors.primary,
+        ) {
+            StudioDialogHeader(
+                icon = Icons.Filled.Edit,
+                title = "Ubah Nama Sesi",
+                subtitle = "Berikan judul baru yang ringkas agar mudah dicari kembali.",
+                accent = colors.primary,
+                onDismiss = { renamingConv = null },
+            )
+            HorizontalDivider(color = colors.border.copy(alpha = 0.65f))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                StudioInputField(
                     value = renameText,
                     onValueChange = { renameText = it },
+                    label = "Judul Sesi",
+                    placeholder = "Masukkan judul sesi…",
+                    leadingIcon = Icons.Filled.ChatBubbleOutline,
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
                 )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onRename(target.id, renameText)
-                        renamingConv = null
-                    },
-                ) { Text("Simpan") }
-            },
-            dismissButton = {
-                TextButton(onClick = { renamingConv = null }) { Text("Batal") }
-            },
-        )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    StudioSecondaryButton(
+                        text = "Batal",
+                        onClick = { renamingConv = null },
+                        modifier = Modifier.weight(1f),
+                    )
+                    StudioPrimaryButton(
+                        text = "Simpan",
+                        enabled = renameText.isNotBlank(),
+                        onClick = {
+                            onRename(target.id, renameText.trim())
+                            renamingConv = null
+                        },
+                        modifier = Modifier.weight(1.25f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SidebarFooterIconBtn(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    testTag: String,
+) {
+    val colors = LocalStudioColors.current
+    val haptic = LocalHapticFeedback.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.88f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "sb_footer_scale",
+    )
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = if (pressed) colors.secondary else Color.Transparent,
+        modifier = Modifier
+            .scale(scale)
+            .size(36.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+            ) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
+            .testTag(testTag),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = colors.mutedForeground,
+                modifier = Modifier.size(18.dp),
+            )
+        }
     }
 }
 
@@ -665,14 +810,37 @@ private fun SidebarSquareAction(
     testTag: String,
 ) {
     val colors = LocalStudioColors.current
+    val haptic = LocalHapticFeedback.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.90f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium,
+        ),
+        label = "sb_sq_scale",
+    )
+    val border by animateColorAsState(
+        targetValue = if (pressed) tint.copy(alpha = 0.55f) else colors.border,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "sb_sq_border",
+    )
     Surface(
         shape = RoundedCornerShape(13.dp),
         color = colors.background.copy(alpha = 0.72f),
-        border = BorderStroke(1.dp, colors.border),
+        border = BorderStroke(1.dp, border),
         modifier = Modifier
+            .scale(scale)
             .size(42.dp)
             .clip(RoundedCornerShape(13.dp))
-            .clickable { onClick() }
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+            ) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
             .testTag(testTag),
     ) {
         Box(contentAlignment = Alignment.Center) {
@@ -694,34 +862,75 @@ private fun TelemetryBentoCard(
     value: String,
     valueColor: Color,
     modifier: Modifier = Modifier,
+    liveActive: Boolean = false,
+    skinPreview: ThemeSkin? = null,
     onClick: (() -> Unit)? = null,
 ) {
     val colors = LocalStudioColors.current
+    val haptic = LocalHapticFeedback.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && onClick != null) 0.96f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "bento_scale",
+    )
+    val border by animateColorAsState(
+        targetValue = if (pressed && onClick != null) iconTint.copy(alpha = 0.5f) else colors.border.copy(alpha = 0.85f),
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "bento_border",
+    )
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = colors.background.copy(alpha = 0.65f),
-        border = BorderStroke(1.dp, colors.border.copy(alpha = 0.85f)),
+        color = colors.background.copy(alpha = 0.72f),
+        border = BorderStroke(1.dp, border),
         modifier = modifier
+            .scale(scale)
             .clip(RoundedCornerShape(12.dp))
-            .let { if (onClick != null) it.clickable { onClick() } else it },
+            .let { m ->
+                if (onClick != null) {
+                    m.clickable(interactionSource = interaction, indication = null) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onClick()
+                    }
+                } else {
+                    m
+                }
+            },
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Icon(icon, null, tint = iconTint, modifier = Modifier.size(12.dp))
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontSize = 10.5.sp,
-                    color = colors.mutedForeground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(icon, null, tint = iconTint, modifier = Modifier.size(12.dp))
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 10.5.sp,
+                        color = colors.mutedForeground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (liveActive) {
+                    PulsingStatusDot(color = colors.emerald, active = true, size = 6.dp)
+                } else if (skinPreview != null) {
+                    val pal = remember(skinPreview) { paletteForSkin(skinPreview) }
+                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Box(modifier = Modifier.size(6.dp).background(pal.primary, CircleShape))
+                        Box(modifier = Modifier.size(6.dp).background(pal.emerald, CircleShape))
+                    }
+                }
             }
             Text(
                 text = value,
@@ -746,8 +955,10 @@ private fun SidebarConversationRow(
     onTogglePin: () -> Unit,
     onRenameClick: () -> Unit,
     onDelete: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = LocalStudioColors.current
+    val haptic = LocalHapticFeedback.current
     var menuOpen by remember { mutableStateOf(false) }
     val snippet = remember(conv, searchQuery) {
         if (searchQuery.isBlank()) null else StudioFormatUtils.extractSearchSnippet(conv, searchQuery)
@@ -755,30 +966,79 @@ private fun SidebarConversationRow(
     val isEmergent = remember(conv) { StudioFormatUtils.convIsEmergent(conv) }
     val fileCount = conv.workspace?.files?.size ?: 0
 
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val rowScale by animateFloatAsState(
+        targetValue = if (pressed) 0.975f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "conv_row_scale",
+    )
+    val rowBg by animateColorAsState(
+        targetValue = when {
+            isActive -> colors.primary.copy(alpha = 0.13f)
+            pressed -> colors.secondary.copy(alpha = 0.7f)
+            else -> Color.Transparent
+        },
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "conv_row_bg",
+    )
+    val rowBorder by animateColorAsState(
+        targetValue = if (isActive) colors.primary.copy(alpha = 0.42f) else Color.Transparent,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "conv_row_border",
+    )
+    val accentHeight by animateDpAsState(
+        targetValue = if (isActive) 22.dp else 0.dp,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "conv_accent_h",
+    )
+
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = if (isActive) colors.primary.copy(alpha = 0.13f) else Color.Transparent,
-        border = if (isActive) BorderStroke(1.dp, colors.primary.copy(alpha = 0.35f)) else null,
-        modifier = Modifier
+        color = rowBg,
+        border = if (isActive) BorderStroke(1.dp, rowBorder) else null,
+        modifier = modifier
             .fillMaxWidth()
+            .scale(rowScale)
             .clip(RoundedCornerShape(12.dp))
-            .clickable { onClick() }
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+            ) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
             .testTag("sidebar_conv_${conv.id}"),
     ) {
-        Column(
-            modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(
-                    imageVector = if (isEmergent || conv.githubProject != null) Icons.Filled.Code else Icons.Filled.ChatBubbleOutline,
-                    contentDescription = null,
-                    tint = if (isEmergent) colors.emerald else colors.primary,
-                    modifier = Modifier.size(16.dp),
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (isActive) {
+                Box(
+                    modifier = Modifier
+                        .padding(start = 3.dp)
+                        .width(3.dp)
+                        .height(accentHeight)
+                        .background(
+                            if (isEmergent) colors.emerald else colors.primary,
+                            CircleShape,
+                        ),
                 )
+            }
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = if (isActive) 7.dp else 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = if (isEmergent || conv.githubProject != null) Icons.Filled.Code else Icons.Filled.ChatBubbleOutline,
+                        contentDescription = null,
+                        tint = if (isEmergent) colors.emerald else colors.primary,
+                        modifier = Modifier.size(16.dp),
+                    )
                 if (conv.pinned) {
                     Icon(
                         imageVector = Icons.Filled.PushPin,
@@ -939,4 +1199,5 @@ private fun SidebarConversationRow(
             }
         }
     }
+}
 }

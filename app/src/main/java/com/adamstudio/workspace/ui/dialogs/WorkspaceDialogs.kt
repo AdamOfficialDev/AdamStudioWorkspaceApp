@@ -2,16 +2,23 @@ package com.adamstudio.workspace.ui.dialogs
 
 import android.graphics.BitmapFactory
 import android.util.Base64
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -21,13 +28,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Code
@@ -44,22 +53,14 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Source
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -70,16 +71,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.adamstudio.workspace.data.model.AppSettings
 import com.adamstudio.workspace.data.model.BuilderMode
 import com.adamstudio.workspace.data.model.ContextMode
@@ -94,6 +98,15 @@ import com.adamstudio.workspace.domain.ContextManagerEngine
 import com.adamstudio.workspace.domain.ParsedImportResult
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.domain.UniversalChatImporter
+import com.adamstudio.workspace.ui.components.PulsingStatusDot
+import com.adamstudio.workspace.ui.components.StudioAnimatedDialogShell
+import com.adamstudio.workspace.ui.components.StudioDialogHeader
+import com.adamstudio.workspace.ui.components.StudioInputField
+import com.adamstudio.workspace.ui.components.StudioInteractiveSurface
+import com.adamstudio.workspace.ui.components.StudioPremiumSwitchRow
+import com.adamstudio.workspace.ui.components.StudioPrimaryButton
+import com.adamstudio.workspace.ui.components.StudioSecondaryButton
+import com.adamstudio.workspace.ui.components.StudioSectionSurface
 import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
 import com.adamstudio.workspace.ui.viewmodel.ContextTelemetry
@@ -114,6 +127,7 @@ fun ContextManagerDialog(
     onDismiss: () -> Unit,
 ) {
     val colors = LocalStudioColors.current
+    val haptic = LocalHapticFeedback.current
     val resolved = remember(settings, conversation) {
         ContextManagerEngine.resolveEffectiveContextConfig(settings, conversation)
     }
@@ -123,166 +137,241 @@ fun ContextManagerDialog(
     var dedupeCode by remember(resolved) { mutableStateOf(resolved.dedupeOldCode) }
     var smartRecall by remember(resolved) { mutableStateOf(resolved.smartRecall) }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = colors.popover,
-            border = BorderStroke(1.dp, colors.border),
+    val statusColor = if (telemetry.isOverFreeTier) colors.amber else colors.primary
+
+    StudioAnimatedDialogShell(
+        onDismiss = onDismiss,
+        maxWidth = 540.dp,
+        maxHeight = 680.dp,
+        accentColor = statusColor,
+    ) {
+        StudioDialogHeader(
+            icon = Icons.Filled.Memory,
+            title = "Manajemen Memori Konteks",
+            subtitle = "Atur strategi rolling window, deduplikasi kode, dan ringkasan AI.",
+            badgeText = "${telemetry.usagePct}%",
+            accent = statusColor,
+            onDismiss = onDismiss,
+        )
+
+        HorizontalDivider(color = colors.border.copy(alpha = 0.7f))
+
+        Column(
             modifier = Modifier
-                .fillMaxWidth(0.94f)
-                .heightIn(max = 650.dp),
+                .weight(1f, fill = false)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
+            StudioSectionSurface(
+                accent = statusColor,
+                borderColor = if (telemetry.isOverFreeTier) colors.amber.copy(alpha = 0.45f) else colors.border,
+            ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Filled.Memory, null, tint = colors.primary, modifier = Modifier.size(20.dp))
-                        Text("Manajemen Memori Konteks", style = MaterialTheme.typography.titleMedium, color = colors.foreground)
-                    }
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(40.dp)) {
-                        Icon(Icons.Filled.Close, contentDescription = "Tutup", tint = colors.mutedForeground)
-                    }
-                }
-
-                HorizontalDivider(color = colors.border)
-
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .verticalScroll(rememberScrollState())
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = colors.card,
-                        border = BorderStroke(1.dp, if (telemetry.isOverFreeTier) colors.amber.copy(alpha = 0.5f) else colors.border),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("Estimasi Terpakai", style = MaterialTheme.typography.labelMedium, color = colors.mutedForeground)
-                                Text(
-                                    text = "${StudioFormatUtils.formatCompactTokens(telemetry.tokenEstimate)} / ${StudioFormatUtils.formatCompactTokens(telemetry.contextLimit)} (${telemetry.usagePct}%)",
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    fontSize = 12.sp,
-                                    color = if (telemetry.isOverFreeTier) colors.amber else colors.foreground,
-                                )
-                            }
-                            LinearProgressIndicator(
-                                progress = { (telemetry.usagePct / 100f).coerceIn(0f, 1f) },
-                                modifier = Modifier.fillMaxWidth(),
-                                color = if (telemetry.isOverFreeTier) colors.amber else colors.primary,
-                            )
-                            if (telemetry.isOverFreeTier) {
-                                Text(
-                                    text = "Melebihi batas nyaman >250k token. Gunakan Smart Rolling atau Padatkan Konteks untuk menjaga kecepatan dan kuota.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.amber,
-                                )
-                            }
-                            conversation?.compactedContext?.let { cc ->
-                                Text(
-                                    text = "Aktif diringkas: ${cc.archivedCount ?: 0} pesan diarsip (${cc.estimatedTokens} tok ringkasan).",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.emerald,
-                                )
-                            }
-                        }
-                    }
-
-                    Text("Mode Sesi Ini", style = MaterialTheme.typography.titleSmall, color = colors.foreground)
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        ContextMode.entries.forEach { m ->
-                            FilterChip(
-                                selected = mode == m,
-                                onClick = { mode = m },
-                                label = { Text(m.label) },
-                            )
-                        }
-                    }
-
-                    Text("Pertahankan $recentCount pesan terbaru", style = MaterialTheme.typography.labelMedium, color = colors.foreground)
-                    Slider(
-                        value = recentCount.toFloat(),
-                        onValueChange = { recentCount = it.roundToInt().coerceIn(4, 40) },
-                        valueRange = 4f..40f,
-                    )
-
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("Auto-Summarize Pesan Lama", style = MaterialTheme.typography.bodyMedium, color = colors.foreground)
-                        Switch(checked = autoSummarize, onCheckedChange = { autoSummarize = it })
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("Deduplikasi Blok Kode Lama", style = MaterialTheme.typography.bodyMedium, color = colors.foreground)
-                        Switch(checked = dedupeCode, onCheckedChange = { dedupeCode = it })
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("Smart Recall Arsip", style = MaterialTheme.typography.bodyMedium, color = colors.foreground)
-                        Switch(checked = smartRecall, onCheckedChange = { smartRecall = it })
-                    }
-
-                    if (conversation != null) {
-                        Button(
-                            onClick = { onCompactWithAi(recentCount) },
-                            enabled = !isCompacting,
-                            modifier = Modifier.fillMaxWidth().testTag("context_compact_now_button"),
-                        ) {
-                            if (isCompacting) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.primaryForeground)
-                                Spacer(Modifier.width(8.dp))
-                                Text(compactProgress.ifBlank { "Meringkas Konteks…" })
-                            } else {
-                                Icon(Icons.Filled.Compress, null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Padatkan Konteks dengan AI Sekarang")
-                            }
-                        }
-
-                        if (conversation.compactedContext != null) {
-                            OutlinedButton(
-                                onClick = onResetCompacted,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text("Hapus Ringkasan (Kembali ke Riwayat Penuh)")
-                            }
-                        }
-                    }
-                }
-
-                HorizontalDivider(color = colors.border)
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(12.dp),
-                    horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    TextButton(onClick = onDismiss) { Text("Tutup") }
-                    Spacer(Modifier.width(8.dp))
-                    Button(
-                        onClick = {
-                            onUpdateConfig(
-                                ConversationContextConfig(
-                                    contextMode = mode,
-                                    recentMessages = recentCount,
-                                    autoSummarize = autoSummarize,
-                                    dedupeOldCode = dedupeCode,
-                                    smartRecall = smartRecall,
-                                )
-                            )
-                            onDismiss()
-                        },
-                        enabled = conversation != null,
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Text("Simpan Sesi")
+                        PulsingStatusDot(color = statusColor, active = telemetry.usagePct > 0, size = 7.dp)
+                        Text("Estimasi Terpakai", style = MaterialTheme.typography.labelMedium, color = colors.mutedForeground)
+                    }
+                    Text(
+                        text = "${StudioFormatUtils.formatCompactTokens(telemetry.tokenEstimate)} / ${StudioFormatUtils.formatCompactTokens(telemetry.contextLimit)}",
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (telemetry.isOverFreeTier) colors.amber else colors.foreground,
+                    )
+                }
+
+                val ratio = (telemetry.usagePct / 100f).coerceIn(0f, 1f)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(8.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(colors.secondary),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(ratio.coerceAtLeast(0.02f))
+                            .fillMaxHeight()
+                            .background(
+                                Brush.horizontalGradient(
+                                    colors = listOf(statusColor.copy(alpha = 0.8f), statusColor),
+                                ),
+                                RoundedCornerShape(50),
+                            ),
+                    )
+                }
+
+                if (telemetry.isOverFreeTier) {
+                    Text(
+                        text = "Melebihi batas nyaman >250k token. Gunakan Smart Rolling atau Padatkan Konteks untuk menjaga kecepatan dan kuota.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.amber,
+                    )
+                }
+                conversation?.compactedContext?.let { cc ->
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = colors.emerald.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, colors.emerald.copy(alpha = 0.35f)),
+                    ) {
+                        Text(
+                            text = "Aktif diringkas: ${cc.archivedCount ?: 0} pesan diarsip (${cc.estimatedTokens} tok ringkasan).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.emerald,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
                     }
                 }
             }
+
+            Text("Mode Sesi Ini", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = colors.foreground)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ContextMode.entries.forEach { m ->
+                    val selected = mode == m
+                    val bg by animateColorAsState(
+                        targetValue = if (selected) colors.primary.copy(alpha = 0.15f) else colors.card,
+                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                        label = "ctx_pill_bg",
+                    )
+                    val border by animateColorAsState(
+                        targetValue = if (selected) colors.primary else colors.border,
+                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                        label = "ctx_pill_border",
+                    )
+                    StudioInteractiveSurface(
+                        onClick = { mode = m },
+                        shape = RoundedCornerShape(11.dp),
+                        color = bg,
+                        borderColor = border,
+                        borderWidth = if (selected) 1.5.dp else 1.dp,
+                        pressedScale = 0.95f,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            if (selected) {
+                                Icon(Icons.Filled.Check, null, tint = colors.primary, modifier = Modifier.size(13.dp))
+                            }
+                            Text(
+                                text = m.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (selected) colors.primary else colors.foreground,
+                            )
+                        }
+                    }
+                }
+            }
+
+            StudioSectionSurface(accent = colors.primary) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Pertahankan pesan terbaru", style = MaterialTheme.typography.labelMedium, color = colors.foreground)
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = colors.primary.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.3f)),
+                    ) {
+                        Text(
+                            text = "$recentCount pesan",
+                            fontFamily = JetBrainsMonoFontFamily,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.primary,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+                Slider(
+                    value = recentCount.toFloat(),
+                    onValueChange = { recentCount = it.roundToInt().coerceIn(4, 40) },
+                    valueRange = 4f..40f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = colors.primary,
+                        activeTrackColor = colors.primary,
+                        inactiveTrackColor = colors.secondary,
+                    ),
+                )
+
+                HorizontalDivider(color = colors.border.copy(alpha = 0.55f))
+
+                StudioPremiumSwitchRow("Auto-Summarize Pesan Lama", autoSummarize, { autoSummarize = it })
+                StudioPremiumSwitchRow("Deduplikasi Blok Kode Lama", dedupeCode, { dedupeCode = it })
+                StudioPremiumSwitchRow("Smart Recall Arsip", smartRecall, { smartRecall = it })
+            }
+
+            if (conversation != null) {
+                StudioPrimaryButton(
+                    text = if (isCompacting) compactProgress.ifBlank { "Meringkas Konteks…" } else "Padatkan Konteks dengan AI Sekarang",
+                    icon = Icons.Filled.Compress,
+                    loading = isCompacting,
+                    enabled = !isCompacting,
+                    onClick = { onCompactWithAi(recentCount) },
+                    modifier = Modifier.testTag("context_compact_now_button"),
+                )
+
+                if (conversation.compactedContext != null) {
+                    StudioSecondaryButton(
+                        text = "Hapus Ringkasan (Kembali ke Riwayat Penuh)",
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onResetCompacted()
+                        },
+                        tint = colors.amber,
+                        borderColor = colors.amber.copy(alpha = 0.35f),
+                    )
+                }
+            }
+        }
+
+        HorizontalDivider(color = colors.border.copy(alpha = 0.7f))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            StudioSecondaryButton(
+                text = "Tutup",
+                onClick = onDismiss,
+                modifier = Modifier.weight(1f),
+            )
+            StudioPrimaryButton(
+                text = "Simpan Sesi",
+                icon = Icons.Filled.Check,
+                enabled = conversation != null,
+                onClick = {
+                    onUpdateConfig(
+                        ConversationContextConfig(
+                            contextMode = mode,
+                            recentMessages = recentCount,
+                            autoSummarize = autoSummarize,
+                            dedupeOldCode = dedupeCode,
+                            smartRecall = smartRecall,
+                        ),
+                    )
+                    onDismiss()
+                },
+                modifier = Modifier.weight(1.3f),
+            )
         }
     }
 }
@@ -301,6 +390,7 @@ fun GitHubConnectorDialog(
 ) {
     val colors = LocalStudioColors.current
     val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
 
     var slugInput by remember(connectedProject) {
         mutableStateOf(connectedProject?.let { "${it.owner}/${it.repo}" } ?: "")
@@ -318,245 +408,324 @@ fun GitHubConnectorDialog(
         }
     }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = colors.popover,
-            border = BorderStroke(1.dp, colors.border),
+    val accent = if (connectedProject != null) colors.emerald else colors.primary
+
+    StudioAnimatedDialogShell(
+        onDismiss = onDismiss,
+        maxWidth = 560.dp,
+        maxHeight = 690.dp,
+        accentColor = accent,
+    ) {
+        StudioDialogHeader(
+            icon = Icons.Filled.Source,
+            title = "GitHub Repo Connector",
+            subtitle = "Hubungkan repository untuk konteks file AI & sinkronisasi IDE.",
+            badgeText = connectedProject?.let { "${it.totalFiles} files" },
+            accent = accent,
+            onDismiss = onDismiss,
+        )
+
+        HorizontalDivider(color = colors.border.copy(alpha = 0.7f))
+
+        Column(
             modifier = Modifier
-                .fillMaxWidth(0.95f)
-                .heightIn(max = 680.dp),
+                .weight(1f, fill = false)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+            if (!hasToken) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.amber.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Filled.Source, null, tint = colors.primary, modifier = Modifier.size(20.dp))
-                        Text("GitHub Repo Connector", style = MaterialTheme.typography.titleMedium, color = colors.foreground)
-                    }
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(40.dp)) {
-                        Icon(Icons.Filled.Close, contentDescription = "Tutup", tint = colors.mutedForeground)
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = "Tambahkan GitHub PAT di Settings untuk repo privat & daftar repo otomatis.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.foreground,
+                            modifier = Modifier.weight(1f),
+                        )
+                        StudioInteractiveSurface(
+                            onClick = onOpenSettingsKeys,
+                            shape = RoundedCornerShape(9.dp),
+                            color = colors.amber.copy(alpha = 0.18f),
+                            borderColor = colors.amber.copy(alpha = 0.45f),
+                        ) {
+                            Text(
+                                text = "Isi PAT",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.amber,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
+                        }
                     }
                 }
+            } else {
+                StudioSecondaryButton(
+                    text = "Muat Daftar Repository GitHub Saya",
+                    icon = Icons.Filled.Source,
+                    enabled = !loading,
+                    tint = colors.primary,
+                    borderColor = colors.primary.copy(alpha = 0.42f),
+                    onClick = {
+                        scope.launch {
+                            loading = true
+                            errorMsg = null
+                            onListRepos().onSuccess { repos = it }.onFailure { errorMsg = it.message }
+                            loading = false
+                        }
+                    },
+                )
+            }
 
-                HorizontalDivider(color = colors.border)
-
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .verticalScroll(rememberScrollState())
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    if (!hasToken) {
-                        Surface(
+            if (repos.isNotEmpty()) {
+                StudioSectionSurface(accent = colors.primary) {
+                    Text("Pilih Repository (${repos.size})", style = MaterialTheme.typography.labelMedium, color = colors.mutedForeground)
+                    repos.take(12).forEach { r ->
+                        val isMatch = slugInput.equals(r.fullName, ignoreCase = true)
+                        StudioInteractiveSurface(
+                            onClick = {
+                                slugInput = r.fullName
+                                branchInput = r.defaultBranch
+                            },
                             shape = RoundedCornerShape(12.dp),
-                            color = colors.amber.copy(alpha = 0.12f),
-                            border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.4f)),
+                            color = if (isMatch) colors.primary.copy(alpha = 0.14f) else colors.background.copy(alpha = 0.7f),
+                            borderColor = if (isMatch) colors.primary else colors.border,
+                            pressedScale = 0.975f,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Row(
-                                modifier = Modifier.padding(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    text = "Tambahkan GitHub PAT di Settings untuk repo privat & daftar repo otomatis.",
+                                    text = r.fullName,
                                     style = MaterialTheme.typography.bodySmall,
+                                    fontFamily = JetBrainsMonoFontFamily,
                                     color = colors.foreground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
                                 )
-                                TextButton(onClick = onOpenSettingsKeys) { Text("Isi PAT") }
-                            }
-                        }
-                    } else {
-                        OutlinedButton(
-                            onClick = {
-                                scope.launch {
-                                    loading = true
-                                    errorMsg = null
-                                    onListRepos().onSuccess { repos = it }.onFailure { errorMsg = it.message }
-                                    loading = false
-                                }
-                            },
-                            enabled = !loading,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text("Muat Daftar Repository GitHub Saya")
-                        }
-                    }
-
-                    if (repos.isNotEmpty()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("Pilih Repository (${repos.size})", style = MaterialTheme.typography.labelMedium, color = colors.mutedForeground)
-                            repos.take(12).forEach { r ->
                                 Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = colors.card,
-                                    border = BorderStroke(1.dp, colors.border),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable {
-                                            slugInput = r.fullName
-                                            branchInput = r.defaultBranch
-                                        },
+                                    shape = RoundedCornerShape(50),
+                                    color = colors.primary.copy(alpha = 0.14f),
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(10.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(r.fullName, style = MaterialTheme.typography.bodySmall, fontFamily = JetBrainsMonoFontFamily, color = colors.foreground)
-                                        Text(r.defaultBranch, style = MaterialTheme.typography.labelSmall, color = colors.primary)
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    OutlinedTextField(
-                        value = slugInput,
-                        onValueChange = { slugInput = it },
-                        label = { Text("Repository (owner/repo atau URL GitHub)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("github_repo_slug_input"),
-                    )
-
-                    OutlinedTextField(
-                        value = branchInput,
-                        onValueChange = { branchInput = it },
-                        label = { Text("Branch (kosongkan = default)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-
-                    Button(
-                        onClick = {
-                            val parts = slugInput.trim()
-                                .removePrefix("https://github.com/")
-                                .removeSuffix(".git")
-                                .trim('/')
-                                .split('/')
-                            if (parts.size < 2) {
-                                errorMsg = "Format harus owner/repo"
-                                return@Button
-                            }
-                            scope.launch {
-                                loading = true
-                                errorMsg = null
-                                onConnectRepo(parts[0], parts[1], branchInput.ifBlank { null })
-                                    .onFailure { errorMsg = it.message }
-                                loading = false
-                            }
-                        },
-                        enabled = !loading && slugInput.isNotBlank(),
-                        modifier = Modifier.fillMaxWidth().testTag("github_connect_button"),
-                    ) {
-                        if (loading) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.primaryForeground)
-                            Spacer(Modifier.width(8.dp))
-                        }
-                        Text("Hubungkan Repository")
-                    }
-
-                    errorMsg?.let { err ->
-                        Text(err, style = MaterialTheme.typography.bodySmall, color = colors.destructive)
-                    }
-
-                    if (connectedProject != null) {
-                        HorizontalDivider(color = colors.border)
-                        Text(
-                            text = "Terhubung: ${connectedProject.owner}/${connectedProject.repo} @ ${connectedProject.branch} (${connectedProject.totalFiles} file)",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = colors.emerald,
-                        )
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = {
-                                    onCloneToIde()
-                                    onDismiss()
-                                },
-                                modifier = Modifier.weight(1f).testTag("github_clone_ide_button"),
-                            ) {
-                                Icon(Icons.Filled.Code, null, modifier = Modifier.size(15.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Klon ke IDE")
-                            }
-                            OutlinedButton(
-                                onClick = onDisconnect,
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("Lepas")
-                            }
-                        }
-
-                        OutlinedTextField(
-                            value = treeQuery,
-                            onValueChange = { treeQuery = it },
-                            label = { Text("Filter file untuk disematkan ke AI (${selectedTreePaths.size} dipilih)") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-
-                        val filteredPaths = remember(connectedProject.treePaths, treeQuery) {
-                            val q = treeQuery.trim().lowercase()
-                            connectedProject.treePaths
-                                .filter { q.isEmpty() || it.lowercase().contains(q) }
-                                .take(40)
-                        }
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            filteredPaths.forEach { p ->
-                                val checked = selectedTreePaths.contains(p)
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable {
-                                            if (checked) selectedTreePaths.remove(p) else if (selectedTreePaths.size < 16) selectedTreePaths.add(p)
-                                        }
-                                        .padding(vertical = 2.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Checkbox(
-                                        checked = checked,
-                                        onCheckedChange = {
-                                            if (checked) selectedTreePaths.remove(p) else if (selectedTreePaths.size < 16) selectedTreePaths.add(p)
-                                        },
-                                    )
                                     Text(
-                                        text = p,
+                                        text = r.defaultBranch,
+                                        style = MaterialTheme.typography.labelSmall,
                                         fontFamily = JetBrainsMonoFontFamily,
-                                        fontSize = 11.5.sp,
-                                        color = colors.foreground,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                                        fontSize = 10.sp,
+                                        color = colors.primary,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                                     )
                                 }
                             }
                         }
+                    }
+                }
+            }
 
-                        Button(
+            StudioSectionSurface(accent = accent) {
+                StudioInputField(
+                    value = slugInput,
+                    onValueChange = { slugInput = it },
+                    label = "Repository (owner/repo atau URL GitHub)",
+                    placeholder = "owner/repository",
+                    leadingIcon = Icons.Filled.Source,
+                    monospace = true,
+                    singleLine = true,
+                    inputTestTag = "github_repo_slug_input",
+                    accent = accent,
+                )
+
+                StudioInputField(
+                    value = branchInput,
+                    onValueChange = { branchInput = it },
+                    label = "Branch (kosongkan = default)",
+                    placeholder = "main",
+                    leadingIcon = Icons.Filled.Code,
+                    monospace = true,
+                    singleLine = true,
+                    accent = accent,
+                )
+
+                StudioPrimaryButton(
+                    text = "Hubungkan Repository",
+                    icon = Icons.Filled.Link,
+                    loading = loading,
+                    enabled = !loading && slugInput.isNotBlank(),
+                    accent = accent,
+                    onClick = {
+                        val parts = slugInput.trim()
+                            .removePrefix("https://github.com/")
+                            .removeSuffix(".git")
+                            .trim('/')
+                            .split('/')
+                        if (parts.size < 2) {
+                            errorMsg = "Format harus owner/repo"
+                            return@StudioPrimaryButton
+                        }
+                        scope.launch {
+                            loading = true
+                            errorMsg = null
+                            onConnectRepo(parts[0], parts[1], branchInput.ifBlank { null })
+                                .onFailure { errorMsg = it.message }
+                            loading = false
+                        }
+                    },
+                    modifier = Modifier.testTag("github_connect_button"),
+                )
+            }
+
+            errorMsg?.let { err ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.destructive.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, colors.destructive.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(err, style = MaterialTheme.typography.bodySmall, color = colors.destructive, modifier = Modifier.padding(11.dp))
+                }
+            }
+
+            if (connectedProject != null) {
+                StudioSectionSurface(accent = colors.emerald) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.emerald.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, colors.emerald.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            PulsingStatusDot(color = colors.emerald, active = true, size = 7.dp)
+                            Text(
+                                text = "${connectedProject.owner}/${connectedProject.repo} @ ${connectedProject.branch} (${connectedProject.totalFiles} file)",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.emerald,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        StudioPrimaryButton(
+                            text = "Klon ke IDE",
+                            icon = Icons.Filled.Code,
+                            accent = colors.emerald,
                             onClick = {
-                                onPinFiles(selectedTreePaths.toList())
+                                onCloneToIde()
                                 onDismiss()
                             },
-                            enabled = selectedTreePaths.isNotEmpty(),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text("Sematkan ${selectedTreePaths.size} File ke Konteks")
+                            modifier = Modifier
+                                .weight(1.25f)
+                                .testTag("github_clone_ide_button"),
+                        )
+                        StudioSecondaryButton(
+                            text = "Lepas",
+                            onClick = onDisconnect,
+                            tint = colors.destructive,
+                            borderColor = colors.destructive.copy(alpha = 0.35f),
+                            modifier = Modifier.weight(0.75f),
+                        )
+                    }
+
+                    StudioInputField(
+                        value = treeQuery,
+                        onValueChange = { treeQuery = it },
+                        label = "Filter file disematkan (${selectedTreePaths.size} dipilih)",
+                        placeholder = "src/...",
+                        leadingIcon = Icons.Filled.Search,
+                        monospace = true,
+                        singleLine = true,
+                        accent = colors.emerald,
+                    )
+
+                    val filteredPaths = remember(connectedProject.treePaths, treeQuery) {
+                        val q = treeQuery.trim().lowercase()
+                        connectedProject.treePaths
+                            .filter { q.isEmpty() || it.lowercase().contains(q) }
+                            .take(40)
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        filteredPaths.forEach { p ->
+                            val checked = selectedTreePaths.contains(p)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (checked) colors.emerald.copy(alpha = 0.11f) else colors.background.copy(alpha = 0.55f))
+                                    .border(
+                                        1.dp,
+                                        if (checked) colors.emerald.copy(alpha = 0.45f) else colors.border.copy(alpha = 0.6f),
+                                        RoundedCornerShape(10.dp),
+                                    )
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        if (checked) selectedTreePaths.remove(p) else if (selectedTreePaths.size < 16) selectedTreePaths.add(p)
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(9.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(if (checked) colors.emerald else colors.secondary)
+                                        .border(1.dp, if (checked) colors.emerald else colors.border, RoundedCornerShape(5.dp)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (checked) {
+                                        Icon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size(12.dp))
+                                    }
+                                }
+                                Text(
+                                    text = p,
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 11.5.sp,
+                                    color = colors.foreground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
                         }
                     }
+
+                    StudioPrimaryButton(
+                        text = "Sematkan ${selectedTreePaths.size} File ke Konteks",
+                        icon = Icons.Filled.Check,
+                        enabled = selectedTreePaths.isNotEmpty(),
+                        accent = colors.emerald,
+                        onClick = {
+                            onPinFiles(selectedTreePaths.toList())
+                            onDismiss()
+                        },
+                    )
                 }
             }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun GitHubPushDialog(
     hasToken: Boolean,
@@ -583,203 +752,238 @@ fun GitHubPushDialog(
     var pushResult by remember { mutableStateOf<GitHubPushResult?>(null) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = colors.popover,
-            border = BorderStroke(1.dp, colors.border),
+    StudioAnimatedDialogShell(
+        onDismiss = onDismiss,
+        maxWidth = 560.dp,
+        maxHeight = 680.dp,
+        accentColor = colors.primary,
+    ) {
+        StudioDialogHeader(
+            icon = Icons.Filled.CloudUpload,
+            title = "Smart GitHub Push",
+            subtitle = "Analisis diff file IDE, buat pesan commit AI, dan push ke branch.",
+            badgeText = branch.ifBlank { "main" },
+            accent = colors.primary,
+            onDismiss = onDismiss,
+        )
+
+        HorizontalDivider(color = colors.border.copy(alpha = 0.7f))
+
+        Column(
             modifier = Modifier
-                .fillMaxWidth(0.95f)
-                .heightIn(max = 660.dp),
+                .weight(1f, fill = false)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+            if (!hasToken) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.amber.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Filled.CloudUpload, null, tint = colors.primary, modifier = Modifier.size(20.dp))
-                        Text("Smart GitHub Push", style = MaterialTheme.typography.titleMedium, color = colors.foreground)
-                    }
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(40.dp)) {
-                        Icon(Icons.Filled.Close, contentDescription = "Tutup", tint = colors.mutedForeground)
-                    }
-                }
-
-                HorizontalDivider(color = colors.border)
-
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .verticalScroll(rememberScrollState())
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    if (!hasToken) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = colors.amber.copy(alpha = 0.14f),
-                            border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.45f)),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text("GitHub PAT wajib diisi untuk Push.", style = MaterialTheme.typography.bodySmall, color = colors.foreground, modifier = Modifier.weight(1f))
-                                TextButton(onClick = onOpenSettingsKeys) { Text("Buka Settings") }
-                            }
-                        }
-                    }
-
-                    OutlinedTextField(
-                        value = repoSlug,
-                        onValueChange = { repoSlug = it },
-                        label = { Text("Target Repo (owner/repo)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = branch,
-                        onValueChange = { branch = it },
-                        label = { Text("Branch Target") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("Sertakan .github/workflows", style = MaterialTheme.typography.bodyMedium, color = colors.foreground)
-                        Switch(checked = includeWorkflows, onCheckedChange = { includeWorkflows = it })
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("Buat Branch Baru Jika Belum Ada", style = MaterialTheme.typography.bodyMedium, color = colors.foreground)
-                        Switch(checked = createBranch, onCheckedChange = { createBranch = it })
-                    }
-
-                    OutlinedButton(
-                        onClick = {
-                            val parts = repoSlug.trim().trim('/').split('/')
-                            if (parts.size < 2) {
-                                errorMsg = "Isi owner/repo dengan benar"
-                                return@OutlinedButton
-                            }
-                            scope.launch {
-                                busy = true
-                                errorMsg = null
-                                onAnalyzeDiff(parts[0], parts[1], branch.trim(), includeWorkflows, createBranch)
-                                    .onSuccess { diffSummary = it }
-                                    .onFailure { errorMsg = it.message }
-                                busy = false
-                            }
-                        },
-                        enabled = !busy && hasToken && repoSlug.isNotBlank(),
-                        modifier = Modifier.fillMaxWidth().testTag("github_analyze_diff_button"),
+                    Row(
+                        modifier = Modifier.padding(11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Text("Analisis Perubahan (Diff)")
-                    }
-
-                    diffSummary?.let { diff ->
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = colors.card,
-                            border = BorderStroke(1.dp, colors.border),
-                            modifier = Modifier.fillMaxWidth(),
+                        Text(
+                            text = "GitHub PAT wajib diisi untuk Push.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.foreground,
+                            modifier = Modifier.weight(1f),
+                        )
+                        StudioInteractiveSurface(
+                            onClick = onOpenSettingsKeys,
+                            shape = RoundedCornerShape(9.dp),
+                            color = colors.amber.copy(alpha = 0.18f),
+                            borderColor = colors.amber.copy(alpha = 0.45f),
                         ) {
-                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(
-                                    text = "+${diff.addedPaths.size} ditambah  •  ~${diff.modifiedPaths.size} diubah  •  -${diff.deletedPaths.size} dihapus  •  ${diff.unchangedCount} sama",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = colors.foreground,
-                                )
-                                if (diff.missingWorkflowScope) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Icon(Icons.Filled.Warning, null, tint = colors.amber, modifier = Modifier.size(16.dp))
-                                        Text("PAT tidak memiliki scope 'workflow'.", style = MaterialTheme.typography.bodySmall, color = colors.amber)
-                                    }
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            scope.launch {
-                                                busy = true
-                                                onGenerateCommit(diff, false).onSuccess { commitMessage = it }.onFailure { errorMsg = it.message }
-                                                busy = false
-                                            }
-                                        },
-                                        enabled = !busy,
-                                        modifier = Modifier.weight(1f),
-                                    ) { Text("AI Commit Short") }
-                                    OutlinedButton(
-                                        onClick = {
-                                            scope.launch {
-                                                busy = true
-                                                onGenerateCommit(diff, true).onSuccess { commitMessage = it }.onFailure { errorMsg = it.message }
-                                                busy = false
-                                            }
-                                        },
-                                        enabled = !busy,
-                                        modifier = Modifier.weight(1f),
-                                    ) { Text("AI Commit Detail") }
-                                }
-                            }
+                            Text(
+                                text = "Settings",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.amber,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            )
                         }
-                    }
-
-                    OutlinedTextField(
-                        value = commitMessage,
-                        onValueChange = { commitMessage = it },
-                        label = { Text("Commit Message") },
-                        minLines = 2,
-                        maxLines = 5,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-
-                    errorMsg?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.destructive) }
-
-                    pushResult?.let { res ->
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (res.ok) colors.emerald.copy(alpha = 0.14f) else colors.destructive.copy(alpha = 0.14f),
-                            border = BorderStroke(1.dp, if (res.ok) colors.emerald else colors.destructive),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(res.message, style = MaterialTheme.typography.bodySmall, color = colors.foreground)
-                                res.commitUrl?.let { url ->
-                                    TextButton(onClick = { runCatching { uriHandler.openUri(url) } }) {
-                                        Icon(Icons.Filled.Link, null, modifier = Modifier.size(15.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Buka Commit di GitHub")
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Button(
-                        onClick = {
-                            val parts = repoSlug.trim().trim('/').split('/')
-                            if (parts.size < 2) {
-                                errorMsg = "Isi owner/repo dengan benar"
-                                return@Button
-                            }
-                            scope.launch {
-                                busy = true
-                                errorMsg = null
-                                pushResult = onExecutePush(parts[0], parts[1], branch.trim(), commitMessage.trim(), includeWorkflows, createBranch)
-                                busy = false
-                            }
-                        },
-                        enabled = !busy && hasToken && repoSlug.isNotBlank() && commitMessage.isNotBlank(),
-                        modifier = Modifier.fillMaxWidth().testTag("github_push_execute_button"),
-                    ) {
-                        if (busy) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.primaryForeground)
-                            Spacer(Modifier.width(8.dp))
-                        }
-                        Text("Push ke GitHub")
                     }
                 }
             }
+
+            StudioSectionSurface(accent = colors.primary) {
+                StudioInputField(
+                    value = repoSlug,
+                    onValueChange = { repoSlug = it },
+                    label = "Target Repo (owner/repo)",
+                    placeholder = "owner/repository",
+                    leadingIcon = Icons.Filled.Source,
+                    monospace = true,
+                    singleLine = true,
+                )
+                StudioInputField(
+                    value = branch,
+                    onValueChange = { branch = it },
+                    label = "Branch Target",
+                    placeholder = "main",
+                    leadingIcon = Icons.Filled.Code,
+                    monospace = true,
+                    singleLine = true,
+                )
+                HorizontalDivider(color = colors.border.copy(alpha = 0.55f))
+                StudioPremiumSwitchRow("Sertakan .github/workflows", includeWorkflows, { includeWorkflows = it })
+                StudioPremiumSwitchRow("Buat Branch Baru Jika Belum Ada", createBranch, { createBranch = it })
+            }
+
+            StudioSecondaryButton(
+                text = "Analisis Perubahan (Diff)",
+                icon = Icons.Filled.Search,
+                enabled = !busy && hasToken && repoSlug.isNotBlank(),
+                tint = colors.primary,
+                borderColor = colors.primary.copy(alpha = 0.42f),
+                onClick = {
+                    val parts = repoSlug.trim().trim('/').split('/')
+                    if (parts.size < 2) {
+                        errorMsg = "Isi owner/repo dengan benar"
+                        return@StudioSecondaryButton
+                    }
+                    scope.launch {
+                        busy = true
+                        errorMsg = null
+                        onAnalyzeDiff(parts[0], parts[1], branch.trim(), includeWorkflows, createBranch)
+                            .onSuccess { diffSummary = it }
+                            .onFailure { errorMsg = it.message }
+                        busy = false
+                    }
+                },
+                modifier = Modifier.testTag("github_analyze_diff_button"),
+            )
+
+            diffSummary?.let { diff ->
+                StudioSectionSurface(accent = colors.emerald) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        DiffCountPill("+${diff.addedPaths.size} ditambah", colors.emerald)
+                        DiffCountPill("~${diff.modifiedPaths.size} diubah", colors.amber)
+                        DiffCountPill("-${diff.deletedPaths.size} dihapus", colors.destructive)
+                        DiffCountPill("${diff.unchangedCount} sama", colors.mutedForeground)
+                    }
+                    if (diff.missingWorkflowScope) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Filled.Warning, null, tint = colors.amber, modifier = Modifier.size(16.dp))
+                            Text("PAT tidak memiliki scope 'workflow'.", style = MaterialTheme.typography.bodySmall, color = colors.amber)
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        StudioSecondaryButton(
+                            text = "AI Commit Short",
+                            icon = Icons.Filled.AutoAwesome,
+                            enabled = !busy,
+                            onClick = {
+                                scope.launch {
+                                    busy = true
+                                    onGenerateCommit(diff, false).onSuccess { commitMessage = it }.onFailure { errorMsg = it.message }
+                                    busy = false
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                        StudioSecondaryButton(
+                            text = "AI Commit Detail",
+                            icon = Icons.Filled.AutoAwesome,
+                            enabled = !busy,
+                            onClick = {
+                                scope.launch {
+                                    busy = true
+                                    onGenerateCommit(diff, true).onSuccess { commitMessage = it }.onFailure { errorMsg = it.message }
+                                    busy = false
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+
+            StudioSectionSurface(accent = colors.primary) {
+                StudioInputField(
+                    value = commitMessage,
+                    onValueChange = { commitMessage = it },
+                    label = "Commit Message",
+                    placeholder = "feat: ...",
+                    singleLine = false,
+                    minLines = 2,
+                    maxLines = 5,
+                    monospace = true,
+                )
+            }
+
+            errorMsg?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.destructive) }
+
+            pushResult?.let { res ->
+                Surface(
+                    shape = RoundedCornerShape(13.dp),
+                    color = if (res.ok) colors.emerald.copy(alpha = 0.14f) else colors.destructive.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, if (res.ok) colors.emerald else colors.destructive),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(res.message, style = MaterialTheme.typography.bodySmall, color = colors.foreground)
+                        res.commitUrl?.let { url ->
+                            StudioSecondaryButton(
+                                text = "Buka Commit di GitHub",
+                                icon = Icons.Filled.Link,
+                                tint = colors.emerald,
+                                borderColor = colors.emerald.copy(alpha = 0.45f),
+                                onClick = { runCatching { uriHandler.openUri(url) } },
+                            )
+                        }
+                    }
+                }
+            }
+
+            StudioPrimaryButton(
+                text = "Push ke GitHub",
+                icon = Icons.Filled.CloudUpload,
+                loading = busy,
+                enabled = !busy && hasToken && repoSlug.isNotBlank() && commitMessage.isNotBlank(),
+                onClick = {
+                    val parts = repoSlug.trim().trim('/').split('/')
+                    if (parts.size < 2) {
+                        errorMsg = "Isi owner/repo dengan benar"
+                        return@StudioPrimaryButton
+                    }
+                    scope.launch {
+                        busy = true
+                        errorMsg = null
+                        pushResult = onExecutePush(parts[0], parts[1], branch.trim(), commitMessage.trim(), includeWorkflows, createBranch)
+                        busy = false
+                    }
+                },
+                modifier = Modifier.testTag("github_push_execute_button"),
+            )
         }
+    }
+}
+
+@Composable
+private fun DiffCountPill(text: String, tint: Color) {
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = tint.copy(alpha = 0.14f),
+        border = BorderStroke(1.dp, tint.copy(alpha = 0.3f)),
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            fontFamily = JetBrainsMonoFontFamily,
+            fontSize = 10.5.sp,
+            color = tint,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+        )
     }
 }
 
@@ -795,95 +999,83 @@ fun ImportChatDialog(
         if (rawText.isBlank()) null else UniversalChatImporter.parseImportedChatContent(rawText)
     }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = colors.popover,
-            border = BorderStroke(1.dp, colors.border),
+    StudioAnimatedDialogShell(
+        onDismiss = onDismiss,
+        maxWidth = 540.dp,
+        maxHeight = 650.dp,
+        accentColor = colors.primary,
+    ) {
+        StudioDialogHeader(
+            icon = Icons.Filled.FileUpload,
+            title = "Impor Percakapan AI",
+            subtitle = "Google AI Studio JSON, ChatGPT, Claude, Backup, atau Markdown/Text.",
+            badgeText = parsed?.takeIf { it.ok }?.let { "${it.messages.size} msg" },
+            accent = colors.primary,
+            onDismiss = onDismiss,
+        )
+        HorizontalDivider(color = colors.border.copy(alpha = 0.7f))
+
+        Column(
             modifier = Modifier
-                .fillMaxWidth(0.94f)
-                .heightIn(max = 640.dp),
+                .weight(1f, fill = false)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+            StudioSectionSurface(accent = colors.primary) {
+                StudioSecondaryButton(
+                    text = "Pilih File (.json / .md / .txt)",
+                    icon = Icons.Filled.FileUpload,
+                    tint = colors.primary,
+                    borderColor = colors.primary.copy(alpha = 0.42f),
+                    onClick = { onPickImportFile { content -> rawText = content } },
+                    modifier = Modifier.testTag("import_pick_file_button"),
+                )
+
+                StudioInputField(
+                    value = rawText,
+                    onValueChange = { rawText = it },
+                    label = "Atau paste teks / JSON di sini",
+                    placeholder = "{ \"chunkedPrompt\": ... } atau transkrip Markdown…",
+                    singleLine = false,
+                    minLines = 6,
+                    maxLines = 10,
+                    monospace = true,
+                    inputTestTag = "import_paste_input",
+                )
+            }
+
+            parsed?.let { p ->
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (p.ok) colors.emerald.copy(alpha = 0.12f) else colors.destructive.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, if (p.ok) colors.emerald.copy(alpha = 0.55f) else colors.destructive.copy(alpha = 0.55f)),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Filled.FileUpload, null, tint = colors.primary, modifier = Modifier.size(20.dp))
-                        Text("Impor Percakapan AI", style = MaterialTheme.typography.titleMedium, color = colors.foreground)
-                    }
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(40.dp)) {
-                        Icon(Icons.Filled.Close, contentDescription = "Tutup", tint = colors.mutedForeground)
-                    }
-                }
-                HorizontalDivider(color = colors.border)
-
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .verticalScroll(rememberScrollState())
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Text(
-                        text = "Mendukung JSON Google AI Studio, ChatGPT, Claude, Adam Studio Backup, dan Markdown/Text (User: / Assistant:).",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.mutedForeground,
-                    )
-
-                    OutlinedButton(
-                        onClick = { onPickImportFile { content -> rawText = content } },
-                        modifier = Modifier.fillMaxWidth().testTag("import_pick_file_button"),
-                    ) {
-                        Icon(Icons.Filled.FileUpload, null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Pilih File (.json / .md / .txt)")
-                    }
-
-                    OutlinedTextField(
-                        value = rawText,
-                        onValueChange = { rawText = it },
-                        label = { Text("Atau paste teks / JSON di sini") },
-                        minLines = 6,
-                        maxLines = 10,
-                        modifier = Modifier.fillMaxWidth().testTag("import_paste_input"),
-                    )
-
-                    parsed?.let { p ->
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (p.ok) colors.emerald.copy(alpha = 0.12f) else colors.destructive.copy(alpha = 0.12f),
-                            border = BorderStroke(1.dp, if (p.ok) colors.emerald else colors.destructive),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                if (p.ok) {
-                                    Text("Format: ${p.sourceLabel ?: "Terdeteksi"}", style = MaterialTheme.typography.labelMedium, color = colors.emerald)
-                                    Text("Judul: ${p.title ?: "Imported Session"}", style = MaterialTheme.typography.bodySmall, color = colors.foreground)
-                                    Text("${p.messages.size} pesan • ~${StudioFormatUtils.formatCompactTokens(p.estimatedTokens)} token", style = MaterialTheme.typography.labelSmall, color = colors.mutedForeground)
-                                } else {
-                                    Text(p.error ?: "Format tidak dikenali", style = MaterialTheme.typography.bodySmall, color = colors.destructive)
-                                }
-                            }
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (p.ok) {
+                            Text("Format: ${p.sourceLabel ?: "Terdeteksi"}", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = colors.emerald)
+                            Text("Judul: ${p.title ?: "Imported Session"}", style = MaterialTheme.typography.bodySmall, color = colors.foreground)
+                            Text("${p.messages.size} pesan • ~${StudioFormatUtils.formatCompactTokens(p.estimatedTokens)} token", style = MaterialTheme.typography.labelSmall, color = colors.mutedForeground)
+                        } else {
+                            Text(p.error ?: "Format tidak dikenali", style = MaterialTheme.typography.bodySmall, color = colors.destructive)
                         }
-                    }
-
-                    Button(
-                        onClick = {
-                            if (parsed != null && parsed.ok) {
-                                onImportParsed(parsed)
-                                onDismiss()
-                            }
-                        },
-                        enabled = parsed?.ok == true,
-                        modifier = Modifier.fillMaxWidth().testTag("import_confirm_button"),
-                    ) {
-                        Text("Impor Sekarang")
                     }
                 }
             }
+
+            StudioPrimaryButton(
+                text = "Impor Sekarang",
+                icon = Icons.Filled.FileUpload,
+                enabled = parsed?.ok == true,
+                onClick = {
+                    if (parsed != null && parsed.ok) {
+                        onImportParsed(parsed)
+                        onDismiss()
+                    }
+                },
+                modifier = Modifier.testTag("import_confirm_button"),
+            )
         }
     }
 }
@@ -896,68 +1088,85 @@ fun BookmarksDialog(
     onDismiss: () -> Unit,
 ) {
     val colors = LocalStudioColors.current
+    val haptic = LocalHapticFeedback.current
     val starred = remember(conversations) {
         conversations.flatMap { conv ->
             conv.messages.filter { it.starred }.map { msg -> conv to msg }
         }.sortedByDescending { it.second.createdAt }
     }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = colors.popover,
-            border = BorderStroke(1.dp, colors.border),
-            modifier = Modifier
-                .fillMaxWidth(0.94f)
-                .heightIn(max = 600.dp),
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Filled.Bookmark, null, tint = colors.amber, modifier = Modifier.size(20.dp))
-                        Text("Pesan Ditandai (${starred.size})", style = MaterialTheme.typography.titleMedium, color = colors.foreground)
-                    }
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(40.dp)) {
-                        Icon(Icons.Filled.Close, contentDescription = "Tutup", tint = colors.mutedForeground)
-                    }
-                }
-                HorizontalDivider(color = colors.border)
+    StudioAnimatedDialogShell(
+        onDismiss = onDismiss,
+        maxWidth = 540.dp,
+        maxHeight = 620.dp,
+        accentColor = colors.amber,
+    ) {
+        StudioDialogHeader(
+            icon = Icons.Filled.Bookmark,
+            title = "Pesan Ditandai",
+            subtitle = "Lompat langsung ke jawaban penting di seluruh sesi.",
+            badgeText = "${starred.size}",
+            accent = colors.amber,
+            onDismiss = onDismiss,
+        )
+        HorizontalDivider(color = colors.border.copy(alpha = 0.7f))
 
-                if (starred.isEmpty()) {
-                    Box(modifier = Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                        Text("Belum ada pesan yang di-bookmark.", style = MaterialTheme.typography.bodyMedium, color = colors.mutedForeground)
-                    }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.weight(1f).padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+        if (starred.isEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 40.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .background(colors.amber.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
+                        .border(1.dp, colors.amber.copy(alpha = 0.35f), RoundedCornerShape(14.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Filled.Bookmark, null, tint = colors.amber, modifier = Modifier.size(21.dp))
+                }
+                Text("Belum ada pesan yang di-bookmark.", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = colors.foreground)
+                Text("Tekan ikon Bintang pada respons AI untuk menyimpannya di sini.", style = MaterialTheme.typography.bodySmall, color = colors.mutedForeground)
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(starred, key = { "${it.first.id}:${it.second.id}" }) { (conv, msg) ->
+                    StudioInteractiveSurface(
+                        onClick = {
+                            onSelectConversation(conv.id)
+                            onDismiss()
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.card,
+                        borderColor = colors.border,
+                        pressedScale = 0.975f,
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        items(starred, key = { "${it.first.id}:${it.second.id}" }) { (conv, msg) ->
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = colors.card,
-                                border = BorderStroke(1.dp, colors.border),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable {
-                                        onSelectConversation(conv.id)
-                                        onDismiss()
-                                    },
+                        Row(
+                            modifier = Modifier.padding(13.dp),
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(conv.title, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = colors.amber, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(msg.content, style = MaterialTheme.typography.bodySmall, color = colors.foreground, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                            }
+                            IconButton(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onUnstarMessage(conv.id, msg.id)
+                                },
+                                modifier = Modifier.size(34.dp),
                             ) {
-                                Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        Text(conv.title, style = MaterialTheme.typography.labelMedium, color = colors.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text(msg.content, style = MaterialTheme.typography.bodySmall, color = colors.foreground, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                                    }
-                                    IconButton(onClick = { onUnstarMessage(conv.id, msg.id) }, modifier = Modifier.size(36.dp)) {
-                                        Icon(Icons.Filled.Delete, contentDescription = "Hapus bookmark", tint = colors.mutedForeground, modifier = Modifier.size(16.dp))
-                                    }
-                                }
+                                Icon(Icons.Filled.Delete, contentDescription = "Hapus bookmark", tint = colors.mutedForeground, modifier = Modifier.size(16.dp))
                             }
                         }
                     }
@@ -982,7 +1191,7 @@ fun CommandPaletteDialog(
     val colors = LocalStudioColors.current
     var query by remember { mutableStateOf("") }
 
-    data class CmdAction(val id: String, val label: String, val icon: androidx.compose.ui.graphics.vector.ImageVector, val action: () -> Unit)
+    data class CmdAction(val id: String, val label: String, val icon: ImageVector, val action: () -> Unit)
 
     val actions = listOf(
         CmdAction("new", "Percakapan Baru", Icons.Filled.Add) { onNewChat(); onDismiss() },
@@ -1008,88 +1217,149 @@ fun CommandPaletteDialog(
     val filteredActions = actions.filter { q.isEmpty() || it.label.lowercase().contains(q) }
     val filteredConvs = conversations.filter { q.isEmpty() || it.title.lowercase().contains(q) }.take(8)
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = colors.popover,
-            border = BorderStroke(1.dp, colors.border),
+    StudioAnimatedDialogShell(
+        onDismiss = onDismiss,
+        maxWidth = 540.dp,
+        maxHeight = 610.dp,
+        accentColor = colors.primary,
+    ) {
+        Row(
             modifier = Modifier
-                .fillMaxWidth(0.94f)
-                .heightIn(max = 580.dp),
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+            StudioInputField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = "Cari perintah atau percakapan…",
+                leadingIcon = Icons.Filled.Search,
+                singleLine = true,
+                inputTestTag = "command_palette_search",
+                trailingContent = if (query.isNotEmpty()) {
+                    {
+                        Box(
+                            modifier = Modifier
+                                .size(20.dp)
+                                .clip(CircleShape)
+                                .background(colors.secondary)
+                                .clickable { query = "" },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = "Bersihkan", tint = colors.mutedForeground, modifier = Modifier.size(12.dp))
+                        }
+                    }
+                } else null,
+                modifier = Modifier.weight(1f),
+            )
+            Surface(
+                shape = CircleShape,
+                color = colors.secondary,
+                border = BorderStroke(1.dp, colors.border),
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .clickable { onDismiss() },
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(Icons.Filled.Close, contentDescription = "Tutup", tint = colors.mutedForeground, modifier = Modifier.size(16.dp))
+                }
+            }
+        }
+        HorizontalDivider(color = colors.border.copy(alpha = 0.7f))
+
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            items(filteredActions, key = { it.id }) { item ->
+                StudioInteractiveSurface(
+                    onClick = item.action,
+                    shape = RoundedCornerShape(13.dp),
+                    color = colors.card,
+                    borderColor = colors.border,
+                    pressedScale = 0.975f,
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Icon(Icons.Filled.Search, null, tint = colors.primary, modifier = Modifier.size(18.dp))
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        placeholder = { Text("Cari perintah atau percakapan…") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f).testTag("command_palette_search"),
-                    )
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(40.dp)) {
-                        Icon(Icons.Filled.Close, contentDescription = "Tutup", tint = colors.mutedForeground)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .background(colors.primary.copy(alpha = 0.14f), RoundedCornerShape(9.dp))
+                                .border(1.dp, colors.primary.copy(alpha = 0.25f), RoundedCornerShape(9.dp)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(item.icon, null, tint = colors.primary, modifier = Modifier.size(16.dp))
+                        }
+                        Text(
+                            text = item.label,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.foreground,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = colors.mutedForeground, modifier = Modifier.size(16.dp))
                     }
                 }
-                HorizontalDivider(color = colors.border)
+            }
 
-                LazyColumn(
-                    modifier = Modifier.weight(1f).padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    items(filteredActions, key = { it.id }) { item ->
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = colors.card,
+            if (filteredConvs.isNotEmpty()) {
+                item {
+                    Text(
+                        text = "PERCAKAPAN TERKINI",
+                        style = MaterialTheme.typography.labelSmall,
+                        letterSpacing = 0.8.sp,
+                        color = colors.mutedForeground,
+                        modifier = Modifier.padding(top = 8.dp, bottom = 3.dp, start = 4.dp),
+                    )
+                }
+                items(filteredConvs, key = { "conv-${it.id}" }) { conv ->
+                    StudioInteractiveSurface(
+                        onClick = {
+                            onSelectConversation(conv.id)
+                            onDismiss()
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.card,
+                        borderColor = colors.border,
+                        pressedScale = 0.975f,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { item.action() },
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Icon(item.icon, null, tint = colors.primary, modifier = Modifier.size(18.dp))
-                                Text(item.label, style = MaterialTheme.typography.bodyMedium, color = colors.foreground)
-                            }
-                        }
-                    }
-
-                    if (filteredConvs.isNotEmpty()) {
-                        item {
                             Text(
-                                "Percakapan",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.mutedForeground,
-                                modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
+                                text = conv.title,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.foreground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
                             )
-                        }
-                        items(filteredConvs, key = { "conv-${it.id}" }) { conv ->
                             Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = colors.card,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable {
-                                        onSelectConversation(conv.id)
-                                        onDismiss()
-                                    },
+                                shape = RoundedCornerShape(50),
+                                color = colors.secondary,
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(conv.title, style = MaterialTheme.typography.bodySmall, color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                    Text(StudioFormatUtils.shortModelTag(conv.model), fontFamily = JetBrainsMonoFontFamily, fontSize = 11.sp, color = colors.mutedForeground)
-                                }
+                                Text(
+                                    text = StudioFormatUtils.shortModelTag(conv.model),
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 10.sp,
+                                    color = colors.mutedForeground,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                )
                             }
                         }
                     }
@@ -1105,69 +1375,64 @@ fun ShortcutsDialog(
     onDismiss: () -> Unit,
 ) {
     val colors = LocalStudioColors.current
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = colors.popover,
-            border = BorderStroke(1.dp, colors.border),
-            modifier = Modifier
-                .fillMaxWidth(0.94f)
-                .heightIn(max = 580.dp),
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Filled.Keyboard, null, tint = colors.primary, modifier = Modifier.size(20.dp))
-                        Text("Slash Commands & Tips Studio", style = MaterialTheme.typography.titleMedium, color = colors.foreground)
-                    }
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(40.dp)) {
-                        Icon(Icons.Filled.Close, contentDescription = "Tutup", tint = colors.mutedForeground)
-                    }
-                }
-                HorizontalDivider(color = colors.border)
+    StudioAnimatedDialogShell(
+        onDismiss = onDismiss,
+        maxWidth = 540.dp,
+        maxHeight = 600.dp,
+        accentColor = colors.primary,
+    ) {
+        StudioDialogHeader(
+            icon = Icons.Filled.Keyboard,
+            title = "Slash Commands & Tips Studio",
+            subtitle = "Ketuk perintah untuk langsung menyisipkannya ke composer.",
+            badgeText = "${PersonaCatalog.SLASH_PROMPTS.size} cmds",
+            accent = colors.primary,
+            onDismiss = onDismiss,
+        )
+        HorizontalDivider(color = colors.border.copy(alpha = 0.7f))
 
-                LazyColumn(
-                    modifier = Modifier.weight(1f).padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            items(PersonaCatalog.SLASH_PROMPTS, key = { it.command }) { sp ->
+                StudioInteractiveSurface(
+                    onClick = {
+                        onInsertSlashTemplate(sp.template)
+                        onDismiss()
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.card,
+                    borderColor = colors.border,
+                    pressedScale = 0.975f,
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    items(PersonaCatalog.SLASH_PROMPTS, key = { it.command }) { sp ->
+                    Row(
+                        modifier = Modifier.padding(13.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
                         Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = colors.card,
-                            border = BorderStroke(1.dp, colors.border),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable {
-                                    onInsertSlashTemplate(sp.template)
-                                    onDismiss()
-                                },
+                            shape = RoundedCornerShape(9.dp),
+                            color = colors.primary.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.35f)),
                         ) {
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Surface(shape = RoundedCornerShape(6.dp), color = colors.primary.copy(alpha = 0.14f)) {
-                                    Text(
-                                        text = sp.command,
-                                        fontFamily = JetBrainsMonoFontFamily,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = colors.primary,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                    )
-                                }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(sp.title, style = MaterialTheme.typography.titleSmall, color = colors.foreground)
-                                    Text(sp.description, style = MaterialTheme.typography.bodySmall, color = colors.mutedForeground)
-                                }
-                            }
+                            Text(
+                                text = sp.command,
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.primary,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                            )
                         }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(sp.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = colors.foreground)
+                            Text(sp.description, style = MaterialTheme.typography.bodySmall, color = colors.mutedForeground)
+                        }
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = colors.mutedForeground, modifier = Modifier.size(16.dp))
                     }
                 }
             }
@@ -1189,40 +1454,47 @@ fun ImagePreviewDialog(
         }.getOrNull()
     }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = colors.popover,
-            border = BorderStroke(1.dp, colors.border),
-            modifier = Modifier
-                .fillMaxWidth(0.95f)
-                .padding(vertical = 24.dp),
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(title, style = MaterialTheme.typography.titleSmall, color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(40.dp)) {
-                        Icon(Icons.Filled.Close, contentDescription = "Tutup", tint = colors.mutedForeground)
-                    }
-                }
-                if (bmp != null) {
-                    Image(
-                        bitmap = bmp.asImageBitmap(),
-                        contentDescription = title,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 480.dp)
-                            .padding(12.dp),
-                    )
-                } else {
-                    Text("Gambar tidak dapat dirender.", style = MaterialTheme.typography.bodySmall, color = colors.mutedForeground, modifier = Modifier.padding(24.dp))
-                }
+    StudioAnimatedDialogShell(
+        onDismiss = onDismiss,
+        maxWidth = 560.dp,
+        maxHeight = 620.dp,
+        accentColor = colors.primary,
+    ) {
+        StudioDialogHeader(
+            icon = Icons.Filled.Fullscreen,
+            title = title,
+            subtitle = "Pratinjau lampiran gambar",
+            accent = colors.primary,
+            onDismiss = onDismiss,
+        )
+        HorizontalDivider(color = colors.border.copy(alpha = 0.7f))
+
+        if (bmp != null) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = colors.background,
+                border = BorderStroke(1.dp, colors.border),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+            ) {
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = title,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 460.dp)
+                        .padding(6.dp),
+                )
             }
+        } else {
+            Text(
+                text = "Gambar tidak dapat dirender.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.mutedForeground,
+                modifier = Modifier.padding(24.dp),
+            )
         }
     }
 }
