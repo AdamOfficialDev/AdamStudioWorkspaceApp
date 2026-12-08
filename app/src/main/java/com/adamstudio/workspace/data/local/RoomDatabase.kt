@@ -15,10 +15,12 @@ import com.adamstudio.workspace.data.model.Conversation
 import com.adamstudio.workspace.data.model.StudioBackupPayload
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.util.concurrent.ConcurrentHashMap
 
 @Entity(tableName = "conversations")
 data class ConversationEntity(
@@ -81,22 +83,66 @@ class StudioRepository(
         isLenient = true
     },
 ) {
+    private data class CachedConvEntry(
+        val updatedAt: Long,
+        val payloadLen: Int,
+        val payloadHash: Int,
+        val pinned: Boolean,
+        val conversation: Conversation,
+    )
+
+    private val decodeCache = ConcurrentHashMap<String, CachedConvEntry>()
+
     val conversationsFlow: Flow<List<Conversation>> = dao.observeAll().map { entities ->
-        entities.mapNotNull { entity ->
-            runCatching { json.decodeFromString<Conversation>(entity.payloadJson) }.getOrNull()
+        val activeIds = HashSet<String>(entities.size * 2)
+        val result = entities.mapNotNull { entity ->
+            activeIds.add(entity.id)
+            val len = entity.payloadJson.length
+            val hash = entity.payloadJson.hashCode()
+            val cached = decodeCache[entity.id]
+            if (cached != null &&
+                cached.updatedAt == entity.updatedAt &&
+                cached.payloadLen == len &&
+                cached.payloadHash == hash &&
+                cached.pinned == entity.pinned
+            ) {
+                cached.conversation
+            } else {
+                runCatching { json.decodeFromString<Conversation>(entity.payloadJson) }
+                    .getOrNull()
+                    ?.also { decoded ->
+                        decodeCache[entity.id] = CachedConvEntry(
+                            updatedAt = entity.updatedAt,
+                            payloadLen = len,
+                            payloadHash = hash,
+                            pinned = entity.pinned,
+                            conversation = decoded,
+                        )
+                    }
+            }
         }
-    }
+        decodeCache.keys.retainAll(activeIds)
+        result
+    }.flowOn(Dispatchers.IO)
 
     suspend fun saveConversation(conversation: Conversation) {
         withContext(Dispatchers.IO) {
             val sanitized = stripOversizedAttachmentData(conversation)
+            val encoded = json.encodeToString(sanitized)
+            decodeCache[sanitized.id] = CachedConvEntry(
+                updatedAt = sanitized.updatedAt,
+                payloadLen = encoded.length,
+                payloadHash = encoded.hashCode(),
+                pinned = sanitized.pinned,
+                conversation = sanitized,
+            )
             val entity = ConversationEntity(
                 id = sanitized.id,
                 title = sanitized.title,
                 updatedAt = sanitized.updatedAt,
                 createdAt = sanitized.createdAt,
                 pinned = sanitized.pinned,
-                payloadJson = json.encodeToString(sanitized),
+                payloadJson = encoded,
             )
             dao.upsert(entity)
         }
@@ -106,13 +152,21 @@ class StudioRepository(
         withContext(Dispatchers.IO) {
             val entities = conversations.map { conv ->
                 val sanitized = stripOversizedAttachmentData(conv)
+                val encoded = json.encodeToString(sanitized)
+                decodeCache[sanitized.id] = CachedConvEntry(
+                    updatedAt = sanitized.updatedAt,
+                    payloadLen = encoded.length,
+                    payloadHash = encoded.hashCode(),
+                    pinned = sanitized.pinned,
+                    conversation = sanitized,
+                )
                 ConversationEntity(
                     id = sanitized.id,
                     title = sanitized.title,
                     updatedAt = sanitized.updatedAt,
                     createdAt = sanitized.createdAt,
                     pinned = sanitized.pinned,
-                    payloadJson = json.encodeToString(sanitized),
+                    payloadJson = encoded,
                 )
             }
             dao.upsertAll(entities)
@@ -121,12 +175,14 @@ class StudioRepository(
 
     suspend fun deleteConversation(id: String) {
         withContext(Dispatchers.IO) {
+            decodeCache.remove(id)
             dao.deleteById(id)
         }
     }
 
     suspend fun clearAllConversations() {
         withContext(Dispatchers.IO) {
+            decodeCache.clear()
             dao.deleteAll()
         }
     }

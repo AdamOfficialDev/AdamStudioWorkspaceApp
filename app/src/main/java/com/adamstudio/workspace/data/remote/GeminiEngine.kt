@@ -1041,16 +1041,26 @@ class GeminiEngine(
                 val cmd = args.optString("command")
                 onStatus("Menjalankan di Daytona VM: ${cmd.take(50)}…")
                 val sbId = daytonaClient.ensureSandbox(ws.daytonaSandboxId, ws.projectId.orEmpty(), settings.daytonaApiKey, settings.daytonaApiUrl).getOrThrow()
-                val tb = daytonaClient.syncFiles(
-                    sandboxId = sbId,
-                    files = ws.files.values.map { it.path to it.content },
-                    deletedPaths = ws.deletedPaths,
-                    projectId = ws.projectId.orEmpty(),
-                    apiKey = settings.daytonaApiKey,
-                    apiUrl = settings.daytonaApiUrl,
-                )
+                val filesToSync = if (ws.files.isNotEmpty()) {
+                    WorkspaceEngine.scaffoldRunnableProjectFiles(ws.files, ws.plan?.title)
+                } else {
+                    emptyList()
+                }
+                val tb = if (filesToSync.isNotEmpty() || ws.deletedPaths.isNotEmpty()) {
+                    daytonaClient.syncFiles(
+                        sandboxId = sbId,
+                        files = filesToSync,
+                        deletedPaths = ws.deletedPaths,
+                        allowEmpty = ws.deletedPaths.isNotEmpty(),
+                        projectId = ws.projectId.orEmpty(),
+                        apiKey = settings.daytonaApiKey,
+                        apiUrl = settings.daytonaApiUrl,
+                    )
+                } else {
+                    daytonaClient.resolveToolboxBaseUrl(sbId, settings.daytonaApiKey, settings.daytonaApiUrl)
+                }
                 val exec = daytonaClient.execCommand(sbId, tb, cmd, cwd = "\$HOME/adam-app", apiKey = settings.daytonaApiKey, apiUrl = settings.daytonaApiUrl)
-                onWorkspaceUpdate(ws.copy(daytonaSandboxId = sbId))
+                onWorkspaceUpdate(ws.copy(daytonaSandboxId = sbId, vmBacked = true))
                 (exec.exitCode == 0) to JSONObject().put("exitCode", exec.exitCode).put("output", exec.output.takeLast(6000)).put("summary", "Exit ${exec.exitCode}")
             }
 
@@ -1058,17 +1068,18 @@ class GeminiEngine(
                 if (settings.daytonaApiKey.isBlank()) return false to JSONObject().put("error", "DAYTONA_API_KEY belum diisi.")
                 val port = args.optInt("port", 5173)
                 onStatus("Menjalankan Daytona Live Preview port $port…")
+                val filesToDeploy = WorkspaceEngine.scaffoldRunnableProjectFiles(ws.files, ws.plan?.title)
                 val out = daytonaClient.deployAndPreview(
                     sandboxId = ws.daytonaSandboxId,
                     projectId = ws.projectId.orEmpty(),
-                    files = ws.files.values.map { it.path to it.content },
+                    files = filesToDeploy,
                     deletedPaths = ws.deletedPaths,
                     port = port,
                     apiKey = settings.daytonaApiKey,
                     apiUrl = settings.daytonaApiUrl,
                 )
                 if (out.ok && !out.previewUrl.isNullOrBlank()) {
-                    onWorkspaceUpdate(ws.copy(daytonaSandboxId = out.sandboxId, daytonaPreviewUrl = out.previewUrl, daytonaPreviewToken = out.previewToken))
+                    onWorkspaceUpdate(ws.copy(daytonaSandboxId = out.sandboxId, daytonaPreviewUrl = out.previewUrl, daytonaPreviewToken = out.previewToken, vmBacked = true))
                 }
                 out.ok to JSONObject().put("ok", out.ok).put("previewUrl", out.previewUrl).put("output", out.output?.takeLast(4000)).put("summary", out.message ?: "Preview")
             }

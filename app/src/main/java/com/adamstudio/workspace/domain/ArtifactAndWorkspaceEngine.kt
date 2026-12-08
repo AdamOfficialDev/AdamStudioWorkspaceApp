@@ -422,6 +422,19 @@ object WorkspaceEngine {
 
         val bridgeScript = """<script>(function(){
 function s(type, payload){try{if(window.AdamBridge)window.AdamBridge.onMessage(JSON.stringify({type:type,payload:payload}));}catch(_){}}
+['log','warn','error'].forEach(function(fn){
+  var orig = console[fn];
+  console[fn] = function(){
+    try {
+      var msg = Array.prototype.slice.call(arguments).map(function(a){
+        if(typeof a === 'object'){try{return JSON.stringify(a);}catch(_){return String(a);}}
+        return String(a);
+      }).join(' ');
+      s('console', {level:fn, message:msg});
+    } catch(_){}
+    if(orig) orig.apply(console, arguments);
+  };
+});
 window.addEventListener('error',function(ev){s('build-error',{error:String(ev.error&&ev.error.stack||ev.message||'Runtime error')});});
 window.addEventListener('unhandledrejection',function(ev){s('build-error',{error:String(ev.reason||'Unhandled rejection')});});
 window.addEventListener('DOMContentLoaded',function(){s('build-ok',{});});
@@ -493,9 +506,25 @@ $bridgeScript
 
         val bootScript = """
 (function(payloadB64){
+  function postBridge(type, payload){
+    try { if(window.AdamBridge) window.AdamBridge.onMessage(JSON.stringify({type:type,payload:payload})); } catch(_){}
+  }
+  ['log','warn','error'].forEach(function(fn){
+    var orig = console[fn];
+    console[fn] = function(){
+      try {
+        var msg = Array.prototype.slice.call(arguments).map(function(a){
+          if(typeof a === 'object'){try{return JSON.stringify(a);}catch(_){return String(a);}}
+          return String(a);
+        }).join(' ');
+        postBridge('console', {level:fn, message:msg});
+      } catch(_){}
+      if(orig) orig.apply(console, arguments);
+    };
+  });
   function showBootError(err){
     var msg = (err && (err.stack || err.message)) ? String(err.stack || err.message) : String(err);
-    try { if(window.AdamBridge) window.AdamBridge.onMessage(JSON.stringify({type:'build-error',payload:{error:msg}})); } catch(_){}
+    postBridge('build-error',{error:msg});
     var rootEl = document.getElementById('root');
     if (rootEl) {
       rootEl.innerHTML = '<div style="margin:16px;padding:16px;font-family:monospace;background:#18181b;color:#fca5a5;border:1px solid rgba(239,68,68,.4);border-radius:12px;font-size:12px;white-space:pre-wrap;"><strong style="color:#f87171;display:block;margin-bottom:6px;">Preview Build / Runtime Error</strong>'+msg.replace(/</g,'&lt;')+'</div>';
@@ -536,6 +565,25 @@ $bridgeScript
         };
       }
     });
+    var MotionTagProxy = new Proxy({}, {
+      get: function(_t, tag) {
+        if (tag === '__esModule') return true;
+        return window.React.forwardRef(function MotionComp(props, ref) {
+          var clean = {};
+          var skip = {initial:1,animate:1,exit:1,transition:1,variants:1,whileHover:1,whileTap:1,whileInView:1,viewport:1,layout:1,layoutId:1};
+          for (var k in (props || {})) { if (!skip[k]) clean[k] = props[k]; }
+          if (ref) clean.ref = ref;
+          return window.React.createElement(String(tag), clean, props && props.children);
+        });
+      }
+    });
+    var FramerShim = {
+      __esModule: true,
+      motion: MotionTagProxy,
+      AnimatePresence: function(props){ return window.React.createElement(window.React.Fragment, null, props && props.children); },
+      useAnimation: function(){ return { start: function(){}, stop: function(){}, set: function(){} }; },
+      useInView: function(){ return true; }
+    };
     function resolveModulePath(fromPath, request) {
       if (!request.startsWith('.') && !request.startsWith('@/')) return null;
       var resolved = request;
@@ -571,6 +619,7 @@ $bridgeScript
         if (req === 'react-dom' || req === 'react-dom/client') return window.ReactDOM;
         if (req === 'react/jsx-runtime' || req === 'react/jsx-dev-runtime') return { jsx: window.React.createElement, jsxs: window.React.createElement, Fragment: window.React.Fragment };
         if (req === 'lucide-react') return LucideProxy;
+        if (req === 'framer-motion') return FramerShim;
         if (/\.(css|scss|less)$/.test(req)) return {};
         var target = resolveModulePath(modPath, req);
         if (target) return loadModule(target);
@@ -578,7 +627,10 @@ $bridgeScript
           var cnFn = function() { return Array.prototype.slice.call(arguments).filter(Boolean).join(' '); };
           return { cn: cnFn, twMerge: cnFn, clsx: cnFn, default: cnFn };
         }
-        throw new Error('Dependency "' + req + '" belum didukung di WebView Sandbox (file: ' + modPath + ').');
+        if (req === 'class-variance-authority') {
+          return { cva: function(base){ return function(){ return base || ''; }; } };
+        }
+        throw new Error('Dependency "' + req + '" memerlukan Daytona Cloud VM (file: ' + modPath + ').');
       }
       var fn = new Function('require', 'module', 'exports', 'React', 'ReactDOM', transformed);
       fn(localRequire, mod, mod.exports, window.React, window.ReactDOM);
@@ -591,7 +643,7 @@ $bridgeScript
     if (!AppComp) throw new Error('Komponen root tidak ditemukan di ' + ENTRY_PATH);
     var root = window.ReactDOM.createRoot(rootEl);
     root.render(window.React.createElement(AppComp));
-    try { if(window.AdamBridge) window.AdamBridge.onMessage(JSON.stringify({type:'build-ok',payload:{}})); } catch(_){}
+    postBridge('build-ok',{});
   } catch (err) {
     showBootError(err);
   }
@@ -633,27 +685,117 @@ $bridgeScript
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "tsc && vite build",
-    "preview": "vite preview"
+    "dev": "vite --host 0.0.0.0 --port 5173",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host 0.0.0.0 --port 5173"
   },
   "dependencies": {
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "lucide-react": "^0.469.0"
+    "lucide-react": "^0.469.0",
+    "clsx": "^2.1.1",
+    "tailwind-merge": "^2.5.4"
   },
   "devDependencies": {
-    "@types/react": "^18.3.0",
-    "@types/react-dom": "^18.3.0",
-    "@vitejs/plugin-react": "^4.3.0",
-    "autoprefixer": "^10.4.0",
-    "postcss": "^8.4.0",
-    "tailwindcss": "^3.4.0",
-    "typescript": "^5.4.0",
-    "vite": "^5.4.0"
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "autoprefixer": "^10.4.20",
+    "postcss": "^8.4.49",
+    "tailwindcss": "^3.4.15",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.11"
   }
 }
 """.trimIndent() + "\n"
+            }
+            if (!resultMap.containsKey("vite.config.ts") && !resultMap.containsKey("vite.config.js")) {
+                resultMap["vite.config.ts"] = """import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+import path from 'path';
+
+export default defineConfig({
+  plugins: [react()],
+  resolve: {
+    alias: {
+      '@': path.resolve(__dirname, './src'),
+    },
+  },
+  server: {
+    host: '0.0.0.0',
+    port: 5173,
+    allowedHosts: true,
+  },
+  preview: {
+    host: '0.0.0.0',
+    port: 5173,
+    allowedHosts: true,
+  },
+});
+"""
+            }
+            if (!resultMap.containsKey("tsconfig.json")) {
+                resultMap["tsconfig.json"] = """{
+  "compilerOptions": {
+    "target": "ES2020",
+    "useDefineForClassFields": true,
+    "lib": ["ES2020", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "skipLibCheck": true,
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "noEmit": true,
+    "jsx": "react-jsx",
+    "strict": false,
+    "baseUrl": ".",
+    "paths": {
+      "@/*": ["./src/*"]
+    }
+  },
+  "include": ["src", "App.tsx", "App.jsx"]
+}
+"""
+            }
+            if (!resultMap.containsKey("tailwind.config.js") && !resultMap.containsKey("tailwind.config.ts")) {
+                resultMap["tailwind.config.js"] = """/** @type {import('tailwindcss').Config} */
+export default {
+  content: [
+    "./index.html",
+    "./*.{js,ts,jsx,tsx}",
+    "./src/**/*.{js,ts,jsx,tsx}",
+  ],
+  theme: {
+    extend: {},
+  },
+  plugins: [],
+};
+"""
+            }
+            if (!resultMap.containsKey("postcss.config.js") && !resultMap.containsKey("postcss.config.cjs")) {
+                resultMap["postcss.config.js"] = """export default {
+  plugins: {
+    tailwindcss: {},
+    autoprefixer: {},
+  },
+};
+"""
+            }
+            if (!resultMap.containsKey("src/index.css") && !resultMap.containsKey("src/styles.css") && !resultMap.containsKey("index.css")) {
+                resultMap["src/index.css"] = """@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+}
+
+body {
+  margin: 0;
+  font-family: Inter, system-ui, -apple-system, sans-serif;
+}
+"""
             }
             if (!resultMap.containsKey("index.html")) {
                 resultMap["index.html"] = """<!doctype html>
@@ -675,9 +817,15 @@ $bridgeScript
                     resultMap.containsKey("src/App.tsx") || resultMap.containsKey("src/App.jsx") -> "./App"
                     else -> "../App"
                 }
+                val cssImport = when {
+                    resultMap.containsKey("src/index.css") -> "import './index.css';\n"
+                    resultMap.containsKey("src/styles.css") -> "import './styles.css';\n"
+                    resultMap.containsKey("index.css") -> "import '../index.css';\n"
+                    else -> ""
+                }
                 resultMap["src/main.tsx"] = """import React from 'react';
 import ReactDOM from 'react-dom/client';
-import App from '$appImport';
+${cssImport}import App from '$appImport';
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
@@ -687,7 +835,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
 """
             }
         } else if (!resultMap.containsKey("package.json")) {
-            resultMap["package.json"] = """{"name":"$slug","private":true,"version":"0.1.0","scripts":{"dev":"npx serve ."}}""" + "\n"
+            resultMap["package.json"] = """{"name":"$slug","private":true,"version":"0.1.0","scripts":{"dev":"npx -y serve -l tcp://0.0.0.0:5173 .","build":"echo 'Static HTML ready'"}}""" + "\n"
         }
 
         if (!resultMap.containsKey("README.md")) {

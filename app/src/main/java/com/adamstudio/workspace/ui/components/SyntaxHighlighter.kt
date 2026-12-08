@@ -172,8 +172,9 @@ fun highlightCode(
 ): AnnotatedString {
     if (code.isEmpty()) return AnnotatedString("")
     // Guard against pathological inputs while still keeping normal large files highlighted
+    if (code.length > 65_000) return AnnotatedString(code)
     val builder = AnnotatedString.Builder(code)
-    val n = code.length
+    val n = minOf(code.length, 20_000)
     val lang = language.trim().lowercase()
 
     if (lang == "diff" || lang == "patch") {
@@ -504,7 +505,7 @@ fun IdeCodeBlockCard(
     val allLines = remember(code) { code.lines() }
     val totalLines = allLines.size
     val isLongBlock = totalLines > 16
-    var collapsed by remember(totalLines) { mutableStateOf(false) }
+    var collapsed by remember(totalLines > 140) { mutableStateOf(totalLines > 140) }
 
     LaunchedEffect(copied) {
         if (copied) {
@@ -513,14 +514,15 @@ fun IdeCodeBlockCard(
         }
     }
 
-    val visibleCode = remember(code, collapsed, allLines) {
-        if (collapsed && allLines.size > 12) {
-            allLines.take(12).joinToString("\n")
+    val previewLineCap = if (totalLines > 140) 24 else 12
+    val visibleCode = remember(code, collapsed, allLines, previewLineCap) {
+        if (collapsed && allLines.size > previewLineCap) {
+            allLines.take(previewLineCap).joinToString("\n")
         } else {
             code
         }
     }
-    val visibleLineCount = if (collapsed && totalLines > 12) 12 else totalLines
+    val visibleLineCount = if (collapsed && totalLines > previewLineCap) previewLineCap else totalLines
 
     val highlighted = remember(visibleCode, language, syntaxTheme) {
         highlightCode(visibleCode, language, syntaxTheme)

@@ -1,6 +1,9 @@
 package com.adamstudio.workspace.ui.sheets
 
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.webkit.JavascriptInterface
@@ -28,6 +31,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -39,32 +43,43 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RocketLaunch
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Source
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.TabletAndroid
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.WebAsset
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -72,28 +87,34 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.adamstudio.workspace.data.model.VirtualWorkspace
+import com.adamstudio.workspace.data.remote.DaytonaSandboxSummary
+import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.domain.WorkspaceEngine
 import com.adamstudio.workspace.ui.components.EmergentPlanCard
 import com.adamstudio.workspace.ui.components.IdeCodeEditor
 import com.adamstudio.workspace.ui.components.PulsingStatusDot
+import com.adamstudio.workspace.ui.components.StudioAnimatedCopyPill
 import com.adamstudio.workspace.ui.components.StudioAnimatedDialogShell
 import com.adamstudio.workspace.ui.components.StudioDialogHeader
 import com.adamstudio.workspace.ui.components.StudioGradientHairline
@@ -106,13 +127,22 @@ import com.adamstudio.workspace.ui.components.StudioTabItem
 import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
 import com.adamstudio.workspace.ui.viewmodel.TerminalEntry
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.net.URLEncoder
+
+private data class WorkspaceConsoleEntry(
+    val id: String,
+    val level: String,
+    val message: String,
+)
 
 private class AdamWorkspaceJsBridge(
     private val mainHandler: Handler,
     private val onBuildError: (String) -> Unit,
     private val onBuildOk: () -> Unit,
+    private val onConsole: (String, String) -> Unit,
 ) {
     @JavascriptInterface
     fun onMessage(raw: String) {
@@ -124,16 +154,21 @@ private class AdamWorkspaceJsBridge(
                 when (type) {
                     "build-error" -> onBuildError(payload.optString("error", "Runtime/build error"))
                     "build-ok" -> onBuildOk()
+                    "console" -> {
+                        val level = payload.optString("level", "log")
+                        val msg = payload.optString("message", "")
+                        if (msg.isNotBlank()) onConsole(level, msg)
+                    }
                 }
             }
         }
     }
 }
 
-private enum class IdeViewport(val label: String) {
-    FULL("Full"),
-    TABLET("Tablet"),
-    MOBILE("375px"),
+private enum class IdeViewport(val label: String, val badge: String) {
+    FULL("Full", "100% Responsive"),
+    TABLET("Tablet", "768×1024"),
+    MOBILE("375px", "375×812 Mobile"),
 }
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -152,29 +187,81 @@ fun WorkspacePanelSheet(
     onExportZip: () -> Unit,
     onOpenGitHubPush: () -> Unit,
     onRunCommand: (String) -> Unit,
-    onDeployPreview: () -> Unit,
+    onDeployPreview: (Int) -> Unit,
     onStopSandbox: () -> Unit,
     onClearTerminal: () -> Unit,
     onFixWithAi: (String, String) -> Unit,
+    onSyncToDaytona: () -> Unit = {},
+    onPullFromDaytona: () -> Unit = {},
+    onFetchDevLogs: () -> Unit = {},
+    onScaffoldConfigs: () -> Unit = {},
+    onListSandboxes: suspend () -> List<DaytonaSandboxSummary> = { emptyList() },
+    onAttachSandbox: (String, Int) -> Unit = { _, _ -> },
+    onDeleteSandbox: suspend (String) -> Boolean = { false },
 ) {
     BackHandler { onClose() }
 
     val colors = LocalStudioColors.current
+    val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
+    val scope = rememberCoroutineScope()
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var useCloudVmPreview by remember(workspace.daytonaPreviewUrl) {
         mutableStateOf(!workspace.daytonaPreviewUrl.isNullOrBlank())
     }
+    var selectedPort by remember { mutableIntStateOf(5173) }
+    var showPortMenu by remember { mutableStateOf(false) }
     var viewport by remember { mutableStateOf(IdeViewport.FULL) }
     var buildError by remember(workspace.updatedAt) { mutableStateOf(workspace.lastBuildError) }
     var reloadNonce by remember { mutableIntStateOf(0) }
+    var showSandboxConsole by remember { mutableStateOf(false) }
+    val sandboxLogs = remember(workspace.projectId) { mutableStateListOf<WorkspaceConsoleEntry>() }
 
     var showCreateFileDialog by remember { mutableStateOf(false) }
     var newFilePath by remember { mutableStateOf("src/components/Widget.tsx") }
+    var showFileSearch by remember { mutableStateOf(false) }
+    var fileSearchQuery by remember { mutableStateOf("") }
+    var copiedActiveFile by remember(workspace.activePath) { mutableStateOf(false) }
+    var copiedPreviewUrl by remember { mutableStateOf(false) }
+    var copiedTerminalId by remember { mutableStateOf<String?>(null) }
     var terminalInput by remember { mutableStateOf("") }
+    val terminalListState = rememberLazyListState()
+
+    var sandboxes by remember { mutableStateOf<List<DaytonaSandboxSummary>>(emptyList()) }
+    var loadingSandboxes by remember { mutableStateOf(false) }
+    var sandboxesLoadedOnce by remember { mutableStateOf(false) }
+
+    LaunchedEffect(copiedActiveFile) {
+        if (copiedActiveFile) {
+            delay(1800)
+            copiedActiveFile = false
+        }
+    }
+    LaunchedEffect(copiedPreviewUrl) {
+        if (copiedPreviewUrl) {
+            delay(1800)
+            copiedPreviewUrl = false
+        }
+    }
+    LaunchedEffect(copiedTerminalId) {
+        if (copiedTerminalId != null) {
+            delay(1800)
+            copiedTerminalId = null
+        }
+    }
+    LaunchedEffect(terminalEntries.size, selectedTab) {
+        if (selectedTab == 2 && terminalEntries.isNotEmpty()) {
+            terminalListState.animateScrollToItem(terminalEntries.lastIndex)
+        }
+    }
 
     val sortedPaths = remember(workspace.files) { workspace.files.keys.sorted() }
+    val filteredPaths = remember(sortedPaths, fileSearchQuery) {
+        if (fileSearchQuery.isBlank()) sortedPaths
+        else sortedPaths.filter { it.contains(fileSearchQuery.trim(), ignoreCase = true) }
+    }
     val activePath = remember(workspace.activePath, sortedPaths) {
         if (workspace.activePath.isNotBlank() && workspace.files.containsKey(workspace.activePath)) {
             workspace.activePath
@@ -184,6 +271,10 @@ fun WorkspacePanelSheet(
     }
     val activeFile = workspace.files[activePath]
     val hasVmActive = !workspace.daytonaSandboxId.isNullOrBlank()
+    val totalLines = remember(workspace.files) {
+        workspace.files.values.sumOf { it.content.lines().size }
+    }
+    val sandboxErrorCount = sandboxLogs.count { it.level == "error" }
 
     Surface(
         color = colors.background,
@@ -196,7 +287,7 @@ fun WorkspacePanelSheet(
             // Top IDE Header
             Surface(color = colors.card) {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    StudioGradientHairline(accent = colors.emerald, alpha = 0.65f)
+                    StudioGradientHairline(accent = colors.emerald, alpha = 0.7f)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -211,7 +302,7 @@ fun WorkspacePanelSheet(
                             borderColor = colors.border,
                             pressedScale = 0.9f,
                             modifier = Modifier
-                                .size(40.dp)
+                                .size(38.dp)
                                 .testTag("workspace_close_button"),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
@@ -242,14 +333,14 @@ fun WorkspacePanelSheet(
                             ) {
                                 PulsingStatusDot(
                                     color = if (hasVmActive) colors.emerald else colors.primary,
-                                    active = hasVmActive,
+                                    active = hasVmActive || daytonaBusy,
                                     size = 6.5.dp,
                                 )
                                 Text(
-                                    text = "${workspace.files.size} file",
+                                    text = "${workspace.files.size} file • $totalLines ln",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontFamily = JetBrainsMonoFontFamily,
-                                    fontSize = 10.5.sp,
+                                    fontSize = 10.sp,
                                     color = colors.mutedForeground,
                                 )
                                 Surface(
@@ -261,11 +352,16 @@ fun WorkspacePanelSheet(
                                     ),
                                 ) {
                                     Text(
-                                        text = if (hasVmActive) "VM Aktif" else "Android Sandbox",
+                                        text = when {
+                                            daytonaBusy -> "VM Proses…"
+                                            !workspace.daytonaPreviewUrl.isNullOrBlank() -> "Daytona Live :$selectedPort"
+                                            hasVmActive -> "Daytona VM"
+                                            else -> "Sandbox"
+                                        },
                                         style = MaterialTheme.typography.labelSmall,
                                         fontSize = 9.5.sp,
                                         fontWeight = FontWeight.Medium,
-                                        color = if (hasVmActive) colors.emerald else colors.mutedForeground,
+                                        color = if (hasVmActive || daytonaBusy) colors.emerald else colors.mutedForeground,
                                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp),
                                     )
                                 }
@@ -279,7 +375,7 @@ fun WorkspacePanelSheet(
                             borderColor = colors.border,
                             pressedScale = 0.9f,
                             modifier = Modifier
-                                .size(40.dp)
+                                .size(38.dp)
                                 .testTag("workspace_export_zip_button"),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
@@ -287,7 +383,7 @@ fun WorkspacePanelSheet(
                                     Icons.Filled.FolderZip,
                                     contentDescription = "Ekspor ZIP",
                                     tint = colors.foreground,
-                                    modifier = Modifier.size(18.dp),
+                                    modifier = Modifier.size(17.dp),
                                 )
                             }
                         }
@@ -299,7 +395,7 @@ fun WorkspacePanelSheet(
                             borderColor = colors.primary.copy(alpha = 0.4f),
                             pressedScale = 0.9f,
                             modifier = Modifier
-                                .size(40.dp)
+                                .size(38.dp)
                                 .testTag("workspace_github_push_button"),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
@@ -307,7 +403,7 @@ fun WorkspacePanelSheet(
                                     Icons.Filled.Source,
                                     contentDescription = "Push ke GitHub",
                                     tint = colors.primary,
-                                    modifier = Modifier.size(18.dp),
+                                    modifier = Modifier.size(17.dp),
                                 )
                             }
                         }
@@ -349,6 +445,35 @@ fun WorkspacePanelSheet(
 
             HorizontalDivider(color = colors.border)
 
+            AnimatedVisibility(visible = daytonaBusy) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.card),
+                ) {
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth(),
+                        color = colors.emerald,
+                        trackColor = colors.secondary,
+                    )
+                    if (daytonaCommandLabel.isNotBlank()) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            PulsingStatusDot(color = colors.emerald, size = 6.dp)
+                            Text(
+                                text = "Daytona VM: $daytonaCommandLabel",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = JetBrainsMonoFontFamily,
+                                color = colors.emerald,
+                            )
+                        }
+                    }
+                }
+            }
+
             AnimatedContent(
                 targetState = selectedTab,
                 transitionSpec = {
@@ -359,7 +484,22 @@ fun WorkspacePanelSheet(
             ) { tabIndex ->
                 when (tabIndex) {
                     0 -> {
+                        val compiledHtml = remember(workspace.files, workspace.updatedAt, reloadNonce) {
+                            WorkspaceEngine.compileWorkspaceToHtml(workspace).first
+                        }
+                        val cloudUrlWithToken = remember(workspace.daytonaPreviewUrl, workspace.daytonaPreviewToken, reloadNonce) {
+                            val base = workspace.daytonaPreviewUrl ?: return@remember null
+                            val token = workspace.daytonaPreviewToken
+                            if (token.isNullOrBlank()) {
+                                base
+                            } else {
+                                val sep = if (base.contains('?')) '&' else '?'
+                                "${base}${sep}token=${URLEncoder.encode(token, "UTF-8")}"
+                            }
+                        }
+
                         Column(modifier = Modifier.fillMaxSize()) {
+                            // Preview Controls Strip
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -369,7 +509,7 @@ fun WorkspacePanelSheet(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                // Runtime switch: Sandbox vs Cloud VM
+                                // Sandbox toggle
                                 val sandboxBg by animateColorAsState(
                                     targetValue = if (!useCloudVmPreview) colors.emerald.copy(alpha = 0.16f) else colors.secondary,
                                     animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
@@ -433,12 +573,56 @@ fun WorkspacePanelSheet(
                                             )
                                         }
                                     }
-                                } else if (hasDaytonaKey) {
+                                }
+
+                                if (hasDaytonaKey) {
+                                    Box {
+                                        StudioInteractiveSurface(
+                                            onClick = { showPortMenu = true },
+                                            shape = RoundedCornerShape(9.dp),
+                                            color = colors.secondary,
+                                            borderColor = colors.border,
+                                            pressedScale = 0.94f,
+                                        ) {
+                                            Text(
+                                                text = ":$selectedPort",
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = colors.foreground,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                            )
+                                        }
+                                        DropdownMenu(
+                                            expanded = showPortMenu,
+                                            onDismissRequest = { showPortMenu = false },
+                                            containerColor = colors.popover,
+                                        ) {
+                                            listOf(5173, 3000, 8000, 8080, 4321).forEach { port ->
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Text(
+                                                            text = "Port :$port",
+                                                            fontFamily = JetBrainsMonoFontFamily,
+                                                            color = if (port == selectedPort) colors.emerald else colors.foreground,
+                                                            fontWeight = if (port == selectedPort) FontWeight.SemiBold else FontWeight.Normal,
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        selectedPort = port
+                                                        showPortMenu = false
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+
                                     StudioInteractiveSurface(
-                                        onClick = onDeployPreview,
+                                        onClick = { onDeployPreview(selectedPort) },
+                                        enabled = !daytonaBusy,
                                         shape = RoundedCornerShape(9.dp),
-                                        color = colors.primary.copy(alpha = 0.12f),
-                                        borderColor = colors.primary.copy(alpha = 0.4f),
+                                        color = colors.primary.copy(alpha = 0.14f),
+                                        borderColor = colors.primary.copy(alpha = 0.45f),
                                         pressedScale = 0.94f,
                                     ) {
                                         Row(
@@ -448,7 +632,7 @@ fun WorkspacePanelSheet(
                                         ) {
                                             Icon(Icons.Filled.PlayArrow, null, modifier = Modifier.size(13.dp), tint = colors.primary)
                                             Text(
-                                                text = "Run in Daytona",
+                                                text = if (workspace.daytonaPreviewUrl.isNullOrBlank()) "Run in Daytona" else "Redeploy",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 fontWeight = FontWeight.SemiBold,
                                                 color = colors.primary,
@@ -502,6 +686,34 @@ fun WorkspacePanelSheet(
                                     }
                                 }
 
+                                val consoleTint = if (sandboxErrorCount > 0) colors.destructive else colors.emerald
+                                StudioInteractiveSurface(
+                                    onClick = { showSandboxConsole = !showSandboxConsole },
+                                    shape = RoundedCornerShape(9.dp),
+                                    color = if (showSandboxConsole) consoleTint.copy(alpha = 0.16f) else colors.secondary,
+                                    borderColor = if (showSandboxConsole || sandboxErrorCount > 0) consoleTint.copy(alpha = 0.5f) else colors.border,
+                                    pressedScale = 0.94f,
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.Terminal,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(13.dp),
+                                            tint = if (showSandboxConsole || sandboxErrorCount > 0) consoleTint else colors.foreground,
+                                        )
+                                        Text(
+                                            text = if (sandboxLogs.isNotEmpty()) "Console (${sandboxLogs.size})" else "Console",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Medium,
+                                            color = if (showSandboxConsole || sandboxErrorCount > 0) consoleTint else colors.foreground,
+                                        )
+                                    }
+                                }
+
                                 StudioInteractiveSurface(
                                     onClick = {
                                         buildError = null
@@ -519,6 +731,63 @@ fun WorkspacePanelSheet(
                                     ) {
                                         Icon(Icons.Filled.Refresh, null, modifier = Modifier.size(13.dp), tint = colors.foreground)
                                         Text("Reload", style = MaterialTheme.typography.labelSmall, color = colors.foreground)
+                                    }
+                                }
+                            }
+
+                            // Active Daytona Cloud VM URL Bar
+                            AnimatedVisibility(visible = useCloudVmPreview && cloudUrlWithToken != null) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(colors.card)
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    PulsingStatusDot(color = colors.emerald, size = 6.dp)
+                                    Icon(Icons.Filled.Link, null, tint = colors.primary, modifier = Modifier.size(14.dp))
+                                    Text(
+                                        text = workspace.daytonaPreviewUrl.orEmpty(),
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontSize = 11.sp,
+                                        color = colors.mutedForeground,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    StudioAnimatedCopyPill(
+                                        copied = copiedPreviewUrl,
+                                        idleLabel = "URL",
+                                        copiedLabel = "Copied",
+                                        onClick = {
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                            cm.setPrimaryClip(ClipData.newPlainText("daytona-preview-url", cloudUrlWithToken.orEmpty()))
+                                            copiedPreviewUrl = true
+                                        },
+                                    )
+                                    StudioInteractiveSurface(
+                                        onClick = {
+                                            runCatching { uriHandler.openUri(cloudUrlWithToken.orEmpty()) }
+                                        },
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = colors.primary.copy(alpha = 0.14f),
+                                        borderColor = colors.primary.copy(alpha = 0.4f),
+                                        pressedScale = 0.94f,
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Icon(Icons.AutoMirrored.Filled.OpenInNew, null, modifier = Modifier.size(12.dp), tint = colors.primary)
+                                            Text(
+                                                text = "Browser",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = colors.primary,
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -579,20 +848,6 @@ fun WorkspacePanelSheet(
                                 }
                             }
 
-                            val compiledHtml = remember(workspace.files, workspace.updatedAt, reloadNonce) {
-                                WorkspaceEngine.compileWorkspaceToHtml(workspace).first
-                            }
-                            val cloudUrlWithToken = remember(workspace.daytonaPreviewUrl, workspace.daytonaPreviewToken, reloadNonce) {
-                                val base = workspace.daytonaPreviewUrl ?: return@remember null
-                                val token = workspace.daytonaPreviewToken
-                                if (token.isNullOrBlank()) {
-                                    base
-                                } else {
-                                    val sep = if (base.contains('?')) '&' else '?'
-                                    "${base}${sep}token=${URLEncoder.encode(token, "UTF-8")}"
-                                }
-                            }
-
                             BoxWithConstraints(
                                 modifier = Modifier
                                     .weight(1f)
@@ -611,72 +866,233 @@ fun WorkspacePanelSheet(
                                     animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                                     label = "workspace_vp_width",
                                 )
-                                val frameShape = if (viewport == IdeViewport.FULL) RoundedCornerShape(0.dp) else RoundedCornerShape(18.dp)
+                                val frameShape = if (viewport == IdeViewport.FULL) RoundedCornerShape(0.dp) else RoundedCornerShape(22.dp)
 
                                 val targetTag = if (useCloudVmPreview && cloudUrlWithToken != null) {
                                     "url:$cloudUrlWithToken:$reloadNonce"
                                 } else {
                                     "html:$compiledHtml"
                                 }
+                                val previewHeaders = remember(workspace.daytonaPreviewToken) {
+                                    buildMap {
+                                        put("x-daytona-skip-preview-warning", "true")
+                                        workspace.daytonaPreviewToken?.takeIf { it.isNotBlank() }?.let {
+                                            put("x-daytona-preview-token", it)
+                                        }
+                                    }
+                                }
                                 Surface(
                                     shape = frameShape,
                                     color = colors.card,
-                                    border = if (viewport == IdeViewport.FULL) null else BorderStroke(1.dp, colors.border),
-                                    shadowElevation = if (viewport == IdeViewport.FULL) 0.dp else 10.dp,
+                                    border = if (viewport == IdeViewport.FULL) null else BorderStroke(1.5.dp, colors.border),
+                                    shadowElevation = if (viewport == IdeViewport.FULL) 0.dp else 12.dp,
                                     modifier = Modifier
                                         .width(animatedWidth)
                                         .fillMaxHeight()
                                         .clip(frameShape),
                                 ) {
-                                    AndroidView(
-                                        modifier = Modifier.fillMaxSize(),
-                                        factory = { ctx ->
-                                            WebView(ctx).apply {
-                                                settings.javaScriptEnabled = true
-                                                settings.domStorageEnabled = true
-                                                settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                                                settings.useWideViewPort = true
-                                                settings.loadWithOverviewMode = true
-                                                webChromeClient = WebChromeClient()
-                                                webViewClient = object : WebViewClient() {
-                                                    override fun shouldOverrideUrlLoading(
-                                                        view: WebView?,
-                                                        request: WebResourceRequest?,
-                                                    ): Boolean = false
-                                                }
-                                                addJavascriptInterface(
-                                                    AdamWorkspaceJsBridge(
-                                                        mainHandler = mainHandler,
-                                                        onBuildError = { err -> buildError = err },
-                                                        onBuildOk = { buildError = null },
-                                                    ),
-                                                    "AdamBridge",
+                                    Column(modifier = Modifier.fillMaxSize()) {
+                                        if (viewport != IdeViewport.FULL) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .background(colors.cardElevated)
+                                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                            ) {
+                                                Text(
+                                                    text = viewport.badge,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontFamily = JetBrainsMonoFontFamily,
+                                                    fontSize = 10.sp,
+                                                    color = colors.mutedForeground,
                                                 )
-                                                tag = targetTag
-                                                if (useCloudVmPreview && cloudUrlWithToken != null) {
-                                                    val headers = workspace.daytonaPreviewToken?.takeIf { it.isNotBlank() }?.let {
-                                                        mapOf("x-daytona-preview-token" to it)
-                                                    } ?: emptyMap()
-                                                    loadUrl(cloudUrlWithToken, headers)
-                                                } else {
-                                                    loadDataWithBaseURL("https://adamstudio.local/", compiledHtml, "text/html", "UTF-8", null)
+                                                Box(
+                                                    modifier = Modifier
+                                                        .width(34.dp)
+                                                        .height(4.dp)
+                                                        .background(colors.border, CircleShape),
+                                                )
+                                                Text(
+                                                    text = if (useCloudVmPreview) "DAYTONA" else "SANDBOX",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontFamily = JetBrainsMonoFontFamily,
+                                                    fontSize = 9.sp,
+                                                    color = if (useCloudVmPreview) colors.primary else colors.emerald,
+                                                )
+                                            }
+                                            HorizontalDivider(color = colors.border)
+                                        }
+                                        AndroidView(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxWidth(),
+                                            factory = { ctx ->
+                                                WebView(ctx).apply {
+                                                    settings.javaScriptEnabled = true
+                                                    settings.domStorageEnabled = true
+                                                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                                                    settings.useWideViewPort = true
+                                                    settings.loadWithOverviewMode = true
+                                                    webChromeClient = WebChromeClient()
+                                                    webViewClient = object : WebViewClient() {
+                                                        override fun shouldOverrideUrlLoading(
+                                                            view: WebView?,
+                                                            request: WebResourceRequest?,
+                                                        ): Boolean = false
+                                                    }
+                                                    addJavascriptInterface(
+                                                        AdamWorkspaceJsBridge(
+                                                            mainHandler = mainHandler,
+                                                            onBuildError = { err ->
+                                                                buildError = err
+                                                                sandboxLogs.add(WorkspaceConsoleEntry(StudioFormatUtils.generateId(), "error", err))
+                                                            },
+                                                            onBuildOk = { buildError = null },
+                                                            onConsole = { lvl, msg ->
+                                                                sandboxLogs.add(WorkspaceConsoleEntry(StudioFormatUtils.generateId(), lvl, msg))
+                                                            },
+                                                        ),
+                                                        "AdamBridge",
+                                                    )
+                                                    tag = targetTag
+                                                    if (useCloudVmPreview && cloudUrlWithToken != null) {
+                                                        loadUrl(cloudUrlWithToken, previewHeaders)
+                                                    } else {
+                                                        loadDataWithBaseURL("https://adamstudio.local/", compiledHtml, "text/html", "UTF-8", null)
+                                                    }
+                                                }
+                                            },
+                                            update = { wv ->
+                                                if (wv.tag != targetTag) {
+                                                    wv.tag = targetTag
+                                                    if (useCloudVmPreview && cloudUrlWithToken != null) {
+                                                        wv.loadUrl(cloudUrlWithToken, previewHeaders)
+                                                    } else {
+                                                        wv.loadDataWithBaseURL("https://adamstudio.local/", compiledHtml, "text/html", "UTF-8", null)
+                                                    }
+                                                }
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Collapsible Live Sandbox Console Drawer
+                            AnimatedVisibility(visible = showSandboxConsole) {
+                                Surface(
+                                    color = colors.codeBackground,
+                                    border = BorderStroke(1.dp, colors.border),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(175.dp),
+                                ) {
+                                    Column(modifier = Modifier.fillMaxSize()) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .background(colors.cardElevated)
+                                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Icon(Icons.Filled.Terminal, null, tint = colors.emerald, modifier = Modifier.size(14.dp))
+                                                Text(
+                                                    text = "Live Sandbox Console",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = colors.foreground,
+                                                )
+                                            }
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                if (hasDaytonaKey && hasVmActive) {
+                                                    StudioInteractiveSurface(
+                                                        onClick = {
+                                                            selectedTab = 2
+                                                            onFetchDevLogs()
+                                                        },
+                                                        shape = RoundedCornerShape(7.dp),
+                                                        color = colors.primary.copy(alpha = 0.14f),
+                                                        borderColor = colors.primary.copy(alpha = 0.4f),
+                                                        pressedScale = 0.94f,
+                                                    ) {
+                                                        Text(
+                                                            text = "VM Logs",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontSize = 10.sp,
+                                                            color = colors.primary,
+                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                                        )
+                                                    }
+                                                }
+                                                StudioInteractiveSurface(
+                                                    onClick = { sandboxLogs.clear() },
+                                                    shape = RoundedCornerShape(7.dp),
+                                                    color = colors.secondary,
+                                                    borderColor = colors.border,
+                                                    pressedScale = 0.94f,
+                                                ) {
+                                                    Text(
+                                                        text = "Clear",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontSize = 10.sp,
+                                                        color = colors.mutedForeground,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                                    )
                                                 }
                                             }
-                                        },
-                                        update = { wv ->
-                                            if (wv.tag != targetTag) {
-                                                wv.tag = targetTag
-                                                if (useCloudVmPreview && cloudUrlWithToken != null) {
-                                                    val headers = workspace.daytonaPreviewToken?.takeIf { it.isNotBlank() }?.let {
-                                                        mapOf("x-daytona-preview-token" to it)
-                                                    } ?: emptyMap()
-                                                    wv.loadUrl(cloudUrlWithToken, headers)
-                                                } else {
-                                                    wv.loadDataWithBaseURL("https://adamstudio.local/", compiledHtml, "text/html", "UTF-8", null)
+                                        }
+                                        HorizontalDivider(color = colors.border)
+                                        if (sandboxLogs.isEmpty()) {
+                                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                                Text(
+                                                    text = "Menunggu output console.log / runtime preview…",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colors.mutedForeground,
+                                                )
+                                            }
+                                        } else {
+                                            LazyColumn(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .padding(8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                items(sandboxLogs, key = { it.id }) { log ->
+                                                    val logTint = when (log.level) {
+                                                        "error" -> colors.destructive
+                                                        "warn" -> colors.amber
+                                                        else -> colors.emerald
+                                                    }
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        verticalAlignment = Alignment.Top,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    ) {
+                                                        Text(
+                                                            text = "[${log.level.uppercase()}]",
+                                                            fontFamily = JetBrainsMonoFontFamily,
+                                                            fontSize = 10.5.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = logTint,
+                                                        )
+                                                        Text(
+                                                            text = log.message,
+                                                            fontFamily = JetBrainsMonoFontFamily,
+                                                            fontSize = 11.sp,
+                                                            color = colors.foreground,
+                                                            modifier = Modifier.weight(1f),
+                                                        )
+                                                    }
                                                 }
                                             }
-                                        },
-                                    )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -684,7 +1100,7 @@ fun WorkspacePanelSheet(
 
                     1 -> {
                         Column(modifier = Modifier.fillMaxSize()) {
-                            // Horizontal file selector bar + Create action
+                            // Horizontal file action & tab strip
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -717,8 +1133,76 @@ fun WorkspacePanelSheet(
                                     }
                                 }
 
-                                sortedPaths.forEach { path ->
+                                StudioInteractiveSurface(
+                                    onClick = onScaffoldConfigs,
+                                    shape = RoundedCornerShape(9.dp),
+                                    color = colors.secondary,
+                                    borderColor = colors.border,
+                                    pressedScale = 0.94f,
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(Icons.Filled.Build, null, modifier = Modifier.size(13.dp), tint = colors.amber)
+                                        Text(
+                                            text = "Config",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Medium,
+                                            color = colors.foreground,
+                                        )
+                                    }
+                                }
+
+                                if (hasDaytonaKey) {
+                                    StudioInteractiveSurface(
+                                        onClick = onSyncToDaytona,
+                                        enabled = !daytonaBusy,
+                                        shape = RoundedCornerShape(9.dp),
+                                        color = colors.emerald.copy(alpha = 0.13f),
+                                        borderColor = colors.emerald.copy(alpha = 0.4f),
+                                        pressedScale = 0.94f,
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Icon(Icons.Filled.CloudUpload, null, modifier = Modifier.size(13.dp), tint = colors.emerald)
+                                            Text(
+                                                text = "Sync VM",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = colors.emerald,
+                                            )
+                                        }
+                                    }
+                                }
+
+                                StudioInteractiveSurface(
+                                    onClick = { showFileSearch = !showFileSearch },
+                                    shape = RoundedCornerShape(9.dp),
+                                    color = if (showFileSearch) colors.primary.copy(alpha = 0.16f) else colors.secondary,
+                                    borderColor = if (showFileSearch) colors.primary.copy(alpha = 0.5f) else colors.border,
+                                    pressedScale = 0.94f,
+                                ) {
+                                    Box(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.Search,
+                                            contentDescription = "Cari file",
+                                            modifier = Modifier.size(14.dp),
+                                            tint = if (showFileSearch) colors.primary else colors.foreground,
+                                        )
+                                    }
+                                }
+
+                                filteredPaths.forEach { path ->
                                     val selected = path == activePath
+                                    val isEntry = path == workspace.entryPath
                                     val dotColor = fileExtensionDotColor(path, colors)
                                     val pillBg by animateColorAsState(
                                         targetValue = if (selected) colors.secondary else colors.background,
@@ -754,8 +1238,42 @@ fun WorkspacePanelSheet(
                                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                                                 color = if (selected) colors.emerald else colors.foreground,
                                             )
+                                            if (isEntry) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(4.dp),
+                                                    color = colors.primary.copy(alpha = 0.16f),
+                                                ) {
+                                                    Text(
+                                                        text = "ENTRY",
+                                                        fontFamily = JetBrainsMonoFontFamily,
+                                                        fontSize = 8.5.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = colors.primary,
+                                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
+                                }
+                            }
+
+                            AnimatedVisibility(visible = showFileSearch) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(colors.card)
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                ) {
+                                    StudioInputField(
+                                        value = fileSearchQuery,
+                                        onValueChange = { fileSearchQuery = it },
+                                        placeholder = "Filter nama atau path file…",
+                                        leadingIcon = Icons.Filled.Search,
+                                        monospace = true,
+                                        singleLine = true,
+                                        accent = colors.emerald,
+                                    )
                                 }
                             }
 
@@ -811,7 +1329,7 @@ fun WorkspacePanelSheet(
                                     Row(
                                         modifier = Modifier.weight(1f),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
                                         Box(
                                             modifier = Modifier
@@ -833,7 +1351,7 @@ fun WorkspacePanelSheet(
                                             border = BorderStroke(1.dp, colors.border),
                                         ) {
                                             Text(
-                                                text = activeFile.language.uppercase(),
+                                                text = "${activeFile.language.uppercase()} • ${activeFile.content.lines().size} ln",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 fontFamily = JetBrainsMonoFontFamily,
                                                 fontSize = 9.5.sp,
@@ -842,21 +1360,34 @@ fun WorkspacePanelSheet(
                                             )
                                         }
                                     }
-                                    StudioInteractiveSurface(
-                                        onClick = { onDeleteFile(activeFile.path) },
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = colors.destructive.copy(alpha = 0.12f),
-                                        borderColor = colors.destructive.copy(alpha = 0.35f),
-                                        pressedScale = 0.92f,
-                                        modifier = Modifier.size(34.dp),
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(
-                                                Icons.Filled.Delete,
-                                                contentDescription = "Hapus file",
-                                                tint = colors.destructive,
-                                                modifier = Modifier.size(16.dp),
-                                            )
+                                        StudioAnimatedCopyPill(
+                                            copied = copiedActiveFile,
+                                            onClick = {
+                                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                                cm.setPrimaryClip(ClipData.newPlainText(activeFile.path, activeFile.content))
+                                                copiedActiveFile = true
+                                            },
+                                        )
+                                        StudioInteractiveSurface(
+                                            onClick = { onDeleteFile(activeFile.path) },
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = colors.destructive.copy(alpha = 0.12f),
+                                            borderColor = colors.destructive.copy(alpha = 0.35f),
+                                            pressedScale = 0.92f,
+                                            modifier = Modifier.size(32.dp),
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    Icons.Filled.Delete,
+                                                    contentDescription = "Hapus file",
+                                                    tint = colors.destructive,
+                                                    modifier = Modifier.size(15.dp),
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -875,6 +1406,7 @@ fun WorkspacePanelSheet(
 
                     2 -> {
                         Column(modifier = Modifier.fillMaxSize()) {
+                            // Daytona VM Control Bar
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -885,7 +1417,7 @@ fun WorkspacePanelSheet(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 StudioInteractiveSurface(
-                                    onClick = onDeployPreview,
+                                    onClick = { onDeployPreview(selectedPort) },
                                     enabled = !daytonaBusy,
                                     shape = RoundedCornerShape(10.dp),
                                     color = if (!daytonaBusy) colors.emerald else colors.secondary,
@@ -905,7 +1437,7 @@ fun WorkspacePanelSheet(
                                             modifier = Modifier.size(15.dp),
                                         )
                                         Text(
-                                            text = "Deploy :5173",
+                                            text = "Deploy :$selectedPort",
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.SemiBold,
                                             color = if (!daytonaBusy) colors.primaryForeground else colors.mutedForeground,
@@ -913,7 +1445,76 @@ fun WorkspacePanelSheet(
                                     }
                                 }
 
+                                StudioInteractiveSurface(
+                                    onClick = onSyncToDaytona,
+                                    enabled = !daytonaBusy && hasDaytonaKey,
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = colors.primary.copy(alpha = 0.14f),
+                                    borderColor = colors.primary.copy(alpha = 0.4f),
+                                    pressedScale = 0.95f,
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(Icons.Filled.CloudUpload, null, tint = colors.primary, modifier = Modifier.size(14.dp))
+                                        Text(
+                                            text = "Sync Files",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colors.primary,
+                                        )
+                                    }
+                                }
+
                                 if (hasVmActive) {
+                                    StudioInteractiveSurface(
+                                        onClick = onPullFromDaytona,
+                                        enabled = !daytonaBusy,
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = colors.secondary,
+                                        borderColor = colors.border,
+                                        pressedScale = 0.95f,
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Icon(Icons.Filled.CloudDownload, null, tint = colors.foreground, modifier = Modifier.size(14.dp))
+                                            Text(
+                                                text = "Pull VM",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Medium,
+                                                color = colors.foreground,
+                                            )
+                                        }
+                                    }
+
+                                    StudioInteractiveSurface(
+                                        onClick = onFetchDevLogs,
+                                        enabled = !daytonaBusy,
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = colors.secondary,
+                                        borderColor = colors.border,
+                                        pressedScale = 0.95f,
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Icon(Icons.Filled.Description, null, tint = colors.amber, modifier = Modifier.size(14.dp))
+                                            Text(
+                                                text = "Dev Logs",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Medium,
+                                                color = colors.foreground,
+                                            )
+                                        }
+                                    }
+
                                     StudioInteractiveSurface(
                                         onClick = onStopSandbox,
                                         shape = RoundedCornerShape(10.dp),
@@ -937,25 +1538,6 @@ fun WorkspacePanelSheet(
                                     }
                                 }
 
-                                listOf("npm install", "npm run build", "npx tsc --noEmit", "ls -la").forEach { cmd ->
-                                    StudioInteractiveSurface(
-                                        onClick = { onRunCommand(cmd) },
-                                        enabled = !daytonaBusy,
-                                        shape = RoundedCornerShape(9.dp),
-                                        color = colors.secondary,
-                                        borderColor = colors.border,
-                                        pressedScale = 0.94f,
-                                    ) {
-                                        Text(
-                                            text = cmd,
-                                            fontFamily = JetBrainsMonoFontFamily,
-                                            fontSize = 11.sp,
-                                            color = if (!daytonaBusy) colors.foreground else colors.mutedForeground,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.5.dp),
-                                        )
-                                    }
-                                }
-
                                 StudioInteractiveSurface(
                                     onClick = onClearTerminal,
                                     shape = RoundedCornerShape(9.dp),
@@ -975,31 +1557,38 @@ fun WorkspacePanelSheet(
                                 }
                             }
 
-                            AnimatedVisibility(visible = daytonaBusy) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .background(colors.card),
-                                ) {
-                                    LinearProgressIndicator(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        color = colors.primary,
-                                        trackColor = colors.secondary,
-                                    )
-                                    if (daytonaCommandLabel.isNotBlank()) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        ) {
-                                            PulsingStatusDot(color = colors.primary, size = 6.dp)
-                                            Text(
-                                                text = "Menjalankan: $daytonaCommandLabel",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontFamily = JetBrainsMonoFontFamily,
-                                                color = colors.primary,
-                                            )
-                                        }
+                            // Quick Commands Row
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(colors.card)
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                listOf(
+                                    "npm install",
+                                    "npm run build",
+                                    "npx tsc --noEmit",
+                                    "ls -la",
+                                    "cat package.json",
+                                ).forEach { cmd ->
+                                    StudioInteractiveSurface(
+                                        onClick = { onRunCommand(cmd) },
+                                        enabled = !daytonaBusy,
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = colors.secondary.copy(alpha = 0.7f),
+                                        borderColor = colors.border,
+                                        pressedScale = 0.94f,
+                                    ) {
+                                        Text(
+                                            text = cmd,
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            fontSize = 10.5.sp,
+                                            color = if (!daytonaBusy) colors.foreground else colors.mutedForeground,
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                        )
                                     }
                                 }
                             }
@@ -1025,7 +1614,7 @@ fun WorkspacePanelSheet(
                                             Icon(Icons.Filled.Terminal, null, tint = colors.mutedForeground, modifier = Modifier.size(22.dp))
                                         }
                                         Text(
-                                            text = "Terminal Daytona siap menerima perintah bash.",
+                                            text = "Terminal Daytona siap menerima perintah bash atau klik Deploy :$selectedPort.",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = colors.mutedForeground,
                                         )
@@ -1033,6 +1622,7 @@ fun WorkspacePanelSheet(
                                 }
                             } else {
                                 LazyColumn(
+                                    state = terminalListState,
                                     modifier = Modifier
                                         .weight(1f)
                                         .fillMaxWidth()
@@ -1059,32 +1649,35 @@ fun WorkspacePanelSheet(
                                                 modifier = Modifier.padding(10.dp),
                                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                                             ) {
-                                                if (!entry.command.isNullOrBlank()) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
                                                     Row(
-                                                        modifier = Modifier.fillMaxWidth(),
-                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        modifier = Modifier.weight(1f),
                                                         verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                                                     ) {
-                                                        Row(
-                                                            modifier = Modifier.weight(1f),
-                                                            verticalAlignment = Alignment.CenterVertically,
-                                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                        ) {
-                                                            Box(
-                                                                modifier = Modifier
-                                                                    .size(6.dp)
-                                                                    .background(tint, CircleShape),
-                                                            )
-                                                            Text(
-                                                                text = "$ ${entry.command}",
-                                                                fontFamily = JetBrainsMonoFontFamily,
-                                                                fontSize = 12.sp,
-                                                                color = tint,
-                                                                fontWeight = FontWeight.SemiBold,
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis,
-                                                            )
-                                                        }
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(6.dp)
+                                                                .background(tint, CircleShape),
+                                                        )
+                                                        Text(
+                                                            text = if (!entry.command.isNullOrBlank()) "$ ${entry.command}" else entry.kind.uppercase(),
+                                                            fontFamily = JetBrainsMonoFontFamily,
+                                                            fontSize = 12.sp,
+                                                            color = tint,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                    }
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    ) {
                                                         val meta = listOfNotNull(
                                                             entry.exitCode?.let { "exit $it" },
                                                             entry.durationMs?.let { "${it}ms" },
@@ -1100,6 +1693,27 @@ fun WorkspacePanelSheet(
                                                                     fontSize = 10.sp,
                                                                     color = colors.mutedForeground,
                                                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                                )
+                                                            }
+                                                        }
+                                                        StudioInteractiveSurface(
+                                                            onClick = {
+                                                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                                                cm.setPrimaryClip(ClipData.newPlainText("terminal-output", entry.output))
+                                                                copiedTerminalId = entry.id
+                                                            },
+                                                            shape = RoundedCornerShape(6.dp),
+                                                            color = colors.secondary,
+                                                            borderColor = colors.border,
+                                                            pressedScale = 0.9f,
+                                                            modifier = Modifier.size(24.dp),
+                                                        ) {
+                                                            Box(contentAlignment = Alignment.Center) {
+                                                                Icon(
+                                                                    Icons.Filled.ContentCopy,
+                                                                    contentDescription = "Salin output",
+                                                                    tint = if (copiedTerminalId == entry.id) colors.emerald else colors.mutedForeground,
+                                                                    modifier = Modifier.size(12.dp),
                                                                 )
                                                             }
                                                         }
@@ -1201,6 +1815,7 @@ fun WorkspacePanelSheet(
                                 )
                             }
 
+                            // Environment Telemetry Card
                             Surface(
                                 shape = RoundedCornerShape(18.dp),
                                 color = colors.card,
@@ -1214,19 +1829,31 @@ fun WorkspacePanelSheet(
                                         verticalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {
                                         Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         ) {
-                                            PulsingStatusDot(
-                                                color = if (hasVmActive) colors.emerald else colors.primary,
-                                                active = hasVmActive,
-                                                size = 7.dp,
-                                            )
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                PulsingStatusDot(
+                                                    color = if (hasVmActive) colors.emerald else colors.primary,
+                                                    active = hasVmActive,
+                                                    size = 7.dp,
+                                                )
+                                                Text(
+                                                    text = "Environment Telemetry",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = colors.foreground,
+                                                )
+                                            }
                                             Text(
-                                                text = "Environment Telemetry",
-                                                style = MaterialTheme.typography.titleSmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = colors.foreground,
+                                                text = "${workspace.files.size} file • $totalLines ln",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                color = colors.mutedForeground,
                                             )
                                         }
 
@@ -1264,6 +1891,203 @@ fun WorkspacePanelSheet(
                                                 accent = if (!workspace.daytonaPreviewUrl.isNullOrBlank()) colors.primary else colors.mutedForeground,
                                                 modifier = Modifier.weight(1f),
                                             )
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Daytona Cloud VM Sandbox Manager
+                            if (hasDaytonaKey) {
+                                Surface(
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = colors.card,
+                                    border = BorderStroke(1.dp, colors.border),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(modifier = Modifier.fillMaxWidth()) {
+                                        StudioGradientHairline(accent = colors.primary, alpha = 0.55f)
+                                        Column(
+                                            modifier = Modifier.padding(14.dp),
+                                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                ) {
+                                                    Icon(Icons.Filled.Cloud, null, tint = colors.primary, modifier = Modifier.size(18.dp))
+                                                    Text(
+                                                        text = "Daytona Cloud VM Manager",
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = colors.foreground,
+                                                    )
+                                                }
+                                                StudioInteractiveSurface(
+                                                    onClick = {
+                                                        if (!loadingSandboxes) {
+                                                            scope.launch {
+                                                                loadingSandboxes = true
+                                                                sandboxes = runCatching { onListSandboxes() }.getOrDefault(emptyList())
+                                                                sandboxesLoadedOnce = true
+                                                                loadingSandboxes = false
+                                                            }
+                                                        }
+                                                    },
+                                                    shape = RoundedCornerShape(9.dp),
+                                                    color = colors.primary.copy(alpha = 0.14f),
+                                                    borderColor = colors.primary.copy(alpha = 0.4f),
+                                                    pressedScale = 0.94f,
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                    ) {
+                                                        if (loadingSandboxes) {
+                                                            CircularProgressIndicator(
+                                                                modifier = Modifier.size(12.dp),
+                                                                strokeWidth = 1.8.dp,
+                                                                color = colors.primary,
+                                                            )
+                                                        } else {
+                                                            Icon(Icons.Filled.Refresh, null, modifier = Modifier.size(13.dp), tint = colors.primary)
+                                                        }
+                                                        Text(
+                                                            text = if (sandboxesLoadedOnce) "Refresh VM" else "Muat Daftar VM",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = colors.primary,
+                                                        )
+                                                    }
+                                                }
+                                            }
+
+                                            if (!sandboxesLoadedOnce && sandboxes.isEmpty()) {
+                                                Text(
+                                                    text = "Muat daftar sandbox Daytona Anda untuk menghubungkan ulang VM yang sudah ada atau menghapus VM yang tidak terpakai.",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = colors.mutedForeground,
+                                                )
+                                            } else if (sandboxes.isEmpty()) {
+                                                Text(
+                                                    text = "Tidak ada sandbox aktif di akun Daytona Anda.",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = colors.mutedForeground,
+                                                )
+                                            } else {
+                                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    sandboxes.forEach { sb ->
+                                                        val isCurrent = sb.id == workspace.daytonaSandboxId
+                                                        val isRunning = sb.state.equals("started", ignoreCase = true) || sb.state.equals("running", ignoreCase = true)
+                                                        Surface(
+                                                            shape = RoundedCornerShape(12.dp),
+                                                            color = colors.background.copy(alpha = 0.75f),
+                                                            border = BorderStroke(
+                                                                1.dp,
+                                                                if (isCurrent) colors.emerald.copy(alpha = 0.55f) else colors.border,
+                                                            ),
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                        ) {
+                                                            Row(
+                                                                modifier = Modifier
+                                                                    .fillMaxWidth()
+                                                                    .padding(10.dp),
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                            ) {
+                                                                PulsingStatusDot(
+                                                                    color = if (isRunning) colors.emerald else colors.amber,
+                                                                    active = isRunning,
+                                                                    size = 7.dp,
+                                                                )
+                                                                Column(
+                                                                    modifier = Modifier.weight(1f),
+                                                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                                                ) {
+                                                                    Text(
+                                                                        text = sb.id,
+                                                                        fontFamily = JetBrainsMonoFontFamily,
+                                                                        fontSize = 11.sp,
+                                                                        fontWeight = FontWeight.SemiBold,
+                                                                        color = if (isCurrent) colors.emerald else colors.foreground,
+                                                                        maxLines = 1,
+                                                                        overflow = TextOverflow.Ellipsis,
+                                                                    )
+                                                                    val spec = listOfNotNull(
+                                                                        sb.state.uppercase(),
+                                                                        sb.cpu?.let { "${it} vCPU" },
+                                                                        sb.memory?.let { "${it} GB" },
+                                                                    ).joinToString(" • ")
+                                                                    Text(
+                                                                        text = spec,
+                                                                        fontFamily = JetBrainsMonoFontFamily,
+                                                                        fontSize = 10.sp,
+                                                                        color = colors.mutedForeground,
+                                                                    )
+                                                                }
+                                                                if (!isCurrent) {
+                                                                    StudioInteractiveSurface(
+                                                                        onClick = { onAttachSandbox(sb.id, selectedPort) },
+                                                                        shape = RoundedCornerShape(8.dp),
+                                                                        color = colors.primary.copy(alpha = 0.14f),
+                                                                        borderColor = colors.primary.copy(alpha = 0.4f),
+                                                                        pressedScale = 0.94f,
+                                                                    ) {
+                                                                        Text(
+                                                                            text = "Hubungkan",
+                                                                            style = MaterialTheme.typography.labelSmall,
+                                                                            fontWeight = FontWeight.SemiBold,
+                                                                            color = colors.primary,
+                                                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                                                        )
+                                                                    }
+                                                                } else {
+                                                                    Surface(
+                                                                        shape = RoundedCornerShape(8.dp),
+                                                                        color = colors.emerald.copy(alpha = 0.14f),
+                                                                    ) {
+                                                                        Text(
+                                                                            text = "Terhubung",
+                                                                            style = MaterialTheme.typography.labelSmall,
+                                                                            fontWeight = FontWeight.SemiBold,
+                                                                            color = colors.emerald,
+                                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                                        )
+                                                                    }
+                                                                }
+                                                                StudioInteractiveSurface(
+                                                                    onClick = {
+                                                                        scope.launch {
+                                                                            if (onDeleteSandbox(sb.id)) {
+                                                                                sandboxes = sandboxes.filterNot { it.id == sb.id }
+                                                                            }
+                                                                        }
+                                                                    },
+                                                                    shape = RoundedCornerShape(8.dp),
+                                                                    color = colors.destructive.copy(alpha = 0.12f),
+                                                                    borderColor = colors.destructive.copy(alpha = 0.35f),
+                                                                    pressedScale = 0.92f,
+                                                                    modifier = Modifier.size(30.dp),
+                                                                ) {
+                                                                    Box(contentAlignment = Alignment.Center) {
+                                                                        Icon(
+                                                                            Icons.Filled.DeleteOutline,
+                                                                            contentDescription = "Hapus Sandbox",
+                                                                            tint = colors.destructive,
+                                                                            modifier = Modifier.size(15.dp),
+                                                                        )
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }

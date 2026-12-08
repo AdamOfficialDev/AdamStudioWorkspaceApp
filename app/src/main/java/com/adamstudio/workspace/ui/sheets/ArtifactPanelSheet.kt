@@ -49,7 +49,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AdsClick
@@ -67,6 +66,7 @@ import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material.icons.filled.TabletAndroid
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Visibility
@@ -90,12 +90,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -107,14 +105,21 @@ import com.adamstudio.workspace.domain.ArtifactEngine
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.ui.components.IdeCodeEditor
 import com.adamstudio.workspace.ui.components.PulsingStatusDot
+import com.adamstudio.workspace.ui.components.StudioAnimatedCopyPill
+import com.adamstudio.workspace.ui.components.StudioAnimatedDialogShell
+import com.adamstudio.workspace.ui.components.StudioDialogHeader
 import com.adamstudio.workspace.ui.components.StudioGradientHairline
+import com.adamstudio.workspace.ui.components.StudioInputField
 import com.adamstudio.workspace.ui.components.StudioInteractiveSurface
+import com.adamstudio.workspace.ui.components.StudioPrimaryButton
+import com.adamstudio.workspace.ui.components.StudioSecondaryButton
 import com.adamstudio.workspace.ui.components.StudioSegmentedTabBar
 import com.adamstudio.workspace.ui.components.StudioTabItem
 import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
 import kotlinx.coroutines.delay
 import org.json.JSONObject
+import java.util.Locale
 
 private data class ArtifactConsoleEntry(
     val id: String,
@@ -122,10 +127,17 @@ private data class ArtifactConsoleEntry(
     val message: String,
 )
 
-private enum class PreviewViewport(val label: String) {
-    FULL("Full"),
-    TABLET("Tablet"),
-    MOBILE("375px"),
+private enum class PreviewViewport(val label: String, val badge: String) {
+    FULL("Full", "100% Responsive"),
+    TABLET("Tablet", "768×1024"),
+    MOBILE("375px", "375×812 Mobile"),
+}
+
+private enum class ConsoleFilter(val label: String, val levelKey: String?) {
+    ALL("Semua", null),
+    LOG("Log", "log"),
+    WARN("Warn", "warn"),
+    ERROR("Error", "error"),
 }
 
 private class AdamArtifactJsBridge(
@@ -179,6 +191,8 @@ fun ArtifactPanelSheet(
     onFixWithAi: (String, String) -> Unit,
     onExportArtifact: (ArtifactItem, String) -> Unit,
     onToast: (String) -> Unit,
+    onSendToWorkspace: (ArtifactItem) -> Unit = {},
+    onIterateWithAi: (ArtifactItem, String) -> Unit = { _, _ -> },
 ) {
     BackHandler { onClose() }
 
@@ -199,7 +213,13 @@ fun ArtifactPanelSheet(
     var runtimeError by remember(artifact.id) { mutableStateOf<String?>(null) }
     var reloadNonce by remember { mutableIntStateOf(0) }
     var showVersionMenu by remember { mutableStateOf(false) }
+    var showIterateDialog by remember { mutableStateOf(false) }
+    var iteratePrompt by remember { mutableStateOf("") }
+    var diffChangesOnly by remember { mutableStateOf(false) }
+    var consoleFilter by remember { mutableStateOf(ConsoleFilter.ALL) }
     var copiedCode by remember(artifact.id) { mutableStateOf(false) }
+    var copiedEditorCode by remember(artifact.id) { mutableStateOf(false) }
+    var copiedLogs by remember(artifact.id) { mutableStateOf(false) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     val consoleLogs = remember(artifact.id) { mutableStateListOf<ArtifactConsoleEntry>() }
 
@@ -209,9 +229,26 @@ fun ArtifactPanelSheet(
             copiedCode = false
         }
     }
+    LaunchedEffect(copiedEditorCode) {
+        if (copiedEditorCode) {
+            delay(1800)
+            copiedEditorCode = false
+        }
+    }
+    LaunchedEffect(copiedLogs) {
+        if (copiedLogs) {
+            delay(1800)
+            copiedLogs = false
+        }
+    }
 
     val activeArtifact = remember(artifact, editedContent) {
         artifact.copy(content = editedContent)
+    }
+    val lineCount = remember(editedContent) { editedContent.lines().size }
+    val sizeKbText = remember(editedContent) {
+        val kb = editedContent.toByteArray().size / 1024.0
+        if (kb < 1.0) "${editedContent.length} B" else String.format(Locale.US, "%.1f KB", kb)
     }
 
     val baselineForDiff = remember(artifact, allArtifacts) {
@@ -229,6 +266,7 @@ fun ArtifactPanelSheet(
     val versionIndex = remember(artifact.id, allArtifacts) {
         allArtifacts.indexOfFirst { it.id == artifact.id }.coerceAtLeast(0) + 1
     }
+    val errorLogCount = consoleLogs.count { it.level == "error" }
 
     LaunchedEffect(inspectorEnabled, webViewRef) {
         webViewRef?.evaluateJavascript("window.__setAdamInspector && window.__setAdamInspector($inspectorEnabled);", null)
@@ -245,13 +283,13 @@ fun ArtifactPanelSheet(
             // Top Toolbar
             Surface(color = colors.card) {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    StudioGradientHairline(accent = colors.primary, alpha = 0.65f)
+                    StudioGradientHairline(accent = colors.primary, alpha = 0.7f)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         StudioInteractiveSurface(
                             onClick = onClose,
@@ -260,7 +298,7 @@ fun ArtifactPanelSheet(
                             borderColor = colors.border,
                             pressedScale = 0.9f,
                             modifier = Modifier
-                                .size(40.dp)
+                                .size(38.dp)
                                 .testTag("artifact_close_button"),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
@@ -291,7 +329,7 @@ fun ArtifactPanelSheet(
                                     .testTag("artifact_version_selector"),
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
@@ -313,9 +351,9 @@ fun ArtifactPanelSheet(
                                             text = artifact.language.uppercase(),
                                             style = MaterialTheme.typography.labelSmall,
                                             fontFamily = JetBrainsMonoFontFamily,
-                                            fontSize = 10.sp,
+                                            fontSize = 9.5.sp,
                                             color = colors.primary,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
                                         )
                                     }
                                     if (allArtifacts.size > 1) {
@@ -331,7 +369,7 @@ fun ArtifactPanelSheet(
                                             contentDescription = null,
                                             tint = colors.mutedForeground,
                                             modifier = Modifier
-                                                .size(18.dp)
+                                                .size(16.dp)
                                                 .rotate(chevronRotation),
                                         )
                                     }
@@ -374,6 +412,44 @@ fun ArtifactPanelSheet(
                             }
                         }
 
+                        // Quick AI Refine button
+                        StudioInteractiveSurface(
+                            onClick = { showIterateDialog = true },
+                            shape = CircleShape,
+                            color = colors.primary.copy(alpha = 0.14f),
+                            borderColor = colors.primary.copy(alpha = 0.4f),
+                            pressedScale = 0.9f,
+                            modifier = Modifier.size(38.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Filled.AutoFixHigh,
+                                    contentDescription = "Ubah dengan AI",
+                                    tint = colors.primary,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                            }
+                        }
+
+                        // Promote / Send Artifact to Emergent IDE Workspace
+                        StudioInteractiveSurface(
+                            onClick = { onSendToWorkspace(activeArtifact) },
+                            shape = CircleShape,
+                            color = colors.emerald.copy(alpha = 0.14f),
+                            borderColor = colors.emerald.copy(alpha = 0.4f),
+                            pressedScale = 0.9f,
+                            modifier = Modifier.size(38.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Filled.RocketLaunch,
+                                    contentDescription = "Buka di Emergent IDE",
+                                    tint = colors.emerald,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                            }
+                        }
+
                         val copyBg by animateColorAsState(
                             targetValue = if (copiedCode) colors.emerald.copy(alpha = 0.16f) else colors.secondary,
                             animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
@@ -396,7 +472,7 @@ fun ArtifactPanelSheet(
                             borderColor = copyBorder,
                             pressedScale = 0.9f,
                             modifier = Modifier
-                                .size(40.dp)
+                                .size(38.dp)
                                 .testTag("artifact_copy_button"),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
@@ -412,7 +488,7 @@ fun ArtifactPanelSheet(
                                         imageVector = if (copied) Icons.Filled.Check else Icons.Filled.ContentCopy,
                                         contentDescription = "Salin Kode",
                                         tint = if (copied) colors.emerald else colors.foreground,
-                                        modifier = Modifier.size(17.dp),
+                                        modifier = Modifier.size(16.dp),
                                     )
                                 }
                             }
@@ -428,7 +504,7 @@ fun ArtifactPanelSheet(
                             borderColor = colors.border,
                             pressedScale = 0.9f,
                             modifier = Modifier
-                                .size(40.dp)
+                                .size(38.dp)
                                 .testTag("artifact_download_button"),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
@@ -436,7 +512,7 @@ fun ArtifactPanelSheet(
                                     Icons.Filled.Download,
                                     contentDescription = "Simpan File",
                                     tint = colors.foreground,
-                                    modifier = Modifier.size(18.dp),
+                                    modifier = Modifier.size(17.dp),
                                 )
                             }
                         }
@@ -461,7 +537,13 @@ fun ArtifactPanelSheet(
                             badge = if (hasUnsavedEdits) "•" else null,
                             testTag = "artifact_tab_1",
                         ),
-                        StudioTabItem(2, "Diff", Icons.Filled.Difference, testTag = "artifact_tab_2"),
+                        StudioTabItem(
+                            index = 2,
+                            label = "Diff",
+                            icon = Icons.Filled.Difference,
+                            badge = diffLines.count { it.type != "context" }.takeIf { it > 0 && baselineForDiff.isNotEmpty() }?.toString(),
+                            testTag = "artifact_tab_2",
+                        ),
                         StudioTabItem(
                             index = 3,
                             label = "Console",
@@ -518,20 +600,37 @@ fun ArtifactPanelSheet(
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = colors.mutedForeground,
                                         )
-                                        StudioInteractiveSurface(
-                                            onClick = { selectedTab = 1 },
-                                            shape = RoundedCornerShape(12.dp),
-                                            color = colors.primary,
-                                            borderColor = colors.primary,
-                                            pressedScale = 0.96f,
-                                        ) {
-                                            Text(
-                                                text = "Lihat di Code Editor",
-                                                style = MaterialTheme.typography.labelLarge,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = colors.primaryForeground,
-                                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                                            )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            StudioInteractiveSurface(
+                                                onClick = { selectedTab = 1 },
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = colors.primary,
+                                                borderColor = colors.primary,
+                                                pressedScale = 0.96f,
+                                            ) {
+                                                Text(
+                                                    text = "Buka Code Editor",
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = colors.primaryForeground,
+                                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                                )
+                                            }
+                                            StudioInteractiveSurface(
+                                                onClick = { onSendToWorkspace(activeArtifact) },
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = colors.emerald.copy(alpha = 0.15f),
+                                                borderColor = colors.emerald.copy(alpha = 0.45f),
+                                                pressedScale = 0.96f,
+                                            ) {
+                                                Text(
+                                                    text = "Buka di IDE",
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = colors.emerald,
+                                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -693,6 +792,32 @@ fun ArtifactPanelSheet(
                                             Text("Reload", style = MaterialTheme.typography.labelSmall, color = colors.foreground)
                                         }
                                     }
+
+                                    if (consoleLogs.isNotEmpty()) {
+                                        val errTint = if (errorLogCount > 0) colors.destructive else colors.emerald
+                                        StudioInteractiveSurface(
+                                            onClick = { selectedTab = 3 },
+                                            shape = RoundedCornerShape(9.dp),
+                                            color = errTint.copy(alpha = 0.14f),
+                                            borderColor = errTint.copy(alpha = 0.45f),
+                                            pressedScale = 0.94f,
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                Icon(Icons.Filled.Terminal, null, modifier = Modifier.size(13.dp), tint = errTint)
+                                                Text(
+                                                    text = "${consoleLogs.size}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontFamily = JetBrainsMonoFontFamily,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = errTint,
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
 
                                 AnimatedVisibility(visible = runtimeError != null) {
@@ -772,65 +897,111 @@ fun ArtifactPanelSheet(
                                         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                                         label = "artifact_vp_width",
                                     )
-                                    val frameShape = if (viewport == PreviewViewport.FULL) RoundedCornerShape(0.dp) else RoundedCornerShape(18.dp)
+                                    val frameShape = if (viewport == PreviewViewport.FULL) RoundedCornerShape(0.dp) else RoundedCornerShape(22.dp)
 
                                     Surface(
                                         shape = frameShape,
                                         color = colors.card,
-                                        border = if (viewport == PreviewViewport.FULL) null else BorderStroke(1.dp, colors.border),
-                                        shadowElevation = if (viewport == PreviewViewport.FULL) 0.dp else 10.dp,
+                                        border = if (viewport == PreviewViewport.FULL) null else BorderStroke(1.5.dp, colors.border),
+                                        shadowElevation = if (viewport == PreviewViewport.FULL) 0.dp else 12.dp,
                                         modifier = Modifier
                                             .width(animatedWidth)
                                             .fillMaxHeight()
                                             .clip(frameShape),
                                     ) {
-                                        AndroidView(
-                                            modifier = Modifier.fillMaxSize(),
-                                            factory = { ctx ->
-                                                WebView(ctx).apply {
-                                                    settings.javaScriptEnabled = true
-                                                    settings.domStorageEnabled = true
-                                                    settings.allowFileAccess = false
-                                                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                                                    settings.useWideViewPort = true
-                                                    settings.loadWithOverviewMode = true
-                                                    webChromeClient = WebChromeClient()
-                                                    webViewClient = object : WebViewClient() {
-                                                        override fun shouldOverrideUrlLoading(
-                                                            view: WebView?,
-                                                            request: WebResourceRequest?,
-                                                        ): Boolean = false
+                                        Column(modifier = Modifier.fillMaxSize()) {
+                                            if (viewport != PreviewViewport.FULL) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .background(colors.cardElevated)
+                                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                ) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    ) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(7.dp)
+                                                                .background(colors.border, CircleShape),
+                                                        )
+                                                        Text(
+                                                            text = viewport.badge,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontFamily = JetBrainsMonoFontFamily,
+                                                            fontSize = 10.sp,
+                                                            color = colors.mutedForeground,
+                                                        )
                                                     }
-                                                    addJavascriptInterface(
-                                                        AdamArtifactJsBridge(
-                                                            mainHandler = mainHandler,
-                                                            onConsole = { lvl, msg ->
-                                                                consoleLogs.add(ArtifactConsoleEntry(StudioFormatUtils.generateId(), lvl, msg))
-                                                            },
-                                                            onError = { err ->
-                                                                runtimeError = err
-                                                                consoleLogs.add(ArtifactConsoleEntry(StudioFormatUtils.generateId(), "error", err))
-                                                            },
-                                                            onElementSelected = { vt ->
-                                                                inspectorEnabled = false
-                                                                onAttachVisualTarget(vt)
-                                                            },
-                                                        ),
-                                                        "AdamBridge",
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .width(34.dp)
+                                                            .height(4.dp)
+                                                            .background(colors.border, CircleShape),
                                                     )
-                                                    tag = previewHtml
-                                                    loadDataWithBaseURL("https://adamstudio.local/", previewHtml, "text/html", "UTF-8", null)
-                                                    webViewRef = this
+                                                    Text(
+                                                        text = if (isDarkPreview) "DARK" else "LIGHT",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontFamily = JetBrainsMonoFontFamily,
+                                                        fontSize = 9.sp,
+                                                        color = colors.mutedForeground,
+                                                    )
                                                 }
-                                            },
-                                            update = { wv ->
-                                                webViewRef = wv
-                                                if (wv.tag != previewHtml) {
-                                                    wv.tag = previewHtml
-                                                    wv.loadDataWithBaseURL("https://adamstudio.local/", previewHtml, "text/html", "UTF-8", null)
-                                                }
-                                            },
-                                        )
+                                                HorizontalDivider(color = colors.border)
+                                            }
+                                            AndroidView(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .fillMaxWidth(),
+                                                factory = { ctx ->
+                                                    WebView(ctx).apply {
+                                                        settings.javaScriptEnabled = true
+                                                        settings.domStorageEnabled = true
+                                                        settings.allowFileAccess = false
+                                                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                                                        settings.useWideViewPort = true
+                                                        settings.loadWithOverviewMode = true
+                                                        webChromeClient = WebChromeClient()
+                                                        webViewClient = object : WebViewClient() {
+                                                            override fun shouldOverrideUrlLoading(
+                                                                view: WebView?,
+                                                                request: WebResourceRequest?,
+                                                            ): Boolean = false
+                                                        }
+                                                        addJavascriptInterface(
+                                                            AdamArtifactJsBridge(
+                                                                mainHandler = mainHandler,
+                                                                onConsole = { lvl, msg ->
+                                                                    consoleLogs.add(ArtifactConsoleEntry(StudioFormatUtils.generateId(), lvl, msg))
+                                                                },
+                                                                onError = { err ->
+                                                                    runtimeError = err
+                                                                    consoleLogs.add(ArtifactConsoleEntry(StudioFormatUtils.generateId(), "error", err))
+                                                                },
+                                                                onElementSelected = { vt ->
+                                                                    inspectorEnabled = false
+                                                                    onAttachVisualTarget(vt)
+                                                                },
+                                                            ),
+                                                            "AdamBridge",
+                                                        )
+                                                        tag = previewHtml
+                                                        loadDataWithBaseURL("https://adamstudio.local/", previewHtml, "text/html", "UTF-8", null)
+                                                        webViewRef = this
+                                                    }
+                                                },
+                                                update = { wv ->
+                                                    webViewRef = wv
+                                                    if (wv.tag != previewHtml) {
+                                                        wv.tag = previewHtml
+                                                        wv.loadDataWithBaseURL("https://adamstudio.local/", previewHtml, "text/html", "UTF-8", null)
+                                                    }
+                                                },
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -843,83 +1014,85 @@ fun ArtifactPanelSheet(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .background(colors.cardElevated)
+                                    .horizontalScroll(rememberScrollState())
                                     .padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                Surface(
+                                    shape = RoundedCornerShape(7.dp),
+                                    color = colors.secondary,
+                                    border = BorderStroke(1.dp, colors.border),
                                 ) {
+                                    Text(
+                                        text = "$lineCount ln • $sizeKbText",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontSize = 10.5.sp,
+                                        color = colors.mutedForeground,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    )
+                                }
+                                AnimatedVisibility(visible = hasUnsavedEdits) {
                                     Surface(
-                                        shape = RoundedCornerShape(7.dp),
-                                        color = colors.secondary,
-                                        border = BorderStroke(1.dp, colors.border),
+                                        shape = RoundedCornerShape(50),
+                                        color = colors.amber.copy(alpha = 0.14f),
+                                        border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.35f)),
                                     ) {
-                                        Text(
-                                            text = "${editedContent.lines().size} ln • ${editedContent.length} ch",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontFamily = JetBrainsMonoFontFamily,
-                                            fontSize = 10.5.sp,
-                                            color = colors.mutedForeground,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                        )
-                                    }
-                                    AnimatedVisibility(visible = hasUnsavedEdits) {
-                                        Surface(
-                                            shape = RoundedCornerShape(50),
-                                            color = colors.amber.copy(alpha = 0.14f),
-                                            border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.35f)),
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
                                         ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                            ) {
-                                                PulsingStatusDot(color = colors.amber, size = 6.dp)
-                                                Text(
-                                                    text = "Edited",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontSize = 10.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = colors.amber,
-                                                )
-                                            }
+                                            PulsingStatusDot(color = colors.amber, size = 6.dp)
+                                            Text(
+                                                text = "Edited",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = colors.amber,
+                                            )
                                         }
                                     }
                                 }
+                                StudioAnimatedCopyPill(
+                                    copied = copiedEditorCode,
+                                    onClick = {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        cm.setPrimaryClip(ClipData.newPlainText(activeArtifact.title, editedContent))
+                                        copiedEditorCode = true
+                                    },
+                                )
                                 if (hasUnsavedEdits) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    StudioInteractiveSurface(
+                                        onClick = { editedContent = artifact.content },
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = colors.secondary,
+                                        borderColor = colors.border,
+                                        pressedScale = 0.94f,
+                                    ) {
+                                        Text(
+                                            text = "Reset",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.foreground,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        )
+                                    }
+                                    if (isPreviewable) {
                                         StudioInteractiveSurface(
-                                            onClick = { editedContent = artifact.content },
+                                            onClick = { selectedTab = 0 },
                                             shape = RoundedCornerShape(8.dp),
-                                            color = colors.secondary,
-                                            borderColor = colors.border,
+                                            color = colors.primary,
+                                            borderColor = colors.primary,
                                             pressedScale = 0.94f,
                                         ) {
                                             Text(
-                                                text = "Reset",
+                                                text = "Preview",
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = colors.foreground,
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = colors.primaryForeground,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                                             )
-                                        }
-                                        if (isPreviewable) {
-                                            StudioInteractiveSurface(
-                                                onClick = { selectedTab = 0 },
-                                                shape = RoundedCornerShape(8.dp),
-                                                color = colors.primary,
-                                                borderColor = colors.primary,
-                                                pressedScale = 0.94f,
-                                            ) {
-                                                Text(
-                                                    text = "Preview",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = colors.primaryForeground,
-                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                                )
-                                            }
                                         }
                                     }
                                 }
@@ -938,6 +1111,9 @@ fun ArtifactPanelSheet(
                     2 -> {
                         val addedCount = remember(diffLines) { diffLines.count { it.type == "add" } }
                         val removedCount = remember(diffLines) { diffLines.count { it.type == "remove" } }
+                        val visibleDiffLines = remember(diffLines, diffChangesOnly) {
+                            if (diffChangesOnly) diffLines.filter { it.type != "context" } else diffLines
+                        }
                         Column(modifier = Modifier.fillMaxSize()) {
                             if (baselineForDiff.isNotEmpty()) {
                                 Row(
@@ -948,13 +1124,10 @@ fun ArtifactPanelSheet(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
-                                    Text(
-                                        text = "Line Diff Summary",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = colors.foreground,
-                                    )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
                                         Surface(
                                             shape = RoundedCornerShape(50),
                                             color = colors.emerald.copy(alpha = 0.14f),
@@ -981,6 +1154,22 @@ fun ArtifactPanelSheet(
                                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                                             )
                                         }
+                                    }
+
+                                    StudioInteractiveSurface(
+                                        onClick = { diffChangesOnly = !diffChangesOnly },
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = if (diffChangesOnly) colors.primary.copy(alpha = 0.16f) else colors.secondary,
+                                        borderColor = if (diffChangesOnly) colors.primary.copy(alpha = 0.5f) else colors.border,
+                                        pressedScale = 0.94f,
+                                    ) {
+                                        Text(
+                                            text = if (diffChangesOnly) "Perubahan Saja" else "Semua Baris",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Medium,
+                                            color = if (diffChangesOnly) colors.primary else colors.foreground,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        )
                                     }
                                 }
                                 HorizontalDivider(color = colors.border)
@@ -1010,8 +1199,26 @@ fun ArtifactPanelSheet(
                                             )
                                         }
                                     }
+                                } else if (visibleDiffLines.isEmpty()) {
+                                    item {
+                                        Surface(
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = colors.card,
+                                            border = BorderStroke(1.dp, colors.border),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(14.dp),
+                                        ) {
+                                            Text(
+                                                text = "Tidak ada perbedaan baris antara versi ini dan baseline.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colors.mutedForeground,
+                                                modifier = Modifier.padding(14.dp),
+                                            )
+                                        }
+                                    }
                                 }
-                                items(diffLines) { line ->
+                                items(visibleDiffLines) { line ->
                                     val bg = when (line.type) {
                                         "add" -> colors.emerald.copy(alpha = 0.14f)
                                         "remove" -> colors.destructive.copy(alpha = 0.16f)
@@ -1067,42 +1274,62 @@ fun ArtifactPanelSheet(
                     }
 
                     else -> {
+                        val filteredLogs = remember(consoleLogs.toList(), consoleFilter) {
+                            val key = consoleFilter.levelKey
+                            if (key == null) consoleLogs.toList() else consoleLogs.filter { it.level == key }
+                        }
                         Column(modifier = Modifier.fillMaxSize()) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .background(colors.cardElevated)
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Text(
-                                        text = "Sandbox Console Output",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = colors.foreground,
-                                    )
-                                    if (consoleLogs.isNotEmpty()) {
-                                        Surface(
-                                            shape = RoundedCornerShape(50),
-                                            color = colors.secondary,
-                                            border = BorderStroke(1.dp, colors.border),
-                                        ) {
-                                            Text(
-                                                text = "${consoleLogs.size}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontFamily = JetBrainsMonoFontFamily,
-                                                fontSize = 10.sp,
-                                                color = colors.mutedForeground,
-                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp),
-                                            )
-                                        }
+                                ConsoleFilter.entries.forEach { cf ->
+                                    val selected = consoleFilter == cf
+                                    val chipTint = when (cf) {
+                                        ConsoleFilter.ERROR -> colors.destructive
+                                        ConsoleFilter.WARN -> colors.amber
+                                        ConsoleFilter.LOG -> colors.emerald
+                                        ConsoleFilter.ALL -> colors.primary
+                                    }
+                                    StudioInteractiveSurface(
+                                        onClick = { consoleFilter = cf },
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = if (selected) chipTint.copy(alpha = 0.16f) else colors.secondary,
+                                        borderColor = if (selected) chipTint.copy(alpha = 0.5f) else colors.border,
+                                        pressedScale = 0.94f,
+                                    ) {
+                                        val count = if (cf.levelKey == null) consoleLogs.size else consoleLogs.count { it.level == cf.levelKey }
+                                        Text(
+                                            text = if (count > 0) "${cf.label} ($count)" else cf.label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                            color = if (selected) chipTint else colors.foreground,
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                        )
                                     }
                                 }
+
+                                Spacer(modifier = Modifier.width(4.dp))
+
+                                if (consoleLogs.isNotEmpty()) {
+                                    StudioAnimatedCopyPill(
+                                        copied = copiedLogs,
+                                        idleLabel = "Copy Log",
+                                        copiedLabel = "Copied",
+                                        onClick = {
+                                            val allTxt = consoleLogs.joinToString("\n") { "[${it.level.uppercase()}] ${it.message}" }
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                            cm.setPrimaryClip(ClipData.newPlainText("console-logs", allTxt))
+                                            copiedLogs = true
+                                        },
+                                    )
+                                }
+
                                 StudioInteractiveSurface(
                                     onClick = { consoleLogs.clear() },
                                     enabled = consoleLogs.isNotEmpty(),
@@ -1130,7 +1357,7 @@ fun ArtifactPanelSheet(
                                     }
                                 }
                             }
-                            if (consoleLogs.isEmpty()) {
+                            if (filteredLogs.isEmpty()) {
                                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                     Column(
                                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1145,7 +1372,11 @@ fun ArtifactPanelSheet(
                                             Icon(Icons.Filled.Terminal, null, tint = colors.mutedForeground, modifier = Modifier.size(22.dp))
                                         }
                                         Text(
-                                            text = "Belum ada log console dari preview.",
+                                            text = if (consoleLogs.isEmpty()) {
+                                                "Belum ada log console dari preview."
+                                            } else {
+                                                "Tidak ada log untuk filter ${consoleFilter.label}."
+                                            },
                                             style = MaterialTheme.typography.bodySmall,
                                             color = colors.mutedForeground,
                                         )
@@ -1159,7 +1390,7 @@ fun ArtifactPanelSheet(
                                         .padding(10.dp),
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    items(consoleLogs, key = { it.id }) { entry ->
+                                    items(filteredLogs, key = { it.id }) { entry ->
                                         val tint = when (entry.level) {
                                             "error" -> colors.destructive
                                             "warn" -> colors.amber
@@ -1196,7 +1427,26 @@ fun ArtifactPanelSheet(
                                                     fontFamily = JetBrainsMonoFontFamily,
                                                     fontSize = 12.sp,
                                                     color = colors.foreground,
+                                                    modifier = Modifier.weight(1f),
                                                 )
+                                                if (entry.level == "error") {
+                                                    StudioInteractiveSurface(
+                                                        onClick = { onFixWithAi(entry.message, activeArtifact.title) },
+                                                        shape = RoundedCornerShape(7.dp),
+                                                        color = colors.primary.copy(alpha = 0.16f),
+                                                        borderColor = colors.primary.copy(alpha = 0.45f),
+                                                        pressedScale = 0.93f,
+                                                    ) {
+                                                        Text(
+                                                            text = "Fix AI",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontSize = 10.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = colors.primary,
+                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                                        )
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -1204,6 +1454,99 @@ fun ArtifactPanelSheet(
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+
+    if (showIterateDialog) {
+        val presets = listOf(
+            "Buat lebih modern, elegan, dan responsif di mobile",
+            "Tambahkan animasi & micro-interaction yang halus",
+            "Perbaiki kontras warna, tipografi, dan spacing",
+            "Tambahkan fitur interaktif baru & validasi input",
+        )
+        StudioAnimatedDialogShell(
+            onDismiss = { showIterateDialog = false },
+            maxWidth = 480.dp,
+            maxHeight = 520.dp,
+            accentColor = colors.primary,
+        ) {
+            StudioDialogHeader(
+                icon = Icons.Filled.AutoFixHigh,
+                title = "Iterasi Artifact dengan AI",
+                subtitle = "Jelaskan peningkatan atau perubahan yang ingin diterapkan pada ${activeArtifact.title}.",
+                accent = colors.primary,
+                onDismiss = { showIterateDialog = false },
+            )
+            HorizontalDivider(color = colors.border.copy(alpha = 0.65f))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                StudioInputField(
+                    value = iteratePrompt,
+                    onValueChange = { iteratePrompt = it },
+                    label = "Instruksi Peningkatan",
+                    placeholder = "Contoh: Ubah layout kartu jadi grid responsif dan tambah dark/light switcher…",
+                    leadingIcon = Icons.Filled.AutoFixHigh,
+                    singleLine = false,
+                    minLines = 3,
+                    maxLines = 6,
+                    accent = colors.primary,
+                )
+
+                Text(
+                    text = "Saran Cepat",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.mutedForeground,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    presets.forEach { preset ->
+                        StudioInteractiveSurface(
+                            onClick = { iteratePrompt = preset },
+                            shape = RoundedCornerShape(10.dp),
+                            color = colors.secondary.copy(alpha = 0.7f),
+                            borderColor = colors.border,
+                            pressedScale = 0.98f,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = preset,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.foreground,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    StudioSecondaryButton(
+                        text = "Batal",
+                        onClick = { showIterateDialog = false },
+                        modifier = Modifier.weight(1f),
+                    )
+                    StudioPrimaryButton(
+                        text = "Terapkan AI",
+                        icon = Icons.Filled.AutoFixHigh,
+                        enabled = iteratePrompt.isNotBlank(),
+                        accent = colors.primary,
+                        onClick = {
+                            val instruction = iteratePrompt.trim()
+                            showIterateDialog = false
+                            iteratePrompt = ""
+                            onIterateWithAi(activeArtifact, instruction)
+                        },
+                        modifier = Modifier.weight(1.3f),
+                    )
                 }
             }
         }

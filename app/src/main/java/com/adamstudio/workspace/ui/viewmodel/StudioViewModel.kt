@@ -60,6 +60,7 @@ import com.adamstudio.workspace.domain.UniversalChatImporter
 import com.adamstudio.workspace.domain.WorkspaceEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -67,12 +68,16 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.max
 import kotlin.math.min
 
@@ -141,9 +146,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val _sidebarFilter = MutableStateFlow(SidebarFilter.ALL)
     val sidebarFilter: StateFlow<SidebarFilter> = _sidebarFilter.asStateFlow()
 
+    @OptIn(FlowPreview::class)
+    private val debouncedSidebarSearch = _sidebarSearch.debounce { q ->
+        if (q.isBlank()) 0L else 110L
+    }
+
     val sidebarGroups: StateFlow<List<SidebarGroup>> = combine(
         conversations,
-        _sidebarSearch,
+        debouncedSidebarSearch,
         _sidebarFilter,
     ) { list, query, filter ->
         val q = query.trim().lowercase()
@@ -172,7 +182,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         bucketOrder.mapNotNull { bucket ->
             grouped[bucket]?.takeIf { it.isNotEmpty() }?.let { SidebarGroup(bucket, it) }
         }
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val contextTelemetry: StateFlow<ContextTelemetry> = combine(
         activeConversation,
@@ -206,7 +218,124 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             modeLabel = modeLabel,
             isCompacted = conv?.compactedContext != null,
         )
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, ContextTelemetry())
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, ContextTelemetry())
+
+    private data class ConvTelemetryCacheEntry(
+        val updatedAt: Long,
+        val msgCount: Int,
+        val pinned: Boolean,
+        val isEmergent: Boolean,
+        val hasGithub: Boolean,
+        val hasCanvas: Boolean,
+        val tokens: Int,
+        val costUsd: Double,
+    )
+
+    private val convTelemetryCache = ConcurrentHashMap<String, ConvTelemetryCacheEntry>()
+
+    val workspaceTelemetrySummary: StateFlow<WorkspaceTelemetrySummary> = conversations
+        .map { list ->
+            var totalMessages = 0
+            var totalTokens = 0
+            var totalCost = 0.0
+            var pinnedCount = 0
+            var emergentCount = 0
+            var githubCount = 0
+            var canvasCount = 0
+            val activeIds = HashSet<String>(list.size * 2)
+
+            list.forEach { conv ->
+                activeIds.add(conv.id)
+                val cached = convTelemetryCache[conv.id]
+                val entry = if (cached != null &&
+                    cached.updatedAt == conv.updatedAt &&
+                    cached.msgCount == conv.messages.size &&
+                    cached.pinned == conv.pinned
+                ) {
+                    cached
+                } else {
+                    var convTok = 0
+                    var convCost = 0.0
+                    conv.messages.forEach { msg ->
+                        val u = msg.usage
+                        if (u != null) {
+                            val msgTok = u.totalTokenCount ?: ((u.promptTokenCount ?: 0) + (u.candidatesTokenCount ?: 0) + (u.thoughtsTokenCount ?: 0))
+                            convTok += msgTok
+                            convCost += ModelCatalog.estimateCostNumber(msg.model ?: conv.model, u)
+                        } else {
+                            convTok += StudioFormatUtils.estimateTokens(msg.content)
+                        }
+                    }
+                    ConvTelemetryCacheEntry(
+                        updatedAt = conv.updatedAt,
+                        msgCount = conv.messages.size,
+                        pinned = conv.pinned,
+                        isEmergent = StudioFormatUtils.convIsEmergent(conv),
+                        hasGithub = StudioFormatUtils.convHasGitHub(conv),
+                        hasCanvas = StudioFormatUtils.convHasCanvas(conv),
+                        tokens = convTok,
+                        costUsd = convCost,
+                    ).also { convTelemetryCache[conv.id] = it }
+                }
+
+                totalMessages += entry.msgCount
+                totalTokens += entry.tokens
+                totalCost += entry.costUsd
+                if (entry.pinned) pinnedCount += 1
+                if (entry.isEmergent) emergentCount += 1
+                if (entry.hasGithub) githubCount += 1
+                if (entry.hasCanvas) canvasCount += 1
+            }
+            convTelemetryCache.keys.retainAll(activeIds)
+
+            WorkspaceTelemetrySummary(
+                totalSessions = list.size,
+                totalMessages = totalMessages,
+                totalTokens = totalTokens,
+                totalCostUsd = totalCost,
+                pinnedCount = pinnedCount,
+                emergentCount = emergentCount,
+                githubCount = githubCount,
+                canvasCount = canvasCount,
+            )
+        }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, WorkspaceTelemetrySummary())
+
+    private data class ArtifactCacheEntry(
+        val contentLen: Int,
+        val contentHash: Int,
+        val items: List<ArtifactItem>,
+    )
+
+    private val messageArtifactCache = ConcurrentHashMap<String, ArtifactCacheEntry>()
+
+    val activeArtifacts: StateFlow<List<ArtifactItem>> = activeConversation
+        .map { conv ->
+            val msgs = conv?.messages ?: return@map emptyList()
+            val out = mutableListOf<ArtifactItem>()
+            msgs.forEach { msg ->
+                if (msg.role == "assistant" && msg.content.contains("```")) {
+                    val len = msg.content.length
+                    val hash = msg.content.hashCode()
+                    val cached = messageArtifactCache[msg.id]
+                    val extracted = if (cached != null && cached.contentLen == len && cached.contentHash == hash) {
+                        cached.items
+                    } else {
+                        ArtifactEngine.extractArtifactsFromMarkdown(msg.id, msg.content).also { items ->
+                            if (messageArtifactCache.size > 400) messageArtifactCache.clear()
+                            messageArtifactCache[msg.id] = ArtifactCacheEntry(len, hash, items)
+                        }
+                    }
+                    out.addAll(extracted)
+                }
+            }
+            out
+        }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     private val _activeDialog = MutableStateFlow<StudioDialog?>(null)
     val activeDialog: StateFlow<StudioDialog?> = _activeDialog.asStateFlow()
@@ -933,6 +1062,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
             val startMs = System.currentTimeMillis()
             var firstTokenAt: Long? = null
+            val streamLock = Any()
             val contentBuf = StringBuilder(continueFromMsg?.content.orEmpty())
             val thoughtBuf = StringBuilder(continueFromMsg?.thought.orEmpty())
             var toolEvents = continueFromMsg?.toolEvents.orEmpty()
@@ -941,8 +1071,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             var grounding: GroundingMetadataInfo? = continueFromMsg?.grounding
             var usage: TokenUsage? = continueFromMsg?.usage
             var latestWs: VirtualWorkspace? = workingConv.workspace
+            var latestStatusText = ""
             var usedModel = workingConv.model
             var finishedWithError: String? = null
+            var lastEmitAtMs = 0L
+            var pendingEmitJob: Job? = null
 
             _streamState.value = ActiveStreamState(
                 conversationId = workingConv.id,
@@ -958,18 +1091,19 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 workspace = latestWs,
             )
 
-            fun emitSnapshot(status: String? = null) {
+            fun pushSnapshotLocked() {
                 val nowMs = System.currentTimeMillis()
                 val elapsed = max(1L, nowMs - startMs)
-                val approxOutTokens = StudioFormatUtils.estimateTokens(contentBuf.toString() + thoughtBuf.toString())
+                val approxOutTokens = (contentBuf.length + thoughtBuf.length + 3) / 4
                 val tps = (approxOutTokens * 1000.0) / elapsed
+                lastEmitAtMs = nowMs
                 _streamState.value = ActiveStreamState(
                     conversationId = workingConv.id,
                     messageId = assistantMsgId,
                     isStreaming = true,
                     content = contentBuf.toString(),
                     thought = thoughtBuf.toString(),
-                    statusText = status.orEmpty(),
+                    statusText = latestStatusText,
                     toolEvents = toolEvents,
                     clarification = clarification,
                     plan = plan,
@@ -984,13 +1118,39 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
 
+            fun requestSnapshotEmit(immediate: Boolean = false, status: String? = null) {
+                val minIntervalMs = 55L
+                synchronized(streamLock) {
+                    if (status != null) {
+                        latestStatusText = status
+                    }
+                    val nowMs = System.currentTimeMillis()
+                    if (immediate || (nowMs - lastEmitAtMs >= minIntervalMs)) {
+                        pendingEmitJob?.cancel()
+                        pendingEmitJob = null
+                        pushSnapshotLocked()
+                    } else if (pendingEmitJob == null) {
+                        val waitMs = (minIntervalMs - (nowMs - lastEmitAtMs)).coerceAtLeast(16L)
+                        pendingEmitJob = viewModelScope.launch(Dispatchers.Default) {
+                            delay(waitMs)
+                            synchronized(streamLock) {
+                                pendingEmitJob = null
+                                pushSnapshotLocked()
+                            }
+                        }
+                    }
+                }
+            }
+
             val latestPrompt = historyMsgs.lastOrNull()?.content.orEmpty()
-            val apiHistory = ContextManagerEngine.buildEffectiveApiHistory(
-                messages = historyMsgs,
-                compacted = workingConv.compactedContext,
-                cfg = resolvedCtx,
-                latestUserPrompt = latestPrompt,
-            )
+            val apiHistory = withContext(Dispatchers.Default) {
+                ContextManagerEngine.buildEffectiveApiHistory(
+                    messages = historyMsgs,
+                    compacted = workingConv.compactedContext,
+                    cfg = resolvedCtx,
+                    latestUserPrompt = latestPrompt,
+                )
+            }
 
             val maxAttemptRetries = if (currentCfg.autoContinueOnError) currentCfg.autoContinueMaxRetries else 1
             var attempt = 0
@@ -999,6 +1159,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     attempt += 1
                     finishedWithError = null
                     var retryRequested = false
+                    val continueTextSnapshot = synchronized(streamLock) {
+                        if (attempt > 1 || continueFromMsg != null) contentBuf.toString() else null
+                    }
 
                     geminiEngine.runChatStream(
                         model = workingConv.model,
@@ -1008,57 +1171,63 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         workspaceInitial = latestWs,
                         githubProject = workingConv.githubProject,
                         sessionSystemInstruction = workingConv.sessionSystemInstruction,
-                        continueFrom = if (attempt > 1 || continueFromMsg != null) contentBuf.toString() else null,
+                        continueFrom = continueTextSnapshot,
                         callbacks = object : GeminiStreamCallbacks {
                             override fun onDelta(text: String) {
-                                if (firstTokenAt == null) firstTokenAt = System.currentTimeMillis()
-                                contentBuf.append(text)
-                                emitSnapshot()
+                                synchronized(streamLock) {
+                                    if (firstTokenAt == null) firstTokenAt = System.currentTimeMillis()
+                                    contentBuf.append(text)
+                                }
+                                requestSnapshotEmit(immediate = false)
                             }
 
                             override fun onThought(text: String) {
-                                if (firstTokenAt == null) firstTokenAt = System.currentTimeMillis()
-                                thoughtBuf.append(text)
-                                emitSnapshot()
+                                synchronized(streamLock) {
+                                    if (firstTokenAt == null) firstTokenAt = System.currentTimeMillis()
+                                    thoughtBuf.append(text)
+                                }
+                                requestSnapshotEmit(immediate = false)
                             }
 
                             override fun onStatus(message: String) {
-                                emitSnapshot(message)
+                                requestSnapshotEmit(immediate = true, status = message)
                             }
 
                             override fun onToolEvent(event: ToolTraceItem) {
-                                val existingIdx = toolEvents.indexOfFirst { it.id == event.id }
-                                toolEvents = if (existingIdx >= 0) {
-                                    toolEvents.toMutableList().apply { set(existingIdx, event) }
-                                } else {
-                                    toolEvents + event
+                                synchronized(streamLock) {
+                                    val existingIdx = toolEvents.indexOfFirst { it.id == event.id }
+                                    toolEvents = if (existingIdx >= 0) {
+                                        toolEvents.toMutableList().apply { set(existingIdx, event) }
+                                    } else {
+                                        toolEvents + event
+                                    }
                                 }
-                                emitSnapshot()
+                                requestSnapshotEmit(immediate = true)
                             }
 
                             override fun onClarification(c: EmergentClarification) {
-                                clarification = c
-                                emitSnapshot()
+                                synchronized(streamLock) { clarification = c }
+                                requestSnapshotEmit(immediate = true)
                             }
 
                             override fun onPlan(p: EmergentPlan) {
-                                plan = p
-                                emitSnapshot()
+                                synchronized(streamLock) { plan = p }
+                                requestSnapshotEmit(immediate = true)
                             }
 
                             override fun onWorkspaceChanged(workspace: VirtualWorkspace) {
-                                latestWs = workspace
-                                emitSnapshot()
+                                synchronized(streamLock) { latestWs = workspace }
+                                requestSnapshotEmit(immediate = true)
                             }
 
                             override fun onGrounding(g: GroundingMetadataInfo) {
-                                grounding = g
-                                emitSnapshot()
+                                synchronized(streamLock) { grounding = g }
+                                requestSnapshotEmit(immediate = true)
                             }
 
                             override fun onUsage(u: TokenUsage) {
-                                usage = u
-                                emitSnapshot()
+                                synchronized(streamLock) { usage = u }
+                                requestSnapshotEmit(immediate = false)
                             }
 
                             override fun onFinish(m: String, finishReason: String?) {
@@ -1075,34 +1244,51 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     )
 
                     if (!retryRequested) break
-                    emitSnapshot("Auto-Continue ($attempt/$maxAttemptRetries)…")
+                    requestSnapshotEmit(immediate = true, status = "Auto-Continue ($attempt/$maxAttemptRetries)…")
                     delay(1200)
                 }
 
                 val elapsed = max(1L, System.currentTimeMillis() - startMs)
+                var finalFirstTokenAt: Long? = null
+                val (finalContent, finalThought, finalTools, finalClar, finalPlan, finalGround, finalUsage, finalWs) = synchronized(streamLock) {
+                    pendingEmitJob?.cancel()
+                    pendingEmitJob = null
+                    finalFirstTokenAt = firstTokenAt
+                    FinalStreamSnapshot(
+                        content = contentBuf.toString(),
+                        thought = thoughtBuf.toString().ifBlank { null },
+                        tools = toolEvents.ifEmpty { null },
+                        clarification = clarification,
+                        plan = plan,
+                        grounding = grounding,
+                        usage = usage,
+                        workspace = latestWs,
+                    )
+                }
+                val outTokens = (finalContent.length + (finalThought?.length ?: 0) + 3) / 4
                 val finalAssistant = ChatMessage(
                     id = assistantMsgId,
                     role = "assistant",
-                    content = contentBuf.toString(),
-                    thought = thoughtBuf.toString().ifBlank { null },
-                    toolEvents = toolEvents.ifEmpty { null },
-                    clarification = clarification,
-                    plan = plan,
-                    grounding = grounding,
+                    content = finalContent,
+                    thought = finalThought,
+                    toolEvents = finalTools,
+                    clarification = finalClar,
+                    plan = finalPlan,
+                    grounding = finalGround,
                     createdAt = placeholderAssistant.createdAt,
                     model = usedModel,
-                    usage = usage,
+                    usage = finalUsage,
                     metrics = com.adamstudio.workspace.data.model.StreamMetrics(
-                        ttftMs = firstTokenAt?.let { it - startMs },
+                        ttftMs = finalFirstTokenAt?.let { it - startMs },
                         durationMs = elapsed,
-                        tokensPerSec = (StudioFormatUtils.estimateTokens(contentBuf.toString() + thoughtBuf.toString()) * 1000.0) / elapsed,
+                        tokensPerSec = (outTokens * 1000.0) / elapsed,
                     ),
                     isStreaming = false,
                     stopped = false,
                     error = finishedWithError,
                 )
                 val finalConv = workingConv.copy(
-                    workspace = latestWs,
+                    workspace = finalWs,
                     messages = workingConv.messages.map { if (it.id == assistantMsgId) finalAssistant else it },
                     updatedAt = System.currentTimeMillis(),
                 )
@@ -1113,27 +1299,42 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     SoundChimePlayer.playCompletionChime()
                 }
                 if (finishedWithError == null && currentCfg.autoOpenArtifacts) {
-                    val arts = ArtifactEngine.extractArtifactsFromMarkdown(assistantMsgId, finalAssistant.content)
+                    val arts = withContext(Dispatchers.Default) {
+                        ArtifactEngine.extractArtifactsFromMarkdown(assistantMsgId, finalAssistant.content)
+                    }
                     if (arts.isNotEmpty()) _activeArtifact.value = arts.first()
                 }
             } catch (_: CancellationException) {
+                pendingEmitJob?.cancel()
+                val (stopContent, stopThought, stopTools, stopClar, stopPlan, stopGround, stopUsage, stopWs) = synchronized(streamLock) {
+                    FinalStreamSnapshot(
+                        content = contentBuf.toString(),
+                        thought = thoughtBuf.toString().ifBlank { null },
+                        tools = toolEvents.ifEmpty { null },
+                        clarification = clarification,
+                        plan = plan,
+                        grounding = grounding,
+                        usage = usage,
+                        workspace = latestWs,
+                    )
+                }
                 val stoppedAssistant = ChatMessage(
                     id = assistantMsgId,
                     role = "assistant",
-                    content = contentBuf.toString(),
-                    thought = thoughtBuf.toString().ifBlank { null },
-                    toolEvents = toolEvents.ifEmpty { null },
-                    clarification = clarification,
-                    plan = plan,
-                    grounding = grounding,
+                    content = stopContent,
+                    thought = stopThought,
+                    toolEvents = stopTools,
+                    clarification = stopClar,
+                    plan = stopPlan,
+                    grounding = stopGround,
                     createdAt = placeholderAssistant.createdAt,
                     model = usedModel,
-                    usage = usage,
+                    usage = stopUsage,
                     isStreaming = false,
                     stopped = true,
                 )
                 val stoppedConv = workingConv.copy(
-                    workspace = latestWs,
+                    workspace = stopWs,
                     messages = workingConv.messages.map { if (it.id == assistantMsgId) stoppedAssistant else it },
                     updatedAt = System.currentTimeMillis(),
                 )
@@ -1141,10 +1342,22 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     repository.saveConversation(stoppedConv)
                 }
             } finally {
+                pendingEmitJob?.cancel()
                 _streamState.value = ActiveStreamState()
             }
         }
     }
+
+    private data class FinalStreamSnapshot(
+        val content: String,
+        val thought: String?,
+        val tools: List<ToolTraceItem>?,
+        val clarification: EmergentClarification?,
+        val plan: EmergentPlan?,
+        val grounding: GroundingMetadataInfo?,
+        val usage: TokenUsage?,
+        val workspace: VirtualWorkspace?,
+    )
 
     // =========================================================================
     // Artifacts & Emergent Workspace IDE Actions
@@ -1169,6 +1382,41 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val conv = activeConversation.value ?: return emptyList()
         return conv.messages.filter { it.role == "assistant" }
             .flatMap { ArtifactEngine.extractArtifactsFromMarkdown(it.id, it.content) }
+    }
+
+    fun iterateArtifactWithAi(artifact: ArtifactItem, instruction: String) {
+        val clean = instruction.trim()
+        if (clean.isEmpty()) return
+        _activeArtifact.value = null
+        val lang = artifact.language.ifBlank { "text" }
+        val prompt = """Perbarui artifact `${artifact.title}` sesuai instruksi berikut:
+$clean
+
+Kode saat ini:
+```$lang
+${artifact.content.take(12_000)}
+```"""
+        sendMessage(overrideText = prompt)
+    }
+
+    fun sendArtifactToWorkspace(artifact: ArtifactItem) {
+        val conv = activeConversation.value ?: return
+        val ext = ArtifactEngine.getExtensionForLanguage(artifact.language)
+        val targetPath = when (ext) {
+            "html", "htm" -> "index.html"
+            "tsx" -> if (conv.workspace?.files?.containsKey("src/App.tsx") == false) "src/App.tsx" else "src/${artifact.title.lowercase().replace(Regex("[^a-z0-9]+"), "-")}.tsx"
+            "jsx" -> if (conv.workspace?.files?.containsKey("src/App.jsx") == false) "src/App.jsx" else "src/${artifact.title.lowercase().replace(Regex("[^a-z0-9]+"), "-")}.jsx"
+            "css" -> "src/index.css"
+            "js" -> "app.js"
+            else -> "${artifact.title.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').ifBlank { "artifact" }}.$ext"
+        }
+        val nextWs = WorkspaceEngine.upsertWorkspaceFile(conv.workspace, targetPath, artifact.content)
+        viewModelScope.launch {
+            repository.saveConversation(conv.copy(workspace = nextWs, updatedAt = System.currentTimeMillis()))
+            _activeArtifact.value = null
+            _workspaceSheetOpen.value = true
+            showToast("Dikirim ke Workspace: $targetPath")
+        }
     }
 
     fun setWorkspaceSheetOpen(open: Boolean) {
@@ -1208,6 +1456,32 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun scaffoldWorkspaceConfigs() {
+        val conv = activeConversation.value ?: return
+        val ws = conv.workspace ?: return
+        if (ws.files.isEmpty()) {
+            showToast("Buat minimal satu file aplikasi terlebih dahulu")
+            return
+        }
+        val entries = WorkspaceEngine.scaffoldRunnableProjectFiles(ws.files, ws.plan?.title)
+        var nextWs = ws
+        var addedCount = 0
+        for ((path, content) in entries) {
+            if (!ws.files.containsKey(path)) {
+                nextWs = WorkspaceEngine.upsertWorkspaceFile(nextWs, path, content)
+                addedCount++
+            }
+        }
+        if (addedCount == 0) {
+            showToast("Konfigurasi runnable (Vite/TS/Tailwind) sudah lengkap")
+            return
+        }
+        viewModelScope.launch {
+            repository.saveConversation(conv.copy(workspace = nextWs, updatedAt = System.currentTimeMillis()))
+            showToast("$addedCount file konfigurasi proyek ditambahkan")
+        }
+    }
+
     fun buildWorkspaceZipBytes(): ByteArray? {
         val ws = activeConversation.value?.workspace ?: return null
         if (ws.files.isEmpty()) return null
@@ -1222,6 +1496,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _terminalEntries.value = listOf(
             TerminalEntry(id = StudioFormatUtils.generateId(), kind = "system", output = "Terminal dibersihkan.")
         )
+    }
+
+    private fun appendTerminalEntry(entry: TerminalEntry) {
+        _terminalEntries.value = (_terminalEntries.value + entry).takeLast(120)
     }
 
     fun runDaytonaCommand(command: String) {
@@ -1246,42 +1524,239 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             val outRes = runCatching {
                 val sbId = daytonaClient.ensureSandbox(ws.daytonaSandboxId, ws.projectId.orEmpty(), cfg.daytonaApiKey, cfg.daytonaApiUrl).getOrThrow()
                 var tb = daytonaClient.resolveToolboxBaseUrl(sbId, cfg.daytonaApiKey, cfg.daytonaApiUrl)
-                if (ws.files.isNotEmpty()) {
+                val runnableFiles = if (ws.files.isNotEmpty()) {
+                    WorkspaceEngine.scaffoldRunnableProjectFiles(ws.files, ws.plan?.title)
+                } else {
+                    emptyList()
+                }
+                if (runnableFiles.isNotEmpty() || ws.deletedPaths.isNotEmpty()) {
                     tb = daytonaClient.syncFiles(
                         sandboxId = sbId,
                         toolboxBaseUrl = tb,
-                        files = ws.files.values.map { it.path to it.content },
+                        files = runnableFiles,
                         deletedPaths = ws.deletedPaths,
+                        allowEmpty = ws.deletedPaths.isNotEmpty(),
                         projectId = ws.projectId.orEmpty(),
                         apiKey = cfg.daytonaApiKey,
                         apiUrl = cfg.daytonaApiUrl,
                     )
                 }
                 val exec = daytonaClient.execCommand(sbId, tb, clean, cwd = "\$HOME/adam-app", apiKey = cfg.daytonaApiKey, apiUrl = cfg.daytonaApiUrl)
-                repository.saveConversation(conv.copy(workspace = ws.copy(daytonaSandboxId = sbId)))
+                val latestConv = activeConversation.value ?: conv
+                val latestWs = latestConv.workspace ?: ws
+                repository.saveConversation(
+                    latestConv.copy(
+                        workspace = latestWs.copy(
+                            daytonaSandboxId = sbId,
+                            vmBacked = true,
+                            deletedPaths = emptyList(),
+                        )
+                    )
+                )
                 exec
             }
             _daytonaBusy.value = false
             _daytonaCommandLabel.value = ""
             val duration = System.currentTimeMillis() - started
             outRes.onSuccess { exec ->
-                _terminalEntries.value = (_terminalEntries.value + TerminalEntry(
-                    id = StudioFormatUtils.generateId(),
-                    kind = if (exec.exitCode == 0) "success" else "error",
-                    command = clean,
-                    output = exec.output.ifBlank { "(exit ${exec.exitCode})" },
-                    durationMs = duration,
-                    exitCode = exec.exitCode,
-                )).takeLast(100)
+                appendTerminalEntry(
+                    TerminalEntry(
+                        id = StudioFormatUtils.generateId(),
+                        kind = if (exec.exitCode == 0) "success" else "error",
+                        command = clean,
+                        output = exec.output.ifBlank { "(exit ${exec.exitCode})" },
+                        durationMs = duration,
+                        exitCode = exec.exitCode,
+                    )
+                )
             }.onFailure { err ->
-                _terminalEntries.value = (_terminalEntries.value + TerminalEntry(
-                    id = StudioFormatUtils.generateId(),
-                    kind = "error",
-                    command = clean,
-                    output = err.message ?: "Daytona command error",
-                    durationMs = duration,
-                    exitCode = 1,
-                )).takeLast(100)
+                appendTerminalEntry(
+                    TerminalEntry(
+                        id = StudioFormatUtils.generateId(),
+                        kind = "error",
+                        command = clean,
+                        output = err.message ?: "Daytona command error",
+                        durationMs = duration,
+                        exitCode = 1,
+                    )
+                )
+            }
+        }
+    }
+
+    fun syncFilesToDaytona() {
+        val cfg = settings.value
+        if (cfg.daytonaApiKey.isBlank()) {
+            showToast("DAYTONA_API_KEY belum diisi di Settings")
+            return
+        }
+        val conv = activeConversation.value ?: return
+        val ws = conv.workspace ?: return
+        if (ws.files.isEmpty() && ws.deletedPaths.isEmpty()) {
+            showToast("Workspace masih kosong")
+            return
+        }
+        if (_daytonaBusy.value) return
+        _daytonaBusy.value = true
+        _daytonaCommandLabel.value = "Sinkronisasi ${ws.files.size} file ke Daytona VM"
+        viewModelScope.launch {
+            val started = System.currentTimeMillis()
+            val res = runCatching {
+                val sbId = daytonaClient.ensureSandbox(ws.daytonaSandboxId, ws.projectId.orEmpty(), cfg.daytonaApiKey, cfg.daytonaApiUrl).getOrThrow()
+                val files = WorkspaceEngine.scaffoldRunnableProjectFiles(ws.files, ws.plan?.title)
+                daytonaClient.syncFiles(
+                    sandboxId = sbId,
+                    files = files,
+                    deletedPaths = ws.deletedPaths,
+                    allowEmpty = ws.deletedPaths.isNotEmpty(),
+                    projectId = ws.projectId.orEmpty(),
+                    apiKey = cfg.daytonaApiKey,
+                    apiUrl = cfg.daytonaApiUrl,
+                )
+                val latestConv = activeConversation.value ?: conv
+                val latestWs = latestConv.workspace ?: ws
+                repository.saveConversation(
+                    latestConv.copy(
+                        workspace = latestWs.copy(
+                            daytonaSandboxId = sbId,
+                            vmBacked = true,
+                            deletedPaths = emptyList(),
+                        )
+                    )
+                )
+                files.size
+            }
+            _daytonaBusy.value = false
+            _daytonaCommandLabel.value = ""
+            val duration = System.currentTimeMillis() - started
+            res.onSuccess { count ->
+                appendTerminalEntry(
+                    TerminalEntry(
+                        id = StudioFormatUtils.generateId(),
+                        kind = "success",
+                        command = "sync-files",
+                        output = "Berhasil sinkronisasi $count file (+ konfigurasi runnable) ke Daytona VM.",
+                        durationMs = duration,
+                        exitCode = 0,
+                    )
+                )
+                showToast("$count file disinkronkan ke Daytona VM")
+            }.onFailure { err ->
+                appendTerminalEntry(
+                    TerminalEntry(
+                        id = StudioFormatUtils.generateId(),
+                        kind = "error",
+                        command = "sync-files",
+                        output = err.message ?: "Gagal sinkronisasi file",
+                        durationMs = duration,
+                        exitCode = 1,
+                    )
+                )
+                showToast(err.message ?: "Gagal sinkronisasi ke Daytona")
+            }
+        }
+    }
+
+    fun pullFilesFromDaytona() {
+        val cfg = settings.value
+        val conv = activeConversation.value ?: return
+        val ws = conv.workspace ?: return
+        val sbId = ws.daytonaSandboxId
+        if (cfg.daytonaApiKey.isBlank() || sbId.isNullOrBlank()) {
+            showToast("Hubungkan atau Deploy ke Daytona VM terlebih dahulu")
+            return
+        }
+        if (_daytonaBusy.value) return
+        _daytonaBusy.value = true
+        _daytonaCommandLabel.value = "Mengambil file dari Daytona VM"
+        viewModelScope.launch {
+            val started = System.currentTimeMillis()
+            val res = daytonaClient.pullWorkspaceFiles(
+                sandboxId = sbId,
+                apiKey = cfg.daytonaApiKey,
+                apiUrl = cfg.daytonaApiUrl,
+            )
+            _daytonaBusy.value = false
+            _daytonaCommandLabel.value = ""
+            val duration = System.currentTimeMillis() - started
+            res.onSuccess { pulled ->
+                val latestConv = activeConversation.value ?: conv
+                var updatedWs = latestConv.workspace ?: ws
+                pulled.forEach { (p, content) ->
+                    updatedWs = WorkspaceEngine.upsertWorkspaceFile(updatedWs, p, content)
+                }
+                updatedWs = updatedWs.copy(
+                    vmBacked = true,
+                    vmFileTree = pulled.map { it.first }.sorted(),
+                    vmTotalFiles = pulled.size,
+                )
+                repository.saveConversation(latestConv.copy(workspace = updatedWs, updatedAt = System.currentTimeMillis()))
+                appendTerminalEntry(
+                    TerminalEntry(
+                        id = StudioFormatUtils.generateId(),
+                        kind = "success",
+                        command = "pull-from-vm",
+                        output = "Berhasil menarik ${pulled.size} file dari Daytona VM ke IDE lokal.",
+                        durationMs = duration,
+                        exitCode = 0,
+                    )
+                )
+                showToast("${pulled.size} file ditarik dari Daytona VM")
+            }.onFailure { err ->
+                appendTerminalEntry(
+                    TerminalEntry(
+                        id = StudioFormatUtils.generateId(),
+                        kind = "error",
+                        command = "pull-from-vm",
+                        output = err.message ?: "Gagal mengambil file dari VM",
+                        durationMs = duration,
+                        exitCode = 1,
+                    )
+                )
+                showToast(err.message ?: "Gagal pull dari VM")
+            }
+        }
+    }
+
+    fun fetchDaytonaDevLogs() {
+        val cfg = settings.value
+        val conv = activeConversation.value ?: return
+        val sbId = conv.workspace?.daytonaSandboxId
+        if (cfg.daytonaApiKey.isBlank() || sbId.isNullOrBlank()) {
+            showToast("Daytona VM belum aktif")
+            return
+        }
+        if (_daytonaBusy.value) return
+        _daytonaBusy.value = true
+        _daytonaCommandLabel.value = "Membaca /tmp/adam-dev.log"
+        viewModelScope.launch {
+            val started = System.currentTimeMillis()
+            val res = runCatching { daytonaClient.readDevLogs(sbId, cfg.daytonaApiKey, cfg.daytonaApiUrl) }
+            _daytonaBusy.value = false
+            _daytonaCommandLabel.value = ""
+            val duration = System.currentTimeMillis() - started
+            res.onSuccess { exec ->
+                appendTerminalEntry(
+                    TerminalEntry(
+                        id = StudioFormatUtils.generateId(),
+                        kind = "info",
+                        command = "tail -n 80 /tmp/adam-dev.log",
+                        output = exec.output.ifBlank { "(log kosong)" },
+                        durationMs = duration,
+                        exitCode = exec.exitCode,
+                    )
+                )
+            }.onFailure { err ->
+                appendTerminalEntry(
+                    TerminalEntry(
+                        id = StudioFormatUtils.generateId(),
+                        kind = "error",
+                        command = "tail -n 80 /tmp/adam-dev.log",
+                        output = err.message ?: "Gagal membaca log dev server",
+                        durationMs = duration,
+                        exitCode = 1,
+                    )
+                )
             }
         }
     }
@@ -1298,9 +1773,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             showToast("Workspace masih kosong")
             return
         }
+        if (_daytonaBusy.value) return
         _daytonaBusy.value = true
         _daytonaCommandLabel.value = "Deploy & Start Preview :$port"
         viewModelScope.launch {
+            val started = System.currentTimeMillis()
             val res = daytonaClient.deployAndPreview(
                 sandboxId = ws.daytonaSandboxId,
                 projectId = ws.projectId.orEmpty(),
@@ -1310,27 +1787,43 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 apiKey = cfg.daytonaApiKey,
                 apiUrl = cfg.daytonaApiUrl,
             )
+            val duration = System.currentTimeMillis() - started
             _daytonaBusy.value = false
             _daytonaCommandLabel.value = ""
-            _terminalEntries.value = (_terminalEntries.value + TerminalEntry(
-                id = StudioFormatUtils.generateId(),
-                kind = if (res.ok) "success" else "error",
-                command = "deploy-preview :$port",
-                output = res.output ?: res.message.orEmpty(),
-            )).takeLast(100)
+            appendTerminalEntry(
+                TerminalEntry(
+                    id = StudioFormatUtils.generateId(),
+                    kind = if (res.ok) "success" else "error",
+                    command = "deploy-preview :$port",
+                    output = res.output?.ifBlank { res.message } ?: res.message.orEmpty(),
+                    durationMs = duration,
+                    exitCode = if (res.ok) 0 else 1,
+                )
+            )
 
+            val latestConv = activeConversation.value ?: conv
+            val latestWs = latestConv.workspace ?: ws
             if (res.ok) {
                 repository.saveConversation(
-                    conv.copy(
-                        workspace = ws.copy(
+                    latestConv.copy(
+                        workspace = latestWs.copy(
                             daytonaSandboxId = res.sandboxId,
                             daytonaPreviewUrl = res.previewUrl,
                             daytonaPreviewToken = res.previewToken,
+                            vmBacked = true,
+                            deletedPaths = emptyList(),
                         )
                     )
                 )
-                showToast("Daytona Preview aktif!")
+                showToast("Daytona Preview aktif di :$port!")
             } else {
+                if (!res.sandboxId.isNullOrBlank()) {
+                    repository.saveConversation(
+                        latestConv.copy(
+                            workspace = latestWs.copy(daytonaSandboxId = res.sandboxId, vmBacked = true)
+                        )
+                    )
+                }
                 showToast(res.message ?: "Gagal start Daytona Preview")
             }
         }
@@ -1340,15 +1833,98 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val cfg = settings.value
         val conv = activeConversation.value ?: return
         val sbId = conv.workspace?.daytonaSandboxId ?: return
+        if (_daytonaBusy.value) return
+        _daytonaBusy.value = true
+        _daytonaCommandLabel.value = "Menghentikan Daytona VM"
         viewModelScope.launch {
-            val ok = daytonaClient.stopSandbox(sbId, cfg.daytonaApiKey, cfg.daytonaApiUrl)
+            val started = System.currentTimeMillis()
+            val ok = runCatching {
+                daytonaClient.stopSandbox(sbId, cfg.daytonaApiKey, cfg.daytonaApiUrl)
+            }.getOrDefault(false)
+            val duration = System.currentTimeMillis() - started
+            _daytonaBusy.value = false
+            _daytonaCommandLabel.value = ""
             if (ok) {
-                repository.saveConversation(conv.copy(workspace = conv.workspace.copy(daytonaPreviewUrl = null)))
+                val latestConv = activeConversation.value ?: conv
+                val latestWs = latestConv.workspace ?: return@launch
+                repository.saveConversation(
+                    latestConv.copy(
+                        workspace = latestWs.copy(daytonaPreviewUrl = null, daytonaPreviewToken = null)
+                    )
+                )
+                appendTerminalEntry(
+                    TerminalEntry(
+                        id = StudioFormatUtils.generateId(),
+                        kind = "info",
+                        command = "daytona stop $sbId",
+                        output = "Sandbox VM dihentikan untuk menghemat kredit.",
+                        durationMs = duration,
+                        exitCode = 0,
+                    )
+                )
                 showToast("Daytona VM dihentikan (hemat kredit)")
             } else {
                 showToast("Gagal menghentikan Daytona VM")
             }
         }
+    }
+
+    fun attachDaytonaSandbox(sandboxId: String, port: Int = 5173) {
+        val cfg = settings.value
+        val conv = activeConversation.value ?: return
+        if (cfg.daytonaApiKey.isBlank() || _daytonaBusy.value) return
+        _daytonaBusy.value = true
+        _daytonaCommandLabel.value = "Menghubungkan VM $sandboxId"
+        viewModelScope.launch {
+            val res = runCatching {
+                val activeId = daytonaClient.ensureSandbox(sandboxId, conv.workspace?.projectId.orEmpty(), cfg.daytonaApiKey, cfg.daytonaApiUrl).getOrThrow()
+                val preview = runCatching { daytonaClient.getPreviewUrl(activeId, port, cfg.daytonaApiKey, cfg.daytonaApiUrl) }.getOrNull()
+                activeId to preview
+            }
+            _daytonaBusy.value = false
+            _daytonaCommandLabel.value = ""
+            res.onSuccess { (activeId, preview) ->
+                val latestConv = activeConversation.value ?: conv
+                val latestWs = latestConv.workspace ?: WorkspaceEngine.createEmptyWorkspace()
+                repository.saveConversation(
+                    latestConv.copy(
+                        workspace = latestWs.copy(
+                            daytonaSandboxId = activeId,
+                            daytonaPreviewUrl = preview?.first,
+                            daytonaPreviewToken = preview?.second,
+                            vmBacked = true,
+                        )
+                    )
+                )
+                showToast("Terhubung ke VM $activeId")
+            }.onFailure { err ->
+                showToast(err.message ?: "Gagal menghubungkan VM")
+            }
+        }
+    }
+
+    suspend fun deleteDaytonaSandbox(sandboxId: String): Boolean {
+        val cfg = settings.value
+        if (cfg.daytonaApiKey.isBlank()) return false
+        val ok = runCatching { daytonaClient.deleteSandbox(sandboxId, cfg.daytonaApiKey, cfg.daytonaApiUrl) }.getOrDefault(false)
+        if (ok) {
+            val conv = activeConversation.value
+            val ws = conv?.workspace
+            if (conv != null && ws != null && ws.daytonaSandboxId == sandboxId) {
+                repository.saveConversation(
+                    conv.copy(
+                        workspace = ws.copy(
+                            daytonaSandboxId = null,
+                            daytonaPreviewUrl = null,
+                            daytonaPreviewToken = null,
+                            vmBacked = false,
+                        )
+                    )
+                )
+            }
+            showToast("Sandbox $sandboxId dihapus")
+        }
+        return ok
     }
 
     suspend fun listDaytonaSandboxes(): List<DaytonaSandboxSummary> {

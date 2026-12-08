@@ -241,48 +241,8 @@ private fun AdamStudioRootScreen(
     val activeKeyCount = remember(settings.apiKey) {
         com.adamstudio.workspace.domain.StudioFormatUtils.countApiKeys(settings.apiKey)
     }
-    val allArtifacts = remember(activeConversation?.messages) {
-        activeConversation?.messages
-            ?.filter { it.role == "assistant" }
-            ?.flatMap { ArtifactEngine.extractArtifactsFromMarkdown(it.id, it.content) }
-            .orEmpty()
-    }
-    val workspaceTelemetrySummary = remember(conversations) {
-        var totalMessages = 0
-        var totalTokens = 0
-        var totalCost = 0.0
-        var pinnedCount = 0
-        var emergentCount = 0
-        var githubCount = 0
-        var canvasCount = 0
-        conversations.forEach { conv ->
-            totalMessages += conv.messages.size
-            if (conv.pinned) pinnedCount += 1
-            if (com.adamstudio.workspace.domain.StudioFormatUtils.convIsEmergent(conv)) emergentCount += 1
-            if (com.adamstudio.workspace.domain.StudioFormatUtils.convHasGitHub(conv)) githubCount += 1
-            if (com.adamstudio.workspace.domain.StudioFormatUtils.convHasCanvas(conv)) canvasCount += 1
-            conv.messages.forEach { msg ->
-                val u = msg.usage
-                if (u != null) {
-                    val msgTok = u.totalTokenCount ?: ((u.promptTokenCount ?: 0) + (u.candidatesTokenCount ?: 0) + (u.thoughtsTokenCount ?: 0))
-                    totalTokens += msgTok
-                    totalCost += ModelCatalog.estimateCostNumber(msg.model ?: conv.model, u)
-                } else {
-                    totalTokens += com.adamstudio.workspace.domain.StudioFormatUtils.estimateTokens(msg.content)
-                }
-            }
-        }
-        com.adamstudio.workspace.ui.viewmodel.WorkspaceTelemetrySummary(
-            totalSessions = conversations.size,
-            totalMessages = totalMessages,
-            totalTokens = totalTokens,
-            totalCostUsd = totalCost,
-            pinnedCount = pinnedCount,
-            emergentCount = emergentCount,
-            githubCount = githubCount,
-            canvasCount = canvasCount,
-        )
-    }
+    val allArtifacts by viewModel.activeArtifacts.collectAsStateWithLifecycle()
+    val workspaceTelemetrySummary by viewModel.workspaceTelemetrySummary.collectAsStateWithLifecycle()
 
     BoxWithConstraints(
         modifier = Modifier
@@ -506,6 +466,8 @@ private fun AdamStudioRootScreen(
                     onExportBytes("$slug.$ext", item.content.toByteArray(StandardCharsets.UTF_8))
                 },
                 onToast = viewModel::showToast,
+                onSendToWorkspace = viewModel::sendArtifactToWorkspace,
+                onIterateWithAi = viewModel::iterateArtifactWithAi,
             )
         }
 
@@ -538,10 +500,17 @@ private fun AdamStudioRootScreen(
                     viewModel.openDialog(StudioDialog.GitHubPush)
                 },
                 onRunCommand = viewModel::runDaytonaCommand,
-                onDeployPreview = { viewModel.deployDaytonaPreview(5173) },
+                onDeployPreview = { port -> viewModel.deployDaytonaPreview(port) },
                 onStopSandbox = viewModel::stopDaytonaSandbox,
                 onClearTerminal = viewModel::clearTerminal,
                 onFixWithAi = viewModel::fixErrorWithAi,
+                onSyncToDaytona = viewModel::syncFilesToDaytona,
+                onPullFromDaytona = viewModel::pullFilesFromDaytona,
+                onFetchDevLogs = viewModel::fetchDaytonaDevLogs,
+                onScaffoldConfigs = viewModel::scaffoldWorkspaceConfigs,
+                onListSandboxes = viewModel::listDaytonaSandboxes,
+                onAttachSandbox = viewModel::attachDaytonaSandbox,
+                onDeleteSandbox = viewModel::deleteDaytonaSandbox,
             )
         }
 

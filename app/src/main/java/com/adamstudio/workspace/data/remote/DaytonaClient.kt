@@ -305,8 +305,11 @@ class DaytonaClient(
         )
         if (code !in 200..299) error(extractErrorMessage(raw, code))
         val obj = json.parseToJsonElement(raw).jsonObject
-        val url = obj["url"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val url = (obj["url"]?.jsonPrimitive?.contentOrNull
+            ?: obj["previewUrl"]?.jsonPrimitive?.contentOrNull).orEmpty()
         val token = obj["token"]?.jsonPrimitive?.contentOrNull
+            ?: obj["accessToken"]?.jsonPrimitive?.contentOrNull
+        if (url.isBlank()) error("Daytona preview URL kosong untuk port $port.")
         return url to token
     }
 
@@ -326,37 +329,81 @@ class DaytonaClient(
                 tb = syncFiles(sbId, tb, files, deletedPaths, allowEmpty = deletedPaths.isNotEmpty(), projectId = projectId, apiKey = apiKey, apiUrl = apiUrl)
             }
             val appDir = "\$HOME/adam-app"
-            val installCmd = """
+            val pkgContent = files.firstOrNull { it.first == "package.json" }?.second.orEmpty()
+            val isStaticOnly = pkgContent.contains("\"npx -y serve") ||
+                pkgContent.contains("\"npx serve") ||
+                (!pkgContent.contains("vite") && !pkgContent.contains("next") && !pkgContent.contains("astro") && !pkgContent.contains("react") && files.any { it.first.endsWith(".html") })
+
+            var installOutput = ""
+            if (pkgContent.isNotBlank() && !isStaticOnly) {
+                val installCmd = """
 cd $appDir
 if [ -f package.json ]; then
-  if [ ! -d node_modules ]; then
-    npm install --no-audit --no-fund
+  NEW_HASH="$(sha256sum package.json 2>/dev/null | awk '{print $1}')"
+  OLD_HASH="$(cat .adam-pkg-hash 2>/dev/null || echo '')"
+  if [ ! -d node_modules ] || [ "${'$'}NEW_HASH" != "${'$'}OLD_HASH" ]; then
+    npm install --no-audit --no-fund --prefer-offline 2>&1 || npm install --no-audit --no-fund 2>&1
+    printf '%s' "${'$'}NEW_HASH" > .adam-pkg-hash
+  else
+    echo "Dependencies sudah up-to-date (node_modules cache)."
   fi
 fi
 """.trimIndent()
-            val instRes = execCommand(sbId, tb, installCmd, timeoutSec = 180, apiKey = apiKey, apiUrl = apiUrl)
-            tb = instRes.toolboxBaseUrl
-            if (instRes.exitCode != 0) {
-                return DaytonaDeployResult(false, sbId, message = "Install dependencies gagal di Daytona.", output = instRes.output)
+                val instRes = execCommand(sbId, tb, installCmd, timeoutSec = 240, apiKey = apiKey, apiUrl = apiUrl)
+                tb = instRes.toolboxBaseUrl
+                installOutput = instRes.output
+                if (instRes.exitCode != 0) {
+                    return DaytonaDeployResult(false, sbId, message = "Install dependencies gagal di Daytona.", output = instRes.output)
+                }
+            }
+
+            val runExpr = when {
+                isStaticOnly ->
+                    "if command -v python3 >/dev/null 2>&1; then python3 -m http.server $port --bind 0.0.0.0; else npx -y serve -l tcp://0.0.0.0:$port .; fi"
+                pkgContent.contains("vite") ->
+                    "if [ -x ./node_modules/.bin/vite ]; then ./node_modules/.bin/vite --host 0.0.0.0 --port $port --strictPort; else npx vite --host 0.0.0.0 --port $port; fi"
+                pkgContent.contains("\"next\"") ->
+                    "npx next dev -H 0.0.0.0 -p $port"
+                pkgContent.contains("\"astro\"") ->
+                    "npx astro dev --host 0.0.0.0 --port $port"
+                else ->
+                    "PORT=$port HOST=0.0.0.0 npm run dev"
             }
 
             val startCmd = """
 cd $appDir
-pkill -f "vite" >/dev/null 2>&1 || true
-nohup npm run dev -- --host 0.0.0.0 --port $port > /tmp/adam-dev.log 2>&1 < /dev/null &
-for i in $(seq 1 20); do
+pkill -f "vite.*$port" >/dev/null 2>&1 || true
+pkill -f "http.server $port" >/dev/null 2>&1 || true
+pkill -f "serve.*$port" >/dev/null 2>&1 || true
+if command -v fuser >/dev/null 2>&1; then fuser -k $port/tcp >/dev/null 2>&1 || true; fi
+rm -f /tmp/adam-dev.log
+nohup bash -lc ${shellQuote(runExpr)} > /tmp/adam-dev.log 2>&1 < /dev/null &
+DEV_PID=$!
+for i in $(seq 1 30); do
   if curl -s -o /dev/null http://127.0.0.1:$port; then
-    echo "READY"
+    echo "READY port=$port pid=${'$'}DEV_PID"
+    tail -n 12 /tmp/adam-dev.log 2>/dev/null || true
     exit 0
+  fi
+  if ! kill -0 ${'$'}DEV_PID 2>/dev/null; then
+    echo "Server process exited unexpectedly:"
+    cat /tmp/adam-dev.log 2>/dev/null || true
+    exit 1
   fi
   sleep 1
 done
-cat /tmp/adam-dev.log | tail -n 30
+echo "Timeout waiting for port $port:"
+cat /tmp/adam-dev.log 2>/dev/null | tail -n 35
 exit 1
 """.trimIndent()
-            val startRes = execCommand(sbId, tb, startCmd, timeoutSec = 60, apiKey = apiKey, apiUrl = apiUrl)
+            val startRes = execCommand(sbId, tb, startCmd, timeoutSec = 75, apiKey = apiKey, apiUrl = apiUrl)
             if (startRes.exitCode != 0) {
-                return DaytonaDeployResult(false, sbId, message = "Dev server gagal start di port $port.", output = startRes.output)
+                return DaytonaDeployResult(
+                    ok = false,
+                    sandboxId = sbId,
+                    message = "Dev server gagal start di port $port.",
+                    output = listOf(installOutput, startRes.output).filter { it.isNotBlank() }.joinToString("\n"),
+                )
             }
             val (previewUrl, previewToken) = getPreviewUrl(sbId, port, apiKey, apiUrl)
             DaytonaDeployResult(
@@ -364,12 +411,37 @@ exit 1
                 sandboxId = sbId,
                 previewUrl = previewUrl,
                 previewToken = previewToken,
-                message = "Daytona Preview aktif",
-                output = instRes.output + "\n" + startRes.output,
+                message = "Daytona Preview aktif di :$port",
+                output = listOf(installOutput, startRes.output).filter { it.isNotBlank() }.joinToString("\n"),
             )
         }.getOrElse { e ->
             DaytonaDeployResult(false, sandboxId, message = e.message ?: "Gagal deploy Daytona")
         }
+    }
+
+    suspend fun readDevLogs(
+        sandboxId: String,
+        apiKey: String,
+        apiUrl: String? = null,
+    ): DaytonaExecResult {
+        val cmd = "if [ -f /tmp/adam-dev.log ]; then tail -n 80 /tmp/adam-dev.log; else echo 'Belum ada log dev server di /tmp/adam-dev.log'; fi"
+        return execCommand(sandboxId, null, cmd, apiKey = apiKey, apiUrl = apiUrl)
+    }
+
+    suspend fun pullWorkspaceFiles(
+        sandboxId: String,
+        maxFiles: Int = 35,
+        apiKey: String,
+        apiUrl: String? = null,
+    ): Result<List<Pair<String, String>>> = runCatching {
+        val tb = resolveToolboxBaseUrl(sandboxId, apiKey, apiUrl)
+        val (paths, nextTb) = listTree(sandboxId, tb, apiKey = apiKey, apiUrl = apiUrl)
+        val out = mutableListOf<Pair<String, String>>()
+        for (p in paths.filterNot { it.startsWith(".adam-") || it == "package-lock.json" }.take(maxFiles)) {
+            val content = readFile(sandboxId, nextTb, p, apiKey = apiKey, apiUrl = apiUrl).getOrNull()?.first ?: continue
+            if (content.length <= 150_000) out.add(p to content)
+        }
+        out
     }
 
     suspend fun cloneGitHubIntoSandbox(
