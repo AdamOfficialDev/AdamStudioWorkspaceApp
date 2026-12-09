@@ -57,14 +57,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.FolderOpen
@@ -80,6 +83,8 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.ShowChart
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -121,6 +126,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.adamstudio.workspace.data.local.StudioRepository
 import com.adamstudio.workspace.data.model.ActiveStreamState
 import com.adamstudio.workspace.data.model.ArtifactItem
 import com.adamstudio.workspace.data.model.Attachment
@@ -135,6 +141,7 @@ import com.adamstudio.workspace.data.model.ToolTraceItem
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
+import com.adamstudio.workspace.ui.theme.StudioColors
 import com.adamstudio.workspace.ui.viewmodel.StudioDialog
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -146,6 +153,7 @@ fun ChatMessageList(
     streamState: ActiveStreamState,
     playingTtsMessageId: String?,
     hasWorkspaceFiles: Boolean,
+    workspacePlan: EmergentPlan? = null,
     onOpenArtifact: (ArtifactItem) -> Unit,
     onOpenWorkspace: () -> Unit,
     onSubmitClarification: (String, String) -> Unit,
@@ -210,6 +218,9 @@ fun ChatMessageList(
     }
 
     val activeStreamMsgId = if (streamState.isStreaming) streamState.messageId else null
+    val latestPlanMsgId = remember(visibleMessages) {
+        visibleMessages.lastOrNull { it.role == "assistant" && it.plan != null }?.id
+    }
 
     Box(modifier = modifier.fillMaxSize()) {
         LazyColumn(
@@ -284,8 +295,15 @@ fun ChatMessageList(
                         onEdit = { newText -> onEditUserMessage(msg.id, newText) },
                         onOpenArtifact = onOpenArtifact,
                         onPreviewImage = { att ->
-                            if (!att.data.isNullOrBlank()) {
-                                onOpenDialog(StudioDialog.ImagePreview(att.data, att.mimeType, att.name))
+                            if (!att.data.isNullOrBlank() || !att.previewUri.isNullOrBlank()) {
+                                onOpenDialog(
+                                    StudioDialog.ImagePreview(
+                                        dataBase64 = att.data.orEmpty(),
+                                        mimeType = att.mimeType,
+                                        title = att.name,
+                                        filePath = att.previewUri,
+                                    ),
+                                )
                             }
                         },
                     )
@@ -295,7 +313,11 @@ fun ChatMessageList(
                     val effectiveThought = if (isActiveStreaming) streamState.thought else msg.thought.orEmpty()
                     val effectiveTools = if (isActiveStreaming) streamState.toolEvents else msg.toolEvents.orEmpty()
                     val effectiveClarification = if (isActiveStreaming) streamState.clarification else msg.clarification
-                    val effectivePlan = if (isActiveStreaming) streamState.plan else msg.plan
+                    val effectivePlan = when {
+                        isActiveStreaming -> streamState.plan ?: msg.plan
+                        msg.id == latestPlanMsgId && workspacePlan != null -> workspacePlan
+                        else -> msg.plan
+                    }
                     val effectiveGrounding = if (isActiveStreaming) streamState.grounding else msg.grounding
                     val effectiveUsage = if (isActiveStreaming) streamState.usage else msg.usage
                     val effectiveMetrics = if (isActiveStreaming) streamState.metrics else msg.metrics
@@ -455,23 +477,51 @@ private fun UserMessageBubble(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 message.attachments.forEach { att ->
-                                    if (att.kind == "image" && !att.data.isNullOrBlank()) {
-                                        val bmp = remember(att.id) {
+                                    if (att.kind == "image" && (!att.data.isNullOrBlank() || !att.previewUri.isNullOrBlank())) {
+                                        val bmp = remember(att.id, att.data, att.previewUri) {
                                             runCatching {
-                                                val bytes = Base64.decode(att.data, Base64.DEFAULT)
-                                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                                                val bytes = StudioRepository.decodeAttachmentBytes(att)
+                                                bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
                                             }.getOrNull()
                                         }
                                         if (bmp != null) {
-                                            Image(
-                                                bitmap = bmp,
-                                                contentDescription = att.name,
-                                                contentScale = ContentScale.Crop,
+                                            Box(
                                                 modifier = Modifier
-                                                    .size(72.dp)
-                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .size(76.dp)
+                                                    .clip(RoundedCornerShape(11.dp))
+                                                    .border(1.dp, colors.border, RoundedCornerShape(11.dp))
                                                     .clickable { onPreviewImage(att) },
-                                            )
+                                            ) {
+                                                Image(
+                                                    bitmap = bmp,
+                                                    contentDescription = att.name,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize(),
+                                                )
+                                                if (att.mimeType.equals("image/webp", ignoreCase = true) || att.size > 0L) {
+                                                    val tagText = buildString {
+                                                        if (att.mimeType.equals("image/webp", ignoreCase = true)) append("WEBP")
+                                                        if (att.size > 0L) {
+                                                            if (isNotEmpty()) append(" • ")
+                                                            append(StudioFormatUtils.formatBytes(att.size))
+                                                        }
+                                                    }
+                                                    Surface(
+                                                        shape = RoundedCornerShape(topStart = 6.dp),
+                                                        color = Color.Black.copy(alpha = 0.65f),
+                                                        modifier = Modifier.align(Alignment.BottomEnd),
+                                                    ) {
+                                                        Text(
+                                                            text = tagText,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontFamily = JetBrainsMonoFontFamily,
+                                                            fontSize = 8.sp,
+                                                            color = Color.White,
+                                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         }
                                     } else {
                                         Row(
@@ -712,6 +762,24 @@ private fun AssistantMessageCard(
                 }
             }
 
+            if (message.isDemo) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = colors.amber.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.38f)),
+                ) {
+                    Text(
+                        text = "DEMO",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.amber,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                    )
+                }
+            }
+
             if (isStreaming && statusText.isNotBlank()) {
                 Surface(
                     shape = RoundedCornerShape(50),
@@ -737,11 +805,11 @@ private fun AssistantMessageCard(
             }
         }
 
-        // Indented Process & Content Body aligned cleanly under the header
+        // Indented Process & Neat Response Bubble aligned cleanly under the header
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 6.dp),
+                .padding(start = 4.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (thought.isNotBlank()) {
@@ -773,52 +841,93 @@ private fun AssistantMessageCard(
                 )
             }
 
-            if (content.isNotBlank()) {
-                MarkdownRenderer(
-                    markdown = content,
-                    messageId = message.id,
-                    onOpenArtifact = onOpenArtifact,
+            val showTypingPlaceholder = content.isBlank() && isStreaming && thought.isBlank() && toolEvents.isEmpty()
+            val showResponseBubble = content.isNotBlank() || showTypingPlaceholder || grounding != null || !message.error.isNullOrBlank()
+
+            if (showResponseBubble) {
+                val assistantBubbleShape = RoundedCornerShape(
+                    topStart = 6.dp,
+                    topEnd = 18.dp,
+                    bottomEnd = 18.dp,
+                    bottomStart = 18.dp,
                 )
-            } else if (isStreaming && thought.isBlank() && toolEvents.isEmpty()) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(9.dp),
-                    modifier = Modifier.padding(vertical = 8.dp),
-                ) {
-                    StreamingTypingDots(color = colors.primary)
-                    Text(
-                        text = statusText.ifBlank { "Menghubungkan ke Gemini SSE…" },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.mutedForeground,
-                    )
-                }
-            }
-
-            if (grounding != null) {
-                GroundingSourcesBlock(grounding = grounding)
-            }
-
-            if (!message.error.isNullOrBlank()) {
                 Surface(
-                    shape = RoundedCornerShape(13.dp),
-                    color = colors.destructive.copy(alpha = 0.11f),
-                    border = BorderStroke(1.dp, colors.destructive.copy(alpha = 0.42f)),
+                    shape = assistantBubbleShape,
+                    color = colors.card,
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (isStreaming) colors.primary.copy(alpha = 0.34f) else colors.border,
+                    ),
+                    shadowElevation = 2.dp,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Icon(Icons.Filled.Error, null, tint = colors.destructive, modifier = Modifier.size(18.dp))
-                        Text(
-                            text = message.error,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.destructive,
-                            modifier = Modifier.weight(1f),
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        StudioGradientHairline(
+                            accent = if (isStreaming) colors.primary else colors.border,
+                            alpha = if (isStreaming) 0.55f else 0.25f,
+                            height = 1.dp,
                         )
-                        TextButton(onClick = onContinue) {
-                            Text("Lanjutkan")
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 15.dp, vertical = 13.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            if (content.isNotBlank()) {
+                                MarkdownRenderer(
+                                    markdown = content,
+                                    messageId = message.id,
+                                    onOpenArtifact = onOpenArtifact,
+                                )
+                            } else if (showTypingPlaceholder) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(9.dp),
+                                    modifier = Modifier.padding(vertical = 4.dp),
+                                ) {
+                                    StreamingTypingDots(color = colors.primary)
+                                    Text(
+                                        text = statusText.ifBlank { "Menghubungkan ke Gemini SSE…" },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.mutedForeground,
+                                    )
+                                }
+                            }
+
+                            if (grounding != null) {
+                                if (content.isNotBlank()) {
+                                    androidx.compose.material3.HorizontalDivider(
+                                        color = colors.border.copy(alpha = 0.55f),
+                                    )
+                                }
+                                GroundingSourcesBlock(grounding = grounding)
+                            }
+
+                            if (!message.error.isNullOrBlank()) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = colors.destructive.copy(alpha = 0.11f),
+                                    border = BorderStroke(1.dp, colors.destructive.copy(alpha = 0.42f)),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(11.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Icon(Icons.Filled.Error, null, tint = colors.destructive, modifier = Modifier.size(18.dp))
+                                        Text(
+                                            text = message.error,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.destructive,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        TextButton(onClick = onContinue) {
+                                            Text("Lanjutkan")
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1307,8 +1416,13 @@ fun ThinkingCard(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .studioVerticalScrollbar(
+                                        scrollState = thoughtScrollState,
+                                        thumbColor = colors.primary,
+                                        endPadding = 3.dp,
+                                    )
                                     .verticalScroll(thoughtScrollState)
-                                    .padding(horizontal = 11.dp, vertical = 10.dp),
+                                    .padding(start = 11.dp, end = 14.dp, top = 10.dp, bottom = 10.dp),
                                 horizontalArrangement = Arrangement.spacedBy(9.dp),
                             ) {
                                 Box(
@@ -1389,16 +1503,94 @@ fun ThinkingCard(
     }
 }
 
+private data class ToolVisualMeta(
+    val badge: String,
+    val verb: String,
+    val icon: ImageVector,
+    val accent: Color,
+)
+
+@Composable
+private fun rememberToolVisualMeta(name: String): ToolVisualMeta {
+    val colors = LocalStudioColors.current
+    return remember(name, colors) {
+        val lower = name.lowercase()
+        when {
+            lower.contains("patch") || lower.contains("replace") || lower.contains("edit") -> ToolVisualMeta(
+                badge = "PATCH",
+                verb = "Mem-patch",
+                icon = Icons.Filled.AutoFixHigh,
+                accent = colors.amber,
+            )
+            lower.contains("write") || lower.contains("create") -> ToolVisualMeta(
+                badge = "TULIS",
+                verb = "Menulis",
+                icon = Icons.Filled.Edit,
+                accent = colors.emerald,
+            )
+            lower.contains("read") || lower.contains("get_file") -> ToolVisualMeta(
+                badge = "BACA",
+                verb = "Membaca",
+                icon = Icons.Filled.Visibility,
+                accent = colors.primary,
+            )
+            lower.contains("list") -> ToolVisualMeta(
+                badge = "LIST",
+                verb = "Memindai",
+                icon = Icons.Filled.FolderOpen,
+                accent = colors.primary,
+            )
+            lower.contains("search") -> ToolVisualMeta(
+                badge = "CARI",
+                verb = "Mencari",
+                icon = Icons.Filled.Search,
+                accent = colors.violet,
+            )
+            lower.contains("verify") -> ToolVisualMeta(
+                badge = "VERIFIKASI",
+                verb = "Memverifikasi",
+                icon = Icons.Filled.Verified,
+                accent = colors.emerald,
+            )
+            lower.contains("delete") || lower.contains("remove") -> ToolVisualMeta(
+                badge = "HAPUS",
+                verb = "Menghapus",
+                icon = Icons.Filled.DeleteOutline,
+                accent = colors.destructive,
+            )
+            lower.contains("sandbox") || lower.contains("daytona") || lower.contains("exec") -> ToolVisualMeta(
+                badge = "VM",
+                verb = "Eksekusi VM",
+                icon = Icons.Filled.Terminal,
+                accent = colors.primary,
+            )
+            lower.contains("plan") || lower.contains("task") || lower.contains("clarification") -> ToolVisualMeta(
+                badge = "PLAN",
+                verb = "Menyusun Plan",
+                icon = Icons.Filled.RocketLaunch,
+                accent = colors.violet,
+            )
+            else -> ToolVisualMeta(
+                badge = "TOOL",
+                verb = "Menjalankan",
+                icon = Icons.Filled.Build,
+                accent = colors.emerald,
+            )
+        }
+    }
+}
+
 @Composable
 fun ToolTraceCard(events: List<ToolTraceItem>) {
     val colors = LocalStudioColors.current
     val haptic = LocalHapticFeedback.current
     val hasRunning = remember(events) { events.any { it.status == "running" } }
+    val errorCount = remember(events) { events.count { it.status == "error" } }
     var expanded by remember(hasRunning) { mutableStateOf(hasRunning) }
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val cardScale by animateFloatAsState(
-        targetValue = if (pressed) 0.982f else 1f,
+        targetValue = if (pressed) 0.985f else 1f,
         animationSpec = spring(stiffness = Spring.StiffnessMedium),
         label = "tool_card_scale",
     )
@@ -1407,10 +1599,19 @@ fun ToolTraceCard(events: List<ToolTraceItem>) {
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "tool_chevron",
     )
+
+    val activeEvent = remember(events) { events.lastOrNull { it.status == "running" } ?: events.lastOrNull() }
+    val activeMeta = activeEvent?.let { rememberToolVisualMeta(it.name) }
+    val cardAccent = when {
+        errorCount > 0 && !hasRunning -> colors.destructive
+        hasRunning && activeMeta != null -> activeMeta.accent
+        else -> colors.emerald
+    }
     val borderTint by animateColorAsState(
         targetValue = when {
-            hasRunning -> colors.emerald.copy(alpha = 0.55f)
-            expanded -> colors.emerald.copy(alpha = 0.35f)
+            hasRunning -> cardAccent.copy(alpha = 0.58f)
+            errorCount > 0 -> colors.destructive.copy(alpha = 0.45f)
+            expanded -> cardAccent.copy(alpha = 0.36f)
             else -> colors.border
         },
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
@@ -1418,33 +1619,70 @@ fun ToolTraceCard(events: List<ToolTraceItem>) {
     )
 
     val isGitHubTrace = remember(events) {
-        events.any {
-            it.name.contains("github", ignoreCase = true) ||
-                it.name.contains("repo", ignoreCase = true) ||
-                it.name.contains("file", ignoreCase = true)
-        }
+        events.any { it.name.contains("github", ignoreCase = true) || it.name.contains("repo", ignoreCase = true) }
     }
     val doneCount = remember(events) { events.count { it.status != "running" } }
 
+    val breakdownSummary = remember(events) {
+        val reads = events.count {
+            val l = it.name.lowercase()
+            l.contains("read") || l.contains("list") || l.contains("search")
+        }
+        val writes = events.count {
+            val l = it.name.lowercase()
+            l.contains("write") || l.contains("patch") || l.contains("create")
+        }
+        val checks = events.count {
+            val l = it.name.lowercase()
+            l.contains("verify") || l.contains("sandbox") || l.contains("exec")
+        }
+        listOfNotNull(
+            reads.takeIf { it > 0 }?.let { "$it baca" },
+            writes.takeIf { it > 0 }?.let { "$it edit" },
+            checks.takeIf { it > 0 }?.let { "$it exec" },
+        ).joinToString(" • ")
+    }
+
+    val traceScrollState = rememberScrollState()
+    val canScrollUp by remember { derivedStateOf { traceScrollState.value > 4 } }
+    val canScrollDown by remember { derivedStateOf { traceScrollState.value < traceScrollState.maxValue - 4 } }
+
+    LaunchedEffect(events.size, activeEvent?.status, expanded) {
+        if (expanded && hasRunning && traceScrollState.maxValue > 0) {
+            delay(65)
+            traceScrollState.animateScrollTo(traceScrollState.maxValue)
+        }
+    }
+
     Surface(
-        shape = RoundedCornerShape(15.dp),
+        shape = RoundedCornerShape(16.dp),
         color = colors.card,
         border = BorderStroke(1.dp, borderTint),
+        shadowElevation = if (hasRunning) 4.dp else 1.dp,
         modifier = Modifier
             .fillMaxWidth()
             .scale(cardScale)
-            .clip(RoundedCornerShape(15.dp))
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-            ) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                expanded = !expanded
-            },
+            .clip(RoundedCornerShape(16.dp)),
     ) {
-        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            StudioGradientHairline(
+                accent = cardAccent,
+                alpha = if (hasRunning) 0.72f else 0.35f,
+                height = 1.2.dp,
+            )
+
+            // Header clickable row
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(
+                        interactionSource = interaction,
+                        indication = null,
+                    ) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        expanded = !expanded
+                    }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -1455,48 +1693,85 @@ fun ToolTraceCard(events: List<ToolTraceItem>) {
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(28.dp)
-                            .background(colors.emerald.copy(alpha = 0.14f), CircleShape),
+                            .size(30.dp)
+                            .background(cardAccent.copy(alpha = 0.14f), RoundedCornerShape(9.dp))
+                            .border(1.dp, cardAccent.copy(alpha = 0.3f), RoundedCornerShape(9.dp)),
                         contentAlignment = Alignment.Center,
                     ) {
                         if (hasRunning) {
                             CircularProgressIndicator(
-                                modifier = Modifier.size(14.dp),
+                                modifier = Modifier.size(15.dp),
                                 strokeWidth = 2.dp,
-                                color = colors.emerald,
+                                color = cardAccent,
                             )
                         } else {
                             Icon(
-                                imageVector = if (isGitHubTrace) Icons.Filled.FolderOpen else Icons.Filled.Terminal,
+                                imageVector = if (isGitHubTrace) Icons.Filled.FolderOpen else (activeMeta?.icon ?: Icons.Filled.Terminal),
                                 contentDescription = null,
-                                tint = colors.emerald,
+                                tint = cardAccent,
                                 modifier = Modifier.size(15.dp),
                             )
                         }
                     }
-                    Text(
-                        text = if (isGitHubTrace) "GitHub MCP Trace" else "Agentic Tool Trace",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Medium,
-                        color = colors.foreground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = colors.background.copy(alpha = 0.65f),
-                        border = BorderStroke(1.dp, colors.border),
+
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = when {
+                                    hasRunning && activeMeta != null -> "${activeMeta.verb}…"
+                                    isGitHubTrace -> "GitHub Workspace Trace"
+                                    else -> "Aktivitas Workspace & Agent"
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.foreground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = cardAccent.copy(alpha = 0.12f),
+                                border = BorderStroke(1.dp, cardAccent.copy(alpha = 0.28f)),
+                            ) {
+                                Text(
+                                    text = "$doneCount/${events.size}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = cardAccent,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+
+                        val subtext = when {
+                            hasRunning && activeEvent != null ->
+                                "${activeEvent.name}(${activeEvent.argsSummary.ifBlank { "…" }})"
+                            errorCount > 0 ->
+                                "$errorCount step bermasalah • ${breakdownSummary.ifBlank { "${events.size} panggilan tool" }}"
+                            breakdownSummary.isNotBlank() -> breakdownSummary
+                            else -> "${events.size} panggilan tool selesai"
+                        }
                         Text(
-                            text = "$doneCount/${events.size} step",
+                            text = subtext,
                             style = MaterialTheme.typography.labelSmall,
-                            fontFamily = JetBrainsMonoFontFamily,
+                            fontFamily = if (hasRunning) JetBrainsMonoFontFamily else MaterialTheme.typography.labelSmall.fontFamily,
                             fontSize = 10.5.sp,
-                            color = if (hasRunning) colors.emerald else colors.mutedForeground,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            color = if (errorCount > 0 && !hasRunning) colors.destructive else colors.mutedForeground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
+
+                Spacer(Modifier.width(8.dp))
 
                 Surface(
                     shape = CircleShape,
@@ -1523,50 +1798,235 @@ fun ToolTraceCard(events: List<ToolTraceItem>) {
                 exit = fadeOut(tween(120)) + shrinkVertically(),
             ) {
                 Column(
-                    modifier = Modifier.padding(top = 10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    events.forEach { ev ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.background.copy(alpha = 0.72f),
+                        border = BorderStroke(1.dp, colors.border.copy(alpha = 0.8f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 240.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .studioVerticalScrollbar(
+                                        scrollState = traceScrollState,
+                                        thumbColor = cardAccent,
+                                        endPadding = 3.dp,
+                                    )
+                                    .verticalScroll(traceScrollState)
+                                    .padding(
+                                        start = 8.dp,
+                                        end = if (traceScrollState.maxValue > 0) 12.dp else 8.dp,
+                                        top = 8.dp,
+                                        bottom = 8.dp,
+                                    ),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                events.forEachIndexed { idx, ev ->
+                                    val meta = rememberToolVisualMeta(ev.name)
+                                    val isRunningStep = ev.status == "running"
+                                    val isErrorStep = ev.status == "error"
+                                    val stepColor = when {
+                                        isRunningStep -> meta.accent
+                                        isErrorStep -> colors.destructive
+                                        else -> meta.accent
+                                    }
+
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = when {
+                                            isRunningStep -> meta.accent.copy(alpha = 0.09f)
+                                            isErrorStep -> colors.destructive.copy(alpha = 0.08f)
+                                            else -> colors.card.copy(alpha = 0.78f)
+                                        },
+                                        border = BorderStroke(
+                                            width = 0.9.dp,
+                                            color = when {
+                                                isRunningStep -> meta.accent.copy(alpha = 0.45f)
+                                                isErrorStep -> colors.destructive.copy(alpha = 0.4f)
+                                                else -> colors.border.copy(alpha = 0.65f)
+                                            },
+                                        ),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.Top,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .padding(top = 2.dp)
+                                                    .size(20.dp)
+                                                    .background(stepColor.copy(alpha = 0.13f), CircleShape),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                when {
+                                                    isRunningStep -> CircularProgressIndicator(
+                                                        modifier = Modifier.size(12.dp),
+                                                        strokeWidth = 1.8.dp,
+                                                        color = meta.accent,
+                                                    )
+                                                    isErrorStep -> Icon(
+                                                        imageVector = Icons.Filled.Error,
+                                                        contentDescription = null,
+                                                        tint = colors.destructive,
+                                                        modifier = Modifier.size(13.dp),
+                                                    )
+                                                    else -> Icon(
+                                                        imageVector = meta.icon,
+                                                        contentDescription = null,
+                                                        tint = meta.accent,
+                                                        modifier = Modifier.size(12.dp),
+                                                    )
+                                                }
+                                            }
+
+                                            Column(
+                                                modifier = Modifier.weight(1f),
+                                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                ) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                        modifier = Modifier.weight(1f),
+                                                    ) {
+                                                        Surface(
+                                                            shape = RoundedCornerShape(5.dp),
+                                                            color = stepColor.copy(alpha = 0.15f),
+                                                            border = BorderStroke(0.8.dp, stepColor.copy(alpha = 0.35f)),
+                                                        ) {
+                                                            Text(
+                                                                text = meta.badge,
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                fontFamily = JetBrainsMonoFontFamily,
+                                                                fontSize = 8.5.sp,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = stepColor,
+                                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
+                                                            )
+                                                        }
+                                                        Text(
+                                                            text = ev.argsSummary.ifBlank { ev.name },
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontFamily = JetBrainsMonoFontFamily,
+                                                            fontSize = 11.sp,
+                                                            fontWeight = FontWeight.Medium,
+                                                            color = colors.foreground,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                    }
+
+                                                    ev.durationMs?.let { ms ->
+                                                        Spacer(Modifier.width(6.dp))
+                                                        Text(
+                                                            text = "${ms}ms",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontFamily = JetBrainsMonoFontFamily,
+                                                            fontSize = 9.5.sp,
+                                                            color = colors.mutedForeground,
+                                                        )
+                                                    }
+                                                }
+
+                                                if (ev.argsSummary.isNotBlank()) {
+                                                    Text(
+                                                        text = "#${idx + 1} • ${ev.name}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontFamily = JetBrainsMonoFontFamily,
+                                                        fontSize = 9.5.sp,
+                                                        color = colors.mutedForeground.copy(alpha = 0.8f),
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+
+                                                ev.resultSummary?.takeIf { it.isNotBlank() }?.let { res ->
+                                                    Text(
+                                                        text = res,
+                                                        style = MaterialTheme.typography.bodySmall.copy(
+                                                            fontSize = 11.sp,
+                                                            lineHeight = 15.sp,
+                                                        ),
+                                                        color = if (isErrorStep) colors.destructive else colors.mutedForeground,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (canScrollUp) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopCenter)
+                                        .fillMaxWidth()
+                                        .height(14.dp)
+                                        .background(
+                                            Brush.verticalGradient(
+                                                colors = listOf(colors.background.copy(alpha = 0.9f), Color.Transparent),
+                                            ),
+                                        ),
+                                )
+                            }
+                            if (canScrollDown) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .fillMaxWidth()
+                                        .height(16.dp)
+                                        .background(
+                                            Brush.verticalGradient(
+                                                colors = listOf(Color.Transparent, colors.background.copy(alpha = 0.92f)),
+                                            ),
+                                        ),
+                                )
+                            }
+                        }
+                    }
+
+                    if (traceScrollState.maxValue > 0) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(colors.background.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
-                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                                .padding(horizontal = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            when (ev.status) {
-                                "running" -> CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 2.dp, color = colors.primary)
-                                "error" -> Icon(Icons.Filled.Error, null, tint = colors.destructive, modifier = Modifier.size(14.dp))
-                                else -> Icon(Icons.Filled.CheckCircle, null, tint = colors.emerald, modifier = Modifier.size(14.dp))
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "${ev.name}(${ev.argsSummary})",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    color = colors.foreground,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                ev.resultSummary?.let { res ->
-                                    Text(
-                                        text = res,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.mutedForeground,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                            ev.durationMs?.let { ms ->
-                                Text(
-                                    text = "${ms}ms",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    color = colors.mutedForeground,
-                                )
-                            }
+                            Text(
+                                text = "Gulir untuk melihat semua ${events.size} step",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontSize = 10.sp,
+                                color = colors.mutedForeground.copy(alpha = 0.8f),
+                            )
+                            val pct = ((traceScrollState.value.toFloat() / traceScrollState.maxValue.toFloat()) * 100f)
+                                .toInt()
+                                .coerceIn(0, 100)
+                            Text(
+                                text = "$pct%",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 10.sp,
+                                color = cardAccent.copy(alpha = 0.9f),
+                            )
                         }
                     }
                 }
@@ -2180,127 +2640,218 @@ fun EmergentPlanCard(
                         }
                     }
 
-                    // 5. Task Timeline Cards
+                    // 5. Scrollable Task Timeline Cards with visible scrollbar
                     if (plan.tasks.isNotEmpty()) {
+                        val tasksScrollState = rememberScrollState()
+                        val activeTaskIdx = remember(plan.tasks) {
+                            plan.tasks.indexOfFirst { it.status == "in_progress" }
+                                .takeIf { it >= 0 }
+                                ?: plan.tasks.indexOfLast { it.status == "completed" }.coerceAtLeast(0)
+                        }
+                        val canTaskScrollUp by remember { derivedStateOf { tasksScrollState.value > 4 } }
+                        val canTaskScrollDown by remember { derivedStateOf { tasksScrollState.value < tasksScrollState.maxValue - 4 } }
+
+                        LaunchedEffect(activeTaskIdx, plan.status, plan.tasks.size) {
+                            if (isLivePhase && tasksScrollState.maxValue > 0 && plan.tasks.size > 1) {
+                                delay(80)
+                                val ratio = activeTaskIdx.toFloat() / (plan.tasks.size - 1).coerceAtLeast(1).toFloat()
+                                val targetPx = (tasksScrollState.maxValue * ratio).toInt().coerceIn(0, tasksScrollState.maxValue)
+                                tasksScrollState.animateScrollTo(targetPx)
+                            }
+                        }
+
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            plan.tasks.forEachIndexed { idx, task ->
-                                val isDone = task.status == "completed"
-                                val isRunning = task.status == "in_progress"
-                                val isFailed = task.status == "failed"
-
-                                val taskAccent = when {
-                                    isDone -> colors.emerald
-                                    isRunning -> statusAccent
-                                    isFailed -> colors.destructive
-                                    else -> colors.mutedForeground
-                                }
-                                val taskBg = when {
-                                    isRunning -> statusAccent.copy(alpha = 0.09f)
-                                    isFailed -> colors.destructive.copy(alpha = 0.08f)
-                                    else -> colors.background.copy(alpha = 0.68f)
-                                }
-                                val taskBorder = when {
-                                    isRunning -> statusAccent.copy(alpha = 0.42f)
-                                    isFailed -> colors.destructive.copy(alpha = 0.4f)
-                                    isDone -> colors.emerald.copy(alpha = 0.22f)
-                                    else -> colors.border.copy(alpha = 0.75f)
-                                }
-                                val taskStatusLabel = when {
-                                    isDone -> "Selesai"
-                                    isRunning -> "Aktif"
-                                    isFailed -> "Gagal"
-                                    else -> "Antre"
-                                }
-
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = taskBg,
-                                    border = BorderStroke(1.dp, taskBorder),
-                                    modifier = Modifier.fillMaxWidth(),
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 250.dp),
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .studioVerticalScrollbar(
+                                            scrollState = tasksScrollState,
+                                            thumbColor = statusAccent,
+                                            endPadding = 2.dp,
+                                        )
+                                        .verticalScroll(tasksScrollState)
+                                        .padding(end = if (tasksScrollState.maxValue > 0) 10.dp else 0.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(9.dp),
-                                    ) {
-                                        Box(
-                                            modifier = Modifier.size(20.dp),
-                                            contentAlignment = Alignment.Center,
+                                    plan.tasks.forEachIndexed { idx, task ->
+                                        val isDone = task.status == "completed"
+                                        val isRunning = task.status == "in_progress"
+                                        val isFailed = task.status == "failed"
+
+                                        val taskAccent = when {
+                                            isDone -> colors.emerald
+                                            isRunning -> statusAccent
+                                            isFailed -> colors.destructive
+                                            else -> colors.mutedForeground
+                                        }
+                                        val taskBg = when {
+                                            isRunning -> statusAccent.copy(alpha = 0.09f)
+                                            isFailed -> colors.destructive.copy(alpha = 0.08f)
+                                            else -> colors.background.copy(alpha = 0.68f)
+                                        }
+                                        val taskBorder = when {
+                                            isRunning -> statusAccent.copy(alpha = 0.42f)
+                                            isFailed -> colors.destructive.copy(alpha = 0.4f)
+                                            isDone -> colors.emerald.copy(alpha = 0.22f)
+                                            else -> colors.border.copy(alpha = 0.75f)
+                                        }
+                                        val taskStatusLabel = when {
+                                            isDone -> "Selesai"
+                                            isRunning -> "Aktif"
+                                            isFailed -> "Gagal"
+                                            else -> "Antre"
+                                        }
+
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = taskBg,
+                                            border = BorderStroke(1.dp, taskBorder),
+                                            modifier = Modifier.fillMaxWidth(),
                                         ) {
-                                            when {
-                                                isDone -> Icon(
-                                                    imageVector = Icons.Filled.CheckCircle,
-                                                    contentDescription = null,
-                                                    tint = colors.emerald,
-                                                    modifier = Modifier.size(16.dp),
-                                                )
-                                                isRunning -> CircularProgressIndicator(
-                                                    modifier = Modifier.size(14.dp),
-                                                    strokeWidth = 2.dp,
-                                                    color = statusAccent,
-                                                )
-                                                isFailed -> Icon(
-                                                    imageVector = Icons.Filled.Error,
-                                                    contentDescription = null,
-                                                    tint = colors.destructive,
-                                                    modifier = Modifier.size(16.dp),
-                                                )
-                                                else -> Box(
-                                                    modifier = Modifier
-                                                        .size(16.dp)
-                                                        .border(1.dp, colors.border, CircleShape),
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(9.dp),
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier.size(20.dp),
                                                     contentAlignment = Alignment.Center,
                                                 ) {
+                                                    when {
+                                                        isDone -> Icon(
+                                                            imageVector = Icons.Filled.CheckCircle,
+                                                            contentDescription = null,
+                                                            tint = colors.emerald,
+                                                            modifier = Modifier.size(16.dp),
+                                                        )
+                                                        isRunning -> CircularProgressIndicator(
+                                                            modifier = Modifier.size(14.dp),
+                                                            strokeWidth = 2.dp,
+                                                            color = statusAccent,
+                                                        )
+                                                        isFailed -> Icon(
+                                                            imageVector = Icons.Filled.Error,
+                                                            contentDescription = null,
+                                                            tint = colors.destructive,
+                                                            modifier = Modifier.size(16.dp),
+                                                        )
+                                                        else -> Box(
+                                                            modifier = Modifier
+                                                                .size(16.dp)
+                                                                .border(1.dp, colors.border, CircleShape),
+                                                            contentAlignment = Alignment.Center,
+                                                        ) {
+                                                            Text(
+                                                                text = "${idx + 1}",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                fontFamily = JetBrainsMonoFontFamily,
+                                                                fontSize = 8.5.sp,
+                                                                color = colors.mutedForeground,
+                                                            )
+                                                        }
+                                                    }
+                                                }
+
+                                                Column(
+                                                    modifier = Modifier.weight(1f),
+                                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                                ) {
+                                                    MarkdownInlineText(
+                                                        text = task.title,
+                                                        style = MaterialTheme.typography.bodySmall.copy(
+                                                            fontWeight = if (isRunning) FontWeight.SemiBold else FontWeight.Medium,
+                                                        ),
+                                                        color = if (isDone) colors.mutedForeground else colors.foreground,
+                                                    )
+                                                    if (!task.detail.isNullOrBlank()) {
+                                                        MarkdownInlineText(
+                                                            text = task.detail,
+                                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                                fontSize = 10.5.sp,
+                                                                lineHeight = 14.sp,
+                                                            ),
+                                                            color = colors.mutedForeground.copy(alpha = 0.85f),
+                                                        )
+                                                    }
+                                                }
+
+                                                Surface(
+                                                    shape = RoundedCornerShape(50),
+                                                    color = taskAccent.copy(alpha = 0.12f),
+                                                    border = BorderStroke(0.8.dp, taskAccent.copy(alpha = 0.3f)),
+                                                ) {
                                                     Text(
-                                                        text = "${idx + 1}",
+                                                        text = taskStatusLabel,
                                                         style = MaterialTheme.typography.labelSmall,
                                                         fontFamily = JetBrainsMonoFontFamily,
-                                                        fontSize = 8.5.sp,
-                                                        color = colors.mutedForeground,
+                                                        fontSize = 9.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = taskAccent,
+                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                                                     )
                                                 }
                                             }
                                         }
-
-                                        Column(
-                                            modifier = Modifier.weight(1f),
-                                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                                        ) {
-                                            MarkdownInlineText(
-                                                text = task.title,
-                                                style = MaterialTheme.typography.bodySmall.copy(
-                                                    fontWeight = if (isRunning) FontWeight.SemiBold else FontWeight.Medium,
-                                                ),
-                                                color = if (isDone) colors.mutedForeground else colors.foreground,
-                                            )
-                                            if (!task.detail.isNullOrBlank()) {
-                                                MarkdownInlineText(
-                                                    text = task.detail,
-                                                    style = MaterialTheme.typography.labelSmall.copy(
-                                                        fontSize = 10.5.sp,
-                                                        lineHeight = 14.sp,
-                                                    ),
-                                                    color = colors.mutedForeground.copy(alpha = 0.85f),
-                                                )
-                                            }
-                                        }
-
-                                        Surface(
-                                            shape = RoundedCornerShape(50),
-                                            color = taskAccent.copy(alpha = 0.12f),
-                                            border = BorderStroke(0.8.dp, taskAccent.copy(alpha = 0.3f)),
-                                        ) {
-                                            Text(
-                                                text = taskStatusLabel,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontFamily = JetBrainsMonoFontFamily,
-                                                fontSize = 9.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                color = taskAccent,
-                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                            )
-                                        }
                                     }
+                                }
+
+                                if (canTaskScrollUp) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopCenter)
+                                            .fillMaxWidth()
+                                            .height(12.dp)
+                                            .background(
+                                                Brush.verticalGradient(
+                                                    colors = listOf(colors.cardElevated.copy(alpha = 0.85f), Color.Transparent),
+                                                ),
+                                            ),
+                                    )
+                                }
+                                if (canTaskScrollDown) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomCenter)
+                                            .fillMaxWidth()
+                                            .height(14.dp)
+                                            .background(
+                                                Brush.verticalGradient(
+                                                    colors = listOf(Color.Transparent, colors.cardElevated.copy(alpha = 0.9f)),
+                                                ),
+                                            ),
+                                    )
+                                }
+                            }
+
+                            if (tasksScrollState.maxValue > 0) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 4.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "Gulir timeline (${plan.tasks.size} tugas)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontSize = 10.sp,
+                                        color = colors.mutedForeground.copy(alpha = 0.8f),
+                                    )
+                                    val pct = ((tasksScrollState.value.toFloat() / tasksScrollState.maxValue.toFloat()) * 100f)
+                                        .toInt()
+                                        .coerceIn(0, 100)
+                                    Text(
+                                        text = "$pct%",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontSize = 10.sp,
+                                        color = statusAccent.copy(alpha = 0.9f),
+                                    )
                                 }
                             }
                         }

@@ -891,6 +891,33 @@ fun ChatComposer(
                                 onClick = { showQuickConfig = true },
                                 testTag = "composer_quick_config_button",
                             )
+
+                            if (settings.demoMode) {
+                                Surface(
+                                    shape = RoundedCornerShape(9.dp),
+                                    color = colors.amber.copy(alpha = 0.15f),
+                                    border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.4f)),
+                                    modifier = Modifier
+                                        .height(32.dp)
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .clickable { showQuickConfig = true }
+                                        .testTag("composer_demo_badge"),
+                                ) {
+                                    Box(
+                                        modifier = Modifier.padding(horizontal = 8.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = "DEMO",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 10.sp,
+                                            color = colors.amber,
+                                        )
+                                    }
+                                }
+                            }
                         }
 
                         // Right Action Group: Mic + Tactile Send Button

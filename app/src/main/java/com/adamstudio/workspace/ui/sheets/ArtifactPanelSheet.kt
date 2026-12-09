@@ -193,6 +193,7 @@ fun ArtifactPanelSheet(
     onToast: (String) -> Unit,
     onSendToWorkspace: (ArtifactItem) -> Unit = {},
     onIterateWithAi: (ArtifactItem, String) -> Unit = { _, _ -> },
+    onSaveCode: (ArtifactItem, String) -> Unit = { _, _ -> },
 ) {
     BackHandler { onClose() }
 
@@ -1064,6 +1065,22 @@ fun ArtifactPanelSheet(
                                     },
                                 )
                                 if (hasUnsavedEdits) {
+                                    StudioInteractiveSurface(
+                                        onClick = { onSaveCode(artifact, editedContent) },
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = colors.emerald,
+                                        borderColor = colors.emerald,
+                                        pressedScale = 0.94f,
+                                        modifier = Modifier.testTag("artifact_save_code_button"),
+                                    ) {
+                                        Text(
+                                            text = "Simpan",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colors.primaryForeground,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        )
+                                    }
                                     StudioInteractiveSurface(
                                         onClick = { editedContent = artifact.content },
                                         shape = RoundedCornerShape(8.dp),

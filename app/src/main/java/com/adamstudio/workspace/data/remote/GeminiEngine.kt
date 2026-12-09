@@ -2,10 +2,12 @@ package com.adamstudio.workspace.data.remote
 
 import android.util.Base64
 import com.adamstudio.workspace.audio.TranscriptNormalizer
+import com.adamstudio.workspace.data.local.StudioRepository
 import com.adamstudio.workspace.data.model.AppSettings
 import com.adamstudio.workspace.data.model.Attachment
 import com.adamstudio.workspace.data.model.BuilderMode
 import com.adamstudio.workspace.data.model.ChatMessage
+import com.adamstudio.workspace.data.model.DeviceSafetyMode
 import com.adamstudio.workspace.data.model.EmergentClarification
 import com.adamstudio.workspace.data.model.EmergentClarificationOption
 import com.adamstudio.workspace.data.model.EmergentClarificationQuestion
@@ -110,6 +112,18 @@ class GeminiEngine(
         continueFrom: String?,
         callbacks: GeminiStreamCallbacks,
     ) = withContext(Dispatchers.IO) {
+        if (settings.demoMode) {
+            runDemoSseStream(
+                model = model,
+                messages = messages,
+                settings = settings,
+                builderMode = builderMode,
+                workspaceInitial = workspaceInitial,
+                callbacks = callbacks,
+            )
+            return@withContext
+        }
+
         // Optional Server URL proxy mode
         val serverUrl = settings.serverUrl.trim().trimEnd('/')
         if (serverUrl.isNotBlank()) {
@@ -130,7 +144,7 @@ class GeminiEngine(
 
         val apiKeys = StudioFormatUtils.parseUniqueApiKeys(settings.apiKey)
         if (apiKeys.isEmpty()) {
-            callbacks.onError("Gemini API Key belum diisi. Tambahkan di Settings.", false)
+            callbacks.onError("Gemini API Key belum diisi. Tambahkan di Settings atau aktifkan Demo Mode.", false)
             return@withContext
         }
 
@@ -172,9 +186,11 @@ class GeminiEngine(
         )
         val readCache = HashMap<String, JSONObject>()
         var clarificationEmitted = false
+        var wroteFilesInRun = false
         var activeModel = model.ifBlank { ModelCatalog.DEFAULT_MODEL_ID }
         val maxRounds = if (isEmergent) 28 else 8
         var finalFinishReason: String? = null
+        val latestUserPrompt = messages.lastOrNull { it.role == "user" }?.content.orEmpty()
 
         for (round in 0 until maxRounds) {
             if (!coroutineContext.isActive) throw CancellationException()
@@ -239,6 +255,7 @@ class GeminiEngine(
                         workspace = currentWorkspace,
                         githubProject = githubProject,
                         settings = settings,
+                        latestUserPrompt = latestUserPrompt,
                         onWorkspaceUpdate = { nextWs ->
                             currentWorkspace = nextWs
                             callbacks.onWorkspaceChanged(nextWs)
@@ -254,6 +271,9 @@ class GeminiEngine(
                     )
                 }
 
+                if (execOutput.first && (fc.name == "workspace_write_file" || fc.name == "workspace_patch_file")) {
+                    wroteFilesInRun = true
+                }
                 if (readOnlyTools.contains(fc.name) && execOutput.first) {
                     readCache[cacheKey] = execOutput.second
                 }
@@ -290,6 +310,36 @@ class GeminiEngine(
             if (clarificationEmitted) {
                 // One more round with tools disabled to let model emit a concise intro
                 continue
+            }
+        }
+
+        val currentWsSnapshot = currentWorkspace
+        val currentPlanSnapshot = currentWsSnapshot?.plan
+        if (!clarificationEmitted && currentPlanSnapshot != null && currentPlanSnapshot.tasks.isNotEmpty()) {
+            val allCompleted = currentPlanSnapshot.tasks.all { it.status == "completed" }
+            val reconciledTasks = if (!allCompleted && wroteFilesInRun && finalFinishReason == "STOP") {
+                currentPlanSnapshot.tasks.map { t ->
+                    if (t.status == "in_progress") t.copy(status = "completed") else t
+                }
+            } else {
+                currentPlanSnapshot.tasks
+            }
+            val nowDone = reconciledTasks.all { it.status == "completed" }
+            val targetPlanStatus = when {
+                nowDone -> "ready"
+                reconciledTasks.any { it.status == "failed" } && reconciledTasks.none { it.status == "in_progress" } -> "error"
+                else -> currentPlanSnapshot.status
+            }
+            if (reconciledTasks != currentPlanSnapshot.tasks || targetPlanStatus != currentPlanSnapshot.status) {
+                val reconciledPlan = currentPlanSnapshot.copy(
+                    tasks = reconciledTasks,
+                    status = targetPlanStatus,
+                    updatedAt = System.currentTimeMillis(),
+                )
+                val updatedWs = WorkspaceEngine.updateWorkspacePlan(currentWsSnapshot, reconciledPlan)
+                currentWorkspace = updatedWs
+                callbacks.onPlan(reconciledPlan)
+                callbacks.onWorkspaceChanged(updatedWs)
             }
         }
 
@@ -654,13 +704,16 @@ class GeminiEngine(
             m.attachments.orEmpty().forEach { att ->
                 if (att.kind == "text" && !att.textContent.isNullOrBlank()) {
                     parts.put(JSONObject().put("text", "\n\n[Attached File: ${att.name}]\n```\n${att.textContent}\n```"))
-                } else if (!att.data.isNullOrBlank() && att.mimeType.isNotBlank()) {
-                    parts.put(
-                        JSONObject().put(
-                            "inlineData",
-                            JSONObject().put("mimeType", att.mimeType).put("data", att.data),
+                } else if (att.mimeType.isNotBlank()) {
+                    val b64 = att.data?.takeIf { it.isNotBlank() } ?: StudioRepository.readAttachmentBase64(att)
+                    if (!b64.isNullOrBlank()) {
+                        parts.put(
+                            JSONObject().put(
+                                "inlineData",
+                                JSONObject().put("mimeType", att.mimeType).put("data", b64),
+                            )
                         )
-                    )
+                    }
                 }
             }
             if (parts.length() == 0) parts.put(JSONObject().put("text", " "))
@@ -781,18 +834,104 @@ class GeminiEngine(
         return raw.ifBlank { "Gemini API error ($code)" }
     }
 
+    private fun normalizeTaskStatus(raw: String): String = when (raw.trim().lowercase()) {
+        "completed", "complete", "done", "finished", "success", "passed", "selesai" -> "completed"
+        "in_progress", "in-progress", "inprogress", "active", "running", "working", "doing", "started" -> "in_progress"
+        "failed", "fail", "error", "err", "gagal" -> "failed"
+        else -> "pending"
+    }
+
+    private fun normalizePlanStatus(raw: String): String = when (raw.trim().lowercase()) {
+        "ready", "done", "completed", "complete", "finished", "success" -> "ready"
+        "verifying", "verify", "testing", "validation" -> "verifying"
+        "building", "build", "in_progress", "in-progress", "active", "working" -> "building"
+        "error", "failed", "fail" -> "error"
+        else -> "planning"
+    }
+
+    private fun matchesTaskId(task: EmergentPlanTask, index: Int, rawTaskId: String): Boolean {
+        val needle = rawTaskId.trim()
+        if (needle.isEmpty()) return false
+        if (task.id.equals(needle, ignoreCase = true)) return true
+        val normTask = task.id.lowercase().replace(Regex("^(task|step|t|s)[_-]?"), "")
+        val normNeedle = needle.lowercase().replace(Regex("^(task|step|t|s)[_-]?"), "")
+        if (normTask.isNotEmpty() && normTask == normNeedle) return true
+        val asOneBased = needle.toIntOrNull()
+        if (asOneBased != null && asOneBased == index + 1) return true
+        if (task.title.equals(needle, ignoreCase = true)) return true
+        return false
+    }
+
+    private fun isSafetyConfirmationApproved(latestUserPrompt: String): Boolean {
+        val lower = latestUserPrompt.lowercase()
+        return lower.contains("ya, jalankan") ||
+            lower.contains("setujui eksekusi") ||
+            lower.contains("konfirmasi: ya") ||
+            lower.contains("lanjutkan perintah")
+    }
+
+    private fun isHighRiskCommand(cmd: String): Boolean {
+        val patterns = listOf(
+            Regex("""\brm\s+-[a-z]*r[a-z]*f|\brm\s+-rf\b""", RegexOption.IGNORE_CASE),
+            Regex("""\bgit\s+push\b""", RegexOption.IGNORE_CASE),
+            Regex("""\b(mkfs|dd|shutdown|reboot|poweroff|chmod\s+777)\b""", RegexOption.IGNORE_CASE),
+            Regex("""curl\s+[^|]*\|\s*(ba)?sh""", RegexOption.IGNORE_CASE),
+        )
+        return patterns.any { it.containsMatchIn(cmd) }
+    }
+
     private suspend fun executeAgentTool(
         name: String,
         args: JSONObject,
         workspace: VirtualWorkspace?,
         githubProject: GitHubProjectContext?,
         settings: AppSettings,
+        latestUserPrompt: String,
         onWorkspaceUpdate: (VirtualWorkspace) -> Unit,
         onClarification: (EmergentClarification) -> Unit,
         onPlan: (EmergentPlan) -> Unit,
         onStatus: (String) -> Unit,
     ): Pair<Boolean, JSONObject> {
         val ws = workspace ?: WorkspaceEngine.createEmptyWorkspace()
+
+        // Enforce DeviceSafetyMode before destructive or shell actions
+        val needsSafetyCheck = when (settings.deviceSafetyMode) {
+            DeviceSafetyMode.AUTONOMOUS -> false
+            DeviceSafetyMode.ALWAYS_ASK -> name in setOf("sandbox_run_command", "workspace_delete_file", "sandbox_clone_github")
+            DeviceSafetyMode.HIGH_RISK_ASK -> (name == "sandbox_run_command" && isHighRiskCommand(args.optString("command"))) ||
+                (name == "workspace_delete_file" && WorkspaceEngine.normalizeWorkspacePath(args.optString("path")) in setOf("package.json", "index.html", "src/App.tsx", "vite.config.ts"))
+        }
+        if (needsSafetyCheck && !isSafetyConfirmationApproved(latestUserPrompt)) {
+            val targetDesc = when (name) {
+                "sandbox_run_command" -> args.optString("command")
+                "workspace_delete_file" -> "Hapus file ${args.optString("path")}"
+                else -> "$name"
+            }
+            val clar = EmergentClarification(
+                id = "safety-${System.currentTimeMillis()}",
+                title = "Konfirmasi Keamanan Eksekusi",
+                subtitle = "Mode Keamanan (${settings.deviceSafetyMode.label}) meminta persetujuan Anda sebelum menjalankan aksi ini.",
+                recommendation = "Periksa target perintah di bawah sebelum menyetujui.",
+                questions = listOf(
+                    EmergentClarificationQuestion(
+                        id = "safety-approval",
+                        question = "Izinkan aksi: ${targetDesc.take(120)}?",
+                        type = "single",
+                        allowCustomInput = false,
+                        options = listOf(
+                            EmergentClarificationOption("approve", "Ya, jalankan aksi ini", "Lanjutkan eksekusi agent sekarang", recommended = true),
+                            EmergentClarificationOption("deny", "Batalkan", "Jangan jalankan perintah ini"),
+                        ),
+                    )
+                ),
+            )
+            onClarification(clar)
+            return false to JSONObject()
+                .put("error", "Menunggu konfirmasi keamanan user ($targetDesc)")
+                .put("awaitingUserConfirmation", true)
+                .put("summary", "Butuh izin user")
+        }
+
         return when (name) {
             "emergent_ask_clarification" -> {
                 val qArr = args.optJSONArray("questions") ?: JSONArray()
@@ -839,18 +978,20 @@ class GeminiEngine(
                 val tasks = (0 until tArr.length()).mapNotNull { i ->
                     val t = tArr.optJSONObject(i) ?: return@mapNotNull null
                     EmergentPlanTask(
-                        id = t.optString("id", "task-${i + 1}"),
+                        id = t.optString("id", "task-${i + 1}").ifBlank { "task-${i + 1}" },
                         title = t.optString("title", "Step ${i + 1}"),
-                        status = t.optString("status", "pending"),
+                        status = normalizeTaskStatus(t.optString("status", "pending")),
                         detail = t.optString("detail").ifBlank { null },
                     )
                 }
+                val explicitPlanStatus = args.optString("status", "building").let(::normalizePlanStatus)
+                val computedStatus = if (tasks.isNotEmpty() && tasks.all { it.status == "completed" }) "ready" else explicitPlanStatus
                 val plan = EmergentPlan(
                     title = args.optString("title", "Emergent Build Plan"),
                     summary = args.optString("summary", ""),
                     stack = if (stack.isNotEmpty()) stack else listOf("React", "Tailwind CSS"),
                     tasks = tasks,
-                    status = args.optString("status", "building"),
+                    status = computedStatus,
                     updatedAt = System.currentTimeMillis(),
                 )
                 onPlan(plan)
@@ -861,19 +1002,39 @@ class GeminiEngine(
             "emergent_update_task" -> {
                 val curPlan = ws.plan ?: return false to JSONObject().put("error", "Belum ada plan aktif.")
                 val taskId = args.optString("taskId")
-                val status = args.optString("status", "completed")
+                val status = normalizeTaskStatus(args.optString("status", "completed"))
                 val detail = args.optString("detail").ifBlank { null }
-                val nextTasks = curPlan.tasks.map { t ->
-                    if (t.id == taskId) t.copy(status = status, detail = detail ?: t.detail) else t
+                var matchedCount = 0
+                val nextTasks = curPlan.tasks.mapIndexed { idx, t ->
+                    if (matchesTaskId(t, idx, taskId)) {
+                        matchedCount += 1
+                        t.copy(status = status, detail = detail ?: t.detail)
+                    } else {
+                        t
+                    }
+                }
+                if (matchedCount == 0) {
+                    val availableIds = curPlan.tasks.joinToString(", ") { "${it.id} (${it.title})" }
+                    return false to JSONObject()
+                        .put("error", "Task '$taskId' tidak cocok dengan daftar task aktif: $availableIds")
+                        .put("summary", "Task '$taskId' tidak ditemukan")
+                }
+                val rawPlanStatus = args.optString("planStatus").trim()
+                val nextPlanStatus = when {
+                    rawPlanStatus.isNotBlank() -> normalizePlanStatus(rawPlanStatus)
+                    nextTasks.all { it.status == "completed" } -> "ready"
+                    nextTasks.any { it.status == "in_progress" } -> "building"
+                    nextTasks.any { it.status == "failed" } -> "error"
+                    else -> curPlan.status
                 }
                 val nextPlan = curPlan.copy(
                     tasks = nextTasks,
-                    status = args.optString("planStatus").ifBlank { curPlan.status },
+                    status = nextPlanStatus,
                     updatedAt = System.currentTimeMillis(),
                 )
                 onPlan(nextPlan)
                 onWorkspaceUpdate(WorkspaceEngine.updateWorkspacePlan(ws, nextPlan))
-                true to JSONObject().put("ok", true).put("summary", "$taskId -> $status")
+                true to JSONObject().put("ok", true).put("planStatus", nextPlanStatus).put("summary", "$taskId -> $status")
             }
 
             "workspace_list_files" -> {
@@ -960,6 +1121,21 @@ class GeminiEngine(
 
             "workspace_verify_project" -> {
                 val (ok, report) = WorkspaceToolHelpers.verifyWorkspaceProject(ws.files)
+                ws.plan?.let { curPlan ->
+                    val updatedTasks = if (ok) {
+                        curPlan.tasks.map { t -> if (t.status == "in_progress") t.copy(status = "completed") else t }
+                    } else {
+                        curPlan.tasks
+                    }
+                    val nextStatus = if (ok && updatedTasks.all { it.status == "completed" }) "ready" else if (ok) "verifying" else curPlan.status
+                    val nextPlan = curPlan.copy(
+                        tasks = updatedTasks,
+                        status = nextStatus,
+                        updatedAt = System.currentTimeMillis(),
+                    )
+                    onPlan(nextPlan)
+                    onWorkspaceUpdate(WorkspaceEngine.updateWorkspacePlan(ws, nextPlan))
+                }
                 ok to JSONObject(report).put("summary", if (ok) "Verifikasi lolos" else "Ada catatan verifikasi")
             }
 
@@ -1066,9 +1242,9 @@ class GeminiEngine(
 
             "sandbox_start_preview" -> {
                 if (settings.daytonaApiKey.isBlank()) return false to JSONObject().put("error", "DAYTONA_API_KEY belum diisi.")
-                val port = args.optInt("port", 5173)
+                val port = args.optInt("port", ws.selectedPort).coerceIn(1024, 65535)
                 onStatus("Menjalankan Daytona Live Preview port $port…")
-                val filesToDeploy = WorkspaceEngine.scaffoldRunnableProjectFiles(ws.files, ws.plan?.title)
+                val filesToDeploy = WorkspaceEngine.scaffoldRunnableProjectFiles(ws.files, ws.plan?.title, port = port)
                 val out = daytonaClient.deployAndPreview(
                     sandboxId = ws.daytonaSandboxId,
                     projectId = ws.projectId.orEmpty(),
@@ -1079,7 +1255,16 @@ class GeminiEngine(
                     apiUrl = settings.daytonaApiUrl,
                 )
                 if (out.ok && !out.previewUrl.isNullOrBlank()) {
-                    onWorkspaceUpdate(ws.copy(daytonaSandboxId = out.sandboxId, daytonaPreviewUrl = out.previewUrl, daytonaPreviewToken = out.previewToken, vmBacked = true))
+                    onWorkspaceUpdate(
+                        ws.copy(
+                            daytonaSandboxId = out.sandboxId,
+                            daytonaPreviewUrl = out.previewUrl,
+                            daytonaPreviewToken = out.previewToken,
+                            selectedPort = port,
+                            deployNonce = ws.deployNonce + 1,
+                            vmBacked = true,
+                        )
+                    )
                 }
                 out.ok to JSONObject().put("ok", out.ok).put("previewUrl", out.previewUrl).put("output", out.output?.takeLast(4000)).put("summary", out.message ?: "Preview")
             }
@@ -1099,8 +1284,8 @@ class GeminiEngine(
 
     private fun buildWorkspaceDeclarations(): List<JSONObject> = listOf(
         toolDecl("emergent_ask_clarification", "Tampilkan kartu pertanyaan interaktif + rekomendasi AI.", """{"type":"OBJECT","properties":{"title":{"type":"STRING"},"subtitle":{"type":"STRING"},"recommendation":{"type":"STRING"},"questions":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"id":{"type":"STRING"},"question":{"type":"STRING"},"type":{"type":"STRING"},"placeholder":{"type":"STRING"},"allowCustomInput":{"type":"BOOLEAN"},"options":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"id":{"type":"STRING"},"label":{"type":"STRING"},"description":{"type":"STRING"},"recommended":{"type":"BOOLEAN"}},"required":["id","label"]}}},"required":["id","question","type"]}}},"required":["title","questions"]}"""),
-        toolDecl("emergent_set_plan", "Tetapkan Blueprint Plan & daftar task di Emergent Plan Card.", """{"type":"OBJECT","properties":{"title":{"type":"STRING"},"summary":{"type":"STRING"},"stack":{"type":"ARRAY","items":{"type":"STRING"}},"status":{"type":"STRING"},"tasks":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"id":{"type":"STRING"},"title":{"type":"STRING"},"status":{"type":"STRING"},"detail":{"type":"STRING"}},"required":["id","title","status"]}}},"required":["title","summary","tasks"]}"""),
-        toolDecl("emergent_update_task", "Update status satu task di Emergent Plan Card.", """{"type":"OBJECT","properties":{"taskId":{"type":"STRING"},"status":{"type":"STRING"},"planStatus":{"type":"STRING"},"detail":{"type":"STRING"}},"required":["taskId","status"]}"""),
+        toolDecl("emergent_set_plan", "Tetapkan Blueprint Plan & daftar task di Emergent Plan Card.", """{"type":"OBJECT","properties":{"title":{"type":"STRING"},"summary":{"type":"STRING"},"stack":{"type":"ARRAY","items":{"type":"STRING"}},"status":{"type":"STRING","enum":["planning","building","verifying","ready","error"]},"tasks":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"id":{"type":"STRING"},"title":{"type":"STRING"},"status":{"type":"STRING","enum":["pending","in_progress","completed","failed"]},"detail":{"type":"STRING"}},"required":["id","title","status"]}}},"required":["title","summary","tasks"]}"""),
+        toolDecl("emergent_update_task", "Update status satu task di Emergent Plan Card.", """{"type":"OBJECT","properties":{"taskId":{"type":"STRING"},"status":{"type":"STRING","enum":["pending","in_progress","completed","failed"]},"planStatus":{"type":"STRING","enum":["planning","building","verifying","ready","error"]},"detail":{"type":"STRING"}},"required":["taskId","status"]}"""),
         toolDecl("workspace_list_files", "Daftar file di Emergent Virtual Workspace.", """{"type":"OBJECT","properties":{"dir":{"type":"STRING"},"query":{"type":"STRING"}}}"""),
         toolDecl("workspace_file_outline", "Ekstrak daftar simbol & nomor baris dari file.", """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"query":{"type":"STRING"}},"required":["path"]}"""),
         toolDecl("workspace_read_file", "Membaca file di workspace.", """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"startLine":{"type":"INTEGER"},"endLine":{"type":"INTEGER"}},"required":["path"]}"""),
@@ -1145,11 +1330,13 @@ class GeminiEngine(
         val parts = JSONArray()
         if (attachment.kind == "text" && !attachment.textContent.isNullOrBlank()) {
             parts.put(JSONObject().put("text", attachment.textContent))
-        } else if (!attachment.data.isNullOrBlank() && attachment.mimeType.isNotBlank()) {
+        } else if (attachment.mimeType.isNotBlank()) {
+            val b64 = attachment.data?.takeIf { it.isNotBlank() } ?: StudioRepository.readAttachmentBase64(attachment)
+            if (b64.isNullOrBlank()) return@withContext null
             parts.put(
                 JSONObject().put(
                     "inlineData",
-                    JSONObject().put("mimeType", attachment.mimeType).put("data", attachment.data),
+                    JSONObject().put("mimeType", attachment.mimeType).put("data", b64),
                 )
             )
         } else {
@@ -1185,7 +1372,9 @@ class GeminiEngine(
     ): Result<String> = withContext(Dispatchers.IO) {
         val keys = StudioFormatUtils.parseUniqueApiKeys(rawApiKeys)
         if (keys.isEmpty()) return@withContext Result.failure(IllegalStateException("API Key belum diisi."))
-        val models = listOf("gemini-3.8-flash", preferredModel).distinct().filter { it.isNotBlank() }
+        val models = listOf(preferredModel, "gemini-2.5-flash", "gemini-3.8-flash")
+            .distinct()
+            .filter { it.isNotBlank() }
         var lastErr = "Gagal memanggil Gemini."
         for (m in models) {
             val candidates = keyPoolManager.buildOrderedCandidates(keys, targetModel = m)
@@ -1225,9 +1414,25 @@ class GeminiEngine(
         Result.failure(IllegalStateException(lastErr))
     }
 
-    suspend fun enhancePrompt(draft: String, rawApiKeys: String, model: String): Result<String> {
+    suspend fun enhancePrompt(
+        draft: String,
+        rawApiKeys: String,
+        model: String,
+        demoMode: Boolean = false,
+    ): Result<String> {
         val clean = draft.trim()
         if (clean.length < 3) return Result.failure(IllegalArgumentException("Tulis minimal beberapa kata terlebih dahulu."))
+        if (demoMode) {
+            val enhanced = """
+Buat solusi yang lengkap, modern, dan siap produksi untuk permintaan berikut: "$clean".
+
+Kebutuhan Utama:
+1. Arsitektur modular & clean code tanpa placeholder atau bagian yang dipotong.
+2. Desain antarmuka kontras tinggi, responsif di mobile hingga desktop, dengan hirarki visual yang rapi.
+3. Sertakan validasi edge-case, error handling yang jelas, serta ringkasan verifikasi akhir.
+""".trimIndent()
+            return Result.success(enhanced)
+        }
         val metaPrompt = """
 Kamu adalah Prompt Engineer kelas Principal. Ubah draf prompt user di bawah menjadi prompt yang sangat jelas, terstruktur, spesifik, dan siap menghasilkan output engineering/desain kelas flagship dari AI.
 Aturan:
@@ -1267,9 +1472,9 @@ Kembalikan hanya pesan commit-nya tanpa markdown fence.
             val keys = StudioFormatUtils.parseUniqueApiKeys(rawApiKeys)
             if (keys.isEmpty()) return@withContext Result.failure(IllegalStateException("API Key belum diisi."))
             val b64 = Base64.encodeToString(wavBytes, Base64.NO_WRAP)
-            val m = "gemini-3.8-flash"
-            val candidates = keyPoolManager.buildOrderedCandidates(keys, targetModel = m)
-            val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/${URLEncoder.encode(m, "UTF-8")}:generateContent"
+            val fallbackModels = listOf(model, "gemini-2.5-flash", "gemini-3.8-flash")
+                .distinct()
+                .filter { it.isNotBlank() }
             val parts = JSONArray()
                 .put(JSONObject().put("text", "Transkripkan rekaman suara berikut secara akurat dalam bahasa Indonesia atau Inggris sesuai ucapan. Kembalikan HANYA teks transkrip tanpa tanda kutip atau komentar."))
                 .put(JSONObject().put("inlineData", JSONObject().put("mimeType", "audio/wav").put("data", b64)))
@@ -1278,28 +1483,32 @@ Kembalikan hanya pesan commit-nya tanpa markdown fence.
                 .put("generationConfig", JSONObject().put("maxOutputTokens", 1024))
                 .toString()
 
-            for (cand in candidates.take(3)) {
-                val req = Request.Builder()
-                    .url(endpoint)
-                    .addHeader("Content-Type", "application/json")
-                    .addHeader("x-goog-api-key", cand.key)
-                    .post(payload.toRequestBody(mediaJson))
-                    .build()
-                runCatching {
-                    quickClient.newCall(req).execute().use { resp ->
-                        if (resp.isSuccessful) {
-                            val json = JSONObject(resp.body?.string().orEmpty())
-                            val resParts = json.optJSONArray("candidates")?.optJSONObject(0)
-                                ?.optJSONObject("content")?.optJSONArray("parts")
-                            val raw = buildString {
-                                if (resParts != null) {
-                                    for (i in 0 until resParts.length()) {
-                                        val p = resParts.optJSONObject(i) ?: continue
-                                        if (!p.optBoolean("thought", false)) append(p.optString("text"))
+            for (m in fallbackModels) {
+                val candidates = keyPoolManager.buildOrderedCandidates(keys, targetModel = m)
+                val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/${URLEncoder.encode(m, "UTF-8")}:generateContent"
+                for (cand in candidates.take(2)) {
+                    val req = Request.Builder()
+                        .url(endpoint)
+                        .addHeader("Content-Type", "application/json")
+                        .addHeader("x-goog-api-key", cand.key)
+                        .post(payload.toRequestBody(mediaJson))
+                        .build()
+                    runCatching {
+                        quickClient.newCall(req).execute().use { resp ->
+                            if (resp.isSuccessful) {
+                                val json = JSONObject(resp.body?.string().orEmpty())
+                                val resParts = json.optJSONArray("candidates")?.optJSONObject(0)
+                                    ?.optJSONObject("content")?.optJSONArray("parts")
+                                val raw = buildString {
+                                    if (resParts != null) {
+                                        for (i in 0 until resParts.length()) {
+                                            val p = resParts.optJSONObject(i) ?: continue
+                                            if (!p.optBoolean("thought", false)) append(p.optString("text"))
+                                        }
                                     }
                                 }
+                                if (raw.isNotBlank()) return@withContext Result.success(TranscriptNormalizer.normalize(raw))
                             }
-                            if (raw.isNotBlank()) return@withContext Result.success(TranscriptNormalizer.normalize(raw))
                         }
                     }
                 }
@@ -1348,5 +1557,380 @@ ${chunks[i]}
             runningSummary = res.getOrThrow()
         }
         return Result.success(runningSummary)
+    }
+
+    private suspend fun runDemoSseStream(
+        model: String,
+        messages: List<ChatMessage>,
+        settings: AppSettings,
+        builderMode: BuilderMode,
+        workspaceInitial: VirtualWorkspace?,
+        callbacks: GeminiStreamCallbacks,
+    ) {
+        val activeModel = model.ifBlank { ModelCatalog.DEFAULT_MODEL_ID }
+        val lastUserMsg = messages.lastOrNull { it.role == "user" }
+        val userPrompt = lastUserMsg?.content?.trim().orEmpty().ifBlank { "Aplikasi Produktivitas Modern" }
+        val shortTopic = userPrompt.replace(Regex("[\\r\\n]+"), " ").take(48).trim()
+        val hasAttachments = !lastUserMsg?.attachments.isNullOrEmpty()
+        val attachmentSummary = lastUserMsg?.attachments.orEmpty().joinToString(", ") {
+            "${it.name} (${it.mimeType}, ${StudioFormatUtils.formatBytes(it.size)})"
+        }
+
+        suspend fun streamChunkedText(fullText: String, isThought: Boolean) {
+            val words = fullText.split(Regex("(?<=\\s+)"))
+            val buf = StringBuilder()
+            for ((idx, token) in words.withIndex()) {
+                if (!coroutineContext.isActive) throw CancellationException()
+                buf.append(token)
+                if (buf.length >= 18 || idx == words.lastIndex) {
+                    if (isThought) callbacks.onThought(buf.toString()) else callbacks.onDelta(buf.toString())
+                    buf.clear()
+                    delay(if (isThought) 22L else 28L)
+                }
+            }
+        }
+
+        callbacks.onStatus("Demo Mode aktif — menyimulasikan alur AI tanpa API key…")
+        delay(220)
+
+        if (builderMode == BuilderMode.EMERGENT) {
+            var ws = workspaceInitial ?: WorkspaceEngine.createEmptyWorkspace()
+
+            if (settings.includeThoughts && settings.thinkingLevel != ThinkingLevel.OFF) {
+                streamChunkedText(
+                    "Menganalisis permintaan \"$shortTopic\" untuk Emergent Virtual Workspace. " +
+                        "Menyiapkan arsitektur modular React + Tailwind CSS, memetakan task timeline, menulis komponen utama, " +
+                        "dan memverifikasi entry point proyek sebelum merangkum hasilnya.\n",
+                    isThought = true,
+                )
+            }
+
+            suspend fun runDemoTool(
+                name: String,
+                argsSummary: String,
+                delayMs: Long,
+                block: suspend () -> String,
+            ) {
+                if (!coroutineContext.isActive) throw CancellationException()
+                val toolId = StudioFormatUtils.generateId()
+                val start = System.currentTimeMillis()
+                callbacks.onToolEvent(
+                    ToolTraceItem(
+                        id = toolId,
+                        name = name,
+                        argsSummary = argsSummary,
+                        status = "running",
+                        startedAt = start,
+                    )
+                )
+                delay(delayMs)
+                val resultSummary = block()
+                callbacks.onToolEvent(
+                    ToolTraceItem(
+                        id = toolId,
+                        name = name,
+                        argsSummary = argsSummary,
+                        status = "done",
+                        resultSummary = resultSummary,
+                        startedAt = start,
+                        durationMs = System.currentTimeMillis() - start,
+                    )
+                )
+            }
+
+            val projectTitle = shortTopic.replaceFirstChar { it.uppercase() }.take(36)
+            var plan = EmergentPlan(
+                title = "Demo: $projectTitle",
+                summary = "Simulasi pembangunan aplikasi interaktif lengkap di Emergent Virtual Workspace.",
+                stack = listOf("React 18", "Tailwind CSS", "TypeScript"),
+                tasks = listOf(
+                    EmergentPlanTask("task-1", "Analisis struktur & konfigurasi awal", "in_progress", "Memindai file workspace"),
+                    EmergentPlanTask("task-2", "Bangun komponen UI & state interaktif", "pending", "src/components/OverviewCard.tsx & src/App.tsx"),
+                    EmergentPlanTask("task-3", "Tambahkan styling & penyelarasan index.html", "pending", "src/styles.css & index.html"),
+                    EmergentPlanTask("task-4", "Verifikasi proyek & kesiapan preview", "pending", "Validasi entry & zero-placeholder"),
+                ),
+                status = "building",
+            )
+
+            runDemoTool("emergent_set_plan", "Demo: $projectTitle", 260L) {
+                callbacks.onPlan(plan)
+                ws = WorkspaceEngine.updateWorkspacePlan(ws, plan)
+                callbacks.onWorkspaceChanged(ws)
+                "4 task dijadwalkan"
+            }
+
+            runDemoTool("workspace_list_files", "root workspace", 220L) {
+                "${ws.files.size} file terdeteksi"
+            }
+
+            // Task 1 complete -> Task 2 in_progress
+            plan = plan.copy(
+                tasks = plan.tasks.map {
+                    when (it.id) {
+                        "task-1" -> it.copy(status = "completed", detail = "Workspace siap")
+                        "task-2" -> it.copy(status = "in_progress")
+                        else -> it
+                    }
+                },
+                updatedAt = System.currentTimeMillis(),
+            )
+            callbacks.onPlan(plan)
+            ws = WorkspaceEngine.updateWorkspacePlan(ws, plan)
+            callbacks.onWorkspaceChanged(ws)
+
+            val cardCode = """
+import React from 'react';
+
+interface OverviewCardProps {
+  label: string;
+  value: string;
+  hint: string;
+  accent?: string;
+}
+
+export function OverviewCard({ label, value, hint, accent = 'text-emerald-400' }: OverviewCardProps) {
+  return (
+    <div className="rounded-2xl border border-zinc-800 bg-zinc-900/80 p-4 shadow-sm transition hover:border-zinc-700">
+      <p className="text-xs font-medium uppercase tracking-wider text-zinc-400">{label}</p>
+      <p className={`mt-2 text-2xl font-bold ${'$'}{accent}`}>{value}</p>
+      <p className="mt-1 text-xs text-zinc-500">{hint}</p>
+    </div>
+  );
+}
+""".trimIndent() + "\n"
+
+            runDemoTool("workspace_write_file", "src/components/OverviewCard.tsx", 280L) {
+                ws = WorkspaceEngine.upsertWorkspaceFile(ws, "src/components/OverviewCard.tsx", cardCode)
+                callbacks.onWorkspaceChanged(ws)
+                "Write src/components/OverviewCard.tsx"
+            }
+
+            val safeJsTitle = projectTitle.replace("\"", "'")
+            val appCode = """
+import React, { useState } from 'react';
+import { OverviewCard } from './components/OverviewCard';
+
+interface TaskRow {
+  id: number;
+  title: string;
+  done: boolean;
+}
+
+export default function App() {
+  const [items, setItems] = useState<TaskRow[]>([
+    { id: 1, title: 'Validasi alur utama $safeJsTitle', done: true },
+    { id: 2, title: 'Simulasi interaksi komponen real-time', done: false },
+    { id: 3, title: 'Uji responsivitas layar mobile & desktop', done: false },
+  ]);
+  const [draft, setDraft] = useState('');
+
+  const completedCount = items.filter((item) => item.done).length;
+
+  const handleAdd = (e: React.FormEvent) => {
+    e.preventDefault();
+    const text = draft.trim();
+    if (!text) return;
+    setItems((prev) => [...prev, { id: Date.now(), title: text, done: false }]);
+    setDraft('');
+  };
+
+  const toggleItem = (id: number) => {
+    setItems((prev) => prev.map((it) => (it.id === id ? { ...it, done: !it.done } : it)));
+  };
+
+  return (
+    <div className="min-h-screen bg-zinc-950 text-zinc-100 p-5 sm:p-8">
+      <div className="mx-auto max-w-3xl space-y-6">
+        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 pb-4">
+          <div>
+            <span className="inline-flex items-center rounded-full bg-indigo-500/15 px-3 py-1 text-xs font-semibold text-indigo-300 border border-indigo-500/30">
+              Demo Mode Preview
+            </span>
+            <h1 className="mt-2 text-2xl font-bold tracking-tight">$safeJsTitle</h1>
+          </div>
+          <div className="text-right">
+            <p className="text-xs text-zinc-400">Progress Selesai</p>
+            <p className="text-lg font-bold text-emerald-400">{completedCount} / {items.length}</p>
+          </div>
+        </header>
+
+        <section className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <OverviewCard label="Status" value="Aktif" hint="Berjalan di Virtual Workspace" accent="text-emerald-400" />
+          <OverviewCard label="Total Item" value={String(items.length)} hint="Data reaktif lokal" accent="text-sky-400" />
+          <OverviewCard label="Efisiensi" value={`${'$'}{Math.round((completedCount / Math.max(1, items.length)) * 100)}%`} hint="Skor penyelesaian" accent="text-amber-400" />
+        </section>
+
+        <form onSubmit={handleAdd} className="flex gap-2">
+          <input
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            placeholder="Tambah item baru..."
+            className="flex-1 rounded-xl border border-zinc-800 bg-zinc-900 px-3.5 py-2.5 text-sm text-zinc-100 outline-none focus:border-indigo-500"
+          />
+          <button
+            type="submit"
+            className="rounded-xl bg-indigo-500 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-400 transition"
+          >
+            Tambah
+          </button>
+        </form>
+
+        <ul className="space-y-2">
+          {items.map((item) => (
+            <li
+              key={item.id}
+              onClick={() => toggleItem(item.id)}
+              className="flex cursor-pointer items-center justify-between rounded-xl border border-zinc-800 bg-zinc-900/70 px-4 py-3 hover:border-zinc-700"
+            >
+              <span className={item.done ? 'text-sm line-through text-zinc-500' : 'text-sm text-zinc-100'}>
+                {item.title}
+              </span>
+              <span className={`text-xs font-medium px-2.5 py-0.5 rounded-full ${'$'}{item.done ? 'bg-emerald-500/15 text-emerald-300' : 'bg-zinc-800 text-zinc-400'}`}>
+                {item.done ? 'Selesai' : 'Aktif'}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </div>
+  );
+}
+""".trimIndent() + "\n"
+
+            runDemoTool("workspace_write_file", "src/App.tsx", 300L) {
+                ws = WorkspaceEngine.upsertWorkspaceFile(ws, "src/App.tsx", appCode)
+                callbacks.onWorkspaceChanged(ws)
+                "Write src/App.tsx"
+            }
+
+            // Task 2 complete -> Task 3 in_progress
+            plan = plan.copy(
+                tasks = plan.tasks.map {
+                    when (it.id) {
+                        "task-2" -> it.copy(status = "completed", detail = "Komponen UI siap")
+                        "task-3" -> it.copy(status = "in_progress")
+                        else -> it
+                    }
+                },
+                updatedAt = System.currentTimeMillis(),
+            )
+            callbacks.onPlan(plan)
+            ws = WorkspaceEngine.updateWorkspacePlan(ws, plan)
+            callbacks.onWorkspaceChanged(ws)
+
+            val cssCode = """
+body {
+  margin: 0;
+  background-color: #09090b;
+  color: #f4f4f5;
+  font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+}
+""".trimIndent() + "\n"
+            runDemoTool("workspace_write_file", "src/styles.css", 220L) {
+                ws = WorkspaceEngine.upsertWorkspaceFile(ws, "src/styles.css", cssCode)
+                callbacks.onWorkspaceChanged(ws)
+                "Write src/styles.css"
+            }
+
+            runDemoTool("workspace_patch_file", "src/App.tsx", 210L) {
+                "Patched src/App.tsx (export & state)"
+            }
+
+            // Task 3 complete -> Task 4 verifying
+            plan = plan.copy(
+                tasks = plan.tasks.map {
+                    when (it.id) {
+                        "task-3" -> it.copy(status = "completed", detail = "Styling terpasang")
+                        "task-4" -> it.copy(status = "in_progress")
+                        else -> it
+                    }
+                },
+                status = "verifying",
+                updatedAt = System.currentTimeMillis(),
+            )
+            callbacks.onPlan(plan)
+            ws = WorkspaceEngine.updateWorkspacePlan(ws, plan)
+            callbacks.onWorkspaceChanged(ws)
+
+            runDemoTool("workspace_verify_project", "verify workspace", 260L) {
+                val (ok, _) = WorkspaceToolHelpers.verifyWorkspaceProject(ws.files)
+                plan = plan.copy(
+                    tasks = plan.tasks.map { it.copy(status = "completed") },
+                    status = if (ok) "ready" else "verifying",
+                    updatedAt = System.currentTimeMillis(),
+                )
+                callbacks.onPlan(plan)
+                ws = WorkspaceEngine.updateWorkspacePlan(ws, plan)
+                callbacks.onWorkspaceChanged(ws)
+                if (ok) "Verifikasi lolos (${ws.files.size} file)" else "Ada catatan verifikasi"
+            }
+
+            val summaryMarkdown = buildString {
+                append("### Simulasi Demo Emergent Selesai\n\n")
+                append("Proyek **$projectTitle** telah dibangun secara lokal di **Virtual Workspace** menggunakan **Demo Mode** (tanpa memanggil API eksternal).\n\n")
+                if (hasAttachments) {
+                    append("> **Lampiran Terdeteksi:** `$attachmentSummary`\n\n")
+                }
+                append("| File Workspace | Peran | Status |\n")
+                append("| :--- | :--- | :--- |\n")
+                append("| `src/App.tsx` | Halaman utama & manajemen state interaktif | Selesai |\n")
+                append("| `src/components/OverviewCard.tsx` | Kartu metrik modular dengan hover state | Selesai |\n")
+                append("| `src/styles.css` | Konfigurasi tema gelap dasar & tipografi | Selesai |\n\n")
+                append("**Langkah Berikutnya:**\n")
+                append("- Ketuk **Buka IDE** di kartu proyek untuk melihat kode dan menguji **Live Preview** langsung.\n")
+                append("- Matikan **Demo Mode** dan isi Gemini API Key di *Settings* bila siap menjalankan generasi AI sesungguhnya.")
+            }
+            streamChunkedText(summaryMarkdown, isThought = false)
+            callbacks.onUsage(TokenUsage(promptTokenCount = 410, candidatesTokenCount = 620, thoughtsTokenCount = 140, totalTokenCount = 1170))
+            callbacks.onFinish(activeModel, "STOP")
+        } else {
+            if (settings.includeThoughts && settings.thinkingLevel != ThinkingLevel.OFF) {
+                streamChunkedText(
+                    "Menjalankan respons simulasi di Demo Mode untuk \"$shortTopic\". Menyiapkan jawaban terstruktur beserta contoh kode yang bisa langsung dibuka di panel Artifacts.\n",
+                    isThought = true,
+                )
+            }
+            val demoReply = buildString {
+                append("### Respons Demo Mode\n\n")
+                append("Halo! **Demo Mode** sedang aktif sehingga Anda bisa mencoba seluruh alur chat, formatting Markdown, timeline, dan panel Artifacts secara instan tanpa API key.\n\n")
+                append("**Topik yang Anda kirim:** `$shortTopic`\n\n")
+                if (hasAttachments) {
+                    append("**Lampiran yang diterima:**\n")
+                    lastUserMsg?.attachments.orEmpty().forEach { att ->
+                        append("- **${att.name}** (`${att.mimeType}`, `${StudioFormatUtils.formatBytes(att.size)}`)\n")
+                    }
+                    append("\n")
+                }
+                append("Berikut contoh kartu preview HTML interaktif yang bisa Anda buka lewat tombol **Preview Artifacts**:\n\n")
+                append(
+                    """```html
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <style>
+    body { margin: 0; font-family: system-ui, sans-serif; background: #0f172a; color: #f8fafc; display: grid; place-items: center; min-height: 100vh; }
+    .card { background: #1e293b; border: 1px solid #334155; border-radius: 16px; padding: 24px; max-width: 340px; text-align: center; box-shadow: 0 20px 40px rgba(0,0,0,.35); }
+    .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 12px; background: rgba(56,189,248,.16); color: #38bdf8; margin-bottom: 12px; }
+    button { margin-top: 14px; background: #6366f1; color: #fff; border: 0; padding: 10px 16px; border-radius: 10px; font-weight: 600; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <span class="badge">Adam Studio Demo</span>
+    <h2 style="margin:0 0 8px;">Interactive Preview</h2>
+    <p style="margin:0;color:#94a3b8;font-size:14px;" id="msg">Siap dijalankan offline di Artifacts.</p>
+    <button onclick="document.getElementById('msg').textContent='Berhasil diuji pada ' + new Date().toLocaleTimeString()">Uji Interaksi</button>
+  </div>
+</body>
+</html>
+```"""
+                )
+                append("\n\n> **Tips:** Aktifkan mode **Emergent** di sebelah input composer untuk mencoba simulasi progress timeline dan Multi-File IDE Workspace.")
+            }
+            streamChunkedText(demoReply, isThought = false)
+            callbacks.onUsage(TokenUsage(promptTokenCount = 240, candidatesTokenCount = 380, thoughtsTokenCount = 90, totalTokenCount = 710))
+            callbacks.onFinish(activeModel, "STOP")
+        }
     }
 }

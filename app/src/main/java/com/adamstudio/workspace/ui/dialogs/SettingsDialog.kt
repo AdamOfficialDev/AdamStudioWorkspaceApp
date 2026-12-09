@@ -82,6 +82,7 @@ import androidx.compose.ui.unit.sp
 import com.adamstudio.workspace.data.model.AppSettings
 import com.adamstudio.workspace.data.model.ContextMode
 import com.adamstudio.workspace.data.model.DensityMode
+import com.adamstudio.workspace.data.model.DeviceSafetyMode
 import com.adamstudio.workspace.data.model.KeyPoolStatusSummary
 import com.adamstudio.workspace.data.model.ModelCatalog
 import com.adamstudio.workspace.data.model.PersonaCatalog
@@ -577,6 +578,25 @@ fun SettingsDialog(
                                 ),
                             )
 
+                            SliderHeaderRow(
+                                label = "Batas Maksimal Riwayat API",
+                                badge = if (draft.maxHistoryMessages <= 0) "Tanpa Batas" else "${draft.maxHistoryMessages} pesan",
+                                accent = colors.primary,
+                            )
+                            Slider(
+                                value = draft.maxHistoryMessages.toFloat(),
+                                onValueChange = {
+                                    val snapped = (it / 2f).roundToInt() * 2
+                                    draft = draft.copy(maxHistoryMessages = snapped.coerceIn(0, 60))
+                                },
+                                valueRange = 0f..60f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = colors.primary,
+                                    activeTrackColor = colors.primary,
+                                    inactiveTrackColor = colors.secondary,
+                                ),
+                            )
+
                             HorizontalDivider(color = colors.border.copy(alpha = 0.55f))
 
                             StudioPremiumSwitchRow(
@@ -622,7 +642,6 @@ fun SettingsDialog(
                                                 systemInstruction = preset.systemInstruction,
                                                 thinkingLevel = ModelCatalog.resolveValidThinkingLevel(activeModelId, preset.recommendedThinkingLevel),
                                             )
-                                            onSelectPersona(preset.id)
                                         },
                                     )
                                 }
@@ -767,6 +786,20 @@ fun SettingsDialog(
                                         label = mode.label,
                                         selected = draft.sttMode == mode,
                                         onClick = { draft = draft.copy(sttMode = mode) },
+                                    )
+                                }
+                            }
+
+                            Text("Keamanan Eksekusi Agent", style = MaterialTheme.typography.labelMedium, color = colors.foreground)
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            ) {
+                                DeviceSafetyMode.entries.forEach { mode ->
+                                    StudioSelectablePill(
+                                        label = mode.label,
+                                        selected = draft.deviceSafetyMode == mode,
+                                        onClick = { draft = draft.copy(deviceSafetyMode = mode) },
                                     )
                                 }
                             }
@@ -1083,6 +1116,8 @@ fun SettingsDialog(
                             apiKey = draft.apiKey,
                             githubToken = draft.githubToken,
                             daytonaApiKey = draft.daytonaApiKey,
+                            daytonaApiUrl = draft.daytonaApiUrl,
+                            serverUrl = draft.serverUrl,
                         )
                     }
                     .padding(horizontal = 10.dp, vertical = 4.dp),

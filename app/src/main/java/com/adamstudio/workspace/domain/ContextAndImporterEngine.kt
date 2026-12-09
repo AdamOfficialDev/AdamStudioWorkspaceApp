@@ -160,7 +160,18 @@ object ContextManagerEngine {
         compacted: CompactedContextState?,
         cfg: ResolvedContextConfig?,
         latestUserPrompt: String = "",
+        maxHistoryMessages: Int = 0,
     ): List<ChatMessage> {
+        fun applyHardCap(list: List<ChatMessage>): List<ChatMessage> {
+            if (maxHistoryMessages <= 0 || list.size <= maxHistoryMessages) return list
+            val syntheticPrefix = list.takeWhile {
+                it.id.startsWith("rolling-memory-") || it.id.startsWith("compacted-history-")
+            }
+            val remainder = list.drop(syntheticPrefix.size)
+            val kept = remainder.takeLast(maxHistoryMessages)
+            return syntheticPrefix + kept
+        }
+
         if (cfg != null && (cfg.contextMode == ContextMode.SMART_ROLLING || cfg.contextMode == ContextMode.SLIDING_WINDOW)) {
             val recentCount = max(1, cfg.recentMessages)
             val total = messages.size
@@ -197,7 +208,7 @@ object ContextManagerEngine {
             }
 
             val hasSummary = cfg.contextMode == ContextMode.SMART_ROLLING && !compacted?.summaryPrefix.isNullOrBlank()
-            if (!hasSummary && recallText.isBlank()) return recentClean
+            if (!hasSummary && recallText.isBlank()) return applyHardCap(recentClean)
 
             val memorySections = mutableListOf<String>()
             if (hasSummary && !compacted?.summaryPrefix.isNullOrBlank()) {
@@ -223,23 +234,24 @@ object ContextManagerEngine {
                     createdAt = ts,
                 ),
             )
-            return prefixMessages + recentClean
+            return applyHardCap(prefixMessages + recentClean)
         }
 
         if (compacted == null) {
-            return if (cfg?.dedupeOldCode == true && messages.size > 6) {
+            val base = if (cfg?.dedupeOldCode == true && messages.size > 6) {
                 applyKeepLatestCodeToMessages(messages, cfg.keepCodeBlocks)
             } else {
                 messages
             }
+            return applyHardCap(base)
         }
         if (compacted.mode == "keep-latest-code") {
-            return applyKeepLatestCodeToMessages(messages, cfg?.keepCodeBlocks ?: 2)
+            return applyHardCap(applyKeepLatestCodeToMessages(messages, cfg?.keepCodeBlocks ?: 2))
         }
         val keepCount = max(2, compacted.keepRecentCount)
         val recentRaw = messages.takeLast(keepCount)
         val recentClean = applyKeepLatestCodeToMessages(recentRaw, cfg?.keepCodeBlocks ?: 2)
-        val summary = compacted.summaryPrefix ?: return recentClean
+        val summary = compacted.summaryPrefix ?: return applyHardCap(recentClean)
 
         val ts = messages.firstOrNull()?.createdAt ?: System.currentTimeMillis()
         val prefix = listOf(
@@ -256,7 +268,7 @@ object ContextManagerEngine {
                 createdAt = ts,
             ),
         )
-        return prefix + recentClean
+        return applyHardCap(prefix + recentClean)
     }
 
     fun buildCompactionChunks(messages: List<ChatMessage>, maxChunkTokens: Int = 95_000): List<String> {

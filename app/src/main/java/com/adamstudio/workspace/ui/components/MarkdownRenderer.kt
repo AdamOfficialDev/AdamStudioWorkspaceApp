@@ -6,12 +6,15 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.ClickableText
@@ -45,7 +48,7 @@ import com.adamstudio.workspace.ui.theme.StudioColors
 private sealed interface MdBlock {
     data class Heading(val level: Int, val text: String) : MdBlock
     data class Paragraph(val text: String) : MdBlock
-    data class BulletItem(val text: String, val indexLabel: String) : MdBlock
+    data class BulletItem(val text: String, val indexLabel: String, val indentLevel: Int = 0) : MdBlock
     data class Blockquote(val text: String) : MdBlock
     data class CodeFence(val language: String, val code: String, val index: Int) : MdBlock
     data class Table(val headers: List<String>, val rows: List<List<String>>) : MdBlock
@@ -303,10 +306,14 @@ private fun parseMarkdownBlocks(raw: String): List<MdBlock> {
             continue
         }
 
+        val indentSpaces = line.takeWhile { it == ' ' || it == '\t' }.sumOf { if (it == '\t') 4 else 1 }
+        val indentLevel = (indentSpaces / 2).coerceIn(0, 3)
+
         val bulletMatch = Regex("^[-*•]\\s+(.+)$").find(trimmed)
         if (bulletMatch != null) {
             flushPara()
-            blocks.add(MdBlock.BulletItem(sanitizeBlockHtmlLine(bulletMatch.groupValues[1]), "•"))
+            val marker = if (indentLevel > 0) "◦" else "•"
+            blocks.add(MdBlock.BulletItem(sanitizeBlockHtmlLine(bulletMatch.groupValues[1]), marker, indentLevel))
             i++
             continue
         }
@@ -314,7 +321,7 @@ private fun parseMarkdownBlocks(raw: String): List<MdBlock> {
         val numMatch = Regex("^(\\d+\\.)\\s+(.+)$").find(trimmed)
         if (numMatch != null) {
             flushPara()
-            blocks.add(MdBlock.BulletItem(sanitizeBlockHtmlLine(numMatch.groupValues[2]), numMatch.groupValues[1]))
+            blocks.add(MdBlock.BulletItem(sanitizeBlockHtmlLine(numMatch.groupValues[2]), numMatch.groupValues[1], indentLevel))
             i++
             continue
         }
@@ -346,18 +353,18 @@ fun MarkdownRenderer(
     val colors = LocalStudioColors.current
     val textColor = baseColor ?: colors.foreground
     val blocks = remember(markdown) { parseMarkdownBlocks(markdown) }
-    val blockSpacing = if (compact) 6.dp else 8.dp
+    val blockSpacing = if (compact) 6.dp else 9.dp
     val bodyStyle = if (compact) {
         MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp)
     } else {
-        MaterialTheme.typography.bodyLarge
+        MaterialTheme.typography.bodyMedium.copy(fontSize = 14.5.sp, lineHeight = 22.sp)
     }
 
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(blockSpacing),
     ) {
-        blocks.forEach { block ->
+        blocks.forEachIndexed { idx, block ->
             when (block) {
                 is MdBlock.Heading -> {
                     val style = if (compact) {
@@ -367,17 +374,24 @@ fun MarkdownRenderer(
                         }
                     } else {
                         when (block.level) {
-                            1 -> MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
-                            2 -> MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
-                            else -> MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                            1 -> MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                            2 -> MaterialTheme.typography.titleSmall.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                            else -> MaterialTheme.typography.labelLarge.copy(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
-                    MarkdownInlineText(
-                        text = block.text,
-                        style = style,
-                        color = if (compact) colors.foreground else textColor,
-                        modifier = Modifier.padding(top = if (compact) 2.dp else 4.dp, bottom = 1.dp),
-                    )
+                    Column(
+                        modifier = Modifier.padding(top = if (idx == 0) 0.dp else if (compact) 3.dp else 6.dp, bottom = 1.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        MarkdownInlineText(
+                            text = block.text,
+                            style = style,
+                            color = if (compact) colors.foreground else textColor,
+                        )
+                        if (!compact && block.level <= 2) {
+                            HorizontalDivider(color = colors.border.copy(alpha = 0.55f))
+                        }
+                    }
                 }
 
                 is MdBlock.Paragraph -> {
@@ -389,16 +403,19 @@ fun MarkdownRenderer(
                 }
 
                 is MdBlock.BulletItem -> {
+                    val baseStart = if (compact) 4.dp else 6.dp
+                    val nestedStart = baseStart + (block.indentLevel * 14).dp
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = if (compact) 4.dp else 6.dp),
+                            .padding(start = nestedStart),
                         horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp),
+                        verticalAlignment = Alignment.Top,
                     ) {
                         Text(
                             text = block.indexLabel,
                             style = bodyStyle,
-                            color = colors.primary,
+                            color = if (block.indentLevel > 0) colors.mutedForeground else colors.primary,
                             fontWeight = FontWeight.Bold,
                         )
                         MarkdownInlineText(
@@ -418,22 +435,24 @@ fun MarkdownRenderer(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Row(
-                            modifier = Modifier.padding(
-                                horizontal = if (compact) 10.dp else 12.dp,
-                                vertical = if (compact) 7.dp else 9.dp,
-                            ),
+                            modifier = Modifier
+                                .height(IntrinsicSize.Min)
+                                .padding(
+                                    horizontal = if (compact) 10.dp else 12.dp,
+                                    vertical = if (compact) 7.dp else 9.dp,
+                                ),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Box(
                                 modifier = Modifier
                                     .width(3.dp)
-                                    .height(20.dp)
+                                    .fillMaxHeight()
                                     .background(colors.primary, RoundedCornerShape(2.dp)),
                             )
-                            Spacer(Modifier.width(9.dp))
+                            Spacer(Modifier.width(10.dp))
                             MarkdownInlineText(
                                 text = block.text,
-                                style = MaterialTheme.typography.bodySmall,
+                                style = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp),
                                 color = colors.mutedForeground,
                                 modifier = Modifier.weight(1f),
                             )
@@ -442,12 +461,15 @@ fun MarkdownRenderer(
                 }
 
                 is MdBlock.Divider -> {
-                    HorizontalDivider(color = colors.border)
+                    HorizontalDivider(
+                        color = colors.border.copy(alpha = 0.8f),
+                        modifier = Modifier.padding(vertical = 2.dp),
+                    )
                 }
 
                 is MdBlock.Table -> {
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(11.dp),
                         color = colors.cardElevated,
                         border = BorderStroke(1.dp, colors.border),
                         modifier = Modifier
@@ -458,30 +480,32 @@ fun MarkdownRenderer(
                             Row(
                                 modifier = Modifier
                                     .background(colors.secondary)
-                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                    .padding(horizontal = 11.dp, vertical = 8.dp),
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                             ) {
                                 block.headers.forEach { h ->
                                     MarkdownInlineText(
                                         text = h,
-                                        style = MaterialTheme.typography.labelMedium,
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                         color = colors.foreground,
-                                        modifier = Modifier.width(115.dp),
+                                        modifier = Modifier.widthIn(min = 96.dp, max = 210.dp),
                                     )
                                 }
                             }
-                            block.rows.forEach { row ->
-                                HorizontalDivider(color = colors.border.copy(alpha = 0.6f))
+                            block.rows.forEachIndexed { rowIdx, row ->
+                                HorizontalDivider(color = colors.border.copy(alpha = 0.55f))
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                    modifier = Modifier
+                                        .background(if (rowIdx % 2 == 1) colors.background.copy(alpha = 0.35f) else Color.Transparent)
+                                        .padding(horizontal = 11.dp, vertical = 7.dp),
                                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                                 ) {
                                     block.headers.indices.forEach { colIdx ->
                                         MarkdownInlineText(
                                             text = row.getOrElse(colIdx) { "" },
-                                            style = MaterialTheme.typography.bodySmall,
+                                            style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
                                             color = colors.foreground,
-                                            modifier = Modifier.width(115.dp),
+                                            modifier = Modifier.widthIn(min = 96.dp, max = 210.dp),
                                         )
                                     }
                                 }
@@ -581,21 +605,21 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
             fontFamily = JetBrainsMonoFontFamily,
             fontSize = codeFontSize,
             background = colors.secondary,
-            color = colors.foreground.copy(alpha = 0.94f),
+            color = colors.primary,
         )
 
         when {
             // 1. Double-backtick inline code (verbatim, no HTML decoding or markdown parsing)
             token.startsWith("``") && token.endsWith("``") && token.length > 4 -> {
                 withStyle(codeSpanStyle) {
-                    append(" ${token.substring(2, token.length - 2)} ")
+                    append("\u200A${token.substring(2, token.length - 2)}\u200A")
                 }
             }
 
             // 2. Single-backtick inline code (verbatim)
             token.startsWith("`") && token.endsWith("`") && token.length > 2 -> {
                 withStyle(codeSpanStyle) {
-                    append(" ${token.substring(1, token.length - 1)} ")
+                    append("\u200A${token.substring(1, token.length - 1)}\u200A")
                 }
             }
 
@@ -603,7 +627,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
             CODE_TAG_INNER_REGEX.matches(token) -> {
                 val inner = CODE_TAG_INNER_REGEX.find(token)?.groupValues?.getOrNull(1).orEmpty()
                 withStyle(codeSpanStyle) {
-                    append(" ${decodeHtmlEntities(inner)} ")
+                    append("\u200A${decodeHtmlEntities(inner)}\u200A")
                 }
             }
 

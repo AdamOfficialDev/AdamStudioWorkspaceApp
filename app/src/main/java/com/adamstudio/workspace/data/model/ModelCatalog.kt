@@ -90,6 +90,47 @@ object ModelCatalog {
                 note = "Seri Flash mendukung penuh Off, Minimal, Low, Medium, dan High.",
             ),
         ),
+        ModelInfo(
+            id = "gemini-2.5-flash",
+            name = "Gemini 2.5 Flash",
+            description = "Model resmi Google Gemini berkecepatan tinggi dengan reasoning adaptif untuk chat, multimodal, dan agentic coding.",
+            inputPricePerMillion = 0.30,
+            outputPricePerMillion = 2.50,
+            contextLimit = 1_000_000,
+            contextLabel = "1M context",
+            releaseDate = "2025",
+            categories = listOf(ModelCategory.FEATURED, ModelCategory.GEMINI),
+            thinking = ThinkingCapabilities(
+                supported = true,
+                canDisable = true,
+                supportedLevels = listOf(
+                    ThinkingLevel.OFF,
+                    ThinkingLevel.LOW,
+                    ThinkingLevel.MEDIUM,
+                    ThinkingLevel.HIGH,
+                ),
+                defaultLevel = ThinkingLevel.MEDIUM,
+                note = "Seri Gemini 2.5 Flash mendukung Off, Low, Medium, dan High.",
+            ),
+        ),
+        ModelInfo(
+            id = "gemini-2.5-pro",
+            name = "Gemini 2.5 Pro",
+            description = "Model flagship resmi Google Gemini 2.5 untuk arsitektur kompleks, debugging mendalam, dan coding agent.",
+            inputPricePerMillion = 1.25,
+            outputPricePerMillion = 10.0,
+            contextLimit = 1_000_000,
+            contextLabel = "1M context",
+            releaseDate = "2025",
+            categories = listOf(ModelCategory.GEMINI),
+            thinking = ThinkingCapabilities(
+                supported = true,
+                canDisable = false,
+                supportedLevels = listOf(ThinkingLevel.LOW, ThinkingLevel.MEDIUM, ThinkingLevel.HIGH),
+                defaultLevel = ThinkingLevel.MEDIUM,
+                note = "Gemini 2.5 Pro mewajibkan thinking aktif (Low / Medium / High).",
+            ),
+        ),
     )
 
     fun getModelThinkingCapabilities(modelId: String): ThinkingCapabilities {

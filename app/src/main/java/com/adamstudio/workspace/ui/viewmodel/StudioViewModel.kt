@@ -43,6 +43,7 @@ import com.adamstudio.workspace.data.model.VirtualWorkspace
 import com.adamstudio.workspace.data.model.VisualTarget
 import com.adamstudio.workspace.data.remote.DaytonaClient
 import com.adamstudio.workspace.data.remote.DaytonaSandboxSummary
+import com.adamstudio.workspace.data.remote.DaytonaVmTelemetry
 import com.adamstudio.workspace.data.remote.GeminiEngine
 import com.adamstudio.workspace.data.remote.GeminiStreamCallbacks
 import com.adamstudio.workspace.data.remote.GitHubClient
@@ -83,7 +84,7 @@ import kotlin.math.min
 
 class StudioViewModel(application: Application) : AndroidViewModel(application) {
     private val db = StudioDatabase.getInstance(application)
-    private val repository = StudioRepository(db.conversationDao())
+    private val repository = StudioRepository(db.conversationDao(), application.filesDir)
     private val settingsStore = SettingsStore(application)
     val keyPoolManager = KeyPoolCooldownManager(settingsStore)
     val gitHubClient = GitHubClient()
@@ -195,9 +196,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val resolved = ContextManagerEngine.resolveEffectiveContextConfig(cfg, conv)
         val est = if (conv != null) {
             val effective = ContextManagerEngine.buildEffectiveApiHistory(
-                conv.messages,
-                conv.compactedContext,
-                resolved,
+                messages = conv.messages,
+                compacted = conv.compactedContext,
+                cfg = resolved,
+                maxHistoryMessages = cfg.maxHistoryMessages,
             )
             StudioFormatUtils.estimateMessagesTokenTotal(effective) +
                 (conv.githubProject?.pinnedFiles?.sumOf { it.tokens } ?: 0)
@@ -369,11 +371,24 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             TerminalEntry(
                 id = "welcome",
                 kind = "system",
-                output = "Daytona Cloud Terminal siap. Tekan Run in Daytona atau ketik perintah bash.",
+                output = "Daytona Cloud Terminal siap. Ketik 'help' untuk daftar perintah lokal, gunakan ↑/↓ untuk riwayat, atau tekan Deploy untuk menjalankan preview.",
+                cwd = "~/adam-app",
             )
         )
     )
     val terminalEntries: StateFlow<List<TerminalEntry>> = _terminalEntries.asStateFlow()
+
+    private val _terminalCwd = MutableStateFlow("~/adam-app")
+    val terminalCwd: StateFlow<String> = _terminalCwd.asStateFlow()
+
+    private val _commandHistory = MutableStateFlow<List<String>>(emptyList())
+    val commandHistory: StateFlow<List<String>> = _commandHistory.asStateFlow()
+
+    private val _vmTelemetry = MutableStateFlow<DaytonaVmTelemetry?>(null)
+    val vmTelemetry: StateFlow<DaytonaVmTelemetry?> = _vmTelemetry.asStateFlow()
+
+    private val _vmTelemetryLoading = MutableStateFlow(false)
+    val vmTelemetryLoading: StateFlow<Boolean> = _vmTelemetryLoading.asStateFlow()
 
     private val _daytonaBusy = MutableStateFlow(false)
     val daytonaBusy: StateFlow<Boolean> = _daytonaBusy.asStateFlow()
@@ -637,6 +652,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 draft = raw,
                 rawApiKeys = settings.value.apiKey,
                 model = activeConversation.value?.model ?: activeModelId.value,
+                demoMode = settings.value.demoMode,
             )
             _isEnhancingPrompt.value = false
             res.onSuccess { enhanced ->
@@ -769,17 +785,25 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 return@launch
             }
             _composerAttachments.value = (_composerAttachments.value + loaded).take(8)
-            showToast("${loaded.size} lampiran ditambahkan")
-            loaded.forEach { att ->
-                launch {
-                    val exact = geminiEngine.countAttachmentTokensExact(
-                        model = activeConversation.value?.model ?: activeModelId.value,
-                        attachment = att,
-                        rawApiKeys = settings.value.apiKey,
-                    )
-                    if (exact != null) {
-                        _composerAttachments.value = _composerAttachments.value.map { cur ->
-                            if (cur.id == att.id) cur.copy(tokenCount = exact, tokenExact = true) else cur
+            val webpCount = loaded.count { it.mimeType.equals("image/webp", ignoreCase = true) }
+            val toastText = when {
+                webpCount == loaded.size -> "$webpCount gambar dikonversi otomatis ke WebP"
+                webpCount > 0 -> "${loaded.size} lampiran ditambahkan ($webpCount dioptimalkan ke WebP)"
+                else -> "${loaded.size} lampiran ditambahkan"
+            }
+            showToast(toastText)
+            if (!settings.value.demoMode && settings.value.apiKey.isNotBlank()) {
+                loaded.forEach { att ->
+                    launch {
+                        val exact = geminiEngine.countAttachmentTokensExact(
+                            model = activeConversation.value?.model ?: activeModelId.value,
+                            attachment = att,
+                            rawApiKeys = settings.value.apiKey,
+                        )
+                        if (exact != null) {
+                            _composerAttachments.value = _composerAttachments.value.map { cur ->
+                                if (cur.id == att.id) cur.copy(tokenCount = exact, tokenExact = true) else cur
+                            }
                         }
                     }
                 }
@@ -810,32 +834,63 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
         val textExts = setOf("txt", "md", "ts", "tsx", "js", "jsx", "json", "py", "css", "html", "sql", "yaml", "yml", "sh", "csv", "xml", "kt", "java")
         return when {
-            mime.startsWith("image/") -> {
-                val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
-                val (finalBytes, finalMime, w, h) = if (decoded != null) {
+            mime.startsWith("image/") || ext in setOf("jpg", "jpeg", "png", "webp", "bmp", "heic", "heif") -> {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+                var sampleSize = 1
+                val longestBounds = max(bounds.outWidth, bounds.outHeight)
+                if (longestBounds > 1600) {
+                    while ((longestBounds / (sampleSize * 2)) >= 1200) {
+                        sampleSize *= 2
+                    }
+                }
+                val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+                val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
+                val (finalBytes, finalMime, finalName, w, h) = if (decoded != null) {
                     val maxDim = max(decoded.width, decoded.height)
                     val bmp = if (maxDim > 1600) {
                         val scale = 1600f / maxDim
-                        Bitmap.createScaledBitmap(decoded, max(1, (decoded.width * scale).toInt()), max(1, (decoded.height * scale).toInt()), true)
+                        Bitmap.createScaledBitmap(
+                            decoded,
+                            max(1, (decoded.width * scale).toInt()),
+                            max(1, (decoded.height * scale).toInt()),
+                            true,
+                        )
                     } else {
                         decoded
                     }
-                    val baos = ByteArrayOutputStream()
-                    bmp.compress(Bitmap.CompressFormat.JPEG, 85, baos)
-                    val out = baos.toByteArray()
-                    if (out.size < rawBytes.size) {
-                        Quadruple(out, "image/jpeg", bmp.width, bmp.height)
+                    val webpFormat = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                        Bitmap.CompressFormat.WEBP_LOSSY
                     } else {
-                        Quadruple(rawBytes, mime, decoded.width, decoded.height)
+                        @Suppress("DEPRECATION")
+                        Bitmap.CompressFormat.WEBP
+                    }
+                    var encodedWebp = ByteArray(0)
+                    for (quality in intArrayOf(82, 68, 54)) {
+                        val baos = ByteArrayOutputStream()
+                        bmp.compress(webpFormat, quality, baos)
+                        encodedWebp = baos.toByteArray()
+                        if (encodedWebp.size <= 900_000) break
+                    }
+                    val outWidth = bmp.width
+                    val outHeight = bmp.height
+                    if (bmp !== decoded) bmp.recycle()
+                    decoded.recycle()
+
+                    val baseName = fileName.substringBeforeLast('.').ifBlank { "image" }
+                    if (encodedWebp.isNotEmpty() && (encodedWebp.size <= rawBytes.size || !mime.equals("image/webp", ignoreCase = true))) {
+                        FiveTuple(encodedWebp, "image/webp", "$baseName.webp", outWidth, outHeight)
+                    } else {
+                        FiveTuple(rawBytes, if (mime.startsWith("image/")) mime else "image/webp", fileName, outWidth, outHeight)
                     }
                 } else {
-                    Quadruple(rawBytes, mime, 0, 0)
+                    FiveTuple(rawBytes, mime, fileName, 0, 0)
                 }
-                if (finalBytes.size > 3_200_000) return null
+                if (finalBytes.size > 3_500_000) return null
                 Attachment(
                     id = StudioFormatUtils.generateId(),
                     kind = "image",
-                    name = fileName,
+                    name = finalName,
                     mimeType = finalMime,
                     size = finalBytes.size.toLong(),
                     data = Base64.encodeToString(finalBytes, Base64.NO_WRAP),
@@ -894,7 +949,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+    private data class FiveTuple<A, B, C, D, E>(
+        val first: A,
+        val second: B,
+        val third: C,
+        val fourth: D,
+        val fifth: E,
+    )
 
     // =========================================================================
     // Core Chat Streaming & Emergent Loop
@@ -1149,6 +1210,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     compacted = workingConv.compactedContext,
                     cfg = resolvedCtx,
                     latestUserPrompt = latestPrompt,
+                    maxHistoryMessages = currentCfg.maxHistoryMessages,
                 )
             }
 
@@ -1286,6 +1348,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     isStreaming = false,
                     stopped = false,
                     error = finishedWithError,
+                    isDemo = currentCfg.demoMode,
                 )
                 val finalConv = workingConv.copy(
                     workspace = finalWs,
@@ -1332,6 +1395,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     usage = stopUsage,
                     isStreaming = false,
                     stopped = true,
+                    isDemo = currentCfg.demoMode,
                 )
                 val stoppedConv = workingConv.copy(
                     workspace = stopWs,
@@ -1382,6 +1446,44 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val conv = activeConversation.value ?: return emptyList()
         return conv.messages.filter { it.role == "assistant" }
             .flatMap { ArtifactEngine.extractArtifactsFromMarkdown(it.id, it.content) }
+    }
+
+    fun updateArtifactContent(artifact: ArtifactItem, newContent: String) {
+        val conv = activeConversation.value ?: return
+        val msgId = artifact.id.substringBefore("-artifact-", "")
+        if (msgId.isBlank()) return
+        val targetMsg = conv.messages.find { it.id == msgId } ?: return
+        val oldTrimmed = artifact.content.trimEnd()
+        val regex = Regex("""```([\w-]*)\n([\s\S]*?)```""")
+        var updatedMarkdown = targetMsg.content
+        var replaced = false
+        for (match in regex.findAll(targetMsg.content)) {
+            val body = match.groupValues[2].removeSuffix("\n")
+            if (body == artifact.content || body.trimEnd() == oldTrimmed) {
+                val langTag = match.groupValues[1]
+                val replacement = "```$langTag\n$newContent\n```"
+                updatedMarkdown = targetMsg.content.replaceRange(match.range, replacement)
+                replaced = true
+                break
+            }
+        }
+        if (!replaced) {
+            showToast("Bundle HTML gabung tidak dapat disave langsung ke satu blok; edit blok HTML/CSS/JS individual atau kirim ke Workspace")
+            return
+        }
+        val nextArtifact = artifact.copy(content = newContent)
+        _activeArtifact.value = nextArtifact
+        viewModelScope.launch {
+            repository.saveConversation(
+                conv.copy(
+                    messages = conv.messages.map { m ->
+                        if (m.id == msgId) m.copy(content = updatedMarkdown) else m
+                    },
+                    updatedAt = System.currentTimeMillis(),
+                )
+            )
+            showToast("Perubahan kode artifact disimpan")
+        }
     }
 
     fun iterateArtifactWithAi(artifact: ArtifactItem, instruction: String) {
@@ -1456,6 +1558,31 @@ ${artifact.content.take(12_000)}
         }
     }
 
+    fun renameWorkspaceFile(oldPath: String, newRawPath: String) {
+        val conv = activeConversation.value ?: return
+        val ws = conv.workspace ?: return
+        val cleanNew = WorkspaceEngine.normalizeWorkspacePath(newRawPath)
+        if (cleanNew.isBlank() || cleanNew == oldPath) return
+        val oldFile = ws.files[oldPath] ?: return
+        var nextWs = WorkspaceEngine.removeWorkspaceFile(ws, oldPath)
+        nextWs = WorkspaceEngine.upsertWorkspaceFile(nextWs, cleanNew, oldFile.content)
+        if (ws.activePath == oldPath) {
+            nextWs = nextWs.copy(activePath = cleanNew)
+        }
+        viewModelScope.launch {
+            repository.saveConversation(conv.copy(workspace = nextWs, updatedAt = System.currentTimeMillis()))
+            showToast("Dipindahkan ke $cleanNew")
+        }
+    }
+
+    fun askAiAboutWorkspaceFile(path: String) {
+        val ws = activeConversation.value?.workspace ?: return
+        val file = ws.files[path] ?: return
+        val preview = file.content.lineSequence().take(45).joinToString("\n")
+        _composerDraft.value = "Tolong tinjau dan tingkatkan file `$path` (${file.language}, ${file.content.lines().size} baris) pada workspace:\n```${file.language}\n$preview\n```"
+        _workspaceSheetOpen.value = false
+    }
+
     fun scaffoldWorkspaceConfigs() {
         val conv = activeConversation.value ?: return
         val ws = conv.workspace ?: return
@@ -1494,21 +1621,73 @@ ${artifact.content.take(12_000)}
 
     fun clearTerminal() {
         _terminalEntries.value = listOf(
-            TerminalEntry(id = StudioFormatUtils.generateId(), kind = "system", output = "Terminal dibersihkan.")
+            TerminalEntry(
+                id = StudioFormatUtils.generateId(),
+                kind = "system",
+                output = "Terminal dibersihkan. Direktori kerja aktif: ${_terminalCwd.value}",
+                cwd = _terminalCwd.value,
+            )
         )
     }
 
     private fun appendTerminalEntry(entry: TerminalEntry) {
-        _terminalEntries.value = (_terminalEntries.value + entry).takeLast(120)
+        _terminalEntries.value = (_terminalEntries.value + entry).takeLast(150)
     }
 
     fun runDaytonaCommand(command: String) {
         val clean = command.trim()
         if (clean.isEmpty() || _daytonaBusy.value) return
-        if (clean == "clear") {
+        val activeCwd = _terminalCwd.value
+
+        if (clean == "clear" || clean == "cls") {
             clearTerminal()
             return
         }
+
+        // Record command history
+        _commandHistory.value = (_commandHistory.value.filterNot { it == clean } + clean).takeLast(50)
+
+        if (clean == "help" || clean == ":help") {
+            appendTerminalEntry(
+                TerminalEntry(
+                    id = StudioFormatUtils.generateId(),
+                    kind = "info",
+                    command = clean,
+                    cwd = activeCwd,
+                    output = """
+Adam Studio Cloud Shell — Perintah Lokal & VM:
+  clear / cls         Bersihkan output terminal
+  history             Tampilkan riwayat perintah sesi ini
+  cd <folder>         Pindah direktori kerja persisten di VM
+  npm run dev|build   Jalankan script package.json di VM
+  ss -tlnp            Lihat port yang aktif di Daytona VM
+  df -h && free -m    Cek penggunaan disk & RAM VM
+  git status          Status repositori di workspace VM
+""".trimIndent(),
+                    exitCode = 0,
+                )
+            )
+            return
+        }
+
+        if (clean == "history") {
+            val histOut = _commandHistory.value
+                .mapIndexed { idx, cmd -> "${(idx + 1).toString().padStart(3, ' ')}  $cmd" }
+                .joinToString("\n")
+                .ifBlank { "(riwayat masih kosong)" }
+            appendTerminalEntry(
+                TerminalEntry(
+                    id = StudioFormatUtils.generateId(),
+                    kind = "info",
+                    command = clean,
+                    cwd = activeCwd,
+                    output = histOut,
+                    exitCode = 0,
+                )
+            )
+            return
+        }
+
         val cfg = settings.value
         if (cfg.daytonaApiKey.isBlank()) {
             showToast("DAYTONA_API_KEY belum diisi di Settings")
@@ -1525,7 +1704,7 @@ ${artifact.content.take(12_000)}
                 val sbId = daytonaClient.ensureSandbox(ws.daytonaSandboxId, ws.projectId.orEmpty(), cfg.daytonaApiKey, cfg.daytonaApiUrl).getOrThrow()
                 var tb = daytonaClient.resolveToolboxBaseUrl(sbId, cfg.daytonaApiKey, cfg.daytonaApiUrl)
                 val runnableFiles = if (ws.files.isNotEmpty()) {
-                    WorkspaceEngine.scaffoldRunnableProjectFiles(ws.files, ws.plan?.title)
+                    WorkspaceEngine.scaffoldRunnableProjectFiles(ws.files, ws.plan?.title, port = ws.selectedPort)
                 } else {
                     emptyList()
                 }
@@ -1541,7 +1720,15 @@ ${artifact.content.take(12_000)}
                         apiUrl = cfg.daytonaApiUrl,
                     )
                 }
-                val exec = daytonaClient.execCommand(sbId, tb, clean, cwd = "\$HOME/adam-app", apiKey = cfg.daytonaApiKey, apiUrl = cfg.daytonaApiUrl)
+                val (exec, nextCwd) = daytonaClient.execShellWithCwd(
+                    sandboxId = sbId,
+                    toolboxBaseUrl = tb,
+                    command = clean,
+                    currentCwd = activeCwd,
+                    apiKey = cfg.daytonaApiKey,
+                    apiUrl = cfg.daytonaApiUrl,
+                )
+                _terminalCwd.value = nextCwd
                 val latestConv = activeConversation.value ?: conv
                 val latestWs = latestConv.workspace ?: ws
                 repository.saveConversation(
@@ -1553,20 +1740,26 @@ ${artifact.content.take(12_000)}
                         )
                     )
                 )
-                exec
+                Triple(exec, activeCwd, nextCwd)
             }
             _daytonaBusy.value = false
             _daytonaCommandLabel.value = ""
             val duration = System.currentTimeMillis() - started
-            outRes.onSuccess { exec ->
+            outRes.onSuccess { (exec, usedCwd, nextCwd) ->
+                val outBody = when {
+                    exec.output.isNotBlank() -> exec.output
+                    usedCwd != nextCwd -> "Direktori kerja berpindah ke $nextCwd"
+                    else -> "(selesai, exit ${exec.exitCode})"
+                }
                 appendTerminalEntry(
                     TerminalEntry(
                         id = StudioFormatUtils.generateId(),
                         kind = if (exec.exitCode == 0) "success" else "error",
                         command = clean,
-                        output = exec.output.ifBlank { "(exit ${exec.exitCode})" },
+                        output = outBody,
                         durationMs = duration,
                         exitCode = exec.exitCode,
+                        cwd = usedCwd,
                     )
                 )
             }.onFailure { err ->
@@ -1578,6 +1771,7 @@ ${artifact.content.take(12_000)}
                         output = err.message ?: "Daytona command error",
                         durationMs = duration,
                         exitCode = 1,
+                        cwd = activeCwd,
                     )
                 )
             }
@@ -1603,7 +1797,7 @@ ${artifact.content.take(12_000)}
             val started = System.currentTimeMillis()
             val res = runCatching {
                 val sbId = daytonaClient.ensureSandbox(ws.daytonaSandboxId, ws.projectId.orEmpty(), cfg.daytonaApiKey, cfg.daytonaApiUrl).getOrThrow()
-                val files = WorkspaceEngine.scaffoldRunnableProjectFiles(ws.files, ws.plan?.title)
+                val files = WorkspaceEngine.scaffoldRunnableProjectFiles(ws.files, ws.plan?.title, port = ws.selectedPort)
                 daytonaClient.syncFiles(
                     sandboxId = sbId,
                     files = files,
@@ -1781,7 +1975,7 @@ ${artifact.content.take(12_000)}
             val res = daytonaClient.deployAndPreview(
                 sandboxId = ws.daytonaSandboxId,
                 projectId = ws.projectId.orEmpty(),
-                files = WorkspaceEngine.scaffoldRunnableProjectFiles(ws.files, ws.plan?.title),
+                files = WorkspaceEngine.scaffoldRunnableProjectFiles(ws.files, ws.plan?.title, port = port),
                 deletedPaths = ws.deletedPaths,
                 port = port,
                 apiKey = cfg.daytonaApiKey,
@@ -1810,17 +2004,20 @@ ${artifact.content.take(12_000)}
                             daytonaSandboxId = res.sandboxId,
                             daytonaPreviewUrl = res.previewUrl,
                             daytonaPreviewToken = res.previewToken,
+                            selectedPort = port,
+                            deployNonce = latestWs.deployNonce + 1,
                             vmBacked = true,
                             deletedPaths = emptyList(),
                         )
                     )
                 )
                 showToast("Daytona Preview aktif di :$port!")
+                inspectDaytonaVm(silent = true)
             } else {
                 if (!res.sandboxId.isNullOrBlank()) {
                     repository.saveConversation(
                         latestConv.copy(
-                            workspace = latestWs.copy(daytonaSandboxId = res.sandboxId, vmBacked = true)
+                            workspace = latestWs.copy(daytonaSandboxId = res.sandboxId, selectedPort = port, vmBacked = true)
                         )
                     )
                 }
@@ -1863,6 +2060,7 @@ ${artifact.content.take(12_000)}
                     )
                 )
                 showToast("Daytona VM dihentikan (hemat kredit)")
+                _vmTelemetry.value = null
             } else {
                 showToast("Gagal menghentikan Daytona VM")
             }
@@ -1897,6 +2095,7 @@ ${artifact.content.take(12_000)}
                     )
                 )
                 showToast("Terhubung ke VM $activeId")
+                inspectDaytonaVm(silent = true)
             }.onFailure { err ->
                 showToast(err.message ?: "Gagal menghubungkan VM")
             }
@@ -1931,6 +2130,91 @@ ${artifact.content.take(12_000)}
         val cfg = settings.value
         if (cfg.daytonaApiKey.isBlank()) return emptyList()
         return daytonaClient.listSandboxes(cfg.daytonaApiKey, cfg.daytonaApiUrl)
+    }
+
+    fun inspectDaytonaVm(silent: Boolean = false) {
+        val cfg = settings.value
+        val sbId = activeConversation.value?.workspace?.daytonaSandboxId
+        if (cfg.daytonaApiKey.isBlank() || sbId.isNullOrBlank()) {
+            if (!silent) showToast("Daytona VM belum terhubung")
+            return
+        }
+        if (_vmTelemetryLoading.value) return
+        _vmTelemetryLoading.value = true
+        viewModelScope.launch {
+            val started = System.currentTimeMillis()
+            val res = daytonaClient.inspectVmTelemetry(
+                sandboxId = sbId,
+                currentCwd = _terminalCwd.value,
+                apiKey = cfg.daytonaApiKey,
+                apiUrl = cfg.daytonaApiUrl,
+            )
+            _vmTelemetryLoading.value = false
+            val duration = System.currentTimeMillis() - started
+            res.onSuccess { tele ->
+                _vmTelemetry.value = tele
+                if (!silent) {
+                    val portsLabel = if (tele.listeningPorts.isEmpty()) "tidak ada" else tele.listeningPorts.joinToString(", ") { ":$it" }
+                    appendTerminalEntry(
+                        TerminalEntry(
+                            id = StudioFormatUtils.generateId(),
+                            kind = "info",
+                            command = "daytona inspect $sbId",
+                            cwd = _terminalCwd.value,
+                            durationMs = duration,
+                            exitCode = 0,
+                            output = buildString {
+                                appendLine("Sandbox : ${tele.sandboxId} (${tele.state.uppercase()})")
+                                appendLine("Runtime : Node ${tele.nodeVersion} • npm ${tele.npmVersion} • Python ${tele.pythonVersion} • Git ${tele.gitVersion}")
+                                appendLine("Resource: Load ${tele.cpuLoad} • RAM ${tele.memoryUsedMb}/${tele.memoryTotalMb} MB • Disk ${tele.diskSummary} (${tele.diskUsedPct}%)")
+                                appendLine("Server  : ${if (tele.devServerRunning) "RUNNING PID ${tele.devServerPid}" else "STOPPED"} • Ports: $portsLabel")
+                                append("Files   : ${tele.workspaceFileCount} file di ~/adam-app")
+                            },
+                        )
+                    )
+                }
+            }.onFailure { err ->
+                if (!silent) showToast(err.message ?: "Gagal memeriksa telemetri VM")
+            }
+        }
+    }
+
+    suspend fun startDaytonaSandboxById(sandboxId: String): Boolean {
+        val cfg = settings.value
+        if (cfg.daytonaApiKey.isBlank()) return false
+        val ok = runCatching { daytonaClient.startSandbox(sandboxId, cfg.daytonaApiKey, cfg.daytonaApiUrl) }.getOrDefault(false)
+        if (ok) showToast("Memulai sandbox $sandboxId…")
+        return ok
+    }
+
+    suspend fun readDaytonaEnv(): Result<String> {
+        val cfg = settings.value
+        val sbId = activeConversation.value?.workspace?.daytonaSandboxId
+            ?: return Result.failure(IllegalStateException("Daytona VM belum terhubung"))
+        if (cfg.daytonaApiKey.isBlank()) return Result.failure(IllegalStateException("DAYTONA_API_KEY belum diisi"))
+        return daytonaClient.readEnvFile(sbId, cfg.daytonaApiKey, cfg.daytonaApiUrl)
+    }
+
+    suspend fun saveDaytonaEnv(content: String): Result<Unit> {
+        val cfg = settings.value
+        val sbId = activeConversation.value?.workspace?.daytonaSandboxId
+            ?: return Result.failure(IllegalStateException("Daytona VM belum terhubung"))
+        if (cfg.daytonaApiKey.isBlank()) return Result.failure(IllegalStateException("DAYTONA_API_KEY belum diisi"))
+        val res = daytonaClient.writeEnvFile(sbId, content, cfg.daytonaApiKey, cfg.daytonaApiUrl)
+        res.onSuccess {
+            appendTerminalEntry(
+                TerminalEntry(
+                    id = StudioFormatUtils.generateId(),
+                    kind = "success",
+                    command = "write ~/.adam-app/.env",
+                    cwd = "~/adam-app",
+                    output = "Environment variables (.env) disimpan ke Daytona VM (${content.lines().count { it.contains('=') && !it.trimStart().startsWith('#') }} key).",
+                    exitCode = 0,
+                )
+            )
+            showToast(".env disimpan ke Daytona VM")
+        }
+        return res
     }
 
     // =========================================================================

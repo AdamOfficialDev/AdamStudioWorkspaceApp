@@ -141,6 +141,7 @@ fun StudioHeader(
     keyPoolSummary: KeyPoolStatusSummary?,
     activeKeyCount: Int,
     skin: ThemeSkin,
+    demoMode: Boolean = false,
     onOpenDrawer: () -> Unit,
     onToggleZenMode: () -> Unit,
     onRenameConversation: (String, String) -> Unit,
@@ -289,6 +290,18 @@ fun StudioHeader(
                                     color = colors.foreground,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (demoMode) {
+                                Text(
+                                    text = "DEMO",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontSize = 9.5.sp,
+                                    color = colors.amber,
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    modifier = Modifier
+                                        .background(colors.amber.copy(alpha = 0.16f), RoundedCornerShape(6.dp))
+                                        .padding(horizontal = 5.dp, vertical = 1.dp),
                                 )
                             }
                             if (showIdeBadgeInsideCapsule) {
@@ -729,9 +742,13 @@ fun StudioHeader(
             },
             confirmButton = {
                 Button(
+                    enabled = renameDraft.trim().isNotEmpty(),
                     onClick = {
-                        onRenameConversation(activeConversation.id, renameDraft)
-                        showRenameDialog = false
+                        val cleaned = renameDraft.trim()
+                        if (cleaned.isNotEmpty()) {
+                            onRenameConversation(activeConversation.id, cleaned)
+                            showRenameDialog = false
+                        }
                     },
                 ) { Text("Simpan") }
             },

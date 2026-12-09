@@ -149,6 +149,12 @@ object StudioFormatUtils {
         else -> tokens.toString()
     }
 
+    fun formatBytes(bytes: Long): String = when {
+        bytes >= 1_048_576L -> "${"%.1f".format(bytes / 1_048_576.0)} MB"
+        bytes >= 1_024L -> "${"%.1f".format(bytes / 1_024.0)} KB"
+        else -> "$bytes B"
+    }
+
     fun formatDuration(seconds: Int?): String {
         if (seconds == null || seconds <= 0) return ""
         val mins = seconds / 60

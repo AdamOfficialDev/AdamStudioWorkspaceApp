@@ -221,6 +221,8 @@ data class VirtualWorkspace(
     val vmFileTree: List<String> = emptyList(),
     val vmTotalFiles: Int = 0,
     val deletedPaths: List<String> = emptyList(),
+    val selectedPort: Int = 5173,
+    val deployNonce: Int = 0,
     val updatedAt: Long = System.currentTimeMillis(),
 )
 

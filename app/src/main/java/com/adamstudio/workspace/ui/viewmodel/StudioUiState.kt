@@ -17,7 +17,12 @@ sealed interface StudioDialog {
     data object Bookmarks : StudioDialog
     data object CommandPalette : StudioDialog
     data object Shortcuts : StudioDialog
-    data class ImagePreview(val dataBase64: String, val mimeType: String, val title: String) : StudioDialog
+    data class ImagePreview(
+        val dataBase64: String,
+        val mimeType: String,
+        val title: String,
+        val filePath: String? = null,
+    ) : StudioDialog
 }
 
 data class TerminalEntry(
@@ -28,6 +33,7 @@ data class TerminalEntry(
     val timestamp: Long = System.currentTimeMillis(),
     val durationMs: Long? = null,
     val exitCode: Int? = null,
+    val cwd: String? = null,
 )
 
 data class SidebarGroup(

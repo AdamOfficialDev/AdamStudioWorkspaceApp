@@ -59,6 +59,9 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -67,6 +70,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -960,6 +964,7 @@ private fun SidebarConversationRow(
     val colors = LocalStudioColors.current
     val haptic = LocalHapticFeedback.current
     var menuOpen by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
     val snippet = remember(conv, searchQuery) {
         if (searchQuery.isBlank()) null else StudioFormatUtils.extractSearchSnippet(conv, searchQuery)
     }
@@ -1094,7 +1099,7 @@ private fun SidebarConversationRow(
                         DropdownMenuItem(
                             text = { Text("Hapus", color = colors.destructive) },
                             leadingIcon = { Icon(Icons.Filled.Delete, null, tint = colors.destructive, modifier = Modifier.size(16.dp)) },
-                            onClick = { menuOpen = false; onDelete() },
+                            onClick = { menuOpen = false; confirmDelete = true },
                         )
                     }
                 }
@@ -1198,6 +1203,40 @@ private fun SidebarConversationRow(
                 }
             }
         }
+    }
+
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            containerColor = colors.card,
+            title = { Text("Hapus Percakapan?", color = colors.foreground) },
+            text = {
+                Text(
+                    text = "Percakapan \"${conv.title}\" dan file workspace lokalnya akan dihapus permanen.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.mutedForeground,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmDelete = false
+                        onDelete()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.destructive,
+                        contentColor = Color.White,
+                    ),
+                ) {
+                    Text("Hapus")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) {
+                    Text("Batal", color = colors.mutedForeground)
+                }
+            },
+        )
     }
 }
 }

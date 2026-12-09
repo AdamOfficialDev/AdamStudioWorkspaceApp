@@ -665,7 +665,9 @@ $bridgeScript
     fun scaffoldRunnableProjectFiles(
         rawFiles: Map<String, WorkspaceFile>,
         projectTitle: String?,
+        port: Int = 5173,
     ): List<Pair<String, String>> {
+        val safePort = port.coerceIn(1024, 65535)
         val resultMap = LinkedHashMap<String, String>()
         rawFiles.values.forEach { resultMap[it.path] = it.content }
         val keys = resultMap.keys.toList()
@@ -685,9 +687,9 @@ $bridgeScript
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "vite --host 0.0.0.0 --port 5173",
+    "dev": "vite --host 0.0.0.0 --port $safePort",
     "build": "tsc --noEmit && vite build",
-    "preview": "vite preview --host 0.0.0.0 --port 5173"
+    "preview": "vite preview --host 0.0.0.0 --port $safePort"
   },
   "dependencies": {
     "react": "^18.3.1",
@@ -697,6 +699,7 @@ $bridgeScript
     "tailwind-merge": "^2.5.4"
   },
   "devDependencies": {
+    "@types/node": "^22.9.0",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
     "@vitejs/plugin-react": "^4.3.4",
@@ -704,7 +707,7 @@ $bridgeScript
     "postcss": "^8.4.49",
     "tailwindcss": "^3.4.15",
     "typescript": "^5.6.3",
-    "vite": "^5.4.11"
+    "vite": "^5.4.14"
   }
 }
 """.trimIndent() + "\n"
@@ -723,12 +726,12 @@ export default defineConfig({
   },
   server: {
     host: '0.0.0.0',
-    port: 5173,
+    port: $safePort,
     allowedHosts: true,
   },
   preview: {
     host: '0.0.0.0',
-    port: 5173,
+    port: $safePort,
     allowedHosts: true,
   },
 });
@@ -835,7 +838,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
 """
             }
         } else if (!resultMap.containsKey("package.json")) {
-            resultMap["package.json"] = """{"name":"$slug","private":true,"version":"0.1.0","scripts":{"dev":"npx -y serve -l tcp://0.0.0.0:5173 .","build":"echo 'Static HTML ready'"}}""" + "\n"
+            resultMap["package.json"] = """{"name":"$slug","private":true,"version":"0.1.0","scripts":{"dev":"npx -y serve -l tcp://0.0.0.0:$safePort .","build":"echo 'Static HTML ready'"}}""" + "\n"
         }
 
         if (!resultMap.containsKey("README.md")) {

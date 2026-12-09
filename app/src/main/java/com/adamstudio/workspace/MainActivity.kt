@@ -36,6 +36,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import com.adamstudio.workspace.data.model.ModelCatalog
 import com.adamstudio.workspace.domain.ArtifactEngine
 import com.adamstudio.workspace.ui.components.ChatComposer
@@ -126,7 +127,7 @@ class MainActivity : ComponentActivity() {
         }
 
         if (isBackup) {
-            kotlinx.coroutines.MainScope().launch {
+            lifecycleScope.launch {
                 viewModel.importFullBackupJson(raw)
                     .onSuccess { count -> viewModel.showToast("Backup dipulihkan ($count percakapan)") }
                     .onFailure { err -> viewModel.showToast(err.message ?: "File backup tidak valid") }
@@ -222,6 +223,10 @@ private fun AdamStudioRootScreen(
     val playingTtsId by viewModel.playingTtsMessageId.collectAsStateWithLifecycle()
     val toastMsg by viewModel.toastMessage.collectAsStateWithLifecycle()
     val terminalEntries by viewModel.terminalEntries.collectAsStateWithLifecycle()
+    val terminalCwd by viewModel.terminalCwd.collectAsStateWithLifecycle()
+    val commandHistory by viewModel.commandHistory.collectAsStateWithLifecycle()
+    val vmTelemetry by viewModel.vmTelemetry.collectAsStateWithLifecycle()
+    val vmTelemetryLoading by viewModel.vmTelemetryLoading.collectAsStateWithLifecycle()
     val daytonaBusy by viewModel.daytonaBusy.collectAsStateWithLifecycle()
     val daytonaCommandLabel by viewModel.daytonaCommandLabel.collectAsStateWithLifecycle()
     val contextCompacting by viewModel.contextCompacting.collectAsStateWithLifecycle()
@@ -325,6 +330,7 @@ private fun AdamStudioRootScreen(
                         keyPoolSummary = keyPoolSummary,
                         activeKeyCount = activeKeyCount,
                         skin = settings.skin,
+                        demoMode = settings.demoMode,
                         onOpenDrawer = { scope.launch { drawerState.open() } },
                         onToggleZenMode = viewModel::toggleZenMode,
                         onRenameConversation = viewModel::renameConversation,
@@ -365,12 +371,14 @@ private fun AdamStudioRootScreen(
                                 onOpenDialog = viewModel::openDialog,
                             )
                         } else {
-                            val activeWsFiles = (streamState.workspace ?: conv.workspace)?.files?.isNotEmpty() == true
+                            val activeWs = streamState.workspace ?: conv.workspace
+                            val activeWsFiles = activeWs?.files?.isNotEmpty() == true
                             ChatMessageList(
                                 messages = conv.messages,
                                 streamState = streamState,
                                 playingTtsMessageId = playingTtsId,
                                 hasWorkspaceFiles = activeWsFiles,
+                                workspacePlan = activeWs?.plan,
                                 onOpenArtifact = viewModel::openArtifact,
                                 onOpenWorkspace = { viewModel.setWorkspaceSheetOpen(true) },
                                 onSubmitClarification = viewModel::submitEmergentClarification,
@@ -468,6 +476,7 @@ private fun AdamStudioRootScreen(
                 onToast = viewModel::showToast,
                 onSendToWorkspace = viewModel::sendArtifactToWorkspace,
                 onIterateWithAi = viewModel::iterateArtifactWithAi,
+                onSaveCode = viewModel::updateArtifactContent,
             )
         }
 
@@ -479,6 +488,10 @@ private fun AdamStudioRootScreen(
             WorkspacePanelSheet(
                 workspace = activeWs,
                 terminalEntries = terminalEntries,
+                terminalCwd = terminalCwd,
+                commandHistory = commandHistory,
+                vmTelemetry = vmTelemetry,
+                vmTelemetryLoading = vmTelemetryLoading,
                 daytonaBusy = daytonaBusy,
                 daytonaCommandLabel = daytonaCommandLabel,
                 hasDaytonaKey = settings.daytonaApiKey.isNotBlank(),
@@ -486,6 +499,7 @@ private fun AdamStudioRootScreen(
                 onSelectActiveFile = viewModel::selectWorkspaceActiveFile,
                 onEditFile = viewModel::updateWorkspaceFileContent,
                 onCreateFile = viewModel::createWorkspaceFile,
+                onRenameFile = viewModel::renameWorkspaceFile,
                 onDeleteFile = viewModel::deleteWorkspaceFile,
                 onExportZip = {
                     val zip = viewModel.buildWorkspaceZipBytes()
@@ -504,13 +518,22 @@ private fun AdamStudioRootScreen(
                 onStopSandbox = viewModel::stopDaytonaSandbox,
                 onClearTerminal = viewModel::clearTerminal,
                 onFixWithAi = viewModel::fixErrorWithAi,
+                onAskAiAboutFile = viewModel::askAiAboutWorkspaceFile,
                 onSyncToDaytona = viewModel::syncFilesToDaytona,
                 onPullFromDaytona = viewModel::pullFilesFromDaytona,
                 onFetchDevLogs = viewModel::fetchDaytonaDevLogs,
+                onInspectVm = { viewModel.inspectDaytonaVm(silent = false) },
+                onOpenDaytonaSettings = {
+                    viewModel.setWorkspaceSheetOpen(false)
+                    viewModel.openDialog(StudioDialog.Settings(0))
+                },
                 onScaffoldConfigs = viewModel::scaffoldWorkspaceConfigs,
                 onListSandboxes = viewModel::listDaytonaSandboxes,
                 onAttachSandbox = viewModel::attachDaytonaSandbox,
+                onStartSandbox = viewModel::startDaytonaSandboxById,
                 onDeleteSandbox = viewModel::deleteDaytonaSandbox,
+                onReadVmEnv = viewModel::readDaytonaEnv,
+                onSaveVmEnv = viewModel::saveDaytonaEnv,
             )
         }
 
@@ -613,6 +636,7 @@ private fun AdamStudioRootScreen(
             is StudioDialog.ImagePreview -> ImagePreviewDialog(
                 dataBase64 = dlg.dataBase64,
                 title = dlg.title,
+                filePath = dlg.filePath,
                 onDismiss = { viewModel.openDialog(null) },
             )
 

@@ -7,6 +7,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
@@ -54,6 +55,33 @@ data class DaytonaSandboxSummary(
     val state: String,
     val cpu: Int? = null,
     val memory: Int? = null,
+    val disk: Int? = null,
+    val snapshot: String? = null,
+    val isPublic: Boolean = false,
+    val autoStopInterval: Int? = null,
+    val createdAt: String? = null,
+)
+
+data class DaytonaVmTelemetry(
+    val sandboxId: String,
+    val state: String = "started",
+    val cwd: String = "~/adam-app",
+    val nodeVersion: String = "-",
+    val npmVersion: String = "-",
+    val pythonVersion: String = "-",
+    val gitVersion: String = "-",
+    val cpuLoad: String = "-",
+    val memoryUsedMb: Int = 0,
+    val memoryTotalMb: Int = 0,
+    val diskUsedPct: Int = 0,
+    val diskSummary: String = "-",
+    val devServerRunning: Boolean = false,
+    val devServerPid: String? = null,
+    val listeningPorts: List<Int> = emptyList(),
+    val workspaceFileCount: Int = 0,
+    val gitBranch: String? = null,
+    val gitDirtyCount: Int = 0,
+    val probedAt: Long = System.currentTimeMillis(),
 )
 
 class DaytonaClient(
@@ -146,7 +174,7 @@ class DaytonaClient(
                 }
             }
             existingId = createdId ?: error(lastErr)
-        } else if (existingState == "stopped" || existingState == "archived") {
+        } else if (existingState.lowercase() in setOf("stopped", "archived", "stopping")) {
             val (code, raw) = daytonaRequest(
                 "$base/sandbox/${URLEncoder.encode(existingId, "UTF-8")}/start",
                 apiKey,
@@ -155,12 +183,12 @@ class DaytonaClient(
             if (code !in 200..299) error(extractErrorMessage(raw, code))
         }
 
-        repeat(25) {
+        repeat(30) {
             val (code, raw) = daytonaRequest("$base/sandbox/${URLEncoder.encode(existingId, "UTF-8")}", apiKey)
             if (code in 200..299) {
-                val st = json.parseToJsonElement(raw).jsonObject["state"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                if (st == "started") return@runCatching existingId
-                if (st == "error" || st == "destroyed") error("Daytona sandbox state: $st")
+                val st = json.parseToJsonElement(raw).jsonObject["state"]?.jsonPrimitive?.contentOrNull.orEmpty().lowercase()
+                if (st == "started" || st == "running") return@runCatching existingId
+                if (st == "error" || st == "destroyed" || st == "build_failed") error("Daytona sandbox state: $st")
             }
             delay(1400)
         }
@@ -177,7 +205,11 @@ class DaytonaClient(
                 val rawUrl = (obj["url"]?.jsonPrimitive?.contentOrNull
                     ?: obj["toolboxProxyUrl"]?.jsonPrimitive?.contentOrNull).orEmpty().trimEnd('/')
                 if (rawUrl.isNotBlank()) {
-                    return if (rawUrl.contains(sandboxId)) rawUrl else "$rawUrl/$encId"
+                    return when {
+                        rawUrl.contains(sandboxId) -> rawUrl
+                        rawUrl.endsWith("/toolbox") -> "$rawUrl/$encId"
+                        else -> "$rawUrl/$encId"
+                    }
                 }
             }
         }
@@ -359,28 +391,40 @@ fi
 
             val runExpr = when {
                 isStaticOnly ->
-                    "if command -v python3 >/dev/null 2>&1; then python3 -m http.server $port --bind 0.0.0.0; else npx -y serve -l tcp://0.0.0.0:$port .; fi"
+                    "if command -v python3 >/dev/null 2>&1; then exec python3 -m http.server $port --bind 0.0.0.0; else exec npx -y serve -l tcp://0.0.0.0:$port .; fi"
                 pkgContent.contains("vite") ->
-                    "if [ -x ./node_modules/.bin/vite ]; then ./node_modules/.bin/vite --host 0.0.0.0 --port $port --strictPort; else npx vite --host 0.0.0.0 --port $port; fi"
+                    "if [ -x ./node_modules/.bin/vite ]; then exec ./node_modules/.bin/vite --host 0.0.0.0 --port $port --strictPort; else exec npx vite --host 0.0.0.0 --port $port; fi"
                 pkgContent.contains("\"next\"") ->
-                    "npx next dev -H 0.0.0.0 -p $port"
+                    "exec npx next dev -H 0.0.0.0 -p $port"
                 pkgContent.contains("\"astro\"") ->
-                    "npx astro dev --host 0.0.0.0 --port $port"
+                    "exec npx astro dev --host 0.0.0.0 --port $port"
                 else ->
-                    "PORT=$port HOST=0.0.0.0 npm run dev"
+                    "PORT=$port HOST=0.0.0.0 exec npm run dev"
             }
+
+            val probeExpr = "if command -v curl >/dev/null 2>&1; then curl -fsS -o /dev/null http://127.0.0.1:$port; " +
+                "elif command -v wget >/dev/null 2>&1; then wget -qO- http://127.0.0.1:$port >/dev/null 2>&1; " +
+                "elif command -v node >/dev/null 2>&1; then node -e \"fetch('http://127.0.0.1:$port').then(r=>process.exit(r.ok||r.status<500?0:1)).catch(()=>process.exit(1))\"; " +
+                "else python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:$port')\"; fi"
 
             val startCmd = """
 cd $appDir
-pkill -f "vite.*$port" >/dev/null 2>&1 || true
-pkill -f "http.server $port" >/dev/null 2>&1 || true
-pkill -f "serve.*$port" >/dev/null 2>&1 || true
+if [ -f /tmp/adam-dev.pid ]; then
+  OLD_PID="$(cat /tmp/adam-dev.pid 2>/dev/null || true)"
+  if [ -n "${'$'}OLD_PID" ]; then kill "${'$'}OLD_PID" >/dev/null 2>&1 || true; sleep 0.3; kill -9 "${'$'}OLD_PID" >/dev/null 2>&1 || true; fi
+  rm -f /tmp/adam-dev.pid
+fi
 if command -v fuser >/dev/null 2>&1; then fuser -k $port/tcp >/dev/null 2>&1 || true; fi
 rm -f /tmp/adam-dev.log
-nohup bash -lc ${shellQuote(runExpr)} > /tmp/adam-dev.log 2>&1 < /dev/null &
+if command -v setsid >/dev/null 2>&1; then
+  setsid nohup bash -lc ${shellQuote(runExpr)} > /tmp/adam-dev.log 2>&1 < /dev/null &
+else
+  nohup bash -lc ${shellQuote(runExpr)} > /tmp/adam-dev.log 2>&1 < /dev/null &
+fi
 DEV_PID=$!
-for i in $(seq 1 30); do
-  if curl -s -o /dev/null http://127.0.0.1:$port; then
+echo "${'$'}DEV_PID" > /tmp/adam-dev.pid
+for i in $(seq 1 35); do
+  if ($probeExpr) >/dev/null 2>&1; then
     echo "READY port=$port pid=${'$'}DEV_PID"
     tail -n 12 /tmp/adam-dev.log 2>/dev/null || true
     exit 0
@@ -574,9 +618,21 @@ rm -rf $appDir && mkdir -p $appDir && git clone --depth 1 --branch ${shellQuote(
                     state = obj["state"]?.jsonPrimitive?.contentOrNull ?: "unknown",
                     cpu = obj["cpu"]?.jsonPrimitive?.intOrNull,
                     memory = obj["memory"]?.jsonPrimitive?.intOrNull,
+                    disk = obj["disk"]?.jsonPrimitive?.intOrNull,
+                    snapshot = obj["snapshot"]?.jsonPrimitive?.contentOrNull
+                        ?: obj["snapshotName"]?.jsonPrimitive?.contentOrNull,
+                    isPublic = obj["public"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    autoStopInterval = obj["autoStopInterval"]?.jsonPrimitive?.intOrNull,
+                    createdAt = obj["createdAt"]?.jsonPrimitive?.contentOrNull,
                 )
             }
         }.getOrDefault(emptyList())
+    }
+
+    suspend fun startSandbox(sandboxId: String, apiKey: String, apiUrl: String? = null): Boolean {
+        val base = normalizeBaseUrl(apiUrl)
+        val (code, _) = daytonaRequest("$base/sandbox/${URLEncoder.encode(sandboxId, "UTF-8")}/start", apiKey, method = "POST")
+        return code in 200..299
     }
 
     suspend fun stopSandbox(sandboxId: String, apiKey: String, apiUrl: String? = null): Boolean {
@@ -589,5 +645,171 @@ rm -rf $appDir && mkdir -p $appDir && git clone --depth 1 --branch ${shellQuote(
         val base = normalizeBaseUrl(apiUrl)
         val (code, _) = daytonaRequest("$base/sandbox/${URLEncoder.encode(sandboxId, "UTF-8")}", apiKey, method = "DELETE")
         return code in 200..299
+    }
+
+    suspend fun execShellWithCwd(
+        sandboxId: String,
+        toolboxBaseUrl: String? = null,
+        command: String,
+        currentCwd: String = "~/adam-app",
+        timeoutSec: Int = 120,
+        apiKey: String,
+        apiUrl: String? = null,
+    ): Pair<DaytonaExecResult, String> {
+        val resolvedDir = when {
+            currentCwd.startsWith("~/") -> "\$HOME/${currentCwd.removePrefix("~/")}"
+            currentCwd == "~" -> "\$HOME"
+            currentCwd.isBlank() -> "\$HOME/adam-app"
+            else -> currentCwd
+        }
+        val marker = "__ADAM_PWD_MARKER__"
+        val script = """
+mkdir -p "${'$'}HOME/adam-app"
+cd "$resolvedDir" 2>/dev/null || cd "${'$'}HOME/adam-app"
+$command
+__EC=$?
+printf '\n%s%s\n' '$marker' "${'$'}(pwd)"
+exit ${'$'}__EC
+""".trimIndent()
+        val res = execCommand(
+            sandboxId = sandboxId,
+            toolboxBaseUrl = toolboxBaseUrl,
+            command = script,
+            cwd = null,
+            timeoutSec = timeoutSec,
+            apiKey = apiKey,
+            apiUrl = apiUrl,
+        )
+        val idx = res.output.lastIndexOf(marker)
+        return if (idx >= 0) {
+            val cleanOut = res.output.substring(0, idx).trimEnd('\n', '\r')
+            val rawPwd = res.output.substring(idx + marker.length).lineSequence().firstOrNull()?.trim().orEmpty()
+            val prettyPwd = normalizePrettyPwd(rawPwd, currentCwd)
+            res.copy(output = cleanOut) to prettyPwd
+        } else {
+            res to currentCwd
+        }
+    }
+
+    private fun normalizePrettyPwd(rawPwd: String, fallback: String): String {
+        if (rawPwd.isBlank()) return fallback
+        val m = Regex("^/(?:home|root)(?:/[^/]+)?(/.*)?$").find(rawPwd)
+        if (m != null) {
+            val suffix = m.groupValues[1]
+            return if (suffix.isEmpty()) "~" else "~$suffix"
+        }
+        return rawPwd
+    }
+
+    suspend fun inspectVmTelemetry(
+        sandboxId: String,
+        toolboxBaseUrl: String? = null,
+        currentCwd: String = "~/adam-app",
+        apiKey: String,
+        apiUrl: String? = null,
+    ): Result<DaytonaVmTelemetry> = runCatching {
+        val base = normalizeBaseUrl(apiUrl)
+        var sandboxState = "started"
+        runCatching {
+            val (code, raw) = daytonaRequest("$base/sandbox/${URLEncoder.encode(sandboxId, "UTF-8")}", apiKey)
+            if (code in 200..299) {
+                sandboxState = json.parseToJsonElement(raw).jsonObject["state"]?.jsonPrimitive?.contentOrNull ?: "started"
+            }
+        }
+        val probeCmd = """
+APP_DIR="${'$'}HOME/adam-app"
+mkdir -p "${'$'}APP_DIR"
+NODE_V="${'$'}(node -v 2>/dev/null || echo '-')"
+NPM_V="${'$'}(npm -v 2>/dev/null || echo '-')"
+PY_V="${'$'}(python3 --version 2>/dev/null | awk '{print ${'$'}2}' || echo '-')"
+GIT_V="${'$'}(git --version 2>/dev/null | awk '{print ${'$'}3}' || echo '-')"
+LOAD_V="${'$'}(awk '{print ${'$'}1" "${'$'}2" "${'$'}3}' /proc/loadavg 2>/dev/null || echo '-')"
+MEM_LINE="${'$'}(free -m 2>/dev/null | awk '/^Mem:/ {print ${'$'}3":"${'$'}2}' || echo '0:0')"
+DISK_LINE="${'$'}(df -h "${'$'}APP_DIR" 2>/dev/null | awk 'NR==2 {print ${'$'}5"|"'${'$'}3"/"${'$'}2}' || echo '0%|-')"
+DEV_PID="${'$'}(cat /tmp/adam-dev.pid 2>/dev/null || echo '')"
+DEV_ALIVE="0"
+if [ -n "${'$'}DEV_PID" ] && kill -0 "${'$'}DEV_PID" 2>/dev/null; then DEV_ALIVE="1"; fi
+PORTS="${'$'}(ss -tln 2>/dev/null | awk 'NR>1 {print ${'$'}4}' | sed -E 's/.*:([0-9]+)$/\1/' | sort -nu | tr '\n' ',' || true)"
+FCOUNT="${'$'}(find "${'$'}APP_DIR" -maxdepth 4 -type f ! -path '*/node_modules/*' ! -path '*/.git/*' 2>/dev/null | wc -l | tr -d ' ')"
+GBRANCH="${'$'}(git -C "${'$'}APP_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || echo '')"
+GDIRTY="${'$'}(git -C "${'$'}APP_DIR" status --porcelain 2>/dev/null | wc -l | tr -d ' ')"
+echo "NODE=${'$'}NODE_V"
+echo "NPM=${'$'}NPM_V"
+echo "PY=${'$'}PY_V"
+echo "GIT=${'$'}GIT_V"
+echo "LOAD=${'$'}LOAD_V"
+echo "MEM=${'$'}MEM_LINE"
+echo "DISK=${'$'}DISK_LINE"
+echo "DEVPID=${'$'}DEV_PID"
+echo "DEVALIVE=${'$'}DEV_ALIVE"
+echo "PORTS=${'$'}PORTS"
+echo "FCOUNT=${'$'}FCOUNT"
+echo "GBRANCH=${'$'}GBRANCH"
+echo "GDIRTY=${'$'}GDIRTY"
+""".trimIndent()
+        val res = execCommand(sandboxId, toolboxBaseUrl, probeCmd, timeoutSec = 25, apiKey = apiKey, apiUrl = apiUrl)
+        val map = mutableMapOf<String, String>()
+        res.output.lineSequence().forEach { line ->
+            val eq = line.indexOf('=')
+            if (eq > 0) {
+                map[line.substring(0, eq).trim()] = line.substring(eq + 1).trim()
+            }
+        }
+        val memParts = (map["MEM"] ?: "0:0").split(':')
+        val memUsed = memParts.getOrNull(0)?.toIntOrNull() ?: 0
+        val memTotal = memParts.getOrNull(1)?.toIntOrNull() ?: 0
+        val diskParts = (map["DISK"] ?: "0%|-").split('|')
+        val diskPct = diskParts.getOrNull(0)?.replace("%", "")?.trim()?.toIntOrNull() ?: 0
+        val diskSum = diskParts.getOrNull(1)?.ifBlank { "-" } ?: "-"
+        val ports = (map["PORTS"] ?: "")
+            .split(',')
+            .mapNotNull { it.trim().toIntOrNull() }
+            .filter { it in 1024..65535 }
+            .distinct()
+            .sorted()
+
+        DaytonaVmTelemetry(
+            sandboxId = sandboxId,
+            state = sandboxState,
+            cwd = currentCwd,
+            nodeVersion = map["NODE"]?.ifBlank { "-" } ?: "-",
+            npmVersion = map["NPM"]?.ifBlank { "-" } ?: "-",
+            pythonVersion = map["PY"]?.ifBlank { "-" } ?: "-",
+            gitVersion = map["GIT"]?.ifBlank { "-" } ?: "-",
+            cpuLoad = map["LOAD"]?.ifBlank { "-" } ?: "-",
+            memoryUsedMb = memUsed,
+            memoryTotalMb = memTotal,
+            diskUsedPct = diskPct.coerceIn(0, 100),
+            diskSummary = diskSum,
+            devServerRunning = map["DEVALIVE"] == "1",
+            devServerPid = map["DEVPID"]?.takeIf { it.isNotBlank() && map["DEVALIVE"] == "1" },
+            listeningPorts = ports,
+            workspaceFileCount = map["FCOUNT"]?.toIntOrNull() ?: 0,
+            gitBranch = map["GBRANCH"]?.takeIf { it.isNotBlank() },
+            gitDirtyCount = map["GDIRTY"]?.toIntOrNull() ?: 0,
+        )
+    }
+
+    suspend fun readEnvFile(
+        sandboxId: String,
+        apiKey: String,
+        apiUrl: String? = null,
+    ): Result<String> = runCatching {
+        val cmd = "if [ -f \"\$HOME/adam-app/.env\" ]; then cat \"\$HOME/adam-app/.env\"; else echo ''; fi"
+        val res = execCommand(sandboxId, null, cmd, timeoutSec = 20, apiKey = apiKey, apiUrl = apiUrl)
+        if (res.exitCode != 0) error(res.output.ifBlank { "Gagal membaca .env dari VM" })
+        res.output
+    }
+
+    suspend fun writeEnvFile(
+        sandboxId: String,
+        envContent: String,
+        apiKey: String,
+        apiUrl: String? = null,
+    ): Result<Unit> = runCatching {
+        val b64 = toB64(envContent)
+        val cmd = "mkdir -p \"\$HOME/adam-app\" && printf '%s' '$b64' | base64 -d > \"\$HOME/adam-app/.env\""
+        val res = execCommand(sandboxId, null, cmd, timeoutSec = 20, apiKey = apiKey, apiUrl = apiUrl)
+        if (res.exitCode != 0) error(res.output.ifBlank { "Gagal menyimpan .env ke VM" })
     }
 }

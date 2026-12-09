@@ -1444,13 +1444,20 @@ fun ShortcutsDialog(
 fun ImagePreviewDialog(
     dataBase64: String,
     title: String,
+    filePath: String? = null,
     onDismiss: () -> Unit,
 ) {
     val colors = LocalStudioColors.current
-    val bmp = remember(dataBase64) {
+    val bmp = remember(dataBase64, filePath) {
         runCatching {
-            val bytes = Base64.decode(dataBase64, Base64.DEFAULT)
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            if (dataBase64.isNotBlank()) {
+                val bytes = Base64.decode(dataBase64, Base64.DEFAULT)
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            } else if (!filePath.isNullOrBlank()) {
+                BitmapFactory.decodeFile(filePath)
+            } else {
+                null
+            }
         }.getOrNull()
     }
 
