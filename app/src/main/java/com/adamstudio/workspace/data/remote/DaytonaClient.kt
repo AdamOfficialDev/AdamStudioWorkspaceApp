@@ -705,18 +705,24 @@ exit ${'$'}__EC
         sandboxId: String,
         toolboxBaseUrl: String? = null,
         currentCwd: String = "~/adam-app",
+        targetPort: Int = 5173,
         apiKey: String,
         apiUrl: String? = null,
     ): Result<DaytonaVmTelemetry> = runCatching {
         val base = normalizeBaseUrl(apiUrl)
         var sandboxState = "started"
+        var metaMemGb: Int? = null
         runCatching {
             val (code, raw) = daytonaRequest("$base/sandbox/${URLEncoder.encode(sandboxId, "UTF-8")}", apiKey)
             if (code in 200..299) {
-                sandboxState = json.parseToJsonElement(raw).jsonObject["state"]?.jsonPrimitive?.contentOrNull ?: "started"
+                val obj = json.parseToJsonElement(raw).jsonObject
+                sandboxState = obj["state"]?.jsonPrimitive?.contentOrNull ?: "started"
+                metaMemGb = obj["memory"]?.jsonPrimitive?.intOrNull
             }
         }
         val probeCmd = """
+export PATH="/usr/local/bin:${'$'}HOME/.local/bin:${'$'}PATH"
+if [ -s "${'$'}HOME/.nvm/nvm.sh" ]; then . "${'$'}HOME/.nvm/nvm.sh" >/dev/null 2>&1 || true; fi
 APP_DIR="${'$'}HOME/adam-app"
 mkdir -p "${'$'}APP_DIR"
 NODE_V="${'$'}(node -v 2>/dev/null || echo '-')"
@@ -724,12 +730,23 @@ NPM_V="${'$'}(npm -v 2>/dev/null || echo '-')"
 PY_V="${'$'}(python3 --version 2>/dev/null | awk '{print ${'$'}2}' || echo '-')"
 GIT_V="${'$'}(git --version 2>/dev/null | awk '{print ${'$'}3}' || echo '-')"
 LOAD_V="${'$'}(awk '{print ${'$'}1" "${'$'}2" "${'$'}3}' /proc/loadavg 2>/dev/null || echo '-')"
-MEM_LINE="${'$'}(free -m 2>/dev/null | awk '/^Mem:/ {print ${'$'}3":"${'$'}2}' || echo '0:0')"
-DISK_LINE="${'$'}(df -h "${'$'}APP_DIR" 2>/dev/null | awk 'NR==2 {print ${'$'}5"|"'${'$'}3"/"${'$'}2}' || echo '0%|-')"
+MEM_LINE="${'$'}(free -m 2>/dev/null | awk '/^Mem:/ {printf "%d:%d", ${'$'}3, ${'$'}2}')"
+if [ -z "${'$'}MEM_LINE" ] || [ "${'$'}MEM_LINE" = "0:0" ]; then
+  MEM_LINE="${'$'}(awk '/^MemTotal:/{t=${'$'}2} /^MemAvailable:/{a=${'$'}2} /^MemFree:/{f=${'$'}2} END{if(t>0){avail=(a>0?a:f); used=int((t-avail)/1024); tot=int(t/1024); printf "%d:%d", used, tot}else{print "0:0"}}' /proc/meminfo 2>/dev/null)"
+fi
+[ -z "${'$'}MEM_LINE" ] && MEM_LINE="0:0"
+DISK_LINE="${'$'}(df -Ph "${'$'}APP_DIR" 2>/dev/null | tail -n 1 | awk '{printf "%s|%s/%s", ${'$'}5, ${'$'}3, ${'$'}2}')"
+[ -z "${'$'}DISK_LINE" ] && DISK_LINE="0%|-"
 DEV_PID="${'$'}(cat /tmp/adam-dev.pid 2>/dev/null || echo '')"
 DEV_ALIVE="0"
 if [ -n "${'$'}DEV_PID" ] && kill -0 "${'$'}DEV_PID" 2>/dev/null; then DEV_ALIVE="1"; fi
-PORTS="${'$'}(ss -tln 2>/dev/null | awk 'NR>1 {print ${'$'}4}' | sed -E 's/.*:([0-9]+)$/\1/' | sort -nu | tr '\n' ',' || true)"
+PORTS="${'$'}(ss -tln 2>/dev/null | awk 'NR>1 {print ${'$'}4}' | sed -E 's/.*:([0-9]+)$/\1/' | sort -nu | tr '\n' ',')"
+if [ -z "${'$'}PORTS" ] && command -v netstat >/dev/null 2>&1; then
+  PORTS="${'$'}(netstat -tln 2>/dev/null | awk 'NR>2 {print ${'$'}4}' | sed -E 's/.*:([0-9]+)$/\1/' | sort -nu | tr '\n' ',')"
+fi
+if [ -z "${'$'}PORTS" ] && command -v python3 >/dev/null 2>&1; then
+  PORTS="${'$'}(python3 -c 'import glob; ports=set(); [ports.add(int(l.split()[1].split(":")[1],16)) for f in glob.glob("/proc/net/tcp*") for l in open(f).readlines()[1:] if len(l.split())>3 and l.split()[3]=="0A"]; print(",".join(str(p) for p in sorted(ports)))' 2>/dev/null || true)"
+fi
 FCOUNT="${'$'}(find "${'$'}APP_DIR" -maxdepth 4 -type f ! -path '*/node_modules/*' ! -path '*/.git/*' 2>/dev/null | wc -l | tr -d ' ')"
 GBRANCH="${'$'}(git -C "${'$'}APP_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || echo '')"
 GDIRTY="${'$'}(git -C "${'$'}APP_DIR" status --porcelain 2>/dev/null | wc -l | tr -d ' ')"
@@ -755,9 +772,13 @@ echo "GDIRTY=${'$'}GDIRTY"
                 map[line.substring(0, eq).trim()] = line.substring(eq + 1).trim()
             }
         }
+        if (map.isEmpty()) {
+            error("Probe telemetry VM gagal (exit ${res.exitCode}): ${res.output.ifBlank { "output kosong" }.take(220)}")
+        }
         val memParts = (map["MEM"] ?: "0:0").split(':')
         val memUsed = memParts.getOrNull(0)?.toIntOrNull() ?: 0
-        val memTotal = memParts.getOrNull(1)?.toIntOrNull() ?: 0
+        val memTotalRaw = memParts.getOrNull(1)?.toIntOrNull() ?: 0
+        val memTotal = if (memTotalRaw > 0) memTotalRaw else (metaMemGb?.takeIf { it > 0 }?.times(1024) ?: 0)
         val diskParts = (map["DISK"] ?: "0%|-").split('|')
         val diskPct = diskParts.getOrNull(0)?.replace("%", "")?.trim()?.toIntOrNull() ?: 0
         val diskSum = diskParts.getOrNull(1)?.ifBlank { "-" } ?: "-"
@@ -767,6 +788,9 @@ echo "GDIRTY=${'$'}GDIRTY"
             .filter { it in 1024..65535 }
             .distinct()
             .sorted()
+        val pidAlive = map["DEVALIVE"] == "1"
+        val portAlive = ports.contains(targetPort)
+        val serverRunning = pidAlive || portAlive
 
         DaytonaVmTelemetry(
             sandboxId = sandboxId,
@@ -781,8 +805,8 @@ echo "GDIRTY=${'$'}GDIRTY"
             memoryTotalMb = memTotal,
             diskUsedPct = diskPct.coerceIn(0, 100),
             diskSummary = diskSum,
-            devServerRunning = map["DEVALIVE"] == "1",
-            devServerPid = map["DEVPID"]?.takeIf { it.isNotBlank() && map["DEVALIVE"] == "1" },
+            devServerRunning = serverRunning,
+            devServerPid = map["DEVPID"]?.takeIf { it.isNotBlank() && pidAlive },
             listeningPorts = ports,
             workspaceFileCount = map["FCOUNT"]?.toIntOrNull() ?: 0,
             gitBranch = map["GBRANCH"]?.takeIf { it.isNotBlank() },

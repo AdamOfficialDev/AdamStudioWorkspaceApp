@@ -227,6 +227,7 @@ private fun AdamStudioRootScreen(
     val commandHistory by viewModel.commandHistory.collectAsStateWithLifecycle()
     val vmTelemetry by viewModel.vmTelemetry.collectAsStateWithLifecycle()
     val vmTelemetryLoading by viewModel.vmTelemetryLoading.collectAsStateWithLifecycle()
+    val vmTelemetryError by viewModel.vmTelemetryError.collectAsStateWithLifecycle()
     val daytonaBusy by viewModel.daytonaBusy.collectAsStateWithLifecycle()
     val daytonaCommandLabel by viewModel.daytonaCommandLabel.collectAsStateWithLifecycle()
     val contextCompacting by viewModel.contextCompacting.collectAsStateWithLifecycle()
@@ -492,6 +493,7 @@ private fun AdamStudioRootScreen(
                 commandHistory = commandHistory,
                 vmTelemetry = vmTelemetry,
                 vmTelemetryLoading = vmTelemetryLoading,
+                vmTelemetryError = vmTelemetryError,
                 daytonaBusy = daytonaBusy,
                 daytonaCommandLabel = daytonaCommandLabel,
                 hasDaytonaKey = settings.daytonaApiKey.isNotBlank(),

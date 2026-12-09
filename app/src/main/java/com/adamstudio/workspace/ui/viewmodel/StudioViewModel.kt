@@ -390,6 +390,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val _vmTelemetryLoading = MutableStateFlow(false)
     val vmTelemetryLoading: StateFlow<Boolean> = _vmTelemetryLoading.asStateFlow()
 
+    private val _vmTelemetryError = MutableStateFlow<String?>(null)
+    val vmTelemetryError: StateFlow<String?> = _vmTelemetryError.asStateFlow()
+
     private val _daytonaBusy = MutableStateFlow(false)
     val daytonaBusy: StateFlow<Boolean> = _daytonaBusy.asStateFlow()
 
@@ -2061,6 +2064,7 @@ Adam Studio Cloud Shell — Perintah Lokal & VM:
                 )
                 showToast("Daytona VM dihentikan (hemat kredit)")
                 _vmTelemetry.value = null
+                _vmTelemetryError.value = null
             } else {
                 showToast("Gagal menghentikan Daytona VM")
             }
@@ -2134,18 +2138,21 @@ Adam Studio Cloud Shell — Perintah Lokal & VM:
 
     fun inspectDaytonaVm(silent: Boolean = false) {
         val cfg = settings.value
-        val sbId = activeConversation.value?.workspace?.daytonaSandboxId
+        val ws = activeConversation.value?.workspace
+        val sbId = ws?.daytonaSandboxId
         if (cfg.daytonaApiKey.isBlank() || sbId.isNullOrBlank()) {
             if (!silent) showToast("Daytona VM belum terhubung")
             return
         }
         if (_vmTelemetryLoading.value) return
         _vmTelemetryLoading.value = true
+        _vmTelemetryError.value = null
         viewModelScope.launch {
             val started = System.currentTimeMillis()
             val res = daytonaClient.inspectVmTelemetry(
                 sandboxId = sbId,
                 currentCwd = _terminalCwd.value,
+                targetPort = ws.selectedPort,
                 apiKey = cfg.daytonaApiKey,
                 apiUrl = cfg.daytonaApiUrl,
             )
@@ -2153,6 +2160,7 @@ Adam Studio Cloud Shell — Perintah Lokal & VM:
             val duration = System.currentTimeMillis() - started
             res.onSuccess { tele ->
                 _vmTelemetry.value = tele
+                _vmTelemetryError.value = null
                 if (!silent) {
                     val portsLabel = if (tele.listeningPorts.isEmpty()) "tidak ada" else tele.listeningPorts.joinToString(", ") { ":$it" }
                     appendTerminalEntry(
@@ -2167,14 +2175,16 @@ Adam Studio Cloud Shell — Perintah Lokal & VM:
                                 appendLine("Sandbox : ${tele.sandboxId} (${tele.state.uppercase()})")
                                 appendLine("Runtime : Node ${tele.nodeVersion} • npm ${tele.npmVersion} • Python ${tele.pythonVersion} • Git ${tele.gitVersion}")
                                 appendLine("Resource: Load ${tele.cpuLoad} • RAM ${tele.memoryUsedMb}/${tele.memoryTotalMb} MB • Disk ${tele.diskSummary} (${tele.diskUsedPct}%)")
-                                appendLine("Server  : ${if (tele.devServerRunning) "RUNNING PID ${tele.devServerPid}" else "STOPPED"} • Ports: $portsLabel")
+                                appendLine("Server  : ${if (tele.devServerRunning) (tele.devServerPid?.let { "RUNNING PID $it" } ?: "RUNNING :${ws.selectedPort}") else "STOPPED"} • Ports: $portsLabel")
                                 append("Files   : ${tele.workspaceFileCount} file di ~/adam-app")
                             },
                         )
                     )
                 }
             }.onFailure { err ->
-                if (!silent) showToast(err.message ?: "Gagal memeriksa telemetri VM")
+                val msg = err.message ?: "Gagal memeriksa telemetri VM"
+                _vmTelemetryError.value = msg
+                if (!silent) showToast(msg)
             }
         }
     }

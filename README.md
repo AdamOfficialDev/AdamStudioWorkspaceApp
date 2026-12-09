@@ -14,5 +14,5 @@ Native Android rewrite of **Adam Studio Workspace** built with **Kotlin**, **Jet
 ## Zero-Setup Release APK via GitHub Actions
 The workflow at `.github/workflows/build-android-apk.yml` automatically builds and signs a minified **Release APK** (`assembleRelease`) with zero manual setup:
 1. Push to `main` / `master` or trigger **Build Adam Studio Release APK** manually from the **Actions** tab.
-2. If repository signing secrets (`RELEASE_KEYSTORE_BASE64`, `RELEASE_KEYSTORE_PASSWORD`, `RELEASE_KEY_ALIAS`, `RELEASE_KEY_PASSWORD`) are not set, the workflow automatically generates a release keystore via `keytool` and signs `app-release.apk`.
+2. If repository signing secrets (`RELEASE_KEYSTORE_BASE64`, `RELEASE_KEYSTORE_PASSWORD`, `RELEASE_KEY_ALIAS`, `RELEASE_KEY_PASSWORD`) are not set, the workflow decodes the project's `debug.keystore.base64` so every APK build keeps the same signing certificate and updates cleanly without package conflict errors.
 3. Download `adam-studio-android-release.apk` directly from **Workflow Artifacts** or the **GitHub Releases** page (`android-release-latest`).

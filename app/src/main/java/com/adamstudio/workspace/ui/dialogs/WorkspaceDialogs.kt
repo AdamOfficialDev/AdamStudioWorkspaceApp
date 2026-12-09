@@ -866,6 +866,9 @@ fun GitHubPushDialog(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
+                        if (diff.isEmptyRepo) {
+                            DiffCountPill("Repo Kosong • Auto-Init", colors.primary)
+                        }
                         DiffCountPill("+${diff.addedPaths.size} ditambah", colors.emerald)
                         DiffCountPill("~${diff.modifiedPaths.size} diubah", colors.amber)
                         DiffCountPill("-${diff.deletedPaths.size} dihapus", colors.destructive)

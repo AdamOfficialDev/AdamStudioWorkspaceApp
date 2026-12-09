@@ -105,6 +105,9 @@ class GitHubClient(
 
     private fun enc(v: String): String = URLEncoder.encode(v, "UTF-8")
 
+    private fun encPath(path: String): String =
+        path.trimStart('/').split('/').joinToString("/") { enc(it).replace("+", "%20") }
+
     suspend fun listRepos(token: String): Result<List<GitHubRepoSummary>> = withContext(Dispatchers.IO) {
         if (token.isBlank()) return@withContext Result.failure(IllegalStateException("GitHub PAT wajib diisi untuk daftar repository pribadi."))
         runCatching {
@@ -151,18 +154,23 @@ class GitHubClient(
                 "https://api.github.com/repos/${enc(owner)}/${enc(repo)}/git/trees/${enc(targetBranch)}?recursive=1",
                 token,
             ).get().build()
-            val treePaths = httpClient.newCall(treeReq).execute().use { resp ->
+            val (treePaths, emptyRepo) = httpClient.newCall(treeReq).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) error("Gagal membaca tree branch $targetBranch (${resp.code})")
-                val arr = json.parseToJsonElement(raw).jsonObject["tree"]?.jsonArray ?: JsonArray(emptyList())
-                arr.mapNotNull { el ->
-                    val obj = el as? JsonObject ?: return@mapNotNull null
-                    val type = obj["type"]?.jsonPrimitive?.contentOrNull
-                    val path = obj["path"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-                    if (type == "blob" && !ignoredRegex.containsMatchIn(path)) path else null
+                if (resp.code == 409 || (resp.code == 404 && raw.contains("empty", ignoreCase = true))) {
+                    emptyList<String>() to true
+                } else if (!resp.isSuccessful) {
+                    error("Gagal membaca tree branch $targetBranch (${resp.code})")
+                } else {
+                    val arr = json.parseToJsonElement(raw).jsonObject["tree"]?.jsonArray ?: JsonArray(emptyList())
+                    arr.mapNotNull { el ->
+                        val obj = el as? JsonObject ?: return@mapNotNull null
+                        val type = obj["type"]?.jsonPrimitive?.contentOrNull
+                        val path = obj["path"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                        if (type == "blob" && !ignoredRegex.containsMatchIn(path)) path else null
+                    } to false
                 }
             }
-            val sha = fetchLatestCommitSha(owner, repo, targetBranch, token)
+            val sha = if (emptyRepo) null else fetchLatestCommitSha(owner, repo, targetBranch, token)
             GitHubProjectContext(
                 owner = owner,
                 repo = repo,
@@ -359,7 +367,9 @@ class GitHubClient(
                 if (resp.isSuccessful) {
                     branchExists = true
                     baseCommitSha = (json.parseToJsonElement(raw).jsonObject["object"] as? JsonObject)?.get("sha")?.jsonPrimitive?.contentOrNull
-                } else if (resp.code == 404 || resp.code == 409) {
+                } else if (resp.code == 409 || raw.contains("empty", ignoreCase = true)) {
+                    isEmptyRepo = true
+                } else if (resp.code == 404) {
                     val defRefReq = buildRequest(
                         "https://api.github.com/repos/${enc(owner)}/${enc(repo)}/git/ref/heads/${enc(defaultBranch)}",
                         token,
@@ -369,8 +379,34 @@ class GitHubClient(
                         if (dResp.isSuccessful) {
                             if (!createBranch) error("Branch '$targetBranch' belum ada di repository.")
                             baseCommitSha = (json.parseToJsonElement(dRaw).jsonObject["object"] as? JsonObject)?.get("sha")?.jsonPrimitive?.contentOrNull
-                        } else {
+                        } else if (dResp.code == 409 || dRaw.contains("empty", ignoreCase = true)) {
                             isEmptyRepo = true
+                        } else {
+                            // Verify whether the repository genuinely has 0 commits
+                            val commitsReq = buildRequest(
+                                "https://api.github.com/repos/${enc(owner)}/${enc(repo)}/commits?per_page=1",
+                                token,
+                            ).get().build()
+                            httpClient.newCall(commitsReq).execute().use { cResp ->
+                                val cRaw = cResp.body?.string().orEmpty()
+                                val noCommits = cResp.code == 409 ||
+                                    cRaw.contains("empty", ignoreCase = true) ||
+                                    (cResp.isSuccessful && runCatching { json.parseToJsonElement(cRaw).jsonArray.isEmpty() }.getOrDefault(false))
+                                if (noCommits) {
+                                    isEmptyRepo = true
+                                } else {
+                                    if (!createBranch) error("Branch '$targetBranch' belum ada di repository.")
+                                    val fallbackSha = runCatching {
+                                        (json.parseToJsonElement(cRaw).jsonArray.firstOrNull() as? JsonObject)
+                                            ?.get("sha")?.jsonPrimitive?.contentOrNull
+                                    }.getOrNull()
+                                    if (fallbackSha != null) {
+                                        baseCommitSha = fallbackSha
+                                    } else {
+                                        isEmptyRepo = true
+                                    }
+                                }
+                            }
                         }
                     }
                 } else {
@@ -476,8 +512,75 @@ class GitHubClient(
 
         val mediaJson = "application/json".toMediaType()
         return@withContext runCatching {
+            var effectiveBranchExists = diff.branchExists
+            var effectiveBaseCommitSha = diff.baseCommitSha
+            var effectiveBaseTreeSha = diff.baseTreeSha
+            var filesToCommit = changed
+
+            // GitHub Git Data API (/git/blobs, /git/trees, /git/commits) returns 409 on an unborn/empty repo.
+            // Initialize empty repositories via the Contents API first so subsequent Git Data API calls succeed cleanly.
+            if (diff.isEmptyRepo && filesToCommit.isNotEmpty()) {
+                val seedFile = filesToCommit.firstOrNull { it.first.equals("README.md", ignoreCase = true) }
+                    ?: filesToCommit.firstOrNull { !it.first.lowercase().startsWith(".github/workflows/") }
+                    ?: filesToCommit.first()
+                val remaining = filesToCommit.filterNot { it.first == seedFile.first }
+                val isSingleFile = remaining.isEmpty() && diff.deletedPaths.isEmpty()
+                val seedMessage = if (isSingleFile) {
+                    commitMessage.ifBlank { "feat: initial commit from Adam Studio Android" }
+                } else {
+                    "chore(studio): initialize repository on ${diff.targetBranch}"
+                }
+
+                val seedB64 = Base64.encodeToString(seedFile.second.toByteArray(StandardCharsets.UTF_8), Base64.NO_WRAP)
+                val seedBody = JSONObject()
+                    .put("message", seedMessage)
+                    .put("content", seedB64)
+                    .put("branch", diff.targetBranch)
+                    .toString()
+                    .toRequestBody(mediaJson)
+                val seedReq = buildRequest(
+                    "https://api.github.com/repos/${enc(owner)}/${enc(repo)}/contents/${encPath(seedFile.first)}",
+                    token,
+                ).put(seedBody).build()
+
+                val (initCommitSha, initTreeSha) = httpClient.newCall(seedReq).execute().use { r ->
+                    val raw = r.body?.string().orEmpty()
+                    if (!r.isSuccessful) error("Gagal inisialisasi repository kosong (${seedFile.first}): $raw")
+                    val rootObj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+                    val commitObj = rootObj?.get("commit") as? JsonObject
+                    val cSha = commitObj?.get("sha")?.jsonPrimitive?.contentOrNull
+                    val tSha = (commitObj?.get("tree") as? JsonObject)?.get("sha")?.jsonPrimitive?.contentOrNull
+                    cSha to tSha
+                }
+
+                if (isSingleFile) {
+                    return@runCatching GitHubPushResult(
+                        ok = true,
+                        message = "Repository kosong berhasil diinisialisasi & push 1 file ke ${diff.targetBranch}.",
+                        commitSha = initCommitSha,
+                        commitUrl = initCommitSha?.let { "https://github.com/$owner/$repo/commit/$it" },
+                        branch = diff.targetBranch,
+                    )
+                }
+
+                var resolvedTreeSha = initTreeSha
+                if (resolvedTreeSha == null && !initCommitSha.isNullOrBlank()) {
+                    val cReq = buildRequest("https://api.github.com/repos/${enc(owner)}/${enc(repo)}/git/commits/$initCommitSha", token).get().build()
+                    resolvedTreeSha = httpClient.newCall(cReq).execute().use { cr ->
+                        if (!cr.isSuccessful) null
+                        else (json.parseToJsonElement(cr.body?.string().orEmpty()).jsonObject["tree"] as? JsonObject)
+                            ?.get("sha")?.jsonPrimitive?.contentOrNull
+                    }
+                }
+
+                effectiveBranchExists = true
+                effectiveBaseCommitSha = initCommitSha
+                effectiveBaseTreeSha = resolvedTreeSha
+                filesToCommit = remaining
+            }
+
             val treeItems = JSONArray()
-            for ((path, content) in changed) {
+            for ((path, content) in filesToCommit) {
                 val b64 = Base64.encodeToString(content.toByteArray(StandardCharsets.UTF_8), Base64.NO_WRAP)
                 val blobBody = JSONObject().put("content", b64).put("encoding", "base64").toString().toRequestBody(mediaJson)
                 val blobReq = buildRequest("https://api.github.com/repos/${enc(owner)}/${enc(repo)}/git/blobs", token).post(blobBody).build()
@@ -493,7 +596,7 @@ class GitHubClient(
             }
 
             val treeJson = JSONObject().put("tree", treeItems)
-            if (diff.baseTreeSha != null) treeJson.put("base_tree", diff.baseTreeSha)
+            if (effectiveBaseTreeSha != null) treeJson.put("base_tree", effectiveBaseTreeSha)
             val treeReq = buildRequest("https://api.github.com/repos/${enc(owner)}/${enc(repo)}/git/trees", token)
                 .post(treeJson.toString().toRequestBody(mediaJson)).build()
             val newTreeSha = httpClient.newCall(treeReq).execute().use { r ->
@@ -505,7 +608,7 @@ class GitHubClient(
             val commitJson = JSONObject()
                 .put("message", commitMessage.ifBlank { "chore(studio): update workspace files" })
                 .put("tree", newTreeSha)
-            if (diff.baseCommitSha != null) commitJson.put("parents", JSONArray().put(diff.baseCommitSha))
+            if (effectiveBaseCommitSha != null) commitJson.put("parents", JSONArray().put(effectiveBaseCommitSha))
 
             val commitReq = buildRequest("https://api.github.com/repos/${enc(owner)}/${enc(repo)}/git/commits", token)
                 .post(commitJson.toString().toRequestBody(mediaJson)).build()
@@ -515,7 +618,7 @@ class GitHubClient(
                 json.parseToJsonElement(raw).jsonObject["sha"]?.jsonPrimitive?.contentOrNull ?: error("Commit SHA kosong")
             }
 
-            if (diff.branchExists) {
+            if (effectiveBranchExists) {
                 val patchBody = JSONObject().put("sha", newCommitSha).put("force", false).toString().toRequestBody(mediaJson)
                 val refReq = buildRequest(
                     "https://api.github.com/repos/${enc(owner)}/${enc(repo)}/git/refs/heads/${enc(diff.targetBranch)}",
@@ -535,9 +638,14 @@ class GitHubClient(
                 }
             }
 
+            val pushSummary = if (diff.isEmptyRepo) {
+                "Repository kosong diinisialisasi & ${changed.size} file berhasil di-push ke ${diff.targetBranch}."
+            } else {
+                "Berhasil push ${changed.size} perubahan (+${diff.addedPaths.size}, ~${diff.modifiedPaths.size}, -${diff.deletedPaths.size}) ke ${diff.targetBranch}."
+            }
             GitHubPushResult(
                 ok = true,
-                message = "Berhasil push ${changed.size} perubahan (+${diff.addedPaths.size}, ~${diff.modifiedPaths.size}, -${diff.deletedPaths.size}) ke ${diff.targetBranch}.",
+                message = pushSummary,
                 commitSha = newCommitSha,
                 commitUrl = "https://github.com/$owner/$repo/commit/$newCommitSha",
                 branch = diff.targetBranch,

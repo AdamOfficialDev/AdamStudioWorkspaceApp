@@ -69,6 +69,7 @@ fun WorkspaceVmControlTab(
     workspace: VirtualWorkspace,
     vmTelemetry: DaytonaVmTelemetry?,
     vmTelemetryLoading: Boolean,
+    vmTelemetryError: String? = null,
     daytonaBusy: Boolean,
     hasDaytonaKey: Boolean,
     selectedPort: Int,
@@ -356,6 +357,22 @@ fun WorkspaceVmControlTab(
                             }
                         }
 
+                        if (!vmTelemetryError.isNullOrBlank() && hasVmActive) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = colors.destructive.copy(alpha = 0.12f),
+                                border = BorderStroke(1.dp, colors.destructive.copy(alpha = 0.4f)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = "Probe VM gagal: $vmTelemetryError",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.destructive,
+                                    modifier = Modifier.padding(10.dp),
+                                )
+                            }
+                        }
+
                         if (vmTelemetry != null && vmTelemetry.sandboxId == workspace.daytonaSandboxId) {
                             val memFraction = if (vmTelemetry.memoryTotalMb > 0) {
                                 (vmTelemetry.memoryUsedMb.toFloat() / vmTelemetry.memoryTotalMb.toFloat()).coerceIn(0f, 1f)
@@ -438,10 +455,33 @@ fun WorkspaceVmControlTab(
                                         accent = colors.foreground,
                                         modifier = Modifier.weight(1f),
                                     )
+                                    val serverLabel = if (vmTelemetry.devServerRunning) {
+                                        vmTelemetry.devServerPid?.let { "PID $it UP" } ?: "Port :$selectedPort UP"
+                                    } else {
+                                        "Server Stopped"
+                                    }
                                     WorkspaceTelemetryTile(
                                         label = "CPU Load & Server",
-                                        value = "Load: ${vmTelemetry.cpuLoad}\n${if (vmTelemetry.devServerRunning) "PID ${vmTelemetry.devServerPid} UP" else "Server Stopped"}",
+                                        value = "Load: ${vmTelemetry.cpuLoad}\n$serverLabel",
                                         accent = if (vmTelemetry.devServerRunning) colors.emerald else colors.amber,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    WorkspaceTelemetryTile(
+                                        label = "Python & Git",
+                                        value = "Py ${vmTelemetry.pythonVersion}\nGit ${vmTelemetry.gitVersion}",
+                                        accent = colors.mutedForeground,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    WorkspaceTelemetryTile(
+                                        label = "VM Workspace",
+                                        value = "${vmTelemetry.workspaceFileCount} file${vmTelemetry.gitBranch?.let { "\n$it (${vmTelemetry.gitDirtyCount} mod)" } ?: ""}",
+                                        accent = colors.primary,
                                         modifier = Modifier.weight(1f),
                                     )
                                 }

@@ -49,7 +49,7 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Prepare Release Keystore (Zero-Setup Automation)
+      - name: Prepare Release Keystore (Deterministic Signing)
         env:
           SECRET_KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           SECRET_STORE_PASS: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
@@ -57,12 +57,15 @@ jobs:
           SECRET_KEY_PASS: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
           if [ -n "$SECRET_KEYSTORE_B64" ]; then
-            echo "$SECRET_KEYSTORE_B64" | base64 --decode > release.keystore
+            printf '%s' "$SECRET_KEYSTORE_B64" | tr -d '\r\n ' | base64 --decode > release.keystore
             echo "RELEASE_KEYSTORE_PATH=$GITHUB_WORKSPACE/release.keystore" >> $GITHUB_ENV
             echo "RELEASE_KEYSTORE_PASSWORD=${SECRET_STORE_PASS:-adamstudio}" >> $GITHUB_ENV
             echo "RELEASE_KEY_ALIAS=${SECRET_KEY_ALIAS:-adamstudio}" >> $GITHUB_ENV
             echo "RELEASE_KEY_PASSWORD=${SECRET_KEY_PASS:-adamstudio}" >> $GITHUB_ENV
             echo "Using repository secret release.keystore"
+          elif [ -f debug.keystore.base64 ]; then
+            tr -d '\r\n ' < debug.keystore.base64 | base64 --decode > debug.keystore
+            echo "Decoded deterministic debug.keystore from debug.keystore.base64 (consistent signature across builds)"
           else
             keytool -genkeypair -v \
               -keystore release.keystore \
@@ -77,7 +80,7 @@ jobs:
             echo "RELEASE_KEYSTORE_PASSWORD=adamstudio" >> $GITHUB_ENV
             echo "RELEASE_KEY_ALIAS=adamstudio" >> $GITHUB_ENV
             echo "RELEASE_KEY_PASSWORD=adamstudio" >> $GITHUB_ENV
-            echo "Generated automated CI release.keystore with zero setup"
+            echo "Generated fallback release.keystore (note: ephemeral per run unless RELEASE_KEYSTORE_BASE64 is set)"
           fi
 
       - name: Build Signed Release APK

@@ -81,6 +81,7 @@ fun WorkspacePanelSheet(
     commandHistory: List<String> = emptyList(),
     vmTelemetry: DaytonaVmTelemetry? = null,
     vmTelemetryLoading: Boolean = false,
+    vmTelemetryError: String? = null,
     daytonaBusy: Boolean,
     daytonaCommandLabel: String,
     hasDaytonaKey: Boolean,
@@ -137,6 +138,22 @@ fun WorkspacePanelSheet(
     }
 
     val hasVmActive = !workspace.daytonaSandboxId.isNullOrBlank()
+    var autoProbedSandboxId by remember(workspace.projectId) { mutableStateOf<String?>(null) }
+    LaunchedEffect(selectedTab, workspace.daytonaSandboxId, hasDaytonaKey, daytonaBusy) {
+        val sbId = workspace.daytonaSandboxId
+        if (
+            selectedTab == 3 &&
+            hasDaytonaKey &&
+            !sbId.isNullOrBlank() &&
+            !daytonaBusy &&
+            !vmTelemetryLoading &&
+            autoProbedSandboxId != sbId &&
+            (vmTelemetry == null || vmTelemetry.sandboxId != sbId)
+        ) {
+            autoProbedSandboxId = sbId
+            onInspectVm()
+        }
+    }
     val totalLines = remember(workspace.files) {
         workspace.files.values.sumOf { it.content.lines().size }
     }
@@ -430,6 +447,7 @@ fun WorkspacePanelSheet(
                         workspace = workspace,
                         vmTelemetry = vmTelemetry,
                         vmTelemetryLoading = vmTelemetryLoading,
+                        vmTelemetryError = vmTelemetryError,
                         daytonaBusy = daytonaBusy,
                         hasDaytonaKey = hasDaytonaKey,
                         selectedPort = selectedPort,
