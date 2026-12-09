@@ -1,10 +1,13 @@
 package com.adamstudio.workspace
 
 import android.Manifest
+import android.animation.ObjectAnimator
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.View
+import android.view.animation.AccelerateDecelerateInterpolator
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -12,7 +15,9 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.core.animation.doOnEnd
 import androidx.core.content.ContextCompat
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -40,6 +45,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -53,6 +59,7 @@ import com.adamstudio.workspace.ui.components.ChatComposer
 import com.adamstudio.workspace.ui.components.ChatMessageList
 import com.adamstudio.workspace.ui.components.SidebarContent
 import com.adamstudio.workspace.ui.components.StudioHeader
+import com.adamstudio.workspace.ui.components.StudioPremiumLaunchSplash
 import com.adamstudio.workspace.ui.components.WelcomeScreen
 import com.adamstudio.workspace.ui.dialogs.BookmarksDialog
 import com.adamstudio.workspace.ui.dialogs.CommandPaletteDialog
@@ -62,6 +69,7 @@ import com.adamstudio.workspace.ui.dialogs.GitHubPushDialog
 import com.adamstudio.workspace.ui.dialogs.ImagePreviewDialog
 import com.adamstudio.workspace.ui.dialogs.ImportChatDialog
 import com.adamstudio.workspace.ui.dialogs.ModelSelectorDialog
+import com.adamstudio.workspace.ui.dialogs.PdfPreviewDialog
 import com.adamstudio.workspace.ui.dialogs.SettingsDialog
 import com.adamstudio.workspace.ui.dialogs.ShortcutsDialog
 import com.adamstudio.workspace.ui.sheets.ArtifactPanelSheet
@@ -71,6 +79,7 @@ import com.adamstudio.workspace.ui.theme.LocalStudioColors
 import com.adamstudio.workspace.ui.viewmodel.StudioDialog
 import com.adamstudio.workspace.ui.viewmodel.StudioViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.nio.charset.StandardCharsets
@@ -148,14 +157,29 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val splashScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+
+        splashScreen.setOnExitAnimationListener { splashViewProvider ->
+            val fadeOut = ObjectAnimator.ofFloat(splashViewProvider.view, View.ALPHA, 1f, 0f).apply {
+                duration = 200L
+                interpolator = AccelerateDecelerateInterpolator()
+                doOnEnd { runCatching { splashViewProvider.remove() } }
+            }
+            runCatching { fadeOut.start() }.onFailure {
+                runCatching { splashViewProvider.remove() }
+            }
+        }
+
+        val isColdLaunch = savedInstanceState == null
 
         setContent {
             val settings by viewModel.settings.collectAsStateWithLifecycle()
             AdamStudioTheme(skin = settings.skin, density = settings.density) {
                 AdamStudioRootScreen(
                     viewModel = viewModel,
+                    showLaunchOverlayOnStart = isColdLaunch,
                     onPickVisualMedia = {
                         pickVisualMediaLauncher.launch(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
@@ -199,6 +223,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun AdamStudioRootScreen(
     viewModel: StudioViewModel,
+    showLaunchOverlayOnStart: Boolean,
     onPickVisualMedia: () -> Unit,
     onPickDocuments: () -> Unit,
     onExportBytes: (String, ByteArray) -> Unit,
@@ -209,6 +234,14 @@ private fun AdamStudioRootScreen(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
+    var showLaunchSplash by rememberSaveable { mutableStateOf(showLaunchOverlayOnStart) }
+
+    LaunchedEffect(showLaunchSplash) {
+        if (showLaunchSplash) {
+            delay(960)
+            showLaunchSplash = false
+        }
+    }
 
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val conversations by viewModel.conversations.collectAsStateWithLifecycle()
@@ -289,11 +322,12 @@ private fun AdamStudioRootScreen(
     val windowSizeClass = currentWindowAdaptiveInfo(supportLargeAndXLargeWidth = true).windowSizeClass
     val isAdaptiveExpandedWidth = windowSizeClass.isWidthAtLeastBreakpoint(WindowSizeClass.WIDTH_DP_EXPANDED_LOWER_BOUND)
 
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.background),
-    ) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(colors.background),
+        ) {
         val isWideTablet = isAdaptiveExpandedWidth || maxWidth >= 840.dp
         val showPermanentSidebar = isWideTablet && !zenMode
 
@@ -693,7 +727,17 @@ private fun AdamStudioRootScreen(
                 onDismiss = { viewModel.openDialog(null) },
             )
 
+            is StudioDialog.PdfPreview -> PdfPreviewDialog(
+                dataBase64 = dlg.dataBase64,
+                title = dlg.title,
+                filePath = dlg.filePath,
+                onDismiss = { viewModel.openDialog(null) },
+            )
+
             null -> Unit
         }
+        }
+
+        StudioPremiumLaunchSplash(visible = showLaunchSplash)
     }
 }

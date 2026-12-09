@@ -1,0 +1,12 @@
+{
+  "scopeName": "source.shell",
+  "name": "Shell",
+  "patterns": [
+    { "name": "comment.line.number-sign", "match": "#.*$" },
+    { "name": "string.quoted.double", "begin": "\"", "end": "\"", "patterns": [{ "name": "constant.character.escape", "match": "\\\\." }] },
+    { "name": "string.quoted.single", "begin": "'", "end": "'" },
+    { "name": "keyword.control", "match": "\\b(if|then|else|elif|fi|for|in|do|done|while|case|esac|export|local|return|exit|function)\\b" },
+    { "name": "variable.parameter", "match": "\\$[A-Za-z_][A-Za-z0-9_]*|\\$\\{[^}]+\\}" },
+    { "name": "entity.name.function", "match": "\\b(echo|cd|ls|cat|grep|find|mkdir|rm|cp|mv|npm|npx|node|python|python3|git|curl|chmod)\\b" }
+  ]
+}

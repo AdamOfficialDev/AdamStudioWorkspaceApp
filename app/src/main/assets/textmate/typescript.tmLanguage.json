@@ -1,0 +1,18 @@
+{
+  "scopeName": "source.ts",
+  "name": "TypeScript / JavaScript",
+  "patterns": [
+    { "name": "comment.line.double-slash", "match": "//.*$" },
+    { "name": "comment.block", "begin": "/\\*", "end": "\\*/" },
+    { "name": "string.quoted.double", "begin": "\"", "end": "\"", "patterns": [{ "name": "constant.character.escape", "match": "\\\\." }] },
+    { "name": "string.quoted.single", "begin": "'", "end": "'", "patterns": [{ "name": "constant.character.escape", "match": "\\\\." }] },
+    { "name": "string.template", "begin": "`", "end": "`", "patterns": [{ "name": "constant.character.escape", "match": "\\\\." }] },
+    { "name": "keyword.control", "match": "\\b(import|export|from|default|return|if|else|for|while|do|switch|case|break|continue|try|catch|finally|throw|await|async|yield|as|in|of|new|typeof|instanceof|keyof)\\b" },
+    { "name": "storage.type", "match": "\\b(const|let|var|function|class|interface|type|enum|extends|implements|declare|namespace|readonly|public|private|protected|static|abstract)\\b" },
+    { "name": "constant.language", "match": "\\b(true|false|null|undefined|NaN|Infinity|this|super)\\b" },
+    { "name": "constant.numeric", "match": "\\b0[xX][0-9a-fA-F]+\\b|\\b\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?\\b" },
+    { "name": "entity.name.tag", "match": "</?[A-Za-z][A-Za-z0-9_.-]*" },
+    { "name": "entity.name.type", "match": "\\b[A-Z][A-Za-z0-9_]*\\b" },
+    { "name": "entity.name.function", "match": "\\b[a-z_][A-Za-z0-9_]*(?=\\s*\\()" }
+  ]
+}

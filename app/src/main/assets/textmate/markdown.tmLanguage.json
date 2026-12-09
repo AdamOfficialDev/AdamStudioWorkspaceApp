@@ -1,0 +1,11 @@
+{
+  "scopeName": "text.html.markdown",
+  "name": "Markdown",
+  "patterns": [
+    { "name": "markup.heading", "match": "^#{1,6}\\s+.*$" },
+    { "name": "markup.fenced_code", "begin": "^```.*$", "end": "^```$" },
+    { "name": "markup.inline.raw", "match": "`[^`]+`" },
+    { "name": "markup.bold", "match": "\\*\\*[^*]+\\*\\*" },
+    { "name": "markup.italic", "match": "(?<!\\*)\\*[^*]+\\*(?!\\*)" }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "scopeName": "source.json",
+  "name": "JSON",
+  "patterns": [
+    { "name": "support.type.property-name", "match": "\"(?:\\\\.|[^\"\\\\])*\"(?=\\s*:)" },
+    { "name": "string.quoted.double", "match": "\"(?:\\\\.|[^\"\\\\])*\"" },
+    { "name": "constant.language", "match": "\\b(true|false|null)\\b" },
+    { "name": "constant.numeric", "match": "-?\\b\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?\\b" }
+  ]
+}

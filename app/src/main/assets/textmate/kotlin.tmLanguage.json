@@ -1,0 +1,18 @@
+{
+  "scopeName": "source.kotlin",
+  "name": "Kotlin / Java",
+  "patterns": [
+    { "name": "comment.line.double-slash", "match": "//.*$" },
+    { "name": "comment.block", "begin": "/\\*", "end": "\\*/" },
+    { "name": "string.quoted.triple", "begin": "\"\"\"", "end": "\"\"\"" },
+    { "name": "string.quoted.double", "begin": "\"", "end": "\"", "patterns": [{ "name": "constant.character.escape", "match": "\\\\." }] },
+    { "name": "string.quoted.single", "match": "'(?:\\\\.|[^'\\\\])'" },
+    { "name": "entity.other.attribute-name", "match": "@[A-Za-z_][A-Za-z0-9_]*" },
+    { "name": "keyword.control", "match": "\\b(package|import|return|if|else|when|for|while|do|try|catch|finally|throw|break|continue|in|is|as|by|where)\\b" },
+    { "name": "storage.type", "match": "\\b(fun|val|var|class|interface|object|data|sealed|enum|annotation|open|abstract|override|private|public|protected|internal|companion|suspend|inline|lateinit|const|init|void|static|final|extends|implements)\\b" },
+    { "name": "constant.language", "match": "\\b(true|false|null|this|super|Unit)\\b" },
+    { "name": "constant.numeric", "match": "\\b0[xX][0-9a-fA-F_]+\\b|\\b\\d+(?:_\\d+)*(?:\\.\\d+)?[fFlLuU]*\\b" },
+    { "name": "entity.name.type", "match": "\\b[A-Z][A-Za-z0-9_]*\\b" },
+    { "name": "entity.name.function", "match": "\\b[a-z_][A-Za-z0-9_]*(?=\\s*[({])" }
+  ]
+}

@@ -97,6 +97,7 @@ dependencies {
     implementation(composeBom)
 
     implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.core.splashscreen)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
@@ -118,16 +119,18 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.okhttp)
-    implementation(libs.okhttp.sse)
 
     implementation(libs.coil.compose)
     implementation(libs.coil.svg)
     implementation(libs.coil.network.okhttp)
     implementation(libs.sora.editor)
+    implementation(libs.sora.language.textmate)
     implementation(libs.java.diff.utils)
     implementation(libs.tink.android)
     implementation(libs.vico.compose.m3)
     implementation(libs.eclipse.jgit)
+    implementation(libs.zoomable)
+    implementation(libs.jlatexmath.android)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

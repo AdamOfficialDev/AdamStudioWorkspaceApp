@@ -1,5 +1,6 @@
 package com.adamstudio.workspace.ui.components
 
+import android.content.Context
 import android.graphics.Typeface
 import android.view.ViewGroup
 import androidx.compose.animation.AnimatedVisibility
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
@@ -44,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -53,9 +56,64 @@ import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
 import com.adamstudio.workspace.ui.theme.StudioColors
 import io.github.rosemoe.sora.event.ContentChangeEvent
+import io.github.rosemoe.sora.lang.EmptyLanguage
+import io.github.rosemoe.sora.langs.textmate.TextMateColorScheme
+import io.github.rosemoe.sora.langs.textmate.TextMateLanguage
+import io.github.rosemoe.sora.langs.textmate.registry.FileProviderRegistry
+import io.github.rosemoe.sora.langs.textmate.registry.GrammarRegistry
+import io.github.rosemoe.sora.langs.textmate.registry.ThemeRegistry
+import io.github.rosemoe.sora.langs.textmate.registry.model.ThemeModel
+import io.github.rosemoe.sora.langs.textmate.registry.provider.AssetsFileResolver
 import io.github.rosemoe.sora.widget.CodeEditor
 import io.github.rosemoe.sora.widget.EditorSearcher
 import io.github.rosemoe.sora.widget.schemes.EditorColorScheme
+import org.eclipse.tm4e.core.registry.IThemeSource
+
+private object StudioSoraTextMateManager {
+    @Volatile
+    private var initialized = false
+
+    fun ensureInitialized(context: Context): Boolean {
+        if (initialized) return true
+        return synchronized(this) {
+            if (initialized) return@synchronized true
+            runCatching {
+                val appCtx = context.applicationContext
+                FileProviderRegistry.getInstance().addFileProvider(
+                    AssetsFileResolver(appCtx.assets),
+                )
+                val themeRegistry = ThemeRegistry.getInstance()
+                val themePath = "textmate/adam_obsidian.json"
+                FileProviderRegistry.getInstance().tryGetInputStream(themePath)?.use { stream ->
+                    val model = ThemeModel(
+                        IThemeSource.fromInputStream(stream, themePath, null),
+                        "adam_obsidian",
+                    )
+                    model.isDark = true
+                    themeRegistry.loadTheme(model)
+                }
+                themeRegistry.setTheme("adam_obsidian")
+                GrammarRegistry.getInstance().loadGrammars("textmate/languages.json")
+                initialized = true
+                true
+            }.getOrDefault(false)
+        }
+    }
+
+    fun resolveScopeName(language: String): String? {
+        return when (language.trim().lowercase()) {
+            "ts", "tsx", "typescript", "js", "jsx", "javascript", "mjs", "cjs" -> "source.ts"
+            "kt", "kts", "kotlin", "java", "groovy", "gradle" -> "source.kotlin"
+            "py", "python", "pyw" -> "source.python"
+            "html", "htm", "svg", "xml", "xhtml" -> "text.html.basic"
+            "css", "scss", "less" -> "source.css"
+            "json", "jsonc", "toml", "yaml", "yml" -> "source.json"
+            "md", "markdown", "mdx" -> "text.html.markdown"
+            "sh", "bash", "zsh", "shell", "shellscript", "env" -> "source.shell"
+            else -> null
+        }
+    }
+}
 
 @Composable
 fun SoraIdeCodeEditor(
@@ -67,6 +125,7 @@ fun SoraIdeCodeEditor(
     accentColor: Color = LocalStudioColors.current.primary,
     editorTestTag: String? = null,
 ) {
+    val context = LocalContext.current
     val colors = LocalStudioColors.current
     val latestOnValueChange by rememberUpdatedState(onValueChange)
     var wordWrap by remember { mutableStateOf(false) }
@@ -76,6 +135,13 @@ fun SoraIdeCodeEditor(
     var editorInstance by remember { mutableStateOf<CodeEditor?>(null) }
     var lastInternalText by remember { mutableStateOf(value) }
 
+    val textMateReady = remember(context) {
+        StudioSoraTextMateManager.ensureInitialized(context)
+    }
+    val resolvedScope = remember(language) {
+        StudioSoraTextMateManager.resolveScopeName(language)
+    }
+
     LaunchedEffect(editorInstance, value) {
         val editor = editorInstance ?: return@LaunchedEffect
         if (value != lastInternalText && editor.text.toString() != value) {
@@ -84,9 +150,14 @@ fun SoraIdeCodeEditor(
         }
     }
 
-    LaunchedEffect(editorInstance, colors) {
+    LaunchedEffect(editorInstance, colors, accentColor, textMateReady) {
         val editor = editorInstance ?: return@LaunchedEffect
-        applyStudioScheme(editor, colors, accentColor)
+        applyStudioScheme(editor, colors, accentColor, useTextMate = textMateReady)
+    }
+
+    LaunchedEffect(editorInstance, resolvedScope, textMateReady) {
+        val editor = editorInstance ?: return@LaunchedEffect
+        applyEditorLanguage(editor, resolvedScope, textMateReady)
     }
 
     LaunchedEffect(editorInstance, wordWrap, readOnly) {
@@ -124,7 +195,7 @@ fun SoraIdeCodeEditor(
             .then(if (editorTestTag != null) Modifier.testTag(editorTestTag) else Modifier),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Sora Pro Quick Toolbar: Undo, Redo, WordWrap, Find & Replace, Language Pill
+            // Sora Pro Quick Toolbar: Language Badge, Undo, Redo, WordWrap, Find & Replace
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -139,14 +210,26 @@ fun SoraIdeCodeEditor(
                     color = accentColor.copy(alpha = 0.14f),
                     border = BorderStroke(1.dp, accentColor.copy(alpha = 0.3f)),
                 ) {
-                    Text(
-                        text = "SORA • ${language.ifBlank { "txt" }.uppercase()}",
-                        fontFamily = JetBrainsMonoFontFamily,
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = accentColor,
+                    Row(
                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                    )
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        if (textMateReady && resolvedScope != null) {
+                            Box(
+                                modifier = Modifier
+                                    .size(5.dp)
+                                    .background(colors.emerald, CircleShape),
+                            )
+                        }
+                        Text(
+                            text = "SORA • ${language.ifBlank { "txt" }.uppercase()}",
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = accentColor,
+                        )
+                    }
                 }
 
                 if (!readOnly) {
@@ -292,6 +375,7 @@ fun SoraIdeCodeEditor(
                     .fillMaxWidth()
                     .weight(1f),
                 factory = { ctx ->
+                    StudioSoraTextMateManager.ensureInitialized(ctx)
                     CodeEditor(ctx).apply {
                         layoutParams = ViewGroup.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -305,7 +389,8 @@ fun SoraIdeCodeEditor(
                         isWordwrap = wordWrap
                         isEditable = !readOnly
                         tabWidth = 2
-                        applyStudioScheme(this, colors, accentColor)
+                        applyStudioScheme(this, colors, accentColor, useTextMate = textMateReady)
+                        applyEditorLanguage(this, resolvedScope, textMateReady)
                         lastInternalText = value
                         setText(value)
                         subscribeEvent(ContentChangeEvent::class.java) { _, _ ->
@@ -354,12 +439,34 @@ private fun SoraMiniActionButton(
     }
 }
 
+private fun applyEditorLanguage(
+    editor: CodeEditor,
+    scopeName: String?,
+    useTextMate: Boolean,
+) {
+    val targetLang = if (useTextMate && scopeName != null) {
+        runCatching { TextMateLanguage.create(scopeName, true) }.getOrElse { EmptyLanguage() }
+    } else {
+        EmptyLanguage()
+    }
+    runCatching {
+        editor.setEditorLanguage(targetLang)
+    }
+}
+
 private fun applyStudioScheme(
     editor: CodeEditor,
     colors: StudioColors,
     accentColor: Color,
+    useTextMate: Boolean,
 ) {
-    val scheme = EditorColorScheme()
+    val scheme: EditorColorScheme = if (useTextMate) {
+        runCatching {
+            TextMateColorScheme.create(ThemeRegistry.getInstance())
+        }.getOrElse { EditorColorScheme() }
+    } else {
+        EditorColorScheme()
+    }
     scheme.setColor(EditorColorScheme.WHOLE_BACKGROUND, colors.codeBackground.toArgb())
     scheme.setColor(EditorColorScheme.LINE_NUMBER_BACKGROUND, colors.card.toArgb())
     scheme.setColor(EditorColorScheme.LINE_NUMBER, colors.mutedForeground.copy(alpha = 0.72f).toArgb())

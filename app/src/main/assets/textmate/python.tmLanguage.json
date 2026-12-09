@@ -1,0 +1,17 @@
+{
+  "scopeName": "source.python",
+  "name": "Python",
+  "patterns": [
+    { "name": "comment.line.number-sign", "match": "#.*$" },
+    { "name": "string.quoted.triple", "begin": "\"\"\"|'''", "end": "\"\"\"|'''" },
+    { "name": "string.quoted.double", "begin": "[fFrRuUbB]?\"", "end": "\"", "patterns": [{ "name": "constant.character.escape", "match": "\\\\." }] },
+    { "name": "string.quoted.single", "begin": "[fFrRuUbB]?'", "end": "'", "patterns": [{ "name": "constant.character.escape", "match": "\\\\." }] },
+    { "name": "entity.other.attribute-name", "match": "^\\s*@[A-Za-z_][A-Za-z0-9_.]*" },
+    { "name": "keyword.control", "match": "\\b(import|from|as|return|if|elif|else|for|while|break|continue|pass|try|except|finally|raise|with|yield|async|await|match|case|in|is|not|and|or)\\b" },
+    { "name": "storage.type", "match": "\\b(def|class|lambda|global|nonlocal|del|assert)\\b" },
+    { "name": "constant.language", "match": "\\b(True|False|None|self|cls)\\b" },
+    { "name": "constant.numeric", "match": "\\b0[xXoObB][0-9a-fA-F_]+\\b|\\b\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?\\b" },
+    { "name": "entity.name.type", "match": "\\b[A-Z][A-Za-z0-9_]*\\b" },
+    { "name": "entity.name.function", "match": "\\b[a-z_][A-Za-z0-9_]*(?=\\s*\\()" }
+  ]
+}

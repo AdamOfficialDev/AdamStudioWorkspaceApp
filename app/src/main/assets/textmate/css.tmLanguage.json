@@ -1,0 +1,14 @@
+{
+  "scopeName": "source.css",
+  "name": "CSS",
+  "patterns": [
+    { "name": "comment.block", "begin": "/\\*", "end": "\\*/" },
+    { "name": "string.quoted.double", "begin": "\"", "end": "\"" },
+    { "name": "string.quoted.single", "begin": "'", "end": "'" },
+    { "name": "keyword.control", "match": "@[a-zA-Z-]+|!important" },
+    { "name": "support.type.property-name", "match": "\\b[a-z-]+(?=\\s*:)" },
+    { "name": "constant.numeric", "match": "#[0-9a-fA-F]{3,8}\\b|-?\\d+(?:\\.\\d+)?(?:px|rem|em|vh|vw|%|s|ms|deg|fr)?\\b" },
+    { "name": "entity.name.function", "match": "\\b[a-z-]+(?=\\()" },
+    { "name": "entity.name.tag", "match": "[.#][A-Za-z_-][A-Za-z0-9_-]*" }
+  ]
+}

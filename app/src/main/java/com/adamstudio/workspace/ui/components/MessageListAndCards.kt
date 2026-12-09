@@ -78,6 +78,7 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.FormatQuote
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
@@ -311,6 +312,17 @@ fun ChatMessageList(
                                 )
                             }
                         },
+                        onPreviewPdf = { att ->
+                            if (!att.data.isNullOrBlank() || !att.previewUri.isNullOrBlank()) {
+                                onOpenDialog(
+                                    StudioDialog.PdfPreview(
+                                        dataBase64 = att.data.orEmpty(),
+                                        title = att.name,
+                                        filePath = att.previewUri,
+                                    ),
+                                )
+                            }
+                        },
                     )
                 } else {
                     val isActiveStreaming = activeStreamMsgId == msg.id
@@ -411,6 +423,7 @@ private fun UserMessageBubble(
     onEdit: (String) -> Unit,
     onOpenArtifact: (ArtifactItem) -> Unit,
     onPreviewImage: (Attachment) -> Unit,
+    onPreviewPdf: (Attachment) -> Unit,
 ) {
     val colors = LocalStudioColors.current
     val context = LocalContext.current
@@ -521,21 +534,50 @@ private fun UserMessageBubble(
                                             }
                                         }
                                     } else {
+                                        val isPdf = att.kind.equals("pdf", ignoreCase = true) ||
+                                            att.mimeType.equals("application/pdf", ignoreCase = true) ||
+                                            att.name.endsWith(".pdf", ignoreCase = true)
+                                        val canPreviewPdf = isPdf && (!att.data.isNullOrBlank() || !att.previewUri.isNullOrBlank())
                                         Row(
                                             modifier = Modifier
-                                                .background(colors.secondary, RoundedCornerShape(10.dp))
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(if (canPreviewPdf) colors.amber.copy(alpha = 0.12f) else colors.secondary)
+                                                .then(
+                                                    if (canPreviewPdf) {
+                                                        Modifier
+                                                            .border(1.dp, colors.amber.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                                                            .clickable { onPreviewPdf(att) }
+                                                    } else {
+                                                        Modifier
+                                                    },
+                                                )
                                                 .padding(horizontal = 9.dp, vertical = 6.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                                         ) {
-                                            Icon(Icons.Filled.AttachFile, null, tint = colors.primary, modifier = Modifier.size(13.dp))
+                                            Icon(
+                                                imageVector = if (isPdf) Icons.Filled.PictureAsPdf else Icons.Filled.AttachFile,
+                                                contentDescription = if (canPreviewPdf) "Buka pratinjau PDF" else null,
+                                                tint = if (isPdf) colors.amber else colors.primary,
+                                                modifier = Modifier.size(14.dp),
+                                            )
                                             Text(
                                                 text = att.name,
                                                 style = MaterialTheme.typography.labelSmall,
                                                 fontFamily = JetBrainsMonoFontFamily,
+                                                color = colors.foreground,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
+                                            if (canPreviewPdf) {
+                                                Text(
+                                                    text = "• Buka",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontSize = 9.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = colors.amber,
+                                                )
+                                            }
                                         }
                                     }
                                 }

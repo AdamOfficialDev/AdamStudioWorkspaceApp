@@ -23,6 +23,11 @@ sealed interface StudioDialog {
         val title: String,
         val filePath: String? = null,
     ) : StudioDialog
+    data class PdfPreview(
+        val dataBase64: String,
+        val title: String,
+        val filePath: String? = null,
+    ) : StudioDialog
 }
 
 data class TerminalEntry(

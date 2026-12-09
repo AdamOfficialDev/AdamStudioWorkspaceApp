@@ -1,0 +1,66 @@
+{
+  "name": "Adam Obsidian",
+  "type": "dark",
+  "colors": {
+    "editor.background": "#0A0B10",
+    "editor.foreground": "#E5E9F0",
+    "editorLineNumber.foreground": "#5E687B",
+    "editorCursor.foreground": "#38BDF8",
+    "editor.selectionBackground": "#1D4ED844",
+    "editor.lineHighlightBackground": "#161B2680"
+  },
+  "tokenColors": [
+    {
+      "scope": ["comment", "punctuation.definition.comment"],
+      "settings": { "foreground": "#6B768B", "fontStyle": "italic" }
+    },
+    {
+      "scope": ["string", "string.quoted", "string.template", "punctuation.definition.string"],
+      "settings": { "foreground": "#34D399" }
+    },
+    {
+      "scope": ["constant.numeric", "constant.language", "constant.character.escape"],
+      "settings": { "foreground": "#FBBF24" }
+    },
+    {
+      "scope": ["keyword", "keyword.control", "keyword.operator.logical", "storage", "storage.type", "storage.modifier"],
+      "settings": { "foreground": "#A78BFA" }
+    },
+    {
+      "scope": ["entity.name.function", "support.function", "meta.function-call"],
+      "settings": { "foreground": "#38BDF8" }
+    },
+    {
+      "scope": ["entity.name.type", "entity.name.class", "support.type", "support.class"],
+      "settings": { "foreground": "#2DD4BF" }
+    },
+    {
+      "scope": ["entity.name.tag", "punctuation.definition.tag"],
+      "settings": { "foreground": "#60A5FA" }
+    },
+    {
+      "scope": ["entity.other.attribute-name", "support.type.property-name", "meta.object-literal.key"],
+      "settings": { "foreground": "#F59E0B" }
+    },
+    {
+      "scope": ["variable.language", "variable.parameter"],
+      "settings": { "foreground": "#C4B5FD" }
+    },
+    {
+      "scope": ["markup.heading"],
+      "settings": { "foreground": "#38BDF8", "fontStyle": "bold" }
+    },
+    {
+      "scope": ["markup.bold"],
+      "settings": { "foreground": "#F8FAFC", "fontStyle": "bold" }
+    },
+    {
+      "scope": ["markup.italic"],
+      "settings": { "foreground": "#E2E8F0", "fontStyle": "italic" }
+    },
+    {
+      "scope": ["markup.inline.raw", "markup.fenced_code"],
+      "settings": { "foreground": "#34D399" }
+    }
+  ]
+}

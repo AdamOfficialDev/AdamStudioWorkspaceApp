@@ -74,6 +74,7 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.RocketLaunch
@@ -469,23 +470,54 @@ fun ChatComposer(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             attachments.forEach { att ->
+                                val isImage = att.kind == "image" && (!att.data.isNullOrBlank() || !att.previewUri.isNullOrBlank())
+                                val isPdf = (att.kind.equals("pdf", ignoreCase = true) ||
+                                    att.mimeType.equals("application/pdf", ignoreCase = true) ||
+                                    att.name.endsWith(".pdf", ignoreCase = true)) &&
+                                    (!att.data.isNullOrBlank() || !att.previewUri.isNullOrBlank())
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
                                     color = colors.secondary,
-                                    border = BorderStroke(1.dp, colors.border),
+                                    border = BorderStroke(1.dp, if (isPdf) colors.amber.copy(alpha = 0.35f) else colors.border),
+                                    modifier = if (isImage || isPdf) {
+                                        Modifier.clip(RoundedCornerShape(12.dp)).clickable {
+                                            if (isImage) {
+                                                onOpenDialog(
+                                                    StudioDialog.ImagePreview(
+                                                        dataBase64 = att.data.orEmpty(),
+                                                        mimeType = att.mimeType,
+                                                        title = att.name,
+                                                        filePath = att.previewUri,
+                                                    ),
+                                                )
+                                            } else if (isPdf) {
+                                                onOpenDialog(
+                                                    StudioDialog.PdfPreview(
+                                                        dataBase64 = att.data.orEmpty(),
+                                                        title = att.name,
+                                                        filePath = att.previewUri,
+                                                    ),
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        Modifier
+                                    },
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        if (att.kind == "image" && (!att.data.isNullOrBlank() || !att.previewUri.isNullOrBlank())) {
+                                        if (isImage) {
                                             StudioCoilAttachmentImage(
                                                 attachment = att,
                                                 contentDescription = att.name,
                                                 contentScale = ContentScale.Crop,
                                                 modifier = Modifier.size(34.dp).clip(RoundedCornerShape(7.dp)),
                                             )
+                                        } else if (isPdf) {
+                                            Icon(Icons.Filled.PictureAsPdf, "Pratinjau PDF", tint = colors.amber, modifier = Modifier.size(16.dp))
                                         } else {
                                             Icon(Icons.Filled.Description, null, tint = colors.primary, modifier = Modifier.size(16.dp))
                                         }
