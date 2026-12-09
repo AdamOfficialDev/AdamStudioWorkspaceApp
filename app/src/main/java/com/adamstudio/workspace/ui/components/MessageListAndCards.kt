@@ -84,7 +84,6 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.ShowChart
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Terminal
@@ -2085,8 +2084,7 @@ fun EmergentClarificationCard(
 ) {
     val colors = LocalStudioColors.current
     val haptic = LocalHapticFeedback.current
-    val isSafetyCheck = clarification.id.startsWith("safety-")
-    val accent = if (isSafetyCheck) colors.amber else colors.emerald
+    val accent = colors.emerald
 
     val selectedOptions = remember(clarification.id) { mutableStateMapOf<String, Set<String>>() }
     val customInputs = remember(clarification.id) { mutableStateMapOf<String, String>() }
@@ -2176,11 +2174,7 @@ fun EmergentClarificationCard(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
-                                    imageVector = when {
-                                        clarification.submitted -> Icons.Filled.CheckCircle
-                                        isSafetyCheck -> Icons.Filled.Security
-                                        else -> Icons.Filled.AutoAwesome
-                                    },
+                                    imageVector = if (clarification.submitted) Icons.Filled.CheckCircle else Icons.Filled.AutoAwesome,
                                     contentDescription = null,
                                     tint = accent,
                                     modifier = Modifier.size(19.dp),
@@ -2207,7 +2201,7 @@ fun EmergentClarificationCard(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Text(
-                                    text = if (isSafetyCheck) "SECURITY GATE" else "EMERGENT BRIEF",
+                                    text = "EMERGENT BRIEF",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontFamily = JetBrainsMonoFontFamily,
                                     fontSize = 9.5.sp,
@@ -2230,7 +2224,6 @@ fun EmergentClarificationCard(
                                         Text(
                                             text = when {
                                                 clarification.submitted -> "CONFIRMED"
-                                                isSafetyCheck -> "PERLU IZIN"
                                                 totalQuestions > 0 -> "$answeredCount/$totalQuestions TERJAWAB"
                                                 else -> "SIAP"
                                             },
@@ -2289,7 +2282,7 @@ fun EmergentClarificationCard(
                                             modifier = Modifier.size(14.dp),
                                         )
                                         Text(
-                                            text = if (isSafetyCheck) "PERHATIAN KEAMANAN" else "REKOMENDASI ARSITEKTUR AI",
+                                            text = "REKOMENDASI ARSITEKTUR AI",
                                             style = MaterialTheme.typography.labelSmall,
                                             fontFamily = JetBrainsMonoFontFamily,
                                             fontSize = 9.5.sp,
@@ -2297,7 +2290,7 @@ fun EmergentClarificationCard(
                                             color = accent,
                                         )
                                     }
-                                    if (!isSafetyCheck && hasAnyRecommended) {
+                                    if (hasAnyRecommended) {
                                         StudioInteractiveSurface(
                                             onClick = {
                                                 clarification.questions.forEach { q ->
@@ -2339,7 +2332,7 @@ fun EmergentClarificationCard(
                     }
 
                     // 3. Completion Progress Bar (for multi-question specs)
-                    if (!clarification.submitted && !isSafetyCheck && totalQuestions > 1) {
+                    if (!clarification.submitted && totalQuestions > 1) {
                         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             Box(
                                 modifier = Modifier
@@ -2740,61 +2733,41 @@ fun EmergentClarificationCard(
                             .padding(horizontal = 14.dp, vertical = 12.dp),
                         horizontalArrangement = Arrangement.spacedBy(9.dp),
                     ) {
-                        if (isSafetyCheck) {
-                            StudioSecondaryButton(
-                                text = "Tolak",
-                                icon = Icons.Filled.Close,
-                                onClick = { onSubmit("Batalkan, jangan jalankan perintah ini.") },
-                                tint = colors.destructive,
-                                borderColor = colors.destructive.copy(alpha = 0.45f),
-                                modifier = Modifier.weight(0.85f),
-                            )
-                            StudioPrimaryButton(
-                                text = "Izinkan Aksi",
-                                icon = Icons.Filled.Security,
-                                accent = colors.amber,
-                                onClick = { onSubmit("Ya, jalankan aksi ini") },
-                                modifier = Modifier
-                                    .weight(1.25f)
-                                    .testTag("submit_clarification_button"),
-                            )
-                        } else {
-                            StudioSecondaryButton(
-                                text = "Pakai AI",
-                                icon = Icons.Filled.AutoAwesome,
-                                onClick = {
-                                    onSubmit("Langsung bangun aplikasi dengan semua rekomendasi arsitektur AI terbaikmu.")
-                                },
-                                tint = colors.foreground,
-                                borderColor = colors.border,
-                                modifier = Modifier.weight(0.88f),
-                            )
-                            StudioPrimaryButton(
-                                text = "Bangun Sekarang",
-                                icon = Icons.Filled.RocketLaunch,
-                                accent = colors.emerald,
-                                onClick = {
-                                    val summary = clarification.questions.joinToString("\n") { q ->
-                                        val picked = selectedOptions[q.id].orEmpty().mapNotNull { id ->
-                                            q.options.find { it.id == id }?.label
-                                        }
-                                        val custom = customInputs[q.id]?.trim().orEmpty()
-                                        val combined = (picked + listOfNotNull(custom.ifBlank { null })).ifEmpty {
-                                            listOf(
-                                                q.options.firstOrNull { it.recommended }?.label
-                                                    ?: q.options.firstOrNull()?.label
-                                                    ?: "Rekomendasi default AI",
-                                            )
-                                        }
-                                        "- ${q.question}: ${combined.joinToString(", ")}"
+                        StudioSecondaryButton(
+                            text = "Pakai AI",
+                            icon = Icons.Filled.AutoAwesome,
+                            onClick = {
+                                onSubmit("Langsung bangun aplikasi dengan semua rekomendasi arsitektur AI terbaikmu.")
+                            },
+                            tint = colors.foreground,
+                            borderColor = colors.border,
+                            modifier = Modifier.weight(0.88f),
+                        )
+                        StudioPrimaryButton(
+                            text = "Bangun Sekarang",
+                            icon = Icons.Filled.RocketLaunch,
+                            accent = colors.emerald,
+                            onClick = {
+                                val summary = clarification.questions.joinToString("\n") { q ->
+                                    val picked = selectedOptions[q.id].orEmpty().mapNotNull { id ->
+                                        q.options.find { it.id == id }?.label
                                     }
-                                    onSubmit("Berikut spesifikasi yang saya pilih:\n$summary\n\nSilakan bangun aplikasinya sekarang.")
-                                },
-                                modifier = Modifier
-                                    .weight(1.32f)
-                                    .testTag("submit_clarification_button"),
-                            )
-                        }
+                                    val custom = customInputs[q.id]?.trim().orEmpty()
+                                    val combined = (picked + listOfNotNull(custom.ifBlank { null })).ifEmpty {
+                                        listOf(
+                                            q.options.firstOrNull { it.recommended }?.label
+                                                ?: q.options.firstOrNull()?.label
+                                                ?: "Rekomendasi default AI",
+                                        )
+                                    }
+                                    "- ${q.question}: ${combined.joinToString(", ")}"
+                                }
+                                onSubmit("Berikut spesifikasi yang saya pilih:\n$summary\n\nSilakan bangun aplikasinya sekarang.")
+                            },
+                            modifier = Modifier
+                                .weight(1.32f)
+                                .testTag("submit_clarification_button"),
+                        )
                     }
                 }
             }

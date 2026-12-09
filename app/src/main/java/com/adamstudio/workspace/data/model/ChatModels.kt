@@ -324,7 +324,6 @@ data class AppSettings(
     val githubToken: String = "",
     val daytonaApiKey: String = "",
     val daytonaApiUrl: String = "https://app.daytona.io/api",
-    val serverUrl: String = "",
     val systemInstruction: String = PersonaCatalog.PRESETS.first().systemInstruction,
     val maxOutputTokens: Int = 8192,
     val includeThoughts: Boolean = true,

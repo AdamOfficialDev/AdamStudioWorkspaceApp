@@ -23,14 +23,18 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -48,6 +52,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -60,8 +65,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -74,14 +81,18 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -89,6 +100,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -96,6 +108,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 /**
  * Tactile spring-animated Surface that responds smoothly to press with scale + border highlight + optional haptic.
@@ -675,7 +688,8 @@ fun StudioSectionSurface(
 }
 
 /**
- * Focus-reactive dark-luxury input field replacing rigid stock OutlinedTextField boxes inside modals.
+ * Focus-reactive dark-luxury input field with recessed obsidian surface, optional tonal icon badge,
+ * smooth internal vertical scrolling for multi-line text areas, and optional quick clear action.
  */
 @Composable
 fun StudioInputField(
@@ -693,65 +707,125 @@ fun StudioInputField(
     monospace: Boolean = false,
     visualTransformation: VisualTransformation = VisualTransformation.None,
     accent: Color = LocalStudioColors.current.primary,
+    helperText: String? = null,
+    showClearButton: Boolean = false,
+    maxAreaHeight: Dp = 180.dp,
 ) {
     val colors = LocalStudioColors.current
+    val haptic = LocalHapticFeedback.current
     var focused by remember { mutableStateOf(false) }
+    val areaScrollState = rememberScrollState()
+
     val border by animateColorAsState(
-        targetValue = if (focused) accent else colors.border,
+        targetValue = if (focused) accent.copy(alpha = 0.9f) else colors.border.copy(alpha = 0.92f),
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "studio_input_border",
     )
     val bg by animateColorAsState(
-        targetValue = if (focused) colors.background else colors.background.copy(alpha = 0.78f),
+        targetValue = if (focused) colors.background else colors.background.copy(alpha = 0.68f),
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "studio_input_bg",
+    )
+    val iconContainerBg by animateColorAsState(
+        targetValue = if (focused) accent.copy(alpha = 0.16f) else colors.secondary.copy(alpha = 0.72f),
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "studio_input_icon_bg",
     )
 
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(5.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         if (!label.isNullOrBlank()) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Medium,
-                color = if (focused) accent else colors.mutedForeground,
-                modifier = Modifier.padding(start = 2.dp),
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (focused) accent else colors.mutedForeground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (!singleLine && value.isNotEmpty()) {
+                    Text(
+                        text = "${value.length} ch",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 10.sp,
+                        color = colors.mutedForeground.copy(alpha = 0.75f),
+                    )
+                }
+            }
         }
         Surface(
             shape = RoundedCornerShape(14.dp),
             color = bg,
-            border = BorderStroke(if (focused) 1.4.dp else 1.dp, border),
+            border = BorderStroke(if (focused) 1.5.dp else 1.dp, border),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = if (singleLine) 11.dp else 10.dp),
+                    .padding(horizontal = 11.dp, vertical = if (singleLine) 9.dp else 10.dp),
                 verticalAlignment = if (singleLine) Alignment.CenterVertically else Alignment.Top,
-                horizontalArrangement = Arrangement.spacedBy(9.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 if (leadingIcon != null) {
-                    Icon(
-                        imageVector = leadingIcon,
-                        contentDescription = null,
-                        tint = if (focused) accent else colors.mutedForeground,
+                    Box(
                         modifier = Modifier
-                            .padding(top = if (singleLine) 0.dp else 2.dp)
-                            .size(17.dp),
-                    )
+                            .padding(top = if (singleLine) 0.dp else 1.dp)
+                            .size(28.dp)
+                            .background(iconContainerBg, RoundedCornerShape(8.dp))
+                            .border(
+                                1.dp,
+                                if (focused) accent.copy(alpha = 0.36f) else colors.border.copy(alpha = 0.5f),
+                                RoundedCornerShape(8.dp),
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = leadingIcon,
+                            contentDescription = null,
+                            tint = if (focused) accent else colors.mutedForeground,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
                 }
-                Box(modifier = Modifier.weight(1f)) {
+                val textModifier = if (singleLine) {
+                    Modifier.weight(1f)
+                } else {
+                    Modifier
+                        .weight(1f)
+                        .heightIn(
+                            min = (minLines.coerceAtLeast(2) * 19 + 8).dp,
+                            max = maxAreaHeight,
+                        )
+                        .studioVerticalScrollbar(
+                            scrollState = areaScrollState,
+                            thumbColor = accent,
+                            width = 3.5.dp,
+                            endPadding = 0.dp,
+                        )
+                        .verticalScroll(areaScrollState)
+                        .padding(end = 6.dp)
+                }
+                Box(modifier = textModifier) {
                     if (value.isEmpty() && placeholder.isNotEmpty()) {
                         Text(
                             text = placeholder,
                             style = MaterialTheme.typography.bodySmall.copy(
                                 fontFamily = if (monospace) JetBrainsMonoFontFamily else MaterialTheme.typography.bodySmall.fontFamily,
+                                fontSize = if (monospace) 12.sp else 12.5.sp,
+                                lineHeight = 18.sp,
                             ),
-                            color = colors.mutedForeground.copy(alpha = 0.75f),
-                            maxLines = if (singleLine) 1 else 2,
+                            color = colors.mutedForeground.copy(alpha = 0.7f),
+                            maxLines = if (singleLine) 1 else 3,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -760,11 +834,12 @@ fun StudioInputField(
                         onValueChange = onValueChange,
                         singleLine = singleLine,
                         minLines = minLines,
-                        maxLines = maxLines,
+                        maxLines = if (singleLine) 1 else maxOf(maxLines, 24),
                         visualTransformation = visualTransformation,
                         textStyle = MaterialTheme.typography.bodySmall.copy(
                             fontFamily = if (monospace) JetBrainsMonoFontFamily else MaterialTheme.typography.bodySmall.fontFamily,
                             fontSize = if (monospace) 12.sp else 13.sp,
+                            lineHeight = 19.sp,
                             color = colors.foreground,
                         ),
                         cursorBrush = SolidColor(accent),
@@ -774,9 +849,312 @@ fun StudioInputField(
                             .let { m -> if (!inputTestTag.isNullOrBlank()) m.testTag(inputTestTag) else m },
                     )
                 }
+                if (showClearButton && value.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .background(colors.secondary.copy(alpha = 0.85f))
+                            .border(1.dp, colors.border.copy(alpha = 0.7f), CircleShape)
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onValueChange("")
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Bersihkan teks",
+                            tint = colors.mutedForeground,
+                            modifier = Modifier.size(13.dp),
+                        )
+                    }
+                }
                 if (trailingContent != null) {
                     trailingContent()
                 }
+            }
+        }
+        if (!helperText.isNullOrBlank()) {
+            Text(
+                text = helperText,
+                style = MaterialTheme.typography.bodySmall,
+                fontSize = 11.sp,
+                lineHeight = 15.sp,
+                color = colors.mutedForeground,
+                modifier = Modifier.padding(horizontal = 2.dp),
+            )
+        }
+    }
+}
+
+/**
+ * Sleek obsidian horizontal range slider with thin capsule gradient track, glowing circular thumb,
+ * haptic step snaps, and optional min/max labels.
+ */
+@Composable
+fun StudioSlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    valueRange: ClosedFloatingPointRange<Float>,
+    modifier: Modifier = Modifier,
+    accent: Color = LocalStudioColors.current.primary,
+    stepSize: Float? = null,
+    minLabel: String? = null,
+    maxLabel: String? = null,
+) {
+    val colors = LocalStudioColors.current
+    val haptic = LocalHapticFeedback.current
+    var isDragging by remember { mutableStateOf(false) }
+
+    val minVal = valueRange.start
+    val maxVal = valueRange.endInclusive
+    val span = (maxVal - minVal).coerceAtLeast(0.0001f)
+    val fraction = ((value - minVal) / span).coerceIn(0f, 1f)
+
+    val thumbSize by animateDpAsState(
+        targetValue = if (isDragging) 21.dp else 17.dp,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium,
+        ),
+        label = "slider_thumb_size",
+    )
+    val haloSize by animateDpAsState(
+        targetValue = if (isDragging) 34.dp else 26.dp,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "slider_halo_size",
+    )
+
+    val currentOnValueChange by rememberUpdatedState(onValueChange)
+    val currentValue by rememberUpdatedState(value)
+
+    fun mapOffsetToValue(xPx: Float, widthPx: Float): Float {
+        if (widthPx <= 0f) return currentValue
+        val rawFraction = (xPx / widthPx).coerceIn(0f, 1f)
+        val raw = minVal + rawFraction * span
+        val snapped = if (stepSize != null && stepSize > 0f) {
+            minVal + ((raw - minVal) / stepSize).roundToInt() * stepSize
+        } else {
+            raw
+        }
+        return snapped.coerceIn(minVal, maxVal)
+    }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(36.dp)
+                .pointerInput(minVal, maxVal, stepSize) {
+                    detectTapGestures { offset ->
+                        val next = mapOffsetToValue(offset.x, size.width.toFloat())
+                        if (next != currentValue) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            currentOnValueChange(next)
+                        }
+                    }
+                }
+                .pointerInput(minVal, maxVal, stepSize) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { startOffset ->
+                            isDragging = true
+                            val next = mapOffsetToValue(startOffset.x, size.width.toFloat())
+                            if (next != currentValue) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                currentOnValueChange(next)
+                            }
+                        },
+                        onDragEnd = { isDragging = false },
+                        onDragCancel = { isDragging = false },
+                        onHorizontalDrag = { change, _ ->
+                            change.consume()
+                            val next = mapOffsetToValue(change.position.x, size.width.toFloat())
+                            if (next != currentValue) {
+                                if (stepSize != null) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                                currentOnValueChange(next)
+                            }
+                        },
+                    )
+                },
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            val density = LocalDensity.current
+            val trackWidthPx = with(density) { maxWidth.toPx() }
+            val thumbHalfPx = with(density) { (haloSize / 2).toPx() }
+            val usablePx = (trackWidthPx - thumbHalfPx * 2f).coerceAtLeast(1f)
+            val centerOffsetPx = (thumbHalfPx + fraction * usablePx - thumbHalfPx).roundToInt()
+
+            // Inactive track capsule
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(CircleShape)
+                    .background(colors.background.copy(alpha = 0.88f))
+                    .border(1.dp, colors.border.copy(alpha = 0.82f), CircleShape),
+            ) {
+                // Active gradient fill
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(fraction.coerceAtLeast(0.015f))
+                        .height(6.dp)
+                        .clip(CircleShape)
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(accent.copy(alpha = 0.72f), accent),
+                            ),
+                        ),
+                )
+            }
+
+            // Glowing circular thumb
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(centerOffsetPx, 0) }
+                    .size(haloSize),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(haloSize)
+                        .background(
+                            accent.copy(alpha = if (isDragging) 0.28f else 0.14f),
+                            CircleShape,
+                        ),
+                )
+                Box(
+                    modifier = Modifier
+                        .size(thumbSize)
+                        .background(Color.White, CircleShape)
+                        .border(2.5.dp, accent, CircleShape),
+                )
+            }
+        }
+
+        if (!minLabel.isNullOrBlank() || !maxLabel.isNullOrBlank()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = minLabel.orEmpty(),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontSize = 10.sp,
+                    color = colors.mutedForeground.copy(alpha = 0.8f),
+                )
+                Text(
+                    text = maxLabel.orEmpty(),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontSize = 10.sp,
+                    color = colors.mutedForeground.copy(alpha = 0.8f),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Smooth horizontal scroll row with edge-fade gradient cues and a sleek live position track
+ * whenever items overflow horizontally.
+ */
+@Composable
+fun StudioHorizontalScrollRow(
+    modifier: Modifier = Modifier,
+    accent: Color = LocalStudioColors.current.primary,
+    itemSpacing: Dp = 8.dp,
+    fadeWidth: Dp = 20.dp,
+    showScrollIndicator: Boolean = true,
+    content: @Composable RowScope.() -> Unit,
+) {
+    val colors = LocalStudioColors.current
+    val scrollState = rememberScrollState()
+    var viewportWidthPx by remember { mutableIntStateOf(0) }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .onSizeChanged { viewportWidthPx = it.width }
+                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                .drawWithContent {
+                    drawContent()
+                    val maxScroll = scrollState.maxValue
+                    if (maxScroll <= 0) return@drawWithContent
+                    val fadePx = fadeWidth.toPx().coerceAtMost(size.width * 0.2f)
+                    if (scrollState.value > 0) {
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                colors = listOf(Color.Transparent, Color.Black),
+                                startX = 0f,
+                                endX = fadePx,
+                            ),
+                            topLeft = Offset.Zero,
+                            size = Size(fadePx, size.height),
+                            blendMode = BlendMode.DstIn,
+                        )
+                    }
+                    if (scrollState.value < maxScroll) {
+                        val rightStart = (size.width - fadePx).coerceAtLeast(0f)
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                colors = listOf(Color.Black, Color.Transparent),
+                                startX = rightStart,
+                                endX = size.width,
+                            ),
+                            topLeft = Offset(rightStart, 0f),
+                            size = Size(fadePx, size.height),
+                            blendMode = BlendMode.DstIn,
+                        )
+                    }
+                }
+                .horizontalScroll(scrollState),
+            horizontalArrangement = Arrangement.spacedBy(itemSpacing),
+            verticalAlignment = Alignment.CenterVertically,
+            content = content,
+        )
+
+        if (showScrollIndicator && scrollState.maxValue > 0 && viewportWidthPx > 0) {
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(colors.background.copy(alpha = 0.82f))
+                    .border(0.5.dp, colors.border.copy(alpha = 0.7f), CircleShape),
+            ) {
+                val trackPx = with(LocalDensity.current) { maxWidth.toPx() }
+                val totalContentPx = (viewportWidthPx + scrollState.maxValue).toFloat().coerceAtLeast(1f)
+                val minThumbPx = with(LocalDensity.current) { 30.dp.toPx() }.coerceAtMost(trackPx)
+                val thumbPx = ((viewportWidthPx.toFloat() / totalContentPx) * trackPx)
+                    .coerceIn(minThumbPx, trackPx)
+                val scrollFraction = (scrollState.value.toFloat() / scrollState.maxValue.toFloat()).coerceIn(0f, 1f)
+                val thumbOffsetPx = (scrollFraction * (trackPx - thumbPx)).roundToInt()
+                val thumbWidthDp = with(LocalDensity.current) { thumbPx.toDp() }
+
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset(thumbOffsetPx, 0) }
+                        .width(thumbWidthDp)
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (scrollState.isScrollInProgress) accent else accent.copy(alpha = 0.65f),
+                        ),
+                )
             }
         }
     }

@@ -1,5 +1,7 @@
 package com.adamstudio.workspace.ui.dialogs
 
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
@@ -10,8 +12,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +21,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,18 +35,22 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DeleteForever
-import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Terminal
@@ -53,10 +60,7 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -69,9 +73,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -92,6 +98,7 @@ import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.ui.components.PulsingStatusDot
 import com.adamstudio.workspace.ui.components.StudioAnimatedDialogShell
 import com.adamstudio.workspace.ui.components.StudioDialogHeader
+import com.adamstudio.workspace.ui.components.StudioHorizontalScrollRow
 import com.adamstudio.workspace.ui.components.StudioInputField
 import com.adamstudio.workspace.ui.components.StudioInteractiveSurface
 import com.adamstudio.workspace.ui.components.StudioPremiumSwitchRow
@@ -99,7 +106,9 @@ import com.adamstudio.workspace.ui.components.StudioPrimaryButton
 import com.adamstudio.workspace.ui.components.StudioSecondaryButton
 import com.adamstudio.workspace.ui.components.StudioSectionSurface
 import com.adamstudio.workspace.ui.components.StudioSegmentedTabBar
+import com.adamstudio.workspace.ui.components.StudioSlider
 import com.adamstudio.workspace.ui.components.StudioTabItem
+import com.adamstudio.workspace.ui.components.studioVerticalScrollbar
 import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
 import com.adamstudio.workspace.ui.theme.paletteForSkin
@@ -123,9 +132,11 @@ fun SettingsDialog(
 ) {
     val colors = LocalStudioColors.current
     val haptic = LocalHapticFeedback.current
+    val context = LocalContext.current
     var tab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 4)) }
     var draft by remember(settings) { mutableStateOf(settings) }
     var revealSecrets by remember { mutableStateOf(false) }
+    var revealCloudSecrets by remember { mutableStateOf(false) }
     var confirmClearAll by remember { mutableStateOf(false) }
 
     val settingsTabs = remember {
@@ -185,8 +196,12 @@ fun SettingsDialog(
                     0 -> {
                         val keyCount = StudioFormatUtils.countApiKeys(draft.apiKey)
                         val allHealthy = keyPoolSummary?.let { it.cooldown == 0 && it.invalid == 0 && it.ready > 0 } ?: (keyCount > 0)
+                        val readyCount = keyPoolSummary?.ready ?: keyCount
+                        val cooldownCount = keyPoolSummary?.cooldown ?: 0
+                        val invalidCount = keyPoolSummary?.invalid ?: 0
 
                         StudioSectionSurface(accent = colors.primary) {
+                            // Clean unobstructed header + key counter pill
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -198,101 +213,253 @@ fun SettingsDialog(
                                     accent = colors.primary,
                                     modifier = Modifier.weight(1f),
                                 )
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    if (isVaultEncryptionReady) {
+                                Spacer(Modifier.width(8.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = if (keyCount > 0) colors.emerald.copy(alpha = 0.14f) else colors.amber.copy(alpha = 0.14f),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (keyCount > 0) colors.emerald.copy(alpha = 0.35f) else colors.amber.copy(alpha = 0.35f),
+                                    ),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        PulsingStatusDot(
+                                            color = if (keyCount > 0) colors.emerald else colors.amber,
+                                            active = keyCount > 0,
+                                            size = 6.dp,
+                                        )
+                                        Text(
+                                            text = if (keyCount > 0) "$keyCount Keys" else "Kosong",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (keyCount > 0) colors.emerald else colors.amber,
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Dedicated security & failover capability strip (zero crowding with title)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (isVaultEncryptionReady) {
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = colors.primary.copy(alpha = 0.11f),
+                                        border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.28f)),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Icon(Icons.Filled.Lock, null, tint = colors.primary, modifier = Modifier.size(11.dp))
+                                            Text(
+                                                text = "Tink AES-256",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = colors.primary,
+                                            )
+                                        }
+                                    }
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = colors.background.copy(alpha = 0.72f),
+                                    border = BorderStroke(1.dp, colors.border.copy(alpha = 0.7f)),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(
+                                        text = "Round-Robin • Auto-switch 429/503",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontSize = 10.sp,
+                                        color = colors.mutedForeground,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    )
+                                }
+                            }
+
+                            // Encrypted Vault Banner OR Multi-line Scrollable Key Editor
+                            if (!revealSecrets && keyCount > 0) {
+                                Surface(
+                                    shape = RoundedCornerShape(15.dp),
+                                    color = colors.background.copy(alpha = 0.88f),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        Brush.linearGradient(
+                                            listOf(
+                                                colors.primary.copy(alpha = 0.42f),
+                                                colors.border,
+                                            ),
+                                        ),
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(15.dp))
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            revealSecrets = true
+                                        },
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(11.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(38.dp)
+                                                .background(
+                                                    Brush.linearGradient(
+                                                        listOf(
+                                                            colors.primary.copy(alpha = 0.22f),
+                                                            colors.emerald.copy(alpha = 0.14f),
+                                                        ),
+                                                    ),
+                                                    RoundedCornerShape(11.dp),
+                                                )
+                                                .border(1.dp, colors.primary.copy(alpha = 0.35f), RoundedCornerShape(11.dp)),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(Icons.Filled.Shield, null, tint = colors.primary, modifier = Modifier.size(19.dp))
+                                        }
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            Text(
+                                                text = "$keyCount API Key Tersimpan Aman",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = colors.foreground,
+                                            )
+                                            Text(
+                                                text = "Disimpan terenkripsi. Ketuk untuk lihat atau edit.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontSize = 11.sp,
+                                                color = colors.mutedForeground,
+                                            )
+                                        }
                                         Surface(
-                                            shape = RoundedCornerShape(50),
-                                            color = colors.primary.copy(alpha = 0.12f),
-                                            border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.3f)),
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = colors.primary.copy(alpha = 0.14f),
+                                            border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.36f)),
                                         ) {
                                             Row(
-                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
                                             ) {
-                                                Icon(Icons.Filled.Lock, null, tint = colors.primary, modifier = Modifier.size(11.dp))
+                                                Icon(Icons.Filled.Visibility, null, tint = colors.primary, modifier = Modifier.size(14.dp))
                                                 Text(
-                                                    text = "Tink AES-256",
+                                                    text = "Edit",
                                                     style = MaterialTheme.typography.labelSmall,
-                                                    fontSize = 9.5.sp,
                                                     fontWeight = FontWeight.SemiBold,
                                                     color = colors.primary,
                                                 )
                                             }
                                         }
                                     }
-                                    Surface(
-                                        shape = RoundedCornerShape(50),
-                                        color = if (keyCount > 0) colors.emerald.copy(alpha = 0.14f) else colors.amber.copy(alpha = 0.14f),
-                                        border = BorderStroke(
-                                            1.dp,
-                                            if (keyCount > 0) colors.emerald.copy(alpha = 0.35f) else colors.amber.copy(alpha = 0.35f),
-                                        ),
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                        ) {
-                                            PulsingStatusDot(
-                                                color = if (keyCount > 0) colors.emerald else colors.amber,
-                                                active = keyCount > 0,
-                                                size = 6.dp,
-                                            )
-                                            Text(
-                                                text = if (keyCount > 0) "$keyCount Keys" else "Kosong",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = if (keyCount > 0) colors.emerald else colors.amber,
-                                            )
-                                        }
-                                    }
                                 }
-                            }
-
-                            var keysFocused by remember { mutableStateOf(false) }
-                            val keyBoxBorder by animateColorAsState(
-                                targetValue = if (keysFocused) colors.primary else colors.border,
-                                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                                label = "keys_box_border",
-                            )
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = colors.background.copy(alpha = 0.85f),
-                                border = BorderStroke(if (keysFocused) 1.4.dp else 1.dp, keyBoxBorder),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            } else {
+                                var keysFocused by remember { mutableStateOf(false) }
+                                val keyBoxBorder by animateColorAsState(
+                                    targetValue = if (keysFocused) colors.primary else colors.border,
+                                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                    label = "keys_box_border",
+                                )
+                                val keyEditorScroll = rememberScrollState()
+                                Surface(
+                                    shape = RoundedCornerShape(15.dp),
+                                    color = if (keysFocused) colors.background else colors.background.copy(alpha = 0.8f),
+                                    border = BorderStroke(if (keysFocused) 1.5.dp else 1.dp, keyBoxBorder),
+                                    modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    Box(modifier = Modifier.weight(1f)) {
-                                        if (!revealSecrets && keyCount > 0) {
+                                    Column(modifier = Modifier.fillMaxWidth()) {
+                                        // Quick action bar: key counter + Paste + Bersihkan + Sembunyikan
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .background(colors.secondary.copy(alpha = 0.36f))
+                                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
                                             Text(
-                                                text = "$keyCount API key tersimpan tersembunyi (ketuk ikon mata untuk edit)",
-                                                style = MaterialTheme.typography.bodySmall,
+                                                text = "$keyCount key terdeteksi",
+                                                style = MaterialTheme.typography.labelSmall,
                                                 fontFamily = JetBrainsMonoFontFamily,
-                                                fontSize = 12.sp,
-                                                lineHeight = 18.sp,
-                                                color = colors.foreground.copy(alpha = 0.85f),
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .clickable {
-                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                        revealSecrets = true
-                                                    },
+                                                fontSize = 10.5.sp,
+                                                color = if (keyCount > 0) colors.emerald else colors.mutedForeground,
                                             )
-                                        } else {
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                KeyEditorActionChip(
+                                                    icon = Icons.Filled.ContentPaste,
+                                                    label = "Paste",
+                                                    tint = colors.primary,
+                                                    onClick = {
+                                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                        val clip = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
+                                                        if (clip.isNotBlank()) {
+                                                            val merged = if (draft.apiKey.isBlank()) clip else "${draft.apiKey.trimEnd()}\n$clip"
+                                                            draft = draft.copy(apiKey = merged)
+                                                        }
+                                                    },
+                                                )
+                                                if (draft.apiKey.isNotEmpty()) {
+                                                    KeyEditorActionChip(
+                                                        icon = Icons.Filled.Close,
+                                                        label = "Hapus",
+                                                        tint = colors.destructive,
+                                                        onClick = { draft = draft.copy(apiKey = "") },
+                                                    )
+                                                }
+                                                if (keyCount > 0) {
+                                                    KeyEditorActionChip(
+                                                        icon = Icons.Filled.VisibilityOff,
+                                                        label = "Tutup",
+                                                        tint = colors.mutedForeground,
+                                                        onClick = { revealSecrets = false },
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        HorizontalDivider(color = colors.border.copy(alpha = 0.55f))
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 92.dp, max = 164.dp)
+                                                .studioVerticalScrollbar(
+                                                    scrollState = keyEditorScroll,
+                                                    thumbColor = colors.primary,
+                                                    width = 3.5.dp,
+                                                    endPadding = 4.dp,
+                                                )
+                                                .verticalScroll(keyEditorScroll)
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        ) {
                                             if (draft.apiKey.isEmpty()) {
                                                 Text(
-                                                    text = "AIzaSy... (1 per baris atau pisah koma)",
+                                                    text = "AIzaSy...\nTempel 1 API key per baris atau pisahkan dengan koma",
                                                     style = MaterialTheme.typography.bodySmall,
                                                     fontFamily = JetBrainsMonoFontFamily,
-                                                    fontSize = 12.sp,
-                                                    color = colors.mutedForeground.copy(alpha = 0.78f),
+                                                    fontSize = 11.5.sp,
+                                                    lineHeight = 18.sp,
+                                                    color = colors.mutedForeground.copy(alpha = 0.72f),
                                                 )
                                             }
                                             BasicTextField(
@@ -300,12 +467,13 @@ fun SettingsDialog(
                                                 onValueChange = { draft = draft.copy(apiKey = it) },
                                                 textStyle = MaterialTheme.typography.bodySmall.copy(
                                                     fontFamily = JetBrainsMonoFontFamily,
-                                                    fontSize = 12.sp,
+                                                    fontSize = 11.5.sp,
+                                                    lineHeight = 18.sp,
                                                     color = colors.foreground,
                                                 ),
                                                 cursorBrush = SolidColor(colors.primary),
-                                                minLines = 2,
-                                                maxLines = 5,
+                                                minLines = 3,
+                                                maxLines = 80,
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .onFocusChanged { keysFocused = it.isFocused }
@@ -313,145 +481,172 @@ fun SettingsDialog(
                                             )
                                         }
                                     }
-                                    IconButton(
-                                        onClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            revealSecrets = !revealSecrets
-                                        },
-                                        modifier = Modifier.size(34.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = if (revealSecrets) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                            contentDescription = if (revealSecrets) "Sembunyikan key" else "Tampilkan key",
-                                            tint = if (revealSecrets) colors.primary else colors.mutedForeground,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                    }
                                 }
                             }
 
-                            Text(
-                                text = "Rotasi otomatis Round-Robin dan langsung berpindah saat terkena limit 429 / 503.",
-                                style = MaterialTheme.typography.bodySmall,
-                                fontSize = 11.5.sp,
-                                lineHeight = 16.sp,
-                                color = colors.mutedForeground,
-                            )
-
+                            // 3-Metric Pool Health Bar
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
                             ) {
-                                Text(
-                                    text = "Status Pool",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = colors.mutedForeground,
+                                PoolHealthStatChip(
+                                    label = "Ready",
+                                    count = readyCount,
+                                    tint = colors.emerald,
+                                    active = readyCount > 0,
+                                    modifier = Modifier.weight(1f),
                                 )
-                                Surface(
-                                    shape = RoundedCornerShape(50),
-                                    color = if (allHealthy) colors.emerald.copy(alpha = 0.14f) else colors.amber.copy(alpha = 0.14f),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    ) {
-                                        PulsingStatusDot(
-                                            color = if (allHealthy) colors.emerald else colors.amber,
-                                            active = allHealthy,
-                                            size = 6.dp,
-                                        )
-                                        Text(
-                                            text = when {
-                                                keyPoolSummary == null -> if (keyCount > 0) "Siap digunakan" else "Belum diisi"
-                                                allHealthy -> "Semua sehat"
-                                                else -> "${keyPoolSummary.ready} Ready • ${keyPoolSummary.cooldown} Cool"
-                                            },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Medium,
-                                            color = if (allHealthy) colors.emerald else colors.amber,
-                                        )
-                                    }
-                                }
+                                PoolHealthStatChip(
+                                    label = "Cooldown",
+                                    count = cooldownCount,
+                                    tint = colors.amber,
+                                    active = cooldownCount > 0,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                PoolHealthStatChip(
+                                    label = "Invalid",
+                                    count = invalidCount,
+                                    tint = colors.destructive,
+                                    active = invalidCount > 0,
+                                    modifier = Modifier.weight(1f),
+                                )
                             }
 
+                            // Action Row: Probe Keys & Reset Cooldown
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 StudioInteractiveSurface(
                                     onClick = {
                                         onSaveSettings(draft)
                                         onProbeKeys()
                                     },
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = colors.primary.copy(alpha = 0.13f),
-                                    borderColor = colors.primary.copy(alpha = 0.42f),
+                                    shape = RoundedCornerShape(13.dp),
+                                    color = colors.primary.copy(alpha = 0.14f),
+                                    borderColor = colors.primary.copy(alpha = 0.44f),
                                     modifier = Modifier
                                         .weight(1f)
+                                        .height(44.dp)
                                         .testTag("settings_probe_keys_button"),
                                 ) {
                                     Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 10.dp),
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                                     ) {
-                                        Icon(Icons.Filled.Refresh, null, tint = colors.primary, modifier = Modifier.size(15.dp))
+                                        Icon(Icons.Filled.Refresh, null, tint = colors.primary, modifier = Modifier.size(16.dp))
                                         Text(
                                             text = "Probe Keys",
-                                            style = MaterialTheme.typography.labelMedium,
+                                            style = MaterialTheme.typography.labelLarge,
                                             fontWeight = FontWeight.SemiBold,
                                             color = colors.primary,
+                                            maxLines = 1,
                                         )
                                     }
                                 }
                                 StudioSecondaryButton(
                                     text = "Reset Cooldown",
+                                    icon = Icons.Filled.Restore,
                                     onClick = onClearKeyCooldowns,
                                     modifier = Modifier.weight(1f),
                                 )
                             }
 
+                            // Scrollable Key Pool List (shows all keys smoothly without hard cutoffs)
                             keyPoolSummary?.let { sum ->
                                 if (sum.items.isNotEmpty()) {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .background(colors.background.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
-                                            .padding(10.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    val poolListScroll = rememberScrollState()
+                                    Surface(
+                                        shape = RoundedCornerShape(13.dp),
+                                        color = colors.background.copy(alpha = 0.72f),
+                                        border = BorderStroke(1.dp, colors.border.copy(alpha = 0.8f)),
+                                        modifier = Modifier.fillMaxWidth(),
                                     ) {
-                                        sum.items.take(8).forEach { item ->
-                                            val tint = when (item.status) {
-                                                "ready" -> colors.emerald
-                                                "cooldown" -> colors.amber
-                                                else -> colors.destructive
-                                            }
+                                        Column(modifier = Modifier.fillMaxWidth()) {
                                             Row(
-                                                modifier = Modifier.fillMaxWidth(),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .background(colors.secondary.copy(alpha = 0.3f))
+                                                    .padding(horizontal = 11.dp, vertical = 6.dp),
                                                 horizontalArrangement = Arrangement.SpaceBetween,
                                                 verticalAlignment = Alignment.CenterVertically,
                                             ) {
-                                                Text(item.label, fontFamily = JetBrainsMonoFontFamily, fontSize = 11.5.sp, color = colors.mutedForeground)
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                                ) {
-                                                    PulsingStatusDot(color = tint, active = item.status == "ready", size = 6.dp)
-                                                    Text(
-                                                        text = if (item.cooldownRemainingSec > 0) "${item.status.uppercase()} (${item.cooldownRemainingSec}s)" else item.status.uppercase(),
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = tint,
+                                                Text(
+                                                    text = "Daftar Key (${sum.items.size})",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = colors.foreground,
+                                                )
+                                                Text(
+                                                    text = if (sum.items.size > 5) "Scroll untuk semua" else if (allHealthy) "Semua sehat" else "Status live",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontFamily = JetBrainsMonoFontFamily,
+                                                    fontSize = 10.sp,
+                                                    color = colors.mutedForeground,
+                                                )
+                                            }
+                                            HorizontalDivider(color = colors.border.copy(alpha = 0.55f))
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(max = 196.dp)
+                                                    .studioVerticalScrollbar(
+                                                        scrollState = poolListScroll,
+                                                        thumbColor = colors.primary,
+                                                        width = 3.5.dp,
+                                                        endPadding = 4.dp,
                                                     )
+                                                    .verticalScroll(poolListScroll)
+                                                    .padding(horizontal = 11.dp, vertical = 6.dp),
+                                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                            ) {
+                                                sum.items.forEachIndexed { idx, item ->
+                                                    val tint = when (item.status) {
+                                                        "ready" -> colors.emerald
+                                                        "cooldown" -> colors.amber
+                                                        else -> colors.destructive
+                                                    }
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(vertical = 5.dp),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                    ) {
+                                                        Text(
+                                                            text = item.label,
+                                                            fontFamily = JetBrainsMonoFontFamily,
+                                                            fontSize = 11.5.sp,
+                                                            color = colors.foreground.copy(alpha = 0.85f),
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f),
+                                                        )
+                                                        Surface(
+                                                            shape = RoundedCornerShape(50),
+                                                            color = tint.copy(alpha = 0.12f),
+                                                            border = BorderStroke(0.8.dp, tint.copy(alpha = 0.3f)),
+                                                        ) {
+                                                            Row(
+                                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                            ) {
+                                                                PulsingStatusDot(color = tint, active = item.status == "ready", size = 5.dp)
+                                                                Text(
+                                                                    text = if (item.cooldownRemainingSec > 0) "${item.status.uppercase()} ${item.cooldownRemainingSec}s" else item.status.uppercase(),
+                                                                    style = MaterialTheme.typography.labelSmall,
+                                                                    fontFamily = JetBrainsMonoFontFamily,
+                                                                    fontSize = 9.5.sp,
+                                                                    fontWeight = FontWeight.SemiBold,
+                                                                    color = tint,
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                    if (idx < sum.items.lastIndex) {
+                                                        HorizontalDivider(color = colors.border.copy(alpha = 0.32f))
+                                                    }
                                                 }
                                             }
-                                        }
-                                        if (sum.items.size > 8) {
-                                            Text(
-                                                text = "+${sum.items.size - 8} key lainnya",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = colors.mutedForeground,
-                                            )
                                         }
                                     }
                                 }
@@ -471,32 +666,36 @@ fun SettingsDialog(
                                     modifier = Modifier.weight(1f),
                                 )
                                 Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = colors.secondary,
-                                    border = BorderStroke(1.dp, colors.border),
+                                    shape = RoundedCornerShape(9.dp),
+                                    color = if (revealCloudSecrets) colors.violet.copy(alpha = 0.15f) else colors.secondary,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (revealCloudSecrets) colors.violet.copy(alpha = 0.42f) else colors.border,
+                                    ),
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
+                                        .clip(RoundedCornerShape(9.dp))
                                         .clickable {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            revealSecrets = !revealSecrets
+                                            revealCloudSecrets = !revealCloudSecrets
                                         },
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                                     ) {
                                         Icon(
-                                            imageVector = if (revealSecrets) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                            imageVector = if (revealCloudSecrets) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
                                             contentDescription = null,
-                                            tint = if (revealSecrets) colors.primary else colors.mutedForeground,
+                                            tint = if (revealCloudSecrets) colors.violet else colors.mutedForeground,
                                             modifier = Modifier.size(13.dp),
                                         )
                                         Text(
-                                            text = if (revealSecrets) "Sembunyikan" else "Tampilkan",
+                                            text = if (revealCloudSecrets) "Sembunyikan" else "Tampilkan",
                                             style = MaterialTheme.typography.labelSmall,
-                                            fontSize = 10.sp,
-                                            color = colors.mutedForeground,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = if (revealCloudSecrets) colors.violet else colors.mutedForeground,
                                         )
                                     }
                                 }
@@ -509,7 +708,8 @@ fun SettingsDialog(
                                 placeholder = "ghp_... atau github_pat_...",
                                 leadingIcon = Icons.Filled.VpnKey,
                                 monospace = true,
-                                visualTransformation = if (revealSecrets) VisualTransformation.None else PasswordVisualTransformation(),
+                                showClearButton = true,
+                                visualTransformation = if (revealCloudSecrets) VisualTransformation.None else PasswordVisualTransformation(),
                                 accent = colors.violet,
                             )
                             StudioInputField(
@@ -519,7 +719,8 @@ fun SettingsDialog(
                                 placeholder = "dtn_...",
                                 leadingIcon = Icons.Filled.Terminal,
                                 monospace = true,
-                                visualTransformation = if (revealSecrets) VisualTransformation.None else PasswordVisualTransformation(),
+                                showClearButton = true,
+                                visualTransformation = if (revealCloudSecrets) VisualTransformation.None else PasswordVisualTransformation(),
                                 accent = colors.violet,
                             )
                             StudioInputField(
@@ -529,15 +730,8 @@ fun SettingsDialog(
                                 placeholder = "https://app.daytona.io/api",
                                 leadingIcon = Icons.Filled.Cloud,
                                 monospace = true,
-                                accent = colors.violet,
-                            )
-                            StudioInputField(
-                                value = draft.serverUrl,
-                                onValueChange = { draft = draft.copy(serverUrl = it) },
-                                label = "Optional Server URL",
-                                placeholder = "Kosongkan untuk koneksi langsung dari Android",
-                                leadingIcon = Icons.Filled.Dns,
-                                monospace = true,
+                                showClearButton = true,
+                                helperText = "Endpoint cloud sandbox VM untuk tool Daytona & Live Preview.",
                                 accent = colors.violet,
                             )
                         }
@@ -592,15 +786,14 @@ fun SettingsDialog(
                                 badge = "${draft.contextRecentMessages} pesan",
                                 accent = colors.primary,
                             )
-                            Slider(
+                            StudioSlider(
                                 value = draft.contextRecentMessages.toFloat(),
                                 onValueChange = { draft = draft.copy(contextRecentMessages = it.roundToInt().coerceIn(4, 40)) },
                                 valueRange = 4f..40f,
-                                colors = SliderDefaults.colors(
-                                    thumbColor = colors.primary,
-                                    activeTrackColor = colors.primary,
-                                    inactiveTrackColor = colors.secondary,
-                                ),
+                                stepSize = 1f,
+                                minLabel = "4 pesan",
+                                maxLabel = "40 pesan",
+                                accent = colors.primary,
                             )
 
                             SliderHeaderRow(
@@ -608,18 +801,17 @@ fun SettingsDialog(
                                 badge = if (draft.maxHistoryMessages <= 0) "Tanpa Batas" else "${draft.maxHistoryMessages} pesan",
                                 accent = colors.primary,
                             )
-                            Slider(
+                            StudioSlider(
                                 value = draft.maxHistoryMessages.toFloat(),
                                 onValueChange = {
                                     val snapped = (it / 2f).roundToInt() * 2
                                     draft = draft.copy(maxHistoryMessages = snapped.coerceIn(0, 60))
                                 },
                                 valueRange = 0f..60f,
-                                colors = SliderDefaults.colors(
-                                    thumbColor = colors.primary,
-                                    activeTrackColor = colors.primary,
-                                    inactiveTrackColor = colors.secondary,
-                                ),
+                                stepSize = 2f,
+                                minLabel = "Tanpa batas",
+                                maxLabel = "60 pesan",
+                                accent = colors.primary,
                             )
 
                             HorizontalDivider(color = colors.border.copy(alpha = 0.55f))
@@ -646,15 +838,18 @@ fun SettingsDialog(
                     }
 
                     2 -> {
+                        val activePreset = PersonaCatalog.PRESETS.firstOrNull { it.id == draft.activePersonaId }
+                        val isInstructionCustomized = activePreset != null && draft.systemInstruction != activePreset.systemInstruction
+
                         StudioSectionSurface(accent = colors.primary) {
                             SectionTitleWithIcon(
                                 icon = Icons.Filled.AutoAwesome,
                                 title = "Persona & System Instruction",
                                 accent = colors.primary,
                             )
-                            Row(
-                                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            StudioHorizontalScrollRow(
+                                accent = colors.primary,
+                                itemSpacing = 8.dp,
                             ) {
                                 PersonaCatalog.PRESETS.forEach { preset ->
                                     val selected = draft.activePersonaId == preset.id
@@ -672,20 +867,50 @@ fun SettingsDialog(
                                 }
                             }
 
-                            PersonaCatalog.PRESETS.firstOrNull { it.id == draft.activePersonaId }?.let { activePreset ->
+                            activePreset?.let { preset ->
                                 Surface(
-                                    shape = RoundedCornerShape(11.dp),
-                                    color = colors.primary.copy(alpha = 0.08f),
-                                    border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.22f)),
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = colors.primary.copy(alpha = 0.09f),
+                                    border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.24f)),
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    Text(
-                                        text = activePreset.tagline,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontSize = 11.5.sp,
-                                        color = colors.primary,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 11.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(
+                                            text = preset.tagline,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontSize = 11.5.sp,
+                                            color = colors.primary,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        if (isInstructionCustomized) {
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = colors.primary.copy(alpha = 0.16f),
+                                                border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.38f)),
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .clickable {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        draft = draft.copy(systemInstruction = preset.systemInstruction)
+                                                    },
+                                            ) {
+                                                Text(
+                                                    text = "Reset Preset",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = colors.primary,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
 
@@ -696,7 +921,9 @@ fun SettingsDialog(
                                 placeholder = "Instruksi khusus perilaku AI…",
                                 singleLine = false,
                                 minLines = 4,
-                                maxLines = 6,
+                                maxLines = 12,
+                                maxAreaHeight = 168.dp,
+                                helperText = "Mengatur gaya bahasa, peran arsitektur, dan aturan dasar respons AI.",
                                 accent = colors.primary,
                             )
 
@@ -705,23 +932,26 @@ fun SettingsDialog(
                                 badge = "${draft.maxOutputTokens} tok",
                                 accent = colors.primary,
                             )
-                            Slider(
+                            StudioSlider(
                                 value = draft.maxOutputTokens.toFloat(),
                                 onValueChange = { draft = draft.copy(maxOutputTokens = ((it / 1024f).roundToInt() * 1024).coerceIn(1024, 65536)) },
                                 valueRange = 1024f..65536f,
-                                colors = SliderDefaults.colors(
-                                    thumbColor = colors.primary,
-                                    activeTrackColor = colors.primary,
-                                    inactiveTrackColor = colors.secondary,
-                                ),
+                                stepSize = 1024f,
+                                minLabel = "1K tok",
+                                maxLabel = "64K tok",
+                                accent = colors.primary,
                             )
 
                             val caps = ModelCatalog.getModelThinkingCapabilities(activeModelId)
                             if (caps.supported) {
-                                Text("Thinking Level (${caps.note})", style = MaterialTheme.typography.labelMedium, color = colors.foreground)
-                                Row(
-                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                SliderHeaderRow(
+                                    label = "Thinking Level",
+                                    badge = caps.note,
+                                    accent = colors.primary,
+                                )
+                                StudioHorizontalScrollRow(
+                                    accent = colors.primary,
+                                    itemSpacing = 8.dp,
                                 ) {
                                     caps.supportedLevels.forEach { level ->
                                         StudioSelectablePill(
@@ -772,6 +1002,7 @@ fun SettingsDialog(
                                     placeholder = "gemini-2.5-flash",
                                     leadingIcon = Icons.Filled.Memory,
                                     monospace = true,
+                                    showClearButton = true,
                                     accent = colors.emerald,
                                 )
                             }
@@ -787,15 +1018,14 @@ fun SettingsDialog(
                                     badge = "${draft.autoContinueMaxRetries}x",
                                     accent = colors.emerald,
                                 )
-                                Slider(
+                                StudioSlider(
                                     value = draft.autoContinueMaxRetries.toFloat(),
                                     onValueChange = { draft = draft.copy(autoContinueMaxRetries = it.roundToInt().coerceIn(1, 8)) },
                                     valueRange = 1f..8f,
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = colors.emerald,
-                                        activeTrackColor = colors.emerald,
-                                        inactiveTrackColor = colors.secondary,
-                                    ),
+                                    stepSize = 1f,
+                                    minLabel = "1x",
+                                    maxLabel = "8x",
+                                    accent = colors.emerald,
                                 )
                             }
 
@@ -803,15 +1033,62 @@ fun SettingsDialog(
 
                             Text("Mode Speech-to-Text", style = MaterialTheme.typography.labelMedium, color = colors.foreground)
                             Row(
-                                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 SttMode.entries.forEach { mode ->
-                                    StudioSelectablePill(
-                                        label = mode.label,
-                                        selected = draft.sttMode == mode,
-                                        onClick = { draft = draft.copy(sttMode = mode) },
+                                    val selected = draft.sttMode == mode
+                                    val pillBg by animateColorAsState(
+                                        targetValue = if (selected) colors.emerald.copy(alpha = 0.14f) else colors.background.copy(alpha = 0.72f),
+                                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                        label = "stt_bg",
                                     )
+                                    val pillBorder by animateColorAsState(
+                                        targetValue = if (selected) colors.emerald else colors.border,
+                                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                        label = "stt_border",
+                                    )
+                                    StudioInteractiveSurface(
+                                        onClick = { draft = draft.copy(sttMode = mode) },
+                                        shape = RoundedCornerShape(13.dp),
+                                        color = pillBg,
+                                        borderColor = pillBorder,
+                                        borderWidth = if (selected) 1.5.dp else 1.dp,
+                                        pressedScale = 0.96f,
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 11.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = if (mode == SttMode.AI) Icons.Filled.GraphicEq else Icons.Filled.Mic,
+                                                contentDescription = null,
+                                                tint = if (selected) colors.emerald else colors.mutedForeground,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                                Text(
+                                                    text = mode.label,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                    color = if (selected) colors.emerald else colors.foreground,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    text = if (mode == SttMode.AI) "Akurasi tinggi" else "Langsung OS",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontSize = 10.sp,
+                                                    color = colors.mutedForeground,
+                                                    maxLines = 1,
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
 
@@ -1128,7 +1405,6 @@ fun SettingsDialog(
                             githubToken = draft.githubToken,
                             daytonaApiKey = draft.daytonaApiKey,
                             daytonaApiUrl = draft.daytonaApiUrl,
-                            serverUrl = draft.serverUrl,
                         )
                     }
                     .padding(horizontal = 10.dp, vertical = 4.dp),
@@ -1265,6 +1541,85 @@ private fun SliderHeaderRow(
 }
 
 @Composable
+private fun KeyEditorActionChip(
+    icon: ImageVector,
+    label: String,
+    tint: androidx.compose.ui.graphics.Color,
+    onClick: () -> Unit,
+) {
+    val haptic = LocalHapticFeedback.current
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = tint.copy(alpha = 0.12f),
+        border = BorderStroke(1.dp, tint.copy(alpha = 0.32f)),
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .clickable {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            },
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(icon, null, tint = tint, modifier = Modifier.size(12.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = tint,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PoolHealthStatChip(
+    label: String,
+    count: Int,
+    tint: androidx.compose.ui.graphics.Color,
+    active: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalStudioColors.current
+    val effectiveTint = if (active) tint else colors.mutedForeground
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = if (active) tint.copy(alpha = 0.1f) else colors.background.copy(alpha = 0.7f),
+        border = BorderStroke(1.dp, if (active) tint.copy(alpha = 0.3f) else colors.border.copy(alpha = 0.75f)),
+        modifier = modifier,
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                PulsingStatusDot(color = effectiveTint, active = active && count > 0, size = 5.dp)
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontSize = 10.sp,
+                    color = colors.mutedForeground,
+                )
+            }
+            Text(
+                text = count.toString(),
+                style = MaterialTheme.typography.titleSmall,
+                fontFamily = JetBrainsMonoFontFamily,
+                fontWeight = FontWeight.Bold,
+                color = effectiveTint,
+            )
+        }
+    }
+}
+
+@Composable
 private fun StudioSelectablePill(
     label: String,
     selected: Boolean,
@@ -1292,7 +1647,7 @@ private fun StudioSelectablePill(
         modifier = modifier,
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
         ) {

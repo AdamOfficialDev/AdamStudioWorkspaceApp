@@ -26,7 +26,6 @@ import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.domain.WorkspaceEngine
 import com.adamstudio.workspace.domain.WorkspaceToolHelpers
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -36,9 +35,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
-import okhttp3.sse.EventSource
-import okhttp3.sse.EventSourceListener
-import okhttp3.sse.EventSources
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -126,24 +122,6 @@ class GeminiEngine(
                 callbacks = callbacks,
             )
             return@withContext
-        }
-
-        // Optional Server URL proxy mode
-        val serverUrl = settings.serverUrl.trim().trimEnd('/')
-        if (serverUrl.isNotBlank()) {
-            val handled = tryServerUrlChat(
-                serverUrl = serverUrl,
-                model = model,
-                messages = messages,
-                settings = settings,
-                builderMode = builderMode,
-                workspaceInitial = workspaceInitial,
-                githubProject = githubProject,
-                sessionSystemInstruction = sessionSystemInstruction,
-                continueFrom = continueFrom,
-                callbacks = callbacks,
-            )
-            if (handled) return@withContext
         }
 
         val apiKeys = StudioFormatUtils.parseUniqueApiKeys(settings.apiKey)
@@ -598,115 +576,6 @@ class GeminiEngine(
             errorMessage = lastError,
             retryable = lastRetryable,
         )
-    }
-
-    private suspend fun tryServerUrlChat(
-        serverUrl: String,
-        model: String,
-        messages: List<ChatMessage>,
-        settings: AppSettings,
-        builderMode: BuilderMode,
-        workspaceInitial: VirtualWorkspace?,
-        githubProject: GitHubProjectContext?,
-        sessionSystemInstruction: String?,
-        continueFrom: String?,
-        callbacks: GeminiStreamCallbacks,
-    ): Boolean {
-        return try {
-            val msgsArr = JSONArray()
-            messages.forEach { m ->
-                val obj = JSONObject()
-                    .put("id", m.id)
-                    .put("role", m.role)
-                    .put("content", m.content)
-                msgsArr.put(obj)
-            }
-            val bodyJson = JSONObject()
-                .put("model", model)
-                .put("messages", msgsArr)
-                .put("builderMode", builderMode.id)
-                .put("systemInstruction", sessionSystemInstruction ?: settings.systemInstruction)
-                .put("maxOutputTokens", settings.maxOutputTokens)
-                .put("includeThoughts", settings.includeThoughts)
-                .put("thinkingLevel", settings.thinkingLevel.id)
-                .put("enableGoogleSearch", settings.enableGoogleSearch)
-                .put("enableUrlContext", settings.enableUrlContext)
-                .put("autoFallbackOnOverload", settings.autoFallbackOnOverload)
-                .put("fallbackModel", settings.fallbackModel)
-            if (!continueFrom.isNullOrBlank()) bodyJson.put("continueFrom", continueFrom)
-            if (githubProject != null) {
-                bodyJson.put("githubProject", JSONObject().put("owner", githubProject.owner).put("repo", githubProject.repo).put("branch", githubProject.branch).put("agenticToolsEnabled", githubProject.agenticToolsEnabled))
-            }
-            if (workspaceInitial != null) {
-                val filesObj = JSONObject()
-                workspaceInitial.files.forEach { (p, f) ->
-                    filesObj.put(p, JSONObject().put("path", f.path).put("content", f.content).put("language", f.language))
-                }
-                bodyJson.put("workspaceSnapshot", JSONObject().put("files", filesObj).put("projectId", workspaceInitial.projectId ?: ""))
-            }
-
-            val req = Request.Builder()
-                .url("$serverUrl/api/chat")
-                .addHeader("Content-Type", "application/json")
-                .apply {
-                    val keys = StudioFormatUtils.parseUniqueApiKeys(settings.apiKey)
-                    if (keys.isNotEmpty()) addHeader("x-gemini-api-key", keys.joinToString(","))
-                    if (settings.githubToken.isNotBlank()) addHeader("x-github-token", settings.githubToken.trim())
-                }
-                .post(bodyJson.toString().toRequestBody(mediaJson))
-                .build()
-
-            val done = CompletableDeferred<Boolean>()
-            val factory = EventSources.createFactory(streamClient)
-            val listener = object : EventSourceListener() {
-                override fun onEvent(
-                    eventSource: EventSource,
-                    id: String?,
-                    type: String?,
-                    data: String,
-                ) {
-                    val eventName = type ?: "message"
-                    val obj = runCatching { JSONObject(data.trim()) }.getOrNull() ?: return
-                    when (eventName) {
-                        "delta" -> callbacks.onDelta(obj.optString("text"))
-                        "thought" -> callbacks.onThought(obj.optString("text"))
-                        "status" -> callbacks.onStatus(obj.optString("message"))
-                        "error" -> callbacks.onError(obj.optString("message"), obj.optBoolean("retryable", true))
-                        "done" -> callbacks.onFinish(
-                            obj.optString("usedModel", model),
-                            obj.optString("finishReason").ifBlank { null },
-                        )
-                    }
-                }
-
-                override fun onClosed(eventSource: EventSource) {
-                    if (!done.isCompleted) done.complete(true)
-                }
-
-                override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
-                    val code = response?.code
-                    val msg = if (code != null && !response.isSuccessful) {
-                        "Server URL error ($code)"
-                    } else {
-                        "Gagal terhubung ke Server URL ($serverUrl): ${t?.message ?: "koneksi terputus"}"
-                    }
-                    callbacks.onError(msg, true)
-                    if (!done.isCompleted) done.complete(true)
-                }
-            }
-            val eventSource = factory.newEventSource(req, listener)
-            try {
-                done.await()
-            } finally {
-                eventSource.cancel()
-            }
-            true
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            callbacks.onError("Gagal terhubung ke Server URL ($serverUrl): ${e.message}", true)
-            true
-        }
     }
 
     private fun buildGeminiContents(messages: List<ChatMessage>, continueFrom: String?): JSONArray {
