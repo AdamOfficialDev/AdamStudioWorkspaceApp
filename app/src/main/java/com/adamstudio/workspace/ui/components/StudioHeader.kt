@@ -23,6 +23,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -41,13 +42,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
@@ -58,28 +63,23 @@ import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardCommandKey
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Source
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -89,6 +89,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
@@ -97,6 +98,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -226,11 +228,21 @@ fun StudioHeader(
                     modifier = Modifier.weight(1f),
                     contentAlignment = Alignment.CenterStart,
                 ) {
+                    val isEmergent = activeConversation?.builderMode == BuilderMode.EMERGENT
+                    val isPinned = activeConversation?.pinned == true
+                    val capsuleAccent = when {
+                        isPinned -> colors.amber
+                        isEmergent -> colors.emerald
+                        else -> colors.primary
+                    }
                     val capsuleInteraction = remember { MutableInteractionSource() }
                     val capsulePressed by capsuleInteraction.collectIsPressedAsState()
                     val capsuleScale by animateFloatAsState(
-                        targetValue = if (capsulePressed) 0.97f else 1f,
-                        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                        targetValue = if (capsulePressed) 0.965f else 1f,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                            stiffness = Spring.StiffnessMedium,
+                        ),
                         label = "capsule_scale",
                     )
                     val capsuleArrowRot by animateFloatAsState(
@@ -239,18 +251,32 @@ fun StudioHeader(
                         label = "capsule_arrow",
                     )
                     val capsuleBorder by animateColorAsState(
-                        targetValue = if (showSessionMenu) colors.primary.copy(alpha = 0.55f) else colors.border,
+                        targetValue = when {
+                            showSessionMenu -> capsuleAccent.copy(alpha = 0.72f)
+                            streamState.isStreaming -> capsuleAccent.copy(alpha = 0.45f)
+                            isEmergent -> colors.emerald.copy(alpha = 0.34f)
+                            else -> colors.border
+                        },
                         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                         label = "capsule_border",
+                    )
+                    val capsuleBg by animateColorAsState(
+                        targetValue = when {
+                            showSessionMenu -> lerp(colors.card, capsuleAccent, 0.12f)
+                            isEmergent -> lerp(colors.card, colors.emerald, 0.06f)
+                            else -> colors.card
+                        },
+                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                        label = "capsule_bg",
                     )
 
                     Surface(
                         shape = RoundedCornerShape(50),
-                        color = colors.card,
-                        border = BorderStroke(1.dp, capsuleBorder),
+                        color = capsuleBg,
+                        border = BorderStroke(if (showSessionMenu) 1.2.dp else 1.dp, capsuleBorder),
                         modifier = Modifier
                             .scale(capsuleScale)
-                            .widthIn(max = if (isWide) 320.dp else 250.dp)
+                            .widthIn(max = if (isWide) 330.dp else 255.dp)
                             .height(pillHeight)
                             .clip(RoundedCornerShape(50))
                             .clickable(
@@ -264,16 +290,31 @@ fun StudioHeader(
                             .testTag("header_session_capsule"),
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = if (isTight) 10.dp else 12.dp),
+                            modifier = Modifier.padding(
+                                start = if (isTight) 7.dp else 8.dp,
+                                end = if (isTight) 9.dp else 11.dp,
+                            ),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Icon(
-                                imageVector = if (activeConversation?.pinned == true) Icons.Filled.PushPin else Icons.Filled.AutoAwesome,
-                                contentDescription = null,
-                                tint = if (activeConversation?.pinned == true) colors.amber else colors.primary,
-                                modifier = Modifier.size(14.dp),
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(if (isTight) 20.dp else 22.dp)
+                                    .background(capsuleAccent.copy(alpha = 0.16f), CircleShape)
+                                    .border(1.dp, capsuleAccent.copy(alpha = 0.32f), CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = when {
+                                        isPinned -> Icons.Filled.PushPin
+                                        isEmergent -> Icons.Filled.RocketLaunch
+                                        else -> Icons.Filled.AutoAwesome
+                                    },
+                                    contentDescription = null,
+                                    tint = capsuleAccent,
+                                    modifier = Modifier.size(11.dp),
+                                )
+                            }
                             AnimatedContent(
                                 targetState = activeConversation?.title ?: "Adam Studio",
                                 transitionSpec = {
@@ -293,110 +334,49 @@ fun StudioHeader(
                                 )
                             }
                             if (demoMode) {
-                                Text(
-                                    text = "DEMO",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontSize = 9.5.sp,
-                                    color = colors.amber,
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    modifier = Modifier
-                                        .background(colors.amber.copy(alpha = 0.16f), RoundedCornerShape(6.dp))
-                                        .padding(horizontal = 5.dp, vertical = 1.dp),
-                                )
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = colors.amber.copy(alpha = 0.16f),
+                                    border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.36f)),
+                                ) {
+                                    Text(
+                                        text = "DEMO",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = colors.amber,
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                    )
+                                }
                             }
                             if (showIdeBadgeInsideCapsule) {
-                                Text(
-                                    text = "IDE",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontSize = 10.sp,
-                                    color = colors.emerald,
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    modifier = Modifier
-                                        .background(colors.emerald.copy(alpha = 0.14f), RoundedCornerShape(6.dp))
-                                        .padding(horizontal = 5.dp, vertical = 1.dp),
-                                )
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = colors.emerald.copy(alpha = 0.15f),
+                                    border = BorderStroke(1.dp, colors.emerald.copy(alpha = 0.36f)),
+                                ) {
+                                    Text(
+                                        text = "E1",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = colors.emerald,
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                    )
+                                }
                             }
                             if (activeConversation != null && !isTight) {
                                 Icon(
                                     imageVector = Icons.Filled.KeyboardArrowDown,
                                     contentDescription = null,
-                                    tint = colors.mutedForeground,
+                                    tint = if (showSessionMenu) capsuleAccent else colors.mutedForeground,
                                     modifier = Modifier
                                         .size(14.dp)
                                         .rotate(capsuleArrowRot),
                                 )
                             }
-                        }
-                    }
-
-                    if (activeConversation != null) {
-                        DropdownMenu(
-                            expanded = showSessionMenu,
-                            onDismissRequest = { showSessionMenu = false },
-                            modifier = Modifier
-                                .widthIn(min = 250.dp, max = 300.dp)
-                                .background(colors.popover),
-                        ) {
-                            val totalPrompt = activeConversation.messages.sumOf { it.usage?.promptTokenCount ?: 0 }
-                            val totalOut = activeConversation.messages.sumOf { it.usage?.candidatesTokenCount ?: 0 }
-                            val totalCost = activeConversation.messages.sumOf {
-                                ModelCatalog.estimateCostNumber(it.model ?: activeConversation.model, it.usage)
-                            }
-                            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
-                                Text(
-                                    text = activeConversation.title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = colors.foreground,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Spacer(Modifier.height(6.dp))
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .background(colors.muted, RoundedCornerShape(10.dp))
-                                        .padding(8.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    StatMiniCol("Pesan", "${activeConversation.messages.size}")
-                                    StatMiniCol("Token", StudioFormatUtils.formatCompactTokens(totalPrompt + totalOut))
-                                    StatMiniCol("Est. Biaya", if (totalCost <= 0) "$0.00" else "$${"%.4f".format(totalCost)}")
-                                }
-                            }
-                            HorizontalDivider(color = colors.border)
-                            DropdownMenuItem(
-                                text = { Text("Ubah Judul Sesi") },
-                                leadingIcon = { Icon(Icons.Filled.Edit, null, modifier = Modifier.size(18.dp)) },
-                                onClick = {
-                                    showSessionMenu = false
-                                    renameDraft = activeConversation.title
-                                    showRenameDialog = true
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text(if (activeConversation.pinned) "Lepas Pin" else "Sematkan Sesi") },
-                                leadingIcon = { Icon(Icons.Filled.PushPin, null, modifier = Modifier.size(18.dp)) },
-                                onClick = {
-                                    showSessionMenu = false
-                                    onTogglePinConversation(activeConversation.id)
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Export Markdown (.md)") },
-                                leadingIcon = { Icon(Icons.Filled.FileUpload, null, modifier = Modifier.size(18.dp)) },
-                                onClick = {
-                                    showSessionMenu = false
-                                    onExportMarkdown()
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Export JSON (.json)") },
-                                leadingIcon = { Icon(Icons.Filled.Code, null, modifier = Modifier.size(18.dp)) },
-                                onClick = {
-                                    showSessionMenu = false
-                                    onExportJson()
-                                },
-                            )
                         }
                     }
                 }
@@ -570,74 +550,6 @@ fun StudioHeader(
                                 }
                             }
 
-                            if (activeConversation != null) {
-                                DropdownMenu(
-                                    expanded = showContextMenu,
-                                    onDismissRequest = { showContextMenu = false },
-                                    modifier = Modifier
-                                        .widthIn(min = 260.dp, max = 310.dp)
-                                        .background(colors.popover),
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(14.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Text("Context Telemetry", style = MaterialTheme.typography.titleSmall)
-                                            Text(
-                                                text = "${contextTelemetry.usagePct}%",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontFamily = JetBrainsMonoFontFamily,
-                                                color = colors.primary,
-                                            )
-                                        }
-                                        Text(
-                                            text = "${contextTelemetry.modeLabel} • ${contextTelemetry.tokenEstimate} / ${StudioFormatUtils.formatCompactTokens(contextTelemetry.contextLimit)} tok",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = colors.mutedForeground,
-                                        )
-                                        LinearProgressIndicator(
-                                            progress = { (contextTelemetry.usagePct / 100f).coerceIn(0.02f, 1f) },
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(6.dp)
-                                                .clip(RoundedCornerShape(50)),
-                                            color = when {
-                                                contextTelemetry.isOverFreeTier -> colors.amber
-                                                contextTelemetry.isCompacted -> colors.emerald
-                                                else -> colors.primary
-                                            },
-                                            trackColor = colors.muted,
-                                        )
-                                        if (contextTelemetry.isOverFreeTier) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            ) {
-                                                Icon(Icons.Filled.Warning, null, tint = colors.amber, modifier = Modifier.size(14.dp))
-                                                Text(
-                                                    text = "Melebihi batas 250k TPM Free Tier. Aktifkan Smart Rolling atau ringkas konteks.",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = colors.amber,
-                                                )
-                                            }
-                                        }
-                                        Button(
-                                            onClick = {
-                                                showContextMenu = false
-                                                onOpenDialog(StudioDialog.ContextManager)
-                                            },
-                                            modifier = Modifier.fillMaxWidth(),
-                                        ) {
-                                            Text("Buka Context Manager")
-                                        }
-                                    }
-                                }
-                            }
                         }
                     }
 
@@ -726,36 +638,103 @@ fun StudioHeader(
         )
     }
 
-    if (showRenameDialog && activeConversation != null) {
-        AlertDialog(
-            onDismissRequest = { showRenameDialog = false },
-            containerColor = colors.card,
-            title = { Text("Ubah Judul Sesi") },
-            text = {
-                OutlinedTextField(
-                    value = renameDraft,
-                    onValueChange = { renameDraft = it },
-                    singleLine = true,
-                    label = { Text("Judul") },
-                    modifier = Modifier.fillMaxWidth(),
-                )
+    if (showSessionMenu && activeConversation != null) {
+        ActiveSessionPopoverDialog(
+            conversation = activeConversation,
+            currentModelInfo = currentModelInfo,
+            onDismiss = { showSessionMenu = false },
+            onRename = {
+                showSessionMenu = false
+                renameDraft = activeConversation.title
+                showRenameDialog = true
             },
-            confirmButton = {
-                Button(
-                    enabled = renameDraft.trim().isNotEmpty(),
-                    onClick = {
-                        val cleaned = renameDraft.trim()
-                        if (cleaned.isNotEmpty()) {
-                            onRenameConversation(activeConversation.id, cleaned)
-                            showRenameDialog = false
-                        }
-                    },
-                ) { Text("Simpan") }
+            onTogglePin = {
+                showSessionMenu = false
+                onTogglePinConversation(activeConversation.id)
             },
-            dismissButton = {
-                TextButton(onClick = { showRenameDialog = false }) { Text("Batal") }
+            onOpenContextManager = {
+                showSessionMenu = false
+                onOpenDialog(StudioDialog.ContextManager)
+            },
+            onExportMarkdown = {
+                showSessionMenu = false
+                onExportMarkdown()
+            },
+            onExportJson = {
+                showSessionMenu = false
+                onExportJson()
             },
         )
+    }
+
+    if (showContextMenu && activeConversation != null) {
+        ContextTelemetryPopoverDialog(
+            telemetry = contextTelemetry,
+            onDismiss = { showContextMenu = false },
+            onOpenContextManager = {
+                showContextMenu = false
+                onOpenDialog(StudioDialog.ContextManager)
+            },
+        )
+    }
+
+    if (showRenameDialog && activeConversation != null) {
+        val accent = if (activeConversation.builderMode == BuilderMode.EMERGENT) colors.emerald else colors.primary
+        StudioAnimatedDialogShell(
+            onDismiss = { showRenameDialog = false },
+            maxWidth = 440.dp,
+            maxHeight = 360.dp,
+            accentColor = accent,
+        ) {
+            StudioDialogHeader(
+                icon = Icons.Filled.Edit,
+                title = "Ubah Judul Sesi",
+                subtitle = "Berikan nama ringkas agar sesi mudah dikenali di header & sidebar.",
+                badgeText = if (activeConversation.builderMode == BuilderMode.EMERGENT) "E1" else "CHAT",
+                accent = accent,
+                onDismiss = { showRenameDialog = false },
+            )
+            HorizontalDivider(color = colors.border.copy(alpha = 0.65f))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                StudioInputField(
+                    value = renameDraft,
+                    onValueChange = { renameDraft = it },
+                    label = "Judul Sesi",
+                    placeholder = "Masukkan judul sesi baru…",
+                    leadingIcon = Icons.Filled.ChatBubbleOutline,
+                    singleLine = true,
+                    accent = accent,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    StudioSecondaryButton(
+                        text = "Batal",
+                        onClick = { showRenameDialog = false },
+                        modifier = Modifier.weight(1f),
+                    )
+                    StudioPrimaryButton(
+                        text = "Simpan Judul",
+                        enabled = renameDraft.trim().isNotEmpty(),
+                        accent = accent,
+                        onClick = {
+                            val cleaned = renameDraft.trim()
+                            if (cleaned.isNotEmpty()) {
+                                onRenameConversation(activeConversation.id, cleaned)
+                                showRenameDialog = false
+                            }
+                        },
+                        modifier = Modifier.weight(1.3f),
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -1373,11 +1352,649 @@ private fun HubToolTile(
 }
 
 @Composable
-private fun StatMiniCol(label: String, value: String) {
+private fun ActiveSessionPopoverDialog(
+    conversation: Conversation,
+    currentModelInfo: ModelInfo,
+    onDismiss: () -> Unit,
+    onRename: () -> Unit,
+    onTogglePin: () -> Unit,
+    onOpenContextManager: () -> Unit,
+    onExportMarkdown: () -> Unit,
+    onExportJson: () -> Unit,
+) {
     val colors = LocalStudioColors.current
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = colors.mutedForeground)
-        Text(value, style = MaterialTheme.typography.labelMedium, fontFamily = JetBrainsMonoFontFamily, color = colors.foreground)
+    val haptic = LocalHapticFeedback.current
+    val isEmergent = conversation.builderMode == BuilderMode.EMERGENT
+    val accent = when {
+        conversation.pinned -> colors.amber
+        isEmergent -> colors.emerald
+        else -> colors.primary
+    }
+    val totalPrompt = remember(conversation.messages) {
+        conversation.messages.sumOf { it.usage?.promptTokenCount ?: 0 }
+    }
+    val totalOut = remember(conversation.messages) {
+        conversation.messages.sumOf { it.usage?.candidatesTokenCount ?: 0 }
+    }
+    val totalCost = remember(conversation.messages, conversation.model) {
+        conversation.messages.sumOf {
+            ModelCatalog.estimateCostNumber(it.model ?: conversation.model, it.usage)
+        }
+    }
+    val filesCount = conversation.workspace?.files?.size ?: 0
+
+    val animProgress = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        animProgress.animateTo(
+            targetValue = 1f,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioLowBouncy,
+                stiffness = Spring.StiffnessMediumLow,
+            ),
+        )
+    }
+    val p = animProgress.value
+    val popScale = 0.94f + (0.06f * p)
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.50f * p.coerceIn(0f, 1f)))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss,
+                )
+                .statusBarsPadding()
+                .padding(top = 54.dp, start = 14.dp, end = 14.dp),
+            contentAlignment = Alignment.TopCenter,
+        ) {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = colors.popover,
+                border = BorderStroke(
+                    1.dp,
+                    Brush.verticalGradient(
+                        listOf(
+                            accent.copy(alpha = 0.36f),
+                            colors.border,
+                            colors.border.copy(alpha = 0.6f),
+                        ),
+                    ),
+                ),
+                shadowElevation = 28.dp,
+                modifier = Modifier
+                    .widthIn(min = 290.dp, max = 400.dp)
+                    .fillMaxWidth()
+                    .graphicsLayer {
+                        scaleX = popScale
+                        scaleY = popScale
+                        alpha = p.coerceIn(0f, 1f)
+                    }
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    ),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .drawBehind {
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(
+                                        accent.copy(alpha = 0.14f),
+                                        accent.copy(alpha = 0.04f),
+                                        Color.Transparent,
+                                    ),
+                                    center = Offset(size.width * 0.3f, 0f),
+                                    radius = size.width * 0.72f,
+                                ),
+                                radius = size.width * 0.72f,
+                                center = Offset(size.width * 0.3f, 0f),
+                            )
+                        },
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        StudioGradientHairline(accent = accent, alpha = 0.85f)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState())
+                                .padding(15.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            // Session Hero Info Row
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .background(
+                                                Brush.linearGradient(
+                                                    listOf(accent.copy(alpha = 0.22f), accent.copy(alpha = 0.08f)),
+                                                ),
+                                                RoundedCornerShape(12.dp),
+                                            )
+                                            .border(1.dp, accent.copy(alpha = 0.34f), RoundedCornerShape(12.dp)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = when {
+                                                conversation.pinned -> Icons.Filled.PushPin
+                                                isEmergent -> Icons.Filled.RocketLaunch
+                                                else -> Icons.Filled.AutoAwesome
+                                            },
+                                            contentDescription = null,
+                                            tint = accent,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                                    ) {
+                                        Text(
+                                            text = conversation.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = colors.foreground,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Surface(
+                                                shape = RoundedCornerShape(50),
+                                                color = accent.copy(alpha = 0.14f),
+                                                border = BorderStroke(1.dp, accent.copy(alpha = 0.32f)),
+                                            ) {
+                                                Text(
+                                                    text = if (isEmergent) "EMERGENT E1" else "AI CHAT",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontFamily = JetBrainsMonoFontFamily,
+                                                    fontSize = 9.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = accent,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.5.dp),
+                                                )
+                                            }
+                                            Text(
+                                                text = currentModelInfo.name,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.mutedForeground,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+
+                                StudioInteractiveSurface(
+                                    onClick = onDismiss,
+                                    shape = CircleShape,
+                                    color = colors.secondary,
+                                    borderColor = colors.border,
+                                    pressedScale = 0.88f,
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Filled.Close, "Tutup", tint = colors.mutedForeground, modifier = Modifier.size(15.dp))
+                                    }
+                                }
+                            }
+
+                            // Session Telemetry Bento Strip
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            ) {
+                                SessionStatTile(
+                                    label = "Pesan",
+                                    value = "${conversation.messages.size}",
+                                    accent = colors.primary,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                SessionStatTile(
+                                    label = "Token",
+                                    value = StudioFormatUtils.formatCompactTokens(totalPrompt + totalOut),
+                                    accent = colors.violet,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                SessionStatTile(
+                                    label = if (filesCount > 0) "File / Biaya" else "Est. Biaya",
+                                    value = if (totalCost <= 0.0) {
+                                        if (filesCount > 0) "${filesCount}f" else "$0.00"
+                                    } else {
+                                        "$${"%.4f".format(totalCost)}"
+                                    },
+                                    accent = colors.emerald,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+
+                            HorizontalDivider(color = colors.border.copy(alpha = 0.65f))
+
+                            Text(
+                                text = "KELOLA SESI",
+                                style = MaterialTheme.typography.labelSmall,
+                                letterSpacing = 0.9.sp,
+                                color = colors.mutedForeground,
+                            )
+
+                            // Primary Quick Toggle Tiles: Sematkan & Ubah Judul
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                val pinActive = conversation.pinned
+                                StudioInteractiveSurface(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onTogglePin()
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = if (pinActive) colors.amber.copy(alpha = 0.14f) else colors.background.copy(alpha = 0.68f),
+                                    borderColor = if (pinActive) colors.amber.copy(alpha = 0.55f) else colors.border,
+                                    pressedScale = 0.96f,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 11.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(9.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(30.dp)
+                                                .background(
+                                                    (if (pinActive) colors.amber else colors.mutedForeground).copy(alpha = 0.14f),
+                                                    RoundedCornerShape(9.dp),
+                                                ),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.PushPin,
+                                                contentDescription = null,
+                                                tint = if (pinActive) colors.amber else colors.foreground,
+                                                modifier = Modifier.size(15.dp),
+                                            )
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = if (pinActive) "Tersemat" else "Sematkan",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (pinActive) colors.amber else colors.foreground,
+                                                maxLines = 1,
+                                            )
+                                            Text(
+                                                text = if (pinActive) "Ketuk lepas pin" else "Prioritas atas",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontSize = 10.sp,
+                                                color = colors.mutedForeground,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                    }
+                                }
+
+                                StudioInteractiveSurface(
+                                    onClick = onRename,
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = colors.background.copy(alpha = 0.68f),
+                                    borderColor = colors.border,
+                                    pressedScale = 0.96f,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 11.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(9.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(30.dp)
+                                                .background(colors.primary.copy(alpha = 0.14f), RoundedCornerShape(9.dp)),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(Icons.Filled.Edit, null, tint = colors.primary, modifier = Modifier.size(15.dp))
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Ubah Judul",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = colors.foreground,
+                                                maxLines = 1,
+                                            )
+                                            Text(
+                                                text = "Ganti nama",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontSize = 10.sp,
+                                                color = colors.mutedForeground,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Context Manager shortcut row
+                            StudioInteractiveSurface(
+                                onClick = onOpenContextManager,
+                                shape = RoundedCornerShape(14.dp),
+                                color = colors.background.copy(alpha = 0.68f),
+                                borderColor = colors.border,
+                                pressedScale = 0.975f,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(9.dp),
+                                    ) {
+                                        Icon(Icons.Filled.Memory, null, tint = colors.primary, modifier = Modifier.size(16.dp))
+                                        Text(
+                                            text = "Context Window & Ringkasan",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            color = colors.foreground,
+                                        )
+                                    }
+                                    Icon(Icons.Filled.ChevronRight, null, tint = colors.mutedForeground, modifier = Modifier.size(16.dp))
+                                }
+                            }
+
+                            HorizontalDivider(color = colors.border.copy(alpha = 0.55f))
+
+                            // Export Dual Strip
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                StudioSecondaryButton(
+                                    text = "Export .md",
+                                    icon = Icons.Filled.FileUpload,
+                                    tint = colors.foreground,
+                                    onClick = onExportMarkdown,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                StudioSecondaryButton(
+                                    text = "Export .json",
+                                    icon = Icons.Filled.Code,
+                                    tint = colors.primary,
+                                    borderColor = colors.primary.copy(alpha = 0.36f),
+                                    onClick = onExportJson,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SessionStatTile(
+    label: String,
+    value: String,
+    accent: Color,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalStudioColors.current
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = colors.background.copy(alpha = 0.72f),
+        border = BorderStroke(1.dp, colors.border.copy(alpha = 0.85f)),
+        modifier = modifier,
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontSize = 10.sp,
+                color = colors.mutedForeground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.labelLarge,
+                fontFamily = JetBrainsMonoFontFamily,
+                fontWeight = FontWeight.Bold,
+                fontSize = 12.5.sp,
+                color = accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ContextTelemetryPopoverDialog(
+    telemetry: ContextTelemetry,
+    onDismiss: () -> Unit,
+    onOpenContextManager: () -> Unit,
+) {
+    val colors = LocalStudioColors.current
+    val accent = when {
+        telemetry.isOverFreeTier -> colors.amber
+        telemetry.isCompacted -> colors.emerald
+        else -> colors.primary
+    }
+    val fillFraction = (telemetry.usagePct / 100f).coerceIn(0.03f, 1f)
+    val animatedFill by animateFloatAsState(
+        targetValue = fillFraction,
+        animationSpec = spring(stiffness = Spring.StiffnessLow),
+        label = "ctx_bar_fill",
+    )
+
+    val animProgress = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        animProgress.animateTo(
+            targetValue = 1f,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioLowBouncy,
+                stiffness = Spring.StiffnessMediumLow,
+            ),
+        )
+    }
+    val p = animProgress.value
+    val popScale = 0.94f + (0.06f * p)
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.48f * p.coerceIn(0f, 1f)))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss,
+                )
+                .statusBarsPadding()
+                .padding(top = 54.dp, start = 16.dp, end = 12.dp),
+            contentAlignment = Alignment.TopEnd,
+        ) {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = colors.popover,
+                border = BorderStroke(
+                    1.dp,
+                    Brush.verticalGradient(
+                        listOf(accent.copy(alpha = 0.35f), colors.border),
+                    ),
+                ),
+                shadowElevation = 26.dp,
+                modifier = Modifier
+                    .widthIn(min = 270.dp, max = 350.dp)
+                    .fillMaxWidth()
+                    .graphicsLayer {
+                        scaleX = popScale
+                        scaleY = popScale
+                        alpha = p.coerceIn(0f, 1f)
+                    }
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    ),
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    StudioGradientHairline(accent = accent, alpha = 0.8f)
+                    Column(
+                        modifier = Modifier.padding(15.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .background(accent.copy(alpha = 0.14f), RoundedCornerShape(9.dp)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Icons.Filled.Memory, null, tint = accent, modifier = Modifier.size(16.dp))
+                                }
+                                Column {
+                                    Text(
+                                        text = "Context Telemetry",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = colors.foreground,
+                                    )
+                                    Text(
+                                        text = telemetry.modeLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.mutedForeground,
+                                    )
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = accent.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, accent.copy(alpha = 0.36f)),
+                            ) {
+                                Text(
+                                    text = "${telemetry.usagePct}%",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    color = accent,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                                )
+                            }
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(8.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(colors.background),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(animatedFill)
+                                        .fillMaxHeight()
+                                        .clip(RoundedCornerShape(50))
+                                        .background(
+                                            Brush.horizontalGradient(
+                                                listOf(accent, lerp(accent, colors.violet, 0.28f)),
+                                            ),
+                                        ),
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "${StudioFormatUtils.formatCompactTokens(telemetry.tokenEstimate)} terpakai",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    color = colors.foreground,
+                                )
+                                Text(
+                                    text = "Limit ${StudioFormatUtils.formatCompactTokens(telemetry.contextLimit)} tok",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    color = colors.mutedForeground,
+                                )
+                            }
+                        }
+
+                        if (telemetry.isOverFreeTier) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = colors.amber.copy(alpha = 0.11f),
+                                border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.35f)),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(Icons.Filled.Warning, null, tint = colors.amber, modifier = Modifier.size(16.dp))
+                                    Text(
+                                        text = "Melebihi batas 250k TPM Free Tier. Aktifkan Smart Rolling atau ringkas konteks.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        lineHeight = 15.sp,
+                                        color = colors.amber,
+                                    )
+                                }
+                            }
+                        }
+
+                        StudioPrimaryButton(
+                            text = "Buka Context Manager",
+                            icon = Icons.Filled.Terminal,
+                            accent = accent,
+                            onClick = onOpenContextManager,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1421,19 +2038,34 @@ private fun StreamEqualizerStopPill(
     onStop: () -> Unit,
 ) {
     val colors = LocalStudioColors.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.93f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium,
+        ),
+        label = "hdr_stop_scale",
+    )
     val inf = rememberInfiniteTransition(label = "eq")
     val h1 by inf.animateFloat(0.35f, 1f, infiniteRepeatable(tween(420), RepeatMode.Reverse), label = "b1")
     val h2 by inf.animateFloat(0.95f, 0.3f, infiniteRepeatable(tween(510), RepeatMode.Reverse), label = "b2")
     val h3 by inf.animateFloat(0.45f, 0.9f, infiniteRepeatable(tween(370), RepeatMode.Reverse), label = "b3")
+    val pulseGlow by inf.animateFloat(0.32f, 0.72f, infiniteRepeatable(tween(800, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "stop_glow")
 
     Surface(
         shape = RoundedCornerShape(50),
-        color = colors.primary.copy(alpha = 0.12f),
-        border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.38f)),
+        color = colors.destructive.copy(alpha = 0.12f),
+        border = BorderStroke(1.dp, colors.destructive.copy(alpha = pulseGlow)),
         modifier = Modifier
+            .scale(scale)
             .height(height)
             .clip(RoundedCornerShape(50))
-            .clickable { onStop() }
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+            ) { onStop() }
             .testTag("header_stop_stream_button"),
     ) {
         Row(
@@ -1460,20 +2092,20 @@ private fun StreamEqualizerStopPill(
                     text = "${tps.toInt()}/s",
                     style = MaterialTheme.typography.labelSmall,
                     fontFamily = JetBrainsMonoFontFamily,
-                    color = colors.primary,
+                    color = colors.foreground,
                 )
             }
             Box(
                 modifier = Modifier
                     .size(22.dp)
-                    .background(colors.destructive.copy(alpha = 0.2f), CircleShape),
+                    .background(colors.destructive, CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = Icons.Filled.Stop,
                     contentDescription = stringResource(R.string.action_stop),
-                    tint = colors.destructive,
-                    modifier = Modifier.size(13.dp),
+                    tint = Color.White,
+                    modifier = Modifier.size(12.dp),
                 )
             }
         }

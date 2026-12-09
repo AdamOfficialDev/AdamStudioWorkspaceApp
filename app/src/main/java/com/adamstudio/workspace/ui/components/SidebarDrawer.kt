@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -55,22 +56,16 @@ import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.UploadFile
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -80,9 +75,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -145,14 +142,30 @@ fun SidebarContent(
     var telemetryExpanded by remember { mutableStateOf(true) }
     var searchFocused by remember { mutableStateOf(false) }
     val collapsedBuckets = remember { mutableStateMapOf<String, Boolean>() }
+    val listState = rememberLazyListState()
 
     Column(
         modifier = modifier
             .fillMaxHeight()
             .background(colors.card)
+            .drawBehind {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            colors.primary.copy(alpha = 0.09f),
+                            Color.Transparent,
+                        ),
+                        center = Offset(size.width * 0.25f, 0f),
+                        radius = size.width * 0.85f,
+                    ),
+                    radius = size.width * 0.85f,
+                    center = Offset(size.width * 0.25f, 0f),
+                )
+            }
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
+        StudioGradientHairline(accent = colors.primary, alpha = 0.55f, height = 1.dp)
         // Top Brand Row: A✦ + Adam Studio [IDE] + session count + X close button
         Row(
             modifier = Modifier
@@ -452,36 +465,64 @@ fun SidebarContent(
                             color = if (selected) colors.primaryForeground else colors.foreground.copy(alpha = 0.85f),
                         )
                         if (count > 0) {
-                            Text(
-                                text = "$count",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = JetBrainsMonoFontFamily,
-                                fontSize = 10.sp,
-                                color = if (selected) colors.primaryForeground.copy(alpha = 0.85f) else colors.mutedForeground,
-                            )
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = if (selected) colors.primaryForeground.copy(alpha = 0.18f) else colors.secondary,
+                            ) {
+                                Text(
+                                    text = "$count",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (selected) colors.primaryForeground else colors.mutedForeground,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 0.5.dp),
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(9.dp))
         HorizontalDivider(color = colors.border.copy(alpha = 0.55f))
 
-        // Grouped Session List
+        // Grouped Session List with visible scrollbar
         LazyColumn(
-            modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp),
+            state = listState,
+            modifier = Modifier
+                .weight(1f)
+                .studioLazyVerticalScrollbar(
+                    listState = listState,
+                    thumbColor = colors.primary.copy(alpha = 0.65f),
+                ),
+            contentPadding = PaddingValues(start = 10.dp, end = 12.dp, top = 8.dp, bottom = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             if (groups.isEmpty()) {
                 item {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 36.dp, horizontal = 16.dp),
+                            .padding(vertical = 40.dp, horizontal = 16.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .background(colors.secondary, CircleShape)
+                                .border(1.dp, colors.border, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = if (searchQuery.isNotBlank()) Icons.Filled.Search else Icons.Filled.ChatBubbleOutline,
+                                contentDescription = null,
+                                tint = colors.mutedForeground,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                         Text(
                             text = if (searchQuery.isNotBlank()) "Tidak ada sesi yang cocok." else "Belum ada riwayat sesi.",
                             style = MaterialTheme.typography.bodySmall,
@@ -503,9 +544,9 @@ fun SidebarContent(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable { collapsedBuckets[group.bucket.name] = !isCollapsed }
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -522,16 +563,29 @@ fun SidebarContent(
                                 Text(
                                     text = group.bucket.label.uppercase(),
                                     style = MaterialTheme.typography.labelSmall,
-                                    letterSpacing = 0.8.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = 0.85.sp,
                                     color = colors.mutedForeground,
                                 )
                             }
-                            Text(
-                                text = "${group.items.size}",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = JetBrainsMonoFontFamily,
-                                color = colors.mutedForeground.copy(alpha = 0.75f),
+                            HorizontalDivider(
+                                modifier = Modifier.weight(1f),
+                                color = colors.border.copy(alpha = 0.45f),
                             )
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = colors.background.copy(alpha = 0.7f),
+                                border = BorderStroke(1.dp, colors.border.copy(alpha = 0.7f)),
+                            ) {
+                                Text(
+                                    text = "${group.items.size}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 9.5.sp,
+                                    color = colors.mutedForeground,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                )
+                            }
                         }
                     }
                     if (!isCollapsed) {
@@ -963,12 +1017,13 @@ private fun SidebarConversationRow(
 ) {
     val colors = LocalStudioColors.current
     val haptic = LocalHapticFeedback.current
-    var menuOpen by remember { mutableStateOf(false) }
+    var actionsExpanded by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     val snippet = remember(conv, searchQuery) {
         if (searchQuery.isBlank()) null else StudioFormatUtils.extractSearchSnippet(conv, searchQuery)
     }
     val isEmergent = remember(conv) { StudioFormatUtils.convIsEmergent(conv) }
+    val rowAccent = if (isEmergent) colors.emerald else colors.primary
     val fileCount = conv.workspace?.files?.size ?: 0
 
     val interaction = remember { MutableInteractionSource() }
@@ -980,32 +1035,37 @@ private fun SidebarConversationRow(
     )
     val rowBg by animateColorAsState(
         targetValue = when {
-            isActive -> colors.primary.copy(alpha = 0.13f)
-            pressed -> colors.secondary.copy(alpha = 0.7f)
-            else -> Color.Transparent
+            isActive -> rowAccent.copy(alpha = 0.12f)
+            actionsExpanded -> colors.background.copy(alpha = 0.85f)
+            pressed -> colors.secondary.copy(alpha = 0.72f)
+            else -> colors.background.copy(alpha = 0.42f)
         },
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "conv_row_bg",
     )
     val rowBorder by animateColorAsState(
-        targetValue = if (isActive) colors.primary.copy(alpha = 0.42f) else Color.Transparent,
+        targetValue = when {
+            isActive -> rowAccent.copy(alpha = 0.48f)
+            actionsExpanded -> colors.border
+            else -> colors.border.copy(alpha = 0.45f)
+        },
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "conv_row_border",
     )
     val accentHeight by animateDpAsState(
-        targetValue = if (isActive) 22.dp else 0.dp,
+        targetValue = if (isActive) 24.dp else 0.dp,
         animationSpec = spring(stiffness = Spring.StiffnessMedium),
         label = "conv_accent_h",
     )
 
     Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(14.dp),
         color = rowBg,
-        border = if (isActive) BorderStroke(1.dp, rowBorder) else null,
+        border = BorderStroke(if (isActive) 1.2.dp else 1.dp, rowBorder),
         modifier = modifier
             .fillMaxWidth()
             .scale(rowScale)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(14.dp))
             .clickable(
                 interactionSource = interaction,
                 indication = null,
@@ -1015,190 +1075,280 @@ private fun SidebarConversationRow(
             }
             .testTag("sidebar_conv_${conv.id}"),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            if (isActive) {
-                Box(
-                    modifier = Modifier
-                        .padding(start = 3.dp)
-                        .width(3.dp)
-                        .height(accentHeight)
-                        .background(
-                            if (isEmergent) colors.emerald else colors.primary,
-                            CircleShape,
-                        ),
-                )
-            }
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(start = if (isActive) 7.dp else 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(5.dp),
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(
-                        imageVector = if (isEmergent || conv.githubProject != null) Icons.Filled.Code else Icons.Filled.ChatBubbleOutline,
-                        contentDescription = null,
-                        tint = if (isEmergent) colors.emerald else colors.primary,
-                        modifier = Modifier.size(16.dp),
-                    )
-                if (conv.pinned) {
-                    Icon(
-                        imageVector = Icons.Filled.PushPin,
-                        contentDescription = null,
-                        tint = colors.amber,
-                        modifier = Modifier.size(12.dp),
+                if (isActive) {
+                    Box(
+                        modifier = Modifier
+                            .padding(start = 4.dp)
+                            .width(3.dp)
+                            .height(accentHeight)
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(rowAccent, lerp(rowAccent, colors.violet, 0.3f)),
+                                ),
+                                CircleShape,
+                            ),
                     )
                 }
-                Text(
-                    text = conv.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontSize = 13.5.sp,
-                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
-                    color = if (isActive) colors.primary else colors.foreground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    text = StudioFormatUtils.formatRelativeShort(conv.updatedAt),
-                    style = MaterialTheme.typography.labelSmall,
-                    fontSize = 10.5.sp,
-                    color = colors.mutedForeground,
-                )
-
-                Box {
-                    IconButton(
-                        onClick = { menuOpen = true },
-                        modifier = Modifier.size(30.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.MoreHoriz,
-                            contentDescription = "Aksi sesi",
-                            tint = colors.mutedForeground,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = menuOpen,
-                        onDismissRequest = { menuOpen = false },
-                        modifier = Modifier.background(colors.popover),
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text(if (conv.pinned) "Lepas Pin" else "Sematkan") },
-                            leadingIcon = { Icon(Icons.Filled.PushPin, null, modifier = Modifier.size(16.dp)) },
-                            onClick = { menuOpen = false; onTogglePin() },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Ubah Nama") },
-                            leadingIcon = { Icon(Icons.Filled.Edit, null, modifier = Modifier.size(16.dp)) },
-                            onClick = { menuOpen = false; onRenameClick() },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Hapus", color = colors.destructive) },
-                            leadingIcon = { Icon(Icons.Filled.Delete, null, tint = colors.destructive, modifier = Modifier.size(16.dp)) },
-                            onClick = { menuOpen = false; confirmDelete = true },
-                        )
-                    }
-                }
-            }
-
-            if (snippet != null) {
-                val annotated = buildAnnotatedString {
-                    append(snippet.before)
-                    withStyle(SpanStyle(color = colors.amber, fontWeight = FontWeight.Bold)) {
-                        append(snippet.match)
-                    }
-                    append(snippet.after)
-                }
-                Text(
-                    text = annotated,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.mutedForeground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(start = 24.dp, end = 8.dp),
-                )
-            } else {
-                // Metadata pill badges row matching Screenshot 1
-                Row(
+                Column(
                     modifier = Modifier
-                        .padding(start = 24.dp, end = 6.dp)
-                        .horizontalScroll(rememberScrollState()),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        .weight(1f)
+                        .padding(
+                            start = if (isActive) 8.dp else 10.dp,
+                            end = 8.dp,
+                            top = 9.dp,
+                            bottom = 9.dp,
+                        ),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    // Model tag badge (e.g. H4)
-                    Surface(
-                        shape = RoundedCornerShape(5.dp),
-                        color = colors.secondary,
-                        border = BorderStroke(1.dp, colors.border),
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .background(
+                                    rowAccent.copy(alpha = if (isActive) 0.18f else 0.11f),
+                                    RoundedCornerShape(8.dp),
+                                )
+                                .border(
+                                    1.dp,
+                                    rowAccent.copy(alpha = if (isActive) 0.36f else 0.18f),
+                                    RoundedCornerShape(8.dp),
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = when {
+                                    isEmergent -> Icons.Filled.RocketLaunch
+                                    conv.githubProject != null -> Icons.Filled.Code
+                                    else -> Icons.Filled.ChatBubbleOutline
+                                },
+                                contentDescription = null,
+                                tint = rowAccent,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+
+                        if (conv.pinned) {
+                            Box(
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .background(colors.amber.copy(alpha = 0.16f), CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.PushPin,
+                                    contentDescription = "Tersemat",
+                                    tint = colors.amber,
+                                    modifier = Modifier.size(10.dp),
+                                )
+                            }
+                        }
+
                         Text(
-                            text = StudioFormatUtils.shortModelTag(conv.model),
+                            text = conv.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontSize = 13.5.sp,
+                            fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (isActive) colors.foreground else colors.foreground.copy(alpha = 0.92f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+
+                        Text(
+                            text = StudioFormatUtils.formatRelativeShort(conv.updatedAt),
                             style = MaterialTheme.typography.labelSmall,
                             fontFamily = JetBrainsMonoFontFamily,
                             fontSize = 10.sp,
                             color = colors.mutedForeground,
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
                         )
+
+                        val moreBg by animateColorAsState(
+                            targetValue = if (actionsExpanded) rowAccent.copy(alpha = 0.16f) else colors.secondary.copy(alpha = 0.65f),
+                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                            label = "row_more_bg",
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(moreBg)
+                                .border(
+                                    1.dp,
+                                    if (actionsExpanded) rowAccent.copy(alpha = 0.45f) else colors.border.copy(alpha = 0.65f),
+                                    RoundedCornerShape(8.dp),
+                                )
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    actionsExpanded = !actionsExpanded
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = if (actionsExpanded) Icons.Filled.Close else Icons.Filled.MoreHoriz,
+                                contentDescription = "Aksi sesi",
+                                tint = if (actionsExpanded) rowAccent else colors.mutedForeground,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
                     }
 
-                    Text(
-                        text = "${conv.messages.size}m",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontFamily = JetBrainsMonoFontFamily,
-                        fontSize = 10.sp,
-                        color = colors.mutedForeground,
-                    )
-
-                    if (isEmergent) {
-                        Surface(
-                            shape = RoundedCornerShape(5.dp),
-                            color = colors.emerald.copy(alpha = 0.14f),
+                    if (snippet != null) {
+                        val annotated = buildAnnotatedString {
+                            append(snippet.before)
+                            withStyle(SpanStyle(color = colors.amber, fontWeight = FontWeight.Bold)) {
+                                append(snippet.match)
+                            }
+                            append(snippet.after)
+                        }
+                        Text(
+                            text = annotated,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.mutedForeground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(start = 34.dp, end = 6.dp),
+                        )
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .padding(start = 34.dp, end = 4.dp)
+                                .horizontalScroll(rememberScrollState()),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = colors.secondary.copy(alpha = 0.85f),
+                                border = BorderStroke(1.dp, colors.border.copy(alpha = 0.8f)),
+                            ) {
+                                Text(
+                                    text = StudioFormatUtils.shortModelTag(conv.model),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 9.5.sp,
+                                    color = colors.mutedForeground,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
+                                )
+                            }
+
                             Text(
-                                text = if (fileCount > 0) "E1·${fileCount}f" else "E1",
+                                text = "${conv.messages.size}m",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontFamily = JetBrainsMonoFontFamily,
                                 fontSize = 10.sp,
-                                color = colors.emerald,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
+                                color = colors.mutedForeground,
                             )
+
+                            if (isEmergent) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = colors.emerald.copy(alpha = 0.14f),
+                                    border = BorderStroke(1.dp, colors.emerald.copy(alpha = 0.30f)),
+                                ) {
+                                    Text(
+                                        text = if (fileCount > 0) "E1·${fileCount}f" else "E1",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.emerald,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
+                                    )
+                                }
+                            }
+
+                            conv.githubProject?.let { gh ->
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = colors.violet.copy(alpha = 0.14f),
+                                    border = BorderStroke(1.dp, colors.violet.copy(alpha = 0.28f)),
+                                ) {
+                                    Text(
+                                        text = gh.repo,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontSize = 9.5.sp,
+                                        color = colors.violet,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
+                                    )
+                                }
+                            }
+
+                            if (conv.compactedContext != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = colors.amber.copy(alpha = 0.14f),
+                                ) {
+                                    Text(
+                                        text = "Mem",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontSize = 9.5.sp,
+                                        color = colors.amber,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
+                                    )
+                                }
+                            }
                         }
                     }
+                }
+            }
 
-                    conv.githubProject?.let { gh ->
-                        Surface(
-                            shape = RoundedCornerShape(5.dp),
-                            color = colors.violet.copy(alpha = 0.15f),
-                        ) {
-                            Text(
-                                text = gh.repo,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontSize = 10.sp,
-                                color = colors.violet,
-                                maxLines = 1,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
-                            )
-                        }
-                    }
-
-                    if (conv.compactedContext != null) {
-                        Surface(
-                            shape = RoundedCornerShape(5.dp),
-                            color = colors.amber.copy(alpha = 0.14f),
-                        ) {
-                            Text(
-                                text = "Mem",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontSize = 10.sp,
-                                color = colors.amber,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
-                            )
-                        }
+            // Inline Expandable Quick-Action Tray replacing stiff stock DropdownMenu
+            AnimatedVisibility(
+                visible = actionsExpanded,
+                enter = expandVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    HorizontalDivider(color = colors.border.copy(alpha = 0.55f))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.background.copy(alpha = 0.55f))
+                            .padding(horizontal = 8.dp, vertical = 7.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        SidebarRowQuickActionPill(
+                            icon = Icons.Filled.PushPin,
+                            label = if (conv.pinned) "Lepas" else "Pin",
+                            accent = if (conv.pinned) colors.amber else colors.foreground,
+                            active = conv.pinned,
+                            onClick = {
+                                actionsExpanded = false
+                                onTogglePin()
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                        SidebarRowQuickActionPill(
+                            icon = Icons.Filled.Edit,
+                            label = "Ubah",
+                            accent = colors.primary,
+                            active = false,
+                            onClick = {
+                                actionsExpanded = false
+                                onRenameClick()
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                        SidebarRowQuickActionPill(
+                            icon = Icons.Filled.Delete,
+                            label = "Hapus",
+                            accent = colors.destructive,
+                            active = false,
+                            onClick = {
+                                actionsExpanded = false
+                                confirmDelete = true
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                 }
             }
@@ -1206,37 +1356,106 @@ private fun SidebarConversationRow(
     }
 
     if (confirmDelete) {
-        AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            containerColor = colors.card,
-            title = { Text("Hapus Percakapan?", color = colors.foreground) },
-            text = {
-                Text(
-                    text = "Percakapan \"${conv.title}\" dan file workspace lokalnya akan dihapus permanen.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.mutedForeground,
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        confirmDelete = false
-                        onDelete()
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.destructive,
-                        contentColor = Color.White,
-                    ),
+        StudioAnimatedDialogShell(
+            onDismiss = { confirmDelete = false },
+            maxWidth = 420.dp,
+            maxHeight = 320.dp,
+            accentColor = colors.destructive,
+        ) {
+            StudioDialogHeader(
+                icon = Icons.Filled.Delete,
+                title = "Hapus Percakapan?",
+                subtitle = "Aksi ini tidak dapat dibatalkan.",
+                badgeText = "PERMANEN",
+                accent = colors.destructive,
+                onDismiss = { confirmDelete = false },
+            )
+            HorizontalDivider(color = colors.border.copy(alpha = 0.65f))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.destructive.copy(alpha = 0.08f),
+                    border = BorderStroke(1.dp, colors.destructive.copy(alpha = 0.28f)),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("Hapus")
+                    Text(
+                        text = "Sesi \"${conv.title}\" beserta seluruh pesan dan file workspace lokalnya akan dihapus permanen.",
+                        style = MaterialTheme.typography.bodySmall,
+                        lineHeight = 18.sp,
+                        color = colors.foreground.copy(alpha = 0.9f),
+                        modifier = Modifier.padding(12.dp),
+                    )
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmDelete = false }) {
-                    Text("Batal", color = colors.mutedForeground)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    StudioSecondaryButton(
+                        text = "Batal",
+                        onClick = { confirmDelete = false },
+                        modifier = Modifier.weight(1f),
+                    )
+                    StudioPrimaryButton(
+                        text = "Hapus",
+                        icon = Icons.Filled.Delete,
+                        accent = colors.destructive,
+                        contentColor = Color.White,
+                        onClick = {
+                            confirmDelete = false
+                            onDelete()
+                        },
+                        modifier = Modifier.weight(1.25f),
+                    )
                 }
-            },
-        )
+            }
+        }
     }
 }
+
+@Composable
+private fun SidebarRowQuickActionPill(
+    icon: ImageVector,
+    label: String,
+    accent: Color,
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalStudioColors.current
+    StudioInteractiveSurface(
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        color = if (active) accent.copy(alpha = 0.16f) else colors.card,
+        borderColor = if (active) accent.copy(alpha = 0.5f) else colors.border.copy(alpha = 0.85f),
+        pressedScale = 0.94f,
+        modifier = modifier.height(34.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = accent,
+                modifier = Modifier.size(13.dp),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = if (active || accent == colors.destructive) accent else colors.foreground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
 }
