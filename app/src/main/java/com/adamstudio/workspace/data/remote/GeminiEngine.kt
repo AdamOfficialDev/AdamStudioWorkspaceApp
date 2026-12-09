@@ -7,7 +7,6 @@ import com.adamstudio.workspace.data.model.AppSettings
 import com.adamstudio.workspace.data.model.Attachment
 import com.adamstudio.workspace.data.model.BuilderMode
 import com.adamstudio.workspace.data.model.ChatMessage
-import com.adamstudio.workspace.data.model.DeviceSafetyMode
 import com.adamstudio.workspace.data.model.EmergentClarification
 import com.adamstudio.workspace.data.model.EmergentClarificationOption
 import com.adamstudio.workspace.data.model.EmergentClarificationQuestion
@@ -879,24 +878,6 @@ class GeminiEngine(
         return false
     }
 
-    private fun isSafetyConfirmationApproved(latestUserPrompt: String): Boolean {
-        val lower = latestUserPrompt.lowercase()
-        return lower.contains("ya, jalankan") ||
-            lower.contains("setujui eksekusi") ||
-            lower.contains("konfirmasi: ya") ||
-            lower.contains("lanjutkan perintah")
-    }
-
-    private fun isHighRiskCommand(cmd: String): Boolean {
-        val patterns = listOf(
-            Regex("""\brm\s+-[a-z]*r[a-z]*f|\brm\s+-rf\b""", RegexOption.IGNORE_CASE),
-            Regex("""\bgit\s+push\b""", RegexOption.IGNORE_CASE),
-            Regex("""\b(mkfs|dd|shutdown|reboot|poweroff|chmod\s+777)\b""", RegexOption.IGNORE_CASE),
-            Regex("""curl\s+[^|]*\|\s*(ba)?sh""", RegexOption.IGNORE_CASE),
-        )
-        return patterns.any { it.containsMatchIn(cmd) }
-    }
-
     private suspend fun executeAgentTool(
         name: String,
         args: JSONObject,
@@ -911,44 +892,6 @@ class GeminiEngine(
     ): Pair<Boolean, JSONObject> {
         val ws = workspace ?: WorkspaceEngine.createEmptyWorkspace()
         return try {
-            // Enforce DeviceSafetyMode before destructive or shell actions
-            val needsSafetyCheck = when (settings.deviceSafetyMode) {
-                DeviceSafetyMode.AUTONOMOUS -> false
-                DeviceSafetyMode.ALWAYS_ASK -> name in setOf("sandbox_run_command", "workspace_delete_file", "sandbox_clone_github")
-                DeviceSafetyMode.HIGH_RISK_ASK -> (name == "sandbox_run_command" && isHighRiskCommand(args.optString("command"))) ||
-                    (name == "workspace_delete_file" && WorkspaceEngine.normalizeWorkspacePath(args.optString("path")) in setOf("package.json", "index.html", "src/App.tsx", "vite.config.ts"))
-            }
-            if (needsSafetyCheck && !isSafetyConfirmationApproved(latestUserPrompt)) {
-                val targetDesc = when (name) {
-                    "sandbox_run_command" -> args.optString("command")
-                    "workspace_delete_file" -> "Hapus file ${args.optString("path")}"
-                    else -> "$name"
-                }
-                val clar = EmergentClarification(
-                    id = "safety-${System.currentTimeMillis()}",
-                    title = "Konfirmasi Keamanan Eksekusi",
-                    subtitle = "Mode Keamanan (${settings.deviceSafetyMode.label}) meminta persetujuan Anda sebelum menjalankan aksi ini.",
-                    recommendation = "Periksa target perintah di bawah sebelum menyetujui.",
-                    questions = listOf(
-                        EmergentClarificationQuestion(
-                            id = "safety-approval",
-                            question = "Izinkan aksi: ${targetDesc.take(120)}?",
-                            type = "single",
-                            allowCustomInput = false,
-                            options = listOf(
-                                EmergentClarificationOption("approve", "Ya, jalankan aksi ini", "Lanjutkan eksekusi agent sekarang", recommended = true),
-                                EmergentClarificationOption("deny", "Batalkan", "Jangan jalankan perintah ini"),
-                            ),
-                        )
-                    ),
-                )
-                onClarification(clar)
-                return false to JSONObject()
-                    .put("error", "Menunggu konfirmasi keamanan user ($targetDesc)")
-                    .put("awaitingUserConfirmation", true)
-                    .put("summary", "Butuh izin user")
-            }
-
             when (name) {
             "emergent_ask_clarification" -> {
                 val qArr = args.optJSONArray("questions") ?: JSONArray()

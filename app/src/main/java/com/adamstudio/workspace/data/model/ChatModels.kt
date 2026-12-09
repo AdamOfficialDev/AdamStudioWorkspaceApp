@@ -76,18 +76,6 @@ enum class SttMode(val id: String, val label: String) {
 }
 
 @Serializable
-enum class DeviceSafetyMode(val id: String, val label: String) {
-    @SerialName("high-risk")
-    HIGH_RISK_ASK("high-risk", "High-Risk Ask"),
-
-    @SerialName("always")
-    ALWAYS_ASK("always", "Always Ask"),
-
-    @SerialName("autonomous")
-    AUTONOMOUS("autonomous", "Autonomous"),
-}
-
-@Serializable
 data class Attachment(
     val id: String,
     val kind: String, // image | video | audio | pdf | text
@@ -362,7 +350,6 @@ data class AppSettings(
     val density: DensityMode = DensityMode.COMFORTABLE,
     val autoContinueOnError: Boolean = false,
     val autoContinueMaxRetries: Int = 5,
-    val deviceSafetyMode: DeviceSafetyMode = DeviceSafetyMode.HIGH_RISK_ASK,
 )
 
 @Serializable

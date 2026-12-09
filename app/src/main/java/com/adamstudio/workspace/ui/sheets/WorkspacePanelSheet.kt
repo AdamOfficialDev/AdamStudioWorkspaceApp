@@ -183,7 +183,7 @@ fun WorkspacePanelSheet(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                            .padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -194,7 +194,7 @@ fun WorkspacePanelSheet(
                             borderColor = colors.border,
                             pressedScale = 0.9f,
                             modifier = Modifier
-                                .size(38.dp)
+                                .size(36.dp)
                                 .testTag("workspace_close_button"),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
@@ -207,115 +207,150 @@ fun WorkspacePanelSheet(
                             }
                         }
 
-                        Column(
+                        Text(
+                            text = workspace.plan?.title ?: "Emergent Multi-File IDE",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.foreground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        )
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Text(
-                                text = workspace.plan?.title ?: "Emergent Multi-File IDE",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.foreground,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            StudioInteractiveSurface(
+                                onClick = { showLocalGitDialog = true },
+                                shape = CircleShape,
+                                color = colors.emerald.copy(alpha = 0.14f),
+                                borderColor = colors.emerald.copy(alpha = 0.4f),
+                                pressedScale = 0.9f,
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .testTag("workspace_local_git_button"),
                             ) {
-                                PulsingStatusDot(
-                                    color = if (hasVmActive) colors.emerald else colors.primary,
-                                    active = hasVmActive || daytonaBusy,
-                                    size = 6.5.dp,
-                                )
-                                Text(
-                                    text = "${workspace.files.size} file • $totalLines ln",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    fontSize = 10.sp,
-                                    color = colors.mutedForeground,
-                                )
-                                Surface(
-                                    shape = RoundedCornerShape(50),
-                                    color = if (hasVmActive) colors.emerald.copy(alpha = 0.14f) else colors.secondary,
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (hasVmActive) colors.emerald.copy(alpha = 0.35f) else colors.border,
-                                    ),
-                                ) {
-                                    Text(
-                                        text = when {
-                                            daytonaBusy -> "VM Proses…"
-                                            !workspace.daytonaPreviewUrl.isNullOrBlank() -> "Daytona Live :$selectedPort"
-                                            hasVmActive -> "Daytona VM"
-                                            else -> "Sandbox"
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontSize = 9.5.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = if (hasVmActive || daytonaBusy) colors.emerald else colors.mutedForeground,
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp),
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Filled.History,
+                                        contentDescription = "Snapshot Git Lokal",
+                                        tint = colors.emerald,
+                                        modifier = Modifier.size(17.dp),
+                                    )
+                                }
+                            }
+
+                            StudioInteractiveSurface(
+                                onClick = onExportZip,
+                                shape = CircleShape,
+                                color = colors.secondary,
+                                borderColor = colors.border,
+                                pressedScale = 0.9f,
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .testTag("workspace_export_zip_button"),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Filled.FolderZip,
+                                        contentDescription = "Ekspor ZIP",
+                                        tint = colors.foreground,
+                                        modifier = Modifier.size(17.dp),
+                                    )
+                                }
+                            }
+
+                            StudioInteractiveSurface(
+                                onClick = onOpenGitHubPush,
+                                shape = CircleShape,
+                                color = colors.primary.copy(alpha = 0.14f),
+                                borderColor = colors.primary.copy(alpha = 0.4f),
+                                pressedScale = 0.9f,
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .testTag("workspace_github_push_button"),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Filled.Source,
+                                        contentDescription = "Push ke GitHub",
+                                        tint = colors.primary,
+                                        modifier = Modifier.size(17.dp),
                                     )
                                 }
                             }
                         }
+                    }
 
-                        StudioInteractiveSurface(
-                            onClick = { showLocalGitDialog = true },
-                            shape = CircleShape,
-                            color = colors.emerald.copy(alpha = 0.14f),
-                            borderColor = colors.emerald.copy(alpha = 0.4f),
-                            pressedScale = 0.9f,
-                            modifier = Modifier
-                                .size(38.dp)
-                                .testTag("workspace_local_git_button"),
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.weight(1f),
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    Icons.Filled.History,
-                                    contentDescription = "Snapshot Git Lokal",
-                                    tint = colors.emerald,
-                                    modifier = Modifier.size(17.dp),
-                                )
-                            }
+                            PulsingStatusDot(
+                                color = if (hasVmActive) colors.emerald else colors.primary,
+                                active = hasVmActive || daytonaBusy,
+                                size = 6.5.dp,
+                            )
+                            Text(
+                                text = "${workspace.files.size} file • $totalLines ln",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 11.sp,
+                                color = colors.mutedForeground,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
 
-                        StudioInteractiveSurface(
-                            onClick = onExportZip,
-                            shape = CircleShape,
-                            color = colors.secondary,
-                            borderColor = colors.border,
-                            pressedScale = 0.9f,
-                            modifier = Modifier
-                                .size(38.dp)
-                                .testTag("workspace_export_zip_button"),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    Icons.Filled.FolderZip,
-                                    contentDescription = "Ekspor ZIP",
-                                    tint = colors.foreground,
-                                    modifier = Modifier.size(17.dp),
-                                )
-                            }
+                        val isLivePreview = !workspace.daytonaPreviewUrl.isNullOrBlank()
+                        val pillActive = hasVmActive || daytonaBusy
+                        val pillLabel = when {
+                            daytonaBusy -> "VM Proses…"
+                            isLivePreview -> "Daytona Live :$selectedPort"
+                            hasVmActive -> "Daytona VM"
+                            else -> "Sandbox"
                         }
-
                         StudioInteractiveSurface(
-                            onClick = onOpenGitHubPush,
-                            shape = CircleShape,
-                            color = colors.primary.copy(alpha = 0.14f),
-                            borderColor = colors.primary.copy(alpha = 0.4f),
-                            pressedScale = 0.9f,
-                            modifier = Modifier
-                                .size(38.dp)
-                                .testTag("workspace_github_push_button"),
+                            onClick = {
+                                selectedTab = if (isLivePreview) 0 else 3
+                            },
+                            shape = RoundedCornerShape(50),
+                            color = if (pillActive) colors.emerald.copy(alpha = 0.13f) else colors.secondary.copy(alpha = 0.8f),
+                            borderColor = if (pillActive) colors.emerald.copy(alpha = 0.38f) else colors.border,
+                            pressedScale = 0.95f,
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    Icons.Filled.Source,
-                                    contentDescription = "Push ke GitHub",
-                                    tint = colors.primary,
-                                    modifier = Modifier.size(17.dp),
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                if (pillActive) {
+                                    PulsingStatusDot(
+                                        color = colors.emerald,
+                                        active = true,
+                                        size = 5.5.dp,
+                                    )
+                                }
+                                Text(
+                                    text = pillLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (pillActive) colors.emerald else colors.mutedForeground,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }

@@ -62,6 +62,7 @@ import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
@@ -1075,6 +1076,9 @@ private fun QuickConfigPopoverDialog(
         ModelCatalog.resolveValidThinkingLevel(modelId, settings.thinkingLevel)
     }
     val thinkingSwitchOn = thinkingCaps.supported && settings.includeThoughts && validThinking != ThinkingLevel.OFF
+    val activePreset = remember(settings.activePersonaId) {
+        PersonaCatalog.PRESETS.firstOrNull { it.id == settings.activePersonaId } ?: PersonaCatalog.PRESETS.first()
+    }
 
     val enterAnim = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
@@ -1095,7 +1099,7 @@ private fun QuickConfigPopoverDialog(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.48f * p))
+                .background(Color.Black.copy(alpha = 0.52f * p.coerceIn(0f, 1f)))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -1103,14 +1107,19 @@ private fun QuickConfigPopoverDialog(
                 )
                 .navigationBarsPadding()
                 .imePadding()
-                .padding(horizontal = 16.dp, vertical = 72.dp),
+                .padding(horizontal = 14.dp, vertical = 68.dp),
             contentAlignment = Alignment.BottomCenter,
         ) {
             Surface(
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(24.dp),
                 color = colors.popover,
-                border = BorderStroke(1.dp, colors.border),
-                shadowElevation = 24.dp,
+                border = BorderStroke(
+                    1.dp,
+                    Brush.verticalGradient(
+                        listOf(colors.primary.copy(alpha = 0.36f), colors.border),
+                    ),
+                ),
+                shadowElevation = 28.dp,
                 modifier = Modifier
                     .widthIn(max = 420.dp)
                     .fillMaxWidth()
@@ -1126,305 +1135,556 @@ private fun QuickConfigPopoverDialog(
                         onClick = {},
                     ),
             ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    StudioGradientHairline(accent = colors.primary, alpha = 0.7f)
-                    val scrollState = rememberScrollState()
-                    Column(
-                        modifier = Modifier
-                            .heightIn(max = 560.dp)
-                            .studioVerticalScrollbar(
-                                scrollState = scrollState,
-                                thumbColor = colors.primary,
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .drawBehind {
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(colors.primary.copy(alpha = 0.13f), Color.Transparent),
+                                    center = Offset(size.width * 0.5f, 0f),
+                                    radius = size.width * 0.72f,
+                                ),
+                                radius = size.width * 0.72f,
+                                center = Offset(size.width * 0.5f, 0f),
                             )
-                            .verticalScroll(scrollState)
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        // Model AI Section
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                text = "Model AI",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = colors.foreground,
-                            )
-                            StudioInteractiveSurface(
-                                onClick = onOpenModelSelector,
-                                shape = RoundedCornerShape(14.dp),
-                                color = colors.background.copy(alpha = 0.68f),
-                                borderColor = colors.border,
-                                pressedScale = 0.975f,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("quick_config_model_button"),
+                        },
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        StudioGradientHairline(accent = colors.primary, alpha = 0.85f)
+
+                        // Header Bar
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(9.dp),
+                                modifier = Modifier.weight(1f),
                             ) {
-                                Row(
+                                Box(
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 11.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                        .size(30.dp)
+                                        .background(colors.primary.copy(alpha = 0.14f), RoundedCornerShape(9.dp))
+                                        .border(1.dp, colors.primary.copy(alpha = 0.30f), RoundedCornerShape(9.dp)),
+                                    contentAlignment = Alignment.Center,
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(9.dp),
-                                        modifier = Modifier.weight(1f),
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(28.dp)
-                                                .background(colors.primary.copy(alpha = 0.14f), RoundedCornerShape(8.dp)),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Icon(Icons.Filled.AutoAwesome, null, tint = colors.primary, modifier = Modifier.size(16.dp))
-                                        }
-                                        Text(
-                                            text = modelInfo.name,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = colors.foreground,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        if (modelInfo.isNew) {
-                                            Surface(
-                                                shape = RoundedCornerShape(50),
-                                                color = colors.emerald.copy(alpha = 0.16f),
-                                                border = BorderStroke(1.dp, colors.emerald.copy(alpha = 0.35f)),
-                                            ) {
-                                                Text(
-                                                    text = "New",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = colors.emerald,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                                )
-                                            }
-                                        }
-                                    }
-                                    Icon(Icons.Filled.KeyboardArrowDown, null, tint = colors.mutedForeground, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Filled.Tune, null, tint = colors.primary, modifier = Modifier.size(16.dp))
+                                }
+                                Column {
+                                    Text(
+                                        text = "Quick Studio",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.foreground,
+                                    )
+                                    val statusSummary = buildList {
+                                        if (settings.enableGoogleSearch) add("Web")
+                                        if (settings.enableUrlContext) add("URL")
+                                        if (thinkingSwitchOn) add(ModelCatalog.THINKING_LEVEL_META[validThinking]?.label ?: "Think")
+                                        if (settings.demoMode) add("Demo")
+                                    }.ifEmpty { listOf("Standard") }.joinToString(" • ")
+                                    Text(
+                                        text = statusSummary,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontSize = 10.5.sp,
+                                        color = colors.mutedForeground,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            StudioInteractiveSurface(
+                                onClick = onDismiss,
+                                shape = CircleShape,
+                                color = colors.secondary.copy(alpha = 0.85f),
+                                borderColor = colors.border,
+                                pressedScale = 0.9f,
+                                modifier = Modifier.size(30.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = "Tutup Quick Studio",
+                                        tint = colors.mutedForeground,
+                                        modifier = Modifier.size(15.dp),
+                                    )
                                 }
                             }
                         }
 
-                        // Alat Cepat 2x2 Grid
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                text = "Alat Cepat",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = colors.foreground,
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                QuickToolToggleButton(
-                                    icon = Icons.Filled.Public,
-                                    label = "Search Web",
-                                    active = settings.enableGoogleSearch,
-                                    onClick = {
-                                        onUpdateSettings(settings.copy(enableGoogleSearch = !settings.enableGoogleSearch))
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                )
-                                QuickToolToggleButton(
-                                    icon = Icons.Filled.Link,
-                                    label = "URL Context",
-                                    active = settings.enableUrlContext,
-                                    onClick = {
-                                        onUpdateSettings(settings.copy(enableUrlContext = !settings.enableUrlContext))
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                QuickToolToggleButton(
-                                    icon = Icons.Filled.Edit,
-                                    label = "Templates",
-                                    active = false,
-                                    onClick = onOpenTemplates,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                val canEnhance = draft.trim().length >= 3 && !isEnhancingPrompt
-                                QuickToolToggleButton(
-                                    icon = Icons.Filled.AutoFixHigh,
-                                    label = if (isEnhancingPrompt) "Enhancing…" else "Enhance",
-                                    active = canEnhance,
-                                    enabled = canEnhance,
-                                    onClick = onEnhancePrompt,
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                        }
+                        HorizontalDivider(color = colors.border.copy(alpha = 0.55f))
 
-                        // Quick Persona 2-Column Flowing Grid
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                text = "Quick Persona",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = colors.foreground,
-                            )
-                            val rows = remember { PersonaCatalog.PRESETS.chunked(2) }
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                rows.forEach { pair ->
+                        val scrollState = rememberScrollState()
+                        Column(
+                            modifier = Modifier
+                                .heightIn(max = 560.dp)
+                                .studioVerticalScrollbar(
+                                    scrollState = scrollState,
+                                    thumbColor = colors.primary.copy(alpha = 0.65f),
+                                    width = 2.5.dp,
+                                    alwaysVisibleWhenScrollable = false,
+                                )
+                                .verticalScroll(scrollState)
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            // 1. Model AI Selector Card
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "MODEL AI",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    letterSpacing = 0.85.sp,
+                                    color = colors.mutedForeground,
+                                )
+                                StudioInteractiveSurface(
+                                    onClick = onOpenModelSelector,
+                                    shape = RoundedCornerShape(15.dp),
+                                    color = colors.background.copy(alpha = 0.72f),
+                                    borderColor = colors.primary.copy(alpha = 0.28f),
+                                    pressedScale = 0.975f,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("quick_config_model_button"),
+                                ) {
                                     Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {
-                                        pair.forEach { preset ->
-                                            val selected = settings.activePersonaId == preset.id
-                                            val bg by animateColorAsState(
-                                                targetValue = if (selected) colors.primary.copy(alpha = 0.14f) else colors.background.copy(alpha = 0.65f),
-                                                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                                                label = "persona_bg",
+                                        Box(
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .background(colors.primary.copy(alpha = 0.14f), RoundedCornerShape(10.dp))
+                                                .border(1.dp, colors.primary.copy(alpha = 0.28f), RoundedCornerShape(10.dp)),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(Icons.Filled.AutoAwesome, null, tint = colors.primary, modifier = Modifier.size(17.dp))
+                                        }
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Text(
+                                                    text = modelInfo.name,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = colors.foreground,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false),
+                                                )
+                                                if (modelInfo.isNew) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(50),
+                                                        color = colors.emerald.copy(alpha = 0.16f),
+                                                        border = BorderStroke(1.dp, colors.emerald.copy(alpha = 0.35f)),
+                                                    ) {
+                                                        Text(
+                                                            text = "NEW",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontSize = 9.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = colors.emerald,
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            Text(
+                                                text = "${modelInfo.contextLabel} • Ketuk untuk ganti",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontSize = 10.5.sp,
+                                                color = colors.mutedForeground,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
                                             )
-                                            val border by animateColorAsState(
-                                                targetValue = if (selected) colors.primary else colors.border,
-                                                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                                                label = "persona_border",
+                                        }
+                                        Icon(Icons.Filled.ChevronRight, null, tint = colors.mutedForeground, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+
+                            // 2. Alat Cepat: Grounding Toggles vs Prompt Actions
+                            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                                Text(
+                                    text = "ALAT CEPAT",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    letterSpacing = 0.85.sp,
+                                    color = colors.mutedForeground,
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    QuickGroundingToggleCard(
+                                        icon = Icons.Filled.Public,
+                                        label = "Search Web",
+                                        active = settings.enableGoogleSearch,
+                                        onClick = {
+                                            onUpdateSettings(settings.copy(enableGoogleSearch = !settings.enableGoogleSearch))
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    QuickGroundingToggleCard(
+                                        icon = Icons.Filled.Link,
+                                        label = "URL Context",
+                                        active = settings.enableUrlContext,
+                                        onClick = {
+                                            onUpdateSettings(settings.copy(enableUrlContext = !settings.enableUrlContext))
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    QuickActionPillButton(
+                                        icon = Icons.Filled.Edit,
+                                        label = "Templates",
+                                        hint = "Slash",
+                                        enabled = true,
+                                        accent = colors.foreground,
+                                        onClick = onOpenTemplates,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    val canEnhance = draft.trim().length >= 3 && !isEnhancingPrompt
+                                    QuickActionPillButton(
+                                        icon = Icons.Filled.AutoFixHigh,
+                                        label = if (isEnhancingPrompt) "Enhancing…" else "Enhance",
+                                        hint = if (canEnhance) "AI" else "≥3 huruf",
+                                        enabled = canEnhance,
+                                        accent = colors.primary,
+                                        onClick = onEnhancePrompt,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+
+                            // 3. Quick Persona: Balanced Horizontal Pill Strip + Active Tagline
+                            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = "PERSONA AI",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        letterSpacing = 0.85.sp,
+                                        color = colors.mutedForeground,
+                                    )
+                                    Text(
+                                        text = activePreset.name,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.primary,
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                ) {
+                                    PersonaCatalog.PRESETS.forEach { preset ->
+                                        val selected = settings.activePersonaId == preset.id
+                                        val bg by animateColorAsState(
+                                            targetValue = if (selected) colors.primary.copy(alpha = 0.16f) else colors.background.copy(alpha = 0.7f),
+                                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                            label = "persona_bg",
+                                        )
+                                        val border by animateColorAsState(
+                                            targetValue = if (selected) colors.primary else colors.border,
+                                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                            label = "persona_border",
+                                        )
+                                        StudioInteractiveSurface(
+                                            onClick = { onSelectPersona(preset.id) },
+                                            shape = RoundedCornerShape(50),
+                                            color = bg,
+                                            borderColor = border,
+                                            borderWidth = if (selected) 1.3.dp else 1.dp,
+                                            pressedScale = 0.95f,
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                            ) {
+                                                if (selected) {
+                                                    Icon(Icons.Filled.Check, null, tint = colors.primary, modifier = Modifier.size(13.dp))
+                                                }
+                                                Text(
+                                                    text = preset.name,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                    color = if (selected) colors.primary else colors.foreground,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(11.dp),
+                                    color = colors.primary.copy(alpha = 0.08f),
+                                    border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.18f)),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = activePreset.tagline,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontSize = 11.sp,
+                                        lineHeight = 15.sp,
+                                        color = colors.mutedForeground,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                    )
+                                }
+                            }
+
+                            // 4. Unified Thinking Mode Card + Segmented Intensity Bar
+                            if (thinkingCaps.supported) {
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = colors.background.copy(alpha = 0.72f),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (thinkingSwitchOn) colors.primary.copy(alpha = 0.45f) else colors.border,
+                                    ),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(32.dp)
+                                                    .background(
+                                                        if (thinkingSwitchOn) colors.primary.copy(alpha = 0.16f) else colors.secondary,
+                                                        RoundedCornerShape(9.dp),
+                                                    ),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Psychology,
+                                                    contentDescription = null,
+                                                    tint = if (thinkingSwitchOn) colors.primary else colors.mutedForeground,
+                                                    modifier = Modifier.size(17.dp),
+                                                )
+                                            }
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    Text(
+                                                        text = "Thinking Mode",
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = colors.foreground,
+                                                    )
+                                                    if (!thinkingCaps.canDisable) {
+                                                        Surface(
+                                                            shape = RoundedCornerShape(50),
+                                                            color = colors.primary.copy(alpha = 0.14f),
+                                                        ) {
+                                                            Text(
+                                                                text = "Wajib",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                fontSize = 9.sp,
+                                                                color = colors.primary,
+                                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                                Text(
+                                                    text = if (thinkingSwitchOn) {
+                                                        ModelCatalog.THINKING_LEVEL_META[validThinking]?.shortDesc ?: "Penalaran mendalam aktif"
+                                                    } else {
+                                                        "Respon langsung cepat tanpa jejak thoughts"
+                                                    },
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontSize = 11.sp,
+                                                    color = colors.mutedForeground,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            CompactCapsuleSwitch(
+                                                checked = thinkingSwitchOn,
+                                                accent = colors.primary,
+                                                onCheckedChange = { checked ->
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    val targetLevel = if (checked) {
+                                                        if (validThinking == ThinkingLevel.OFF) thinkingCaps.defaultLevel else validThinking
+                                                    } else {
+                                                        if (thinkingCaps.canDisable) ThinkingLevel.OFF else thinkingCaps.supportedLevels.first()
+                                                    }
+                                                    onUpdateSettings(
+                                                        settings.copy(
+                                                            includeThoughts = checked,
+                                                            thinkingLevel = targetLevel,
+                                                        ),
+                                                    )
+                                                },
                                             )
-                                            StudioInteractiveSurface(
-                                                onClick = { onSelectPersona(preset.id) },
-                                                shape = RoundedCornerShape(13.dp),
-                                                color = bg,
-                                                borderColor = border,
-                                                borderWidth = if (selected) 1.5.dp else 1.dp,
-                                                pressedScale = 0.96f,
-                                                modifier = Modifier.weight(1f),
+                                        }
+
+                                        val displayLevels = thinkingCaps.supportedLevels.filter { it != ThinkingLevel.OFF }
+                                        AnimatedVisibility(
+                                            visible = displayLevels.isNotEmpty() && (thinkingSwitchOn || !thinkingCaps.canDisable),
+                                            enter = fadeIn(tween(150)) + expandVertically(),
+                                            exit = fadeOut(tween(110)) + shrinkVertically(),
+                                        ) {
+                                            Surface(
+                                                shape = RoundedCornerShape(11.dp),
+                                                color = colors.secondary.copy(alpha = 0.65f),
+                                                border = BorderStroke(1.dp, colors.border.copy(alpha = 0.7f)),
+                                                modifier = Modifier.fillMaxWidth(),
                                             ) {
                                                 Row(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
-                                                        .padding(horizontal = 11.dp, vertical = 10.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                        .padding(3.dp),
+                                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
                                                 ) {
-                                                    Text(
-                                                        text = preset.name,
-                                                        style = MaterialTheme.typography.labelMedium,
-                                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                                        color = if (selected) colors.primary else colors.foreground,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                        modifier = Modifier.weight(1f),
-                                                    )
-                                                    if (selected) {
-                                                        Icon(Icons.Filled.Check, null, tint = colors.primary, modifier = Modifier.size(14.dp))
+                                                    displayLevels.forEach { lvl ->
+                                                        val sel = validThinking == lvl && settings.includeThoughts
+                                                        val metaLabel = ModelCatalog.THINKING_LEVEL_META[lvl]?.label ?: lvl.id
+                                                        val segBg by animateColorAsState(
+                                                            targetValue = if (sel) colors.primary.copy(alpha = 0.22f) else Color.Transparent,
+                                                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                                            label = "think_seg_bg",
+                                                        )
+                                                        val segBorder by animateColorAsState(
+                                                            targetValue = if (sel) colors.primary.copy(alpha = 0.65f) else Color.Transparent,
+                                                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                                            label = "think_seg_border",
+                                                        )
+                                                        Surface(
+                                                            shape = RoundedCornerShape(9.dp),
+                                                            color = segBg,
+                                                            border = if (sel) BorderStroke(1.dp, segBorder) else null,
+                                                            modifier = Modifier
+                                                                .weight(1f)
+                                                                .clip(RoundedCornerShape(9.dp))
+                                                                .clickable {
+                                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                    onUpdateSettings(
+                                                                        settings.copy(
+                                                                            thinkingLevel = lvl,
+                                                                            includeThoughts = true,
+                                                                        ),
+                                                                    )
+                                                                },
+                                                        ) {
+                                                            Box(
+                                                                modifier = Modifier.padding(vertical = 8.dp),
+                                                                contentAlignment = Alignment.Center,
+                                                            ) {
+                                                                Text(
+                                                                    text = metaLabel,
+                                                                    style = MaterialTheme.typography.labelMedium,
+                                                                    fontSize = 11.5.sp,
+                                                                    fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium,
+                                                                    color = if (sel) colors.primary else colors.mutedForeground,
+                                                                    maxLines = 1,
+                                                                    softWrap = false,
+                                                                )
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
                                         }
-                                        if (pair.size == 1) {
-                                            Spacer(Modifier.weight(1f))
-                                        }
                                     }
                                 }
                             }
-                        }
 
-                        // Thinking Level Section with Luxury Switch & Segmented Pills
-                        if (thinkingCaps.supported) {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = colors.background.copy(alpha = 0.65f),
-                                    border = BorderStroke(1.dp, if (thinkingSwitchOn) colors.primary.copy(alpha = 0.45f) else colors.border),
-                                    modifier = Modifier.fillMaxWidth(),
+                            // 5. Demo SSE Mode Toggle Card
+                            Surface(
+                                shape = RoundedCornerShape(15.dp),
+                                color = colors.background.copy(alpha = 0.72f),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (settings.demoMode) colors.amber.copy(alpha = 0.5f) else colors.border,
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(15.dp))
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onUpdateSettings(settings.copy(demoMode = !settings.demoMode))
+                                    },
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
-                                        StudioPremiumSwitchRow(
-                                            title = "Thinking Mode",
-                                            subtitle = if (thinkingSwitchOn) "Penalaran mendalam aktif" else "Respon langsung cepat",
-                                            checked = thinkingSwitchOn,
-                                            accent = colors.primary,
-                                            onCheckedChange = { checked ->
-                                                val targetLevel = if (checked) {
-                                                    if (validThinking == ThinkingLevel.OFF) thinkingCaps.defaultLevel else validThinking
-                                                } else {
-                                                    if (thinkingCaps.canDisable) ThinkingLevel.OFF else thinkingCaps.supportedLevels.first()
-                                                }
-                                                onUpdateSettings(
-                                                    settings.copy(
-                                                        includeThoughts = checked,
-                                                        thinkingLevel = targetLevel,
-                                                    ),
-                                                )
-                                            },
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .background(
+                                                if (settings.demoMode) colors.amber.copy(alpha = 0.16f) else colors.secondary,
+                                                RoundedCornerShape(9.dp),
+                                            ),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Bolt,
+                                            contentDescription = null,
+                                            tint = if (settings.demoMode) colors.amber else colors.mutedForeground,
+                                            modifier = Modifier.size(17.dp),
                                         )
                                     }
-                                }
-
-                                val displayLevels = thinkingCaps.supportedLevels.filter { it != ThinkingLevel.OFF }
-                                if (displayLevels.isNotEmpty()) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        displayLevels.forEach { lvl ->
-                                            val sel = validThinking == lvl && settings.includeThoughts
-                                            val metaLabel = ModelCatalog.THINKING_LEVEL_META[lvl]?.label ?: lvl.id
-                                            val bg by animateColorAsState(
-                                                targetValue = if (sel) colors.primary.copy(alpha = 0.14f) else colors.background.copy(alpha = 0.65f),
-                                                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                                                label = "think_lvl_bg",
-                                            )
-                                            val border by animateColorAsState(
-                                                targetValue = if (sel) colors.primary else colors.border,
-                                                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                                                label = "think_lvl_border",
-                                            )
-                                            StudioInteractiveSurface(
-                                                onClick = {
-                                                    onUpdateSettings(
-                                                        settings.copy(
-                                                            thinkingLevel = lvl,
-                                                            includeThoughts = true,
-                                                        ),
-                                                    )
-                                                },
-                                                shape = RoundedCornerShape(12.dp),
-                                                color = bg,
-                                                borderColor = border,
-                                                borderWidth = if (sel) 1.5.dp else 1.dp,
-                                                pressedScale = 0.95f,
-                                                modifier = Modifier.weight(1f),
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier.padding(vertical = 9.dp),
-                                                    contentAlignment = Alignment.Center,
-                                                ) {
-                                                    Text(
-                                                        text = metaLabel,
-                                                        style = MaterialTheme.typography.labelMedium,
-                                                        fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium,
-                                                        color = if (sel) colors.primary else colors.foreground,
-                                                    )
-                                                }
-                                            }
-                                        }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Demo SSE Mode",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colors.foreground,
+                                        )
+                                        Text(
+                                            text = "Simulasi streaming lokal tanpa kuota API",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontSize = 11.sp,
+                                            color = colors.mutedForeground,
+                                        )
                                     }
+                                    CompactCapsuleSwitch(
+                                        checked = settings.demoMode,
+                                        accent = colors.amber,
+                                        onCheckedChange = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onUpdateSettings(settings.copy(demoMode = it))
+                                        },
+                                    )
                                 }
-                            }
-                        }
-
-                        // Demo SSE Mode bottom toggle card
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = colors.background.copy(alpha = 0.65f),
-                            border = BorderStroke(1.dp, if (settings.demoMode) colors.amber.copy(alpha = 0.5f) else colors.border),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
-                                StudioPremiumSwitchRow(
-                                    title = "Demo SSE Mode",
-                                    subtitle = "Simulasi streaming lokal tanpa kuota API",
-                                    checked = settings.demoMode,
-                                    accent = colors.amber,
-                                    onCheckedChange = {
-                                        onUpdateSettings(settings.copy(demoMode = it))
-                                    },
-                                )
                             }
                         }
                     }
@@ -1894,61 +2154,187 @@ private fun ComposerOptionCard(
 }
 
 @Composable
-private fun QuickToolToggleButton(
+private fun QuickGroundingToggleCard(
     icon: ImageVector,
     label: String,
     active: Boolean,
-    enabled: Boolean = true,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalStudioColors.current
     val bg by animateColorAsState(
-        targetValue = if (active && enabled) colors.primary.copy(alpha = 0.13f) else colors.background.copy(alpha = 0.65f),
+        targetValue = if (active) colors.primary.copy(alpha = 0.14f) else colors.background.copy(alpha = 0.72f),
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-        label = "quick_tool_bg",
+        label = "quick_ground_bg",
     )
     val border by animateColorAsState(
-        targetValue = if (active && enabled) colors.primary.copy(alpha = 0.65f) else colors.border,
+        targetValue = if (active) colors.primary.copy(alpha = 0.65f) else colors.border,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-        label = "quick_tool_border",
+        label = "quick_ground_border",
     )
     StudioInteractiveSurface(
         onClick = onClick,
-        enabled = enabled,
-        shape = RoundedCornerShape(13.dp),
+        shape = RoundedCornerShape(14.dp),
         color = bg,
         borderColor = border,
-        borderWidth = if (active && enabled) 1.3.dp else 1.dp,
+        borderWidth = if (active) 1.3.dp else 1.dp,
         pressedScale = 0.96f,
         modifier = modifier,
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 11.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = when {
-                    !enabled -> colors.mutedForeground.copy(alpha = 0.45f)
-                    active -> colors.primary
-                    else -> colors.foreground
-                },
-                modifier = Modifier.size(16.dp),
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (active) colors.primary else colors.mutedForeground,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (active) colors.foreground else colors.mutedForeground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = if (active) colors.primary.copy(alpha = 0.2f) else colors.secondary.copy(alpha = 0.9f),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    if (active) {
+                        PulsingStatusDot(color = colors.primary, active = true, size = 5.dp)
+                    }
+                    Text(
+                        text = if (active) "ON" else "OFF",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 8.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (active) colors.primary else colors.mutedForeground,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickActionPillButton(
+    icon: ImageVector,
+    label: String,
+    hint: String,
+    enabled: Boolean,
+    accent: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalStudioColors.current
+    val activeAccent = if (accent == colors.foreground) colors.mutedForeground else accent
+    StudioInteractiveSurface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(13.dp),
+        color = if (enabled && accent != colors.foreground) accent.copy(alpha = 0.12f) else colors.background.copy(alpha = 0.72f),
+        borderColor = if (enabled && accent != colors.foreground) accent.copy(alpha = 0.45f) else colors.border,
+        pressedScale = 0.96f,
+        modifier = modifier,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 11.dp, vertical = 9.5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (enabled) accent else colors.mutedForeground.copy(alpha = 0.42f),
+                    modifier = Modifier.size(15.dp),
+                )
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = if (enabled) colors.foreground else colors.mutedForeground.copy(alpha = 0.45f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                color = when {
-                    !enabled -> colors.mutedForeground.copy(alpha = 0.45f)
-                    active -> colors.primary
-                    else -> colors.foreground
-                },
+                text = hint,
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = JetBrainsMonoFontFamily,
+                fontSize = 9.sp,
+                color = if (enabled) activeAccent else colors.mutedForeground.copy(alpha = 0.4f),
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                softWrap = false,
             )
         }
+    }
+}
+
+@Composable
+private fun CompactCapsuleSwitch(
+    checked: Boolean,
+    accent: Color,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val colors = LocalStudioColors.current
+    val trackColor by animateColorAsState(
+        targetValue = if (checked) accent else colors.secondary,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "compact_switch_track",
+    )
+    val trackBorder by animateColorAsState(
+        targetValue = if (checked) accent.copy(alpha = 0.8f) else colors.border,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "compact_switch_border",
+    )
+    val thumbOffset by animateDpAsState(
+        targetValue = if (checked) 19.dp else 3.dp,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium,
+        ),
+        label = "compact_switch_thumb",
+    )
+    Box(
+        modifier = Modifier
+            .width(40.dp)
+            .height(23.dp)
+            .clip(CircleShape)
+            .background(trackColor)
+            .border(1.dp, trackBorder, CircleShape)
+            .clickable { onCheckedChange(!checked) },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(start = thumbOffset)
+                .size(17.dp)
+                .background(Color.White, CircleShape),
+        )
     }
 }

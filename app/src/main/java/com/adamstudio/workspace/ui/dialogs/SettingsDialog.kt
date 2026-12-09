@@ -83,7 +83,6 @@ import androidx.compose.ui.unit.sp
 import com.adamstudio.workspace.data.model.AppSettings
 import com.adamstudio.workspace.data.model.ContextMode
 import com.adamstudio.workspace.data.model.DensityMode
-import com.adamstudio.workspace.data.model.DeviceSafetyMode
 import com.adamstudio.workspace.data.model.KeyPoolStatusSummary
 import com.adamstudio.workspace.data.model.ModelCatalog
 import com.adamstudio.workspace.data.model.PersonaCatalog
@@ -812,20 +811,6 @@ fun SettingsDialog(
                                         label = mode.label,
                                         selected = draft.sttMode == mode,
                                         onClick = { draft = draft.copy(sttMode = mode) },
-                                    )
-                                }
-                            }
-
-                            Text("Keamanan Eksekusi Agent", style = MaterialTheme.typography.labelMedium, color = colors.foreground)
-                            Row(
-                                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                            ) {
-                                DeviceSafetyMode.entries.forEach { mode ->
-                                    StudioSelectablePill(
-                                        label = mode.label,
-                                        selected = draft.deviceSafetyMode == mode,
-                                        onClick = { draft = draft.copy(deviceSafetyMode = mode) },
                                     )
                                 }
                             }
