@@ -94,11 +94,14 @@ class GeminiEngine(
         "   - Setelah memanggil `emergent_ask_clarification`, HENTIKAN pemanggilan tool build di giliran ini.",
         "   - LEWATI Langkah 0 jika user baru saja menjawab klarifikasi, memberi spesifikasi file-level detail, meminta perbaikan bug/error, atau berkata \"langsung buat / pakai rekomendasi AI\".",
         "1. PLANNING: Di awal pembangunan/perubahan kode, WAJIB panggil `emergent_set_plan`.",
-        "2. INSPECT: Gunakan `workspace_list_files`, `workspace_search`, `workspace_file_outline`, dan `workspace_read_file` secara terarah.",
-        "3. BUILD MODULAR: Buat & edit file lewat `workspace_write_file` atau `workspace_patch_file`. Untuk app React baru gunakan entry src/App.tsx.",
-        "4. PROGRESS TRACKING: Update progres setiap task via `emergent_update_task`.",
-        "5. SELF-VERIFICATION: Panggil `workspace_verify_project` sebelum menulis ringkasan akhir.",
-        "6. FINAL REPORT: Jangan tulis ulang semua kode ke chat; berikan ringkasan elegan fitur, file, hasil verifikasi, dan saran lanjutan.",
+        "2. SCAFFOLD SEKALI (DILARANG MENULIS CONFIG SATU PER SATU):",
+        "   - Untuk proyek/website baru dari nol (atau workspace belum punya package.json/config), WAJIB panggil `workspace_init_project` 1x di awal (otomatis memakai CLI resmi `npm create vite` / `create-next-app` + `npm install` jika Daytona aktif, atau scaffold instan jika lokal).",
+        "   - DILARANG memanggil `workspace_write_file` satu per satu hanya untuk membuat `package.json`, `vite.config.*`, `tsconfig.json`, `tailwind.config.*`, `postcss.config.*`, atau `index.html` standar — langsung fokus membangun fitur & komponen inti di `src/`.",
+        "3. INSPECT: Gunakan `workspace_list_files`, `workspace_search`, `workspace_file_outline`, dan `workspace_read_file` secara terarah.",
+        "4. BUILD MODULAR: Buat & edit file fitur/komponen lewat `workspace_write_file` atau `workspace_patch_file`. Untuk app React baru gunakan entry src/App.tsx.",
+        "5. PROGRESS TRACKING: Update progres setiap task via `emergent_update_task`.",
+        "6. SELF-VERIFICATION: Panggil `workspace_verify_project` sebelum menulis ringkasan akhir.",
+        "7. FINAL REPORT: Jangan tulis ulang semua kode ke chat; berikan ringkasan elegan fitur, file, hasil verifikasi, dan saran lanjutan.",
     ).joinToString("\n")
 
     suspend fun runChatStream(
@@ -163,7 +166,7 @@ class GeminiEngine(
             "github_list_files", "github_search_code", "github_read_file",
         )
         val mutatingTools = setOf(
-            "workspace_write_file", "workspace_patch_file", "workspace_delete_file",
+            "workspace_init_project", "workspace_write_file", "workspace_patch_file", "workspace_delete_file",
             "sandbox_clone_github", "sandbox_run_command",
         )
         val readCache = HashMap<String, JSONObject>()
@@ -253,7 +256,7 @@ class GeminiEngine(
                     )
                 }
 
-                if (execOutput.first && (fc.name == "workspace_write_file" || fc.name == "workspace_patch_file")) {
+                if (execOutput.first && (fc.name == "workspace_init_project" || fc.name == "workspace_write_file" || fc.name == "workspace_patch_file")) {
                     wroteFilesInRun = true
                 }
                 if (readOnlyTools.contains(fc.name) && execOutput.first) {
@@ -912,6 +915,74 @@ class GeminiEngine(
                 true to JSONObject().put("files", outArr).put("summary", "Dibaca ${outArr.length()} file")
             }
 
+            "workspace_init_project" -> {
+                val template = args.optString("template", "vite-react-ts").ifBlank { "vite-react-ts" }
+                val projectTitle = args.optString("projectTitle").ifBlank { ws.plan?.title }
+                val depsArr = args.optJSONArray("extraDependencies")
+                val extraDeps = if (depsArr != null) {
+                    (0 until depsArr.length()).mapNotNull { depsArr.optString(it).takeIf { s -> s.isNotBlank() } }
+                } else {
+                    emptyList()
+                }
+                val installDeps = args.optBoolean("installDeps", true)
+                val overwrite = args.optBoolean("overwrite", false)
+
+                if (settings.daytonaApiKey.isNotBlank() && template.lowercase() !in setOf("static-html", "html", "vanilla")) {
+                    onStatus("Scaffolding $template via CLI & npm di Daytona VM…")
+                    val cliOut = daytonaClient.initTemplateInSandbox(
+                        sandboxId = ws.daytonaSandboxId,
+                        projectId = ws.projectId.orEmpty(),
+                        template = template,
+                        projectTitle = projectTitle,
+                        port = ws.selectedPort,
+                        extraDependencies = extraDeps,
+                        installDeps = installDeps,
+                        apiKey = settings.daytonaApiKey,
+                        apiUrl = settings.daytonaApiUrl,
+                    )
+                    if (cliOut.ok && cliOut.files.isNotEmpty()) {
+                        var nextWs = ws.copy(
+                            daytonaSandboxId = cliOut.sandboxId,
+                            vmBacked = true,
+                            vmFileTree = cliOut.allPaths,
+                            vmTotalFiles = cliOut.totalFiles,
+                        )
+                        val syncedPaths = mutableListOf<String>()
+                        cliOut.files.forEach { (p, content) ->
+                            val clean = WorkspaceEngine.normalizeWorkspacePath(p)
+                            if (clean.isNotBlank() && (overwrite || !nextWs.files.containsKey(clean))) {
+                                nextWs = WorkspaceEngine.upsertWorkspaceFile(nextWs, clean, content)
+                                syncedPaths.add(clean)
+                            }
+                        }
+                        onWorkspaceUpdate(nextWs)
+                        return true to JSONObject()
+                            .put("ok", true)
+                            .put("mode", "daytona-cli")
+                            .put("template", template)
+                            .put("files", JSONArray(syncedPaths))
+                            .put("totalVmFiles", cliOut.totalFiles)
+                            .put("summary", cliOut.message ?: "Scaffolded $template (${syncedPaths.size} file)")
+                    }
+                }
+
+                val (nextWs, addedPaths) = WorkspaceEngine.initProjectTemplate(
+                    ws = ws,
+                    template = template,
+                    projectTitle = projectTitle,
+                    port = ws.selectedPort,
+                    extraDependencies = extraDeps,
+                    overwrite = overwrite,
+                )
+                onWorkspaceUpdate(nextWs)
+                true to JSONObject()
+                    .put("ok", true)
+                    .put("mode", "instant-template")
+                    .put("template", template)
+                    .put("files", JSONArray(addedPaths))
+                    .put("summary", "Init $template (${addedPaths.size} file)")
+            }
+
             "workspace_write_file" -> {
                 val p = WorkspaceEngine.normalizeWorkspacePath(args.optString("path"))
                 val content = args.optString("content")
@@ -1065,8 +1136,32 @@ class GeminiEngine(
                     daytonaClient.resolveToolboxBaseUrl(sbId, settings.daytonaApiKey, settings.daytonaApiUrl)
                 }
                 val exec = daytonaClient.execCommand(sbId, tb, cmd, cwd = "\$HOME/adam-app", apiKey = settings.daytonaApiKey, apiUrl = settings.daytonaApiUrl)
-                onWorkspaceUpdate(ws.copy(daytonaSandboxId = sbId, vmBacked = true))
-                (exec.exitCode == 0) to JSONObject().put("exitCode", exec.exitCode).put("output", exec.output.takeLast(6000)).put("summary", "Exit ${exec.exitCode}")
+                var nextWs = ws.copy(daytonaSandboxId = sbId, vmBacked = true)
+                var pulledCount = 0
+                if (exec.exitCode == 0) {
+                    daytonaClient.pullTreeAndFiles(
+                        sandboxId = sbId,
+                        toolboxBaseUrl = exec.toolboxBaseUrl,
+                        maxFiles = 45,
+                        apiKey = settings.daytonaApiKey,
+                        apiUrl = settings.daytonaApiUrl,
+                    ).onSuccess { (allPaths, pulledFiles) ->
+                        nextWs = nextWs.copy(vmFileTree = allPaths, vmTotalFiles = allPaths.size)
+                        for ((p, content) in pulledFiles) {
+                            val clean = WorkspaceEngine.normalizeWorkspacePath(p)
+                            if (clean.isNotBlank() && nextWs.files[clean]?.content != content) {
+                                nextWs = WorkspaceEngine.upsertWorkspaceFile(nextWs, clean, content)
+                                pulledCount += 1
+                            }
+                        }
+                    }
+                }
+                onWorkspaceUpdate(nextWs)
+                (exec.exitCode == 0) to JSONObject()
+                    .put("exitCode", exec.exitCode)
+                    .put("syncedFromVm", pulledCount)
+                    .put("output", exec.output.takeLast(6000))
+                    .put("summary", if (pulledCount > 0) "Exit ${exec.exitCode} (+$pulledCount file sync)" else "Exit ${exec.exitCode}")
             }
 
             "sandbox_start_preview" -> {
@@ -1110,6 +1205,7 @@ class GeminiEngine(
 
     private fun summarizeToolArgs(name: String, a: JSONObject): String = when {
         name.startsWith("sandbox_") -> a.optString("command").ifBlank { if (name == "sandbox_start_preview") "port ${a.optInt("port", 5173)}" else name }
+        name == "workspace_init_project" -> a.optString("template", "vite-react-ts").ifBlank { "vite-react-ts" }
         name == "workspace_search" -> "\"${a.optString("pattern").take(45)}\""
         name == "workspace_read_file" || name == "workspace_write_file" || name == "workspace_patch_file" || name == "workspace_delete_file" ->
             WorkspaceEngine.normalizeWorkspacePath(a.optString("path")).ifBlank { name }
@@ -1121,11 +1217,12 @@ class GeminiEngine(
         toolDecl("emergent_ask_clarification", "Tampilkan kartu pertanyaan interaktif + rekomendasi AI.", """{"type":"OBJECT","properties":{"title":{"type":"STRING"},"subtitle":{"type":"STRING"},"recommendation":{"type":"STRING"},"questions":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"id":{"type":"STRING"},"question":{"type":"STRING"},"type":{"type":"STRING"},"placeholder":{"type":"STRING"},"allowCustomInput":{"type":"BOOLEAN"},"options":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"id":{"type":"STRING"},"label":{"type":"STRING"},"description":{"type":"STRING"},"recommended":{"type":"BOOLEAN"}},"required":["id","label"]}}},"required":["id","question","type"]}}},"required":["title","questions"]}"""),
         toolDecl("emergent_set_plan", "Tetapkan Blueprint Plan & daftar task di Emergent Plan Card.", """{"type":"OBJECT","properties":{"title":{"type":"STRING"},"summary":{"type":"STRING"},"stack":{"type":"ARRAY","items":{"type":"STRING"}},"status":{"type":"STRING","enum":["planning","building","verifying","ready","error"]},"tasks":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"id":{"type":"STRING"},"title":{"type":"STRING"},"status":{"type":"STRING","enum":["pending","in_progress","completed","failed"]},"detail":{"type":"STRING"}},"required":["id","title","status"]}}},"required":["title","summary","tasks"]}"""),
         toolDecl("emergent_update_task", "Update status satu task di Emergent Plan Card.", """{"type":"OBJECT","properties":{"taskId":{"type":"STRING"},"status":{"type":"STRING","enum":["pending","in_progress","completed","failed"]},"planStatus":{"type":"STRING","enum":["planning","building","verifying","ready","error"]},"detail":{"type":"STRING"}},"required":["taskId","status"]}"""),
+        toolDecl("workspace_init_project", "Scaffold proyek baru sekaligus dalam 1 langkah (via CLI resmi di Daytona atau template instan). Gunakan ini daripada menulis package.json/vite.config/tsconfig satu per satu.", """{"type":"OBJECT","properties":{"template":{"type":"STRING","enum":["vite-react-ts","vite-vanilla-ts","nextjs-app","node-express-api","static-html"]},"projectTitle":{"type":"STRING"},"extraDependencies":{"type":"ARRAY","items":{"type":"STRING"}},"installDeps":{"type":"BOOLEAN"},"overwrite":{"type":"BOOLEAN"}},"required":["template"]}"""),
         toolDecl("workspace_list_files", "Daftar file di Emergent Virtual Workspace.", """{"type":"OBJECT","properties":{"dir":{"type":"STRING"},"query":{"type":"STRING"}}}"""),
         toolDecl("workspace_file_outline", "Ekstrak daftar simbol & nomor baris dari file.", """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"query":{"type":"STRING"}},"required":["path"]}"""),
         toolDecl("workspace_read_file", "Membaca file di workspace.", """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"startLine":{"type":"INTEGER"},"endLine":{"type":"INTEGER"}},"required":["path"]}"""),
         toolDecl("workspace_read_files", "Membaca hingga 6 file sekaligus.", """{"type":"OBJECT","properties":{"files":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"path":{"type":"STRING"}},"required":["path"]}}},"required":["files"]}"""),
-        toolDecl("workspace_write_file", "Menulis atau membuat file baru lengkap tanpa placeholder.", """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"content":{"type":"STRING"}},"required":["path","content"]}"""),
+        toolDecl("workspace_write_file", "Menulis atau membuat file fitur/komponen lengkap tanpa placeholder (jangan dipakai untuk config boilerplate awal jika workspace_init_project belum dipanggil).", """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"content":{"type":"STRING"}},"required":["path","content"]}"""),
         toolDecl("workspace_patch_file", "Mengedit blok tertentu pada file yang sudah ada.", """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"startLine":{"type":"INTEGER"},"endLine":{"type":"INTEGER"},"search":{"type":"STRING"},"replace":{"type":"STRING"}},"required":["path","replace"]}"""),
         toolDecl("workspace_delete_file", "Menghapus file dari workspace.", """{"type":"OBJECT","properties":{"path":{"type":"STRING"}},"required":["path"]}"""),
         toolDecl("workspace_verify_project", "Memvalidasi entry point dan kebersihan proyek workspace.", """{"type":"OBJECT","properties":{}}"""),

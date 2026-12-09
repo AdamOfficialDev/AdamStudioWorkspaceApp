@@ -472,20 +472,254 @@ exit 1
         return execCommand(sandboxId, null, cmd, apiKey = apiKey, apiUrl = apiUrl)
     }
 
-    suspend fun pullWorkspaceFiles(
+    private val skipSyncPrefixes = listOf(".adam-")
+    private val skipSyncExact = setOf("package-lock.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb", ".DS_Store")
+    private val binaryExtensions = setOf(
+        "png", "jpg", "jpeg", "webp", "gif", "ico", "bmp", "tiff",
+        "woff", "woff2", "ttf", "otf", "eot",
+        "pdf", "zip", "gz", "tar", "7z", "rar",
+        "mp3", "mp4", "wav", "ogg", "webm", "wasm", "exe", "bin",
+    )
+
+    private fun isSyncableTextPath(path: String): Boolean {
+        val clean = path.trim().trimStart('/')
+        if (clean.isBlank()) return false
+        if (skipSyncPrefixes.any { clean.startsWith(it) }) return false
+        val name = clean.substringAfterLast('/')
+        if (name in skipSyncExact) return false
+        val ext = name.substringAfterLast('.', "").lowercase()
+        return ext !in binaryExtensions
+    }
+
+    suspend fun pullTreeAndFiles(
         sandboxId: String,
-        maxFiles: Int = 35,
+        toolboxBaseUrl: String? = null,
+        maxFiles: Int = 45,
         apiKey: String,
         apiUrl: String? = null,
-    ): Result<List<Pair<String, String>>> = runCatching {
-        val tb = resolveToolboxBaseUrl(sandboxId, apiKey, apiUrl)
+    ): Result<Pair<List<String>, List<Pair<String, String>>>> = runCatching {
+        val tb = toolboxBaseUrl ?: resolveToolboxBaseUrl(sandboxId, apiKey, apiUrl)
         val (paths, nextTb) = listTree(sandboxId, tb, apiKey = apiKey, apiUrl = apiUrl)
         val out = mutableListOf<Pair<String, String>>()
-        for (p in paths.filterNot { it.startsWith(".adam-") || it == "package-lock.json" }.take(maxFiles)) {
+        for (p in paths.filter(::isSyncableTextPath).take(maxFiles)) {
             val content = readFile(sandboxId, nextTb, p, apiKey = apiKey, apiUrl = apiUrl).getOrNull()?.first ?: continue
             if (content.length <= 150_000) out.add(p to content)
         }
-        out
+        paths to out
+    }
+
+    suspend fun pullWorkspaceFiles(
+        sandboxId: String,
+        maxFiles: Int = 40,
+        apiKey: String,
+        apiUrl: String? = null,
+    ): Result<List<Pair<String, String>>> =
+        pullTreeAndFiles(
+            sandboxId = sandboxId,
+            maxFiles = maxFiles,
+            apiKey = apiKey,
+            apiUrl = apiUrl,
+        ).map { it.second }
+
+    suspend fun initTemplateInSandbox(
+        sandboxId: String?,
+        projectId: String = "",
+        template: String,
+        projectTitle: String?,
+        port: Int = 5173,
+        extraDependencies: List<String> = emptyList(),
+        installDeps: Boolean = true,
+        apiKey: String,
+        apiUrl: String? = null,
+    ): DaytonaCloneResult {
+        return runCatching {
+            val sbId = ensureSandbox(sandboxId, projectId, apiKey, apiUrl).getOrThrow()
+            var tb = resolveToolboxBaseUrl(sbId, apiKey, apiUrl)
+            val safePort = port.coerceIn(1024, 65535)
+            val normTemplate = template.trim().lowercase().ifBlank { "vite-react-ts" }
+            val title = projectTitle?.trim()?.takeIf { it.isNotBlank() } ?: "Emergent App"
+            val slug = title.lowercase().replace(Regex("[^a-z0-9-]+"), "-").trim('-').ifBlank { "adam-emergent-app" }
+            val safeExtraDeps = extraDependencies
+                .map { it.trim() }
+                .filter { it.matches(Regex("^[a-zA-Z0-9@/._^~-]+$")) }
+            val extraDepsJoined = safeExtraDeps.joinToString(" ") { shellQuote(it) }
+            val pidB64 = toB64(projectId)
+
+            val script = when (normTemplate) {
+                "vite-vanilla-ts", "vite-ts", "vanilla-ts" -> {
+                    val installExtra = if (installDeps && extraDepsJoined.isNotBlank()) "npm install --no-audit --no-fund $extraDepsJoined" else ":"
+                    val installBase = if (installDeps) "npm install --no-audit --no-fund && $installExtra" else ":"
+                    """
+export PATH="/usr/local/bin:${'$'}HOME/.local/bin:${'$'}PATH"
+if [ -s "${'$'}HOME/.nvm/nvm.sh" ]; then . "${'$'}HOME/.nvm/nvm.sh" >/dev/null 2>&1 || true; fi
+APP_DIR="${'$'}HOME/adam-app"
+mkdir -p "${'$'}APP_DIR"
+TMP_DIR="/tmp/adam-vite-${'$'}$"
+rm -rf "${'$'}TMP_DIR"
+npx --yes create-vite@latest "${'$'}TMP_DIR" --template vanilla-ts
+cp -rn "${'$'}TMP_DIR"/. "${'$'}APP_DIR/"
+rm -rf "${'$'}TMP_DIR"
+cd "${'$'}APP_DIR"
+if [ -n "$pidB64" ]; then printf '%s' '$pidB64' | base64 -d > .adam-project-id; fi
+cat > vite.config.ts <<'EOF'
+import { defineConfig } from 'vite';
+
+export default defineConfig({
+  server: { host: '0.0.0.0', port: $safePort, allowedHosts: true },
+  preview: { host: '0.0.0.0', port: $safePort, allowedHosts: true },
+});
+EOF
+$installBase
+if [ -f package.json ]; then sha256sum package.json | awk '{print ${'$'}1}' > .adam-pkg-hash; fi
+""".trimIndent()
+                }
+
+                "nextjs-app", "nextjs", "next" -> {
+                    val installExtra = if (installDeps && extraDepsJoined.isNotBlank()) "npm install --no-audit --no-fund $extraDepsJoined" else ":"
+                    """
+export PATH="/usr/local/bin:${'$'}HOME/.local/bin:${'$'}PATH"
+if [ -s "${'$'}HOME/.nvm/nvm.sh" ]; then . "${'$'}HOME/.nvm/nvm.sh" >/dev/null 2>&1 || true; fi
+APP_DIR="${'$'}HOME/adam-app"
+mkdir -p "${'$'}APP_DIR"
+TMP_DIR="/tmp/adam-next-${'$'}$"
+rm -rf "${'$'}TMP_DIR"
+npx --yes create-next-app@latest "${'$'}TMP_DIR" --ts --tailwind --eslint --app --src-dir --import-alias "@/*" --use-npm --no-git --yes
+cp -rn "${'$'}TMP_DIR"/. "${'$'}APP_DIR/"
+rm -rf "${'$'}TMP_DIR"
+cd "${'$'}APP_DIR"
+if [ -n "$pidB64" ]; then printf '%s' '$pidB64' | base64 -d > .adam-project-id; fi
+$installExtra
+if [ -f package.json ]; then sha256sum package.json | awk '{print ${'$'}1}' > .adam-pkg-hash; fi
+""".trimIndent()
+                }
+
+                "node-express-api", "express", "node-api" -> {
+                    val depsLine = ("express cors $extraDepsJoined").trim()
+                    val installCmd = if (installDeps) {
+                        "npm install --no-audit --no-fund $depsLine && npm install -D --no-audit --no-fund typescript tsx @types/express @types/cors @types/node"
+                    } else {
+                        ":"
+                    }
+                    """
+export PATH="/usr/local/bin:${'$'}HOME/.local/bin:${'$'}PATH"
+if [ -s "${'$'}HOME/.nvm/nvm.sh" ]; then . "${'$'}HOME/.nvm/nvm.sh" >/dev/null 2>&1 || true; fi
+APP_DIR="${'$'}HOME/adam-app"
+mkdir -p "${'$'}APP_DIR/src"
+cd "${'$'}APP_DIR"
+if [ -n "$pidB64" ]; then printf '%s' '$pidB64' | base64 -d > .adam-project-id; fi
+if [ ! -f package.json ]; then npm init -y; fi
+node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('package.json','utf8'));p.name=${shellQuote(slug)};p.type='module';p.scripts=Object.assign({},p.scripts,{dev:'tsx watch src/server.ts',build:'tsc',start:'node dist/server.js'});fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\n');"
+$installCmd
+if [ ! -f tsconfig.json ]; then
+cat > tsconfig.json <<'EOF'
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "outDir": "dist",
+    "rootDir": "src",
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true
+  },
+  "include": ["src"]
+}
+EOF
+fi
+if [ ! -f src/server.ts ]; then
+cat > src/server.ts <<'EOF'
+import express from 'express';
+import cors from 'cors';
+
+const app = express();
+const port = Number(process.env.PORT || $safePort);
+
+app.use(cors());
+app.use(express.json());
+app.get('/health', (_req, res) => res.json({ ok: true }));
+app.listen(port, '0.0.0.0', () => console.log('Listening on ' + port));
+EOF
+fi
+if [ -f package.json ]; then sha256sum package.json | awk '{print ${'$'}1}' > .adam-pkg-hash; fi
+""".trimIndent()
+                }
+
+                else -> {
+                    val installAll = if (installDeps) {
+                        val userPackages = ("lucide-react clsx tailwind-merge $extraDepsJoined").trim()
+                        "npm install --no-audit --no-fund && npm install --no-audit --no-fund $userPackages && npm install -D --no-audit --no-fund tailwindcss@^3.4.15 postcss@^8.4.49 autoprefixer@^10.4.20 && npx tailwindcss init -p"
+                    } else {
+                        ":"
+                    }
+                    """
+export PATH="/usr/local/bin:${'$'}HOME/.local/bin:${'$'}PATH"
+if [ -s "${'$'}HOME/.nvm/nvm.sh" ]; then . "${'$'}HOME/.nvm/nvm.sh" >/dev/null 2>&1 || true; fi
+APP_DIR="${'$'}HOME/adam-app"
+mkdir -p "${'$'}APP_DIR"
+TMP_DIR="/tmp/adam-vite-${'$'}$"
+rm -rf "${'$'}TMP_DIR"
+npx --yes create-vite@latest "${'$'}TMP_DIR" --template react-ts
+cp -rn "${'$'}TMP_DIR"/. "${'$'}APP_DIR/"
+rm -rf "${'$'}TMP_DIR"
+cd "${'$'}APP_DIR"
+if [ -n "$pidB64" ]; then printf '%s' '$pidB64' | base64 -d > .adam-project-id; fi
+cat > vite.config.ts <<'EOF'
+import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+import path from 'path';
+
+export default defineConfig({
+  plugins: [react()],
+  resolve: {
+    alias: { '@': path.resolve(__dirname, './src') },
+  },
+  server: { host: '0.0.0.0', port: $safePort, allowedHosts: true },
+  preview: { host: '0.0.0.0', port: $safePort, allowedHosts: true },
+});
+EOF
+$installAll
+cat > tailwind.config.js <<'EOF'
+/** @type {import('tailwindcss').Config} */
+export default {
+  content: ['./index.html', './src/**/*.{js,ts,jsx,tsx}'],
+  theme: { extend: {} },
+  plugins: [],
+};
+EOF
+cat > src/index.css <<'EOF'
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+EOF
+if [ -f package.json ]; then sha256sum package.json | awk '{print ${'$'}1}' > .adam-pkg-hash; fi
+""".trimIndent()
+                }
+            }
+
+            val execRes = execCommand(sbId, tb, script, timeoutSec = 210, apiKey = apiKey, apiUrl = apiUrl)
+            tb = execRes.toolboxBaseUrl
+            if (execRes.exitCode != 0) {
+                return DaytonaCloneResult(
+                    ok = false,
+                    sandboxId = sbId,
+                    message = "Scaffolding CLI di Daytona gagal (exit ${execRes.exitCode}).",
+                    output = execRes.output,
+                )
+            }
+            val (allPaths, pulledFiles) = pullTreeAndFiles(sbId, tb, maxFiles = 45, apiKey = apiKey, apiUrl = apiUrl).getOrThrow()
+            DaytonaCloneResult(
+                ok = true,
+                sandboxId = sbId,
+                files = pulledFiles,
+                allPaths = allPaths,
+                totalFiles = allPaths.size,
+                message = "Scaffolded $normTemplate di Daytona (${pulledFiles.size} file tersinkron)",
+                output = execRes.output,
+            )
+        }.getOrElse { e ->
+            DaytonaCloneResult(false, sandboxId, message = e.message ?: "Gagal scaffolding di Daytona")
+        }
     }
 
     suspend fun cloneGitHubIntoSandbox(

@@ -1630,6 +1630,12 @@ private fun rememberToolVisualMeta(name: String): ToolVisualMeta {
                 icon = Icons.Filled.Search,
                 accent = colors.violet,
             )
+            lower.contains("init") || lower.contains("scaffold") -> ToolVisualMeta(
+                badge = "SCAFFOLD",
+                verb = "Inisialisasi",
+                icon = Icons.Filled.AutoFixHigh,
+                accent = colors.emerald,
+            )
             lower.contains("verify") -> ToolVisualMeta(
                 badge = "VERIFIKASI",
                 verb = "Memverifikasi",
