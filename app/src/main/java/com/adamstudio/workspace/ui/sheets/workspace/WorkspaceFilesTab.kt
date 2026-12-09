@@ -74,6 +74,7 @@ import androidx.compose.ui.unit.sp
 import com.adamstudio.workspace.data.model.VirtualWorkspace
 import com.adamstudio.workspace.domain.WorkspaceEngine
 import com.adamstudio.workspace.ui.components.IdeCodeEditor
+import com.adamstudio.workspace.ui.components.SoraIdeCodeEditor
 import com.adamstudio.workspace.ui.components.StudioAnimatedCopyPill
 import com.adamstudio.workspace.ui.components.StudioAnimatedDialogShell
 import com.adamstudio.workspace.ui.components.StudioDialogHeader
@@ -152,6 +153,7 @@ fun WorkspaceFilesTab(
     }
 
     var showExplorerDrawer by remember { mutableStateOf(false) }
+    var useSoraEditor by remember { mutableStateOf(true) }
     var searchModeContent by remember { mutableStateOf(false) }
     var fileSearchQuery by remember { mutableStateOf("") }
     var copiedActiveFile by remember(activePath) { mutableStateOf(false) }
@@ -788,6 +790,23 @@ fun WorkspaceFilesTab(
                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
                                 StudioInteractiveSurface(
+                                    onClick = { useSoraEditor = !useSoraEditor },
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (useSoraEditor) colors.emerald.copy(alpha = 0.14f) else colors.secondary,
+                                    borderColor = if (useSoraEditor) colors.emerald.copy(alpha = 0.4f) else colors.border,
+                                    pressedScale = 0.92f,
+                                ) {
+                                    Text(
+                                        text = if (useSoraEditor) "Sora" else "Lite",
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (useSoraEditor) colors.emerald else colors.mutedForeground,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
+                                    )
+                                }
+
+                                StudioInteractiveSurface(
                                     onClick = { onAskAiAboutFile(activeFile.path) },
                                     shape = RoundedCornerShape(8.dp),
                                     color = colors.primary.copy(alpha = 0.14f),
@@ -859,14 +878,25 @@ fun WorkspaceFilesTab(
                             }
                         }
 
-                        IdeCodeEditor(
-                            value = activeFile.content,
-                            onValueChange = { onEditFile(activeFile.path, it) },
-                            language = activeFile.language,
-                            editorTestTag = "workspace_file_editor",
-                            accentColor = colors.emerald,
-                            modifier = Modifier.weight(1f),
-                        )
+                        if (useSoraEditor) {
+                            SoraIdeCodeEditor(
+                                value = activeFile.content,
+                                onValueChange = { onEditFile(activeFile.path, it) },
+                                language = activeFile.language,
+                                editorTestTag = "workspace_file_editor",
+                                accentColor = colors.emerald,
+                                modifier = Modifier.weight(1f),
+                            )
+                        } else {
+                            IdeCodeEditor(
+                                value = activeFile.content,
+                                onValueChange = { onEditFile(activeFile.path, it) },
+                                language = activeFile.language,
+                                editorTestTag = "workspace_file_editor",
+                                accentColor = colors.emerald,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
                 }
             }

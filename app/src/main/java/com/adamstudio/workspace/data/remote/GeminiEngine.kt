@@ -27,6 +27,7 @@ import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.domain.WorkspaceEngine
 import com.adamstudio.workspace.domain.WorkspaceToolHelpers
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -35,6 +36,10 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okhttp3.sse.EventSource
+import okhttp3.sse.EventSourceListener
+import okhttp3.sse.EventSources
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -652,37 +657,49 @@ class GeminiEngine(
                 .post(bodyJson.toString().toRequestBody(mediaJson))
                 .build()
 
-            streamClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    callbacks.onError("Server URL error (${resp.code})", true)
-                    return true
-                }
-                val reader = BufferedReader(InputStreamReader(resp.body!!.byteStream(), StandardCharsets.UTF_8))
-                var currentEvent = "message"
-                val dataBuf = StringBuilder()
-                while (coroutineContext.isActive) {
-                    val line = reader.readLine() ?: break
-                    if (line.isBlank()) {
-                        if (dataBuf.isNotEmpty()) {
-                            val obj = runCatching { JSONObject(dataBuf.toString().trim()) }.getOrNull()
-                            dataBuf.clear()
-                            if (obj != null) {
-                                when (currentEvent) {
-                                    "delta" -> callbacks.onDelta(obj.optString("text"))
-                                    "thought" -> callbacks.onThought(obj.optString("text"))
-                                    "status" -> callbacks.onStatus(obj.optString("message"))
-                                    "error" -> callbacks.onError(obj.optString("message"), obj.optBoolean("retryable", true))
-                                    "done" -> callbacks.onFinish(obj.optString("usedModel", model), obj.optString("finishReason").ifBlank { null })
-                                }
-                            }
-                            currentEvent = "message"
-                        }
-                    } else if (line.startsWith("event:")) {
-                        currentEvent = line.removePrefix("event:").trim()
-                    } else if (line.startsWith("data:")) {
-                        dataBuf.append(line.removePrefix("data:").trimStart()).append('\n')
+            val done = CompletableDeferred<Boolean>()
+            val factory = EventSources.createFactory(streamClient)
+            val listener = object : EventSourceListener() {
+                override fun onEvent(
+                    eventSource: EventSource,
+                    id: String?,
+                    type: String?,
+                    data: String,
+                ) {
+                    val eventName = type ?: "message"
+                    val obj = runCatching { JSONObject(data.trim()) }.getOrNull() ?: return
+                    when (eventName) {
+                        "delta" -> callbacks.onDelta(obj.optString("text"))
+                        "thought" -> callbacks.onThought(obj.optString("text"))
+                        "status" -> callbacks.onStatus(obj.optString("message"))
+                        "error" -> callbacks.onError(obj.optString("message"), obj.optBoolean("retryable", true))
+                        "done" -> callbacks.onFinish(
+                            obj.optString("usedModel", model),
+                            obj.optString("finishReason").ifBlank { null },
+                        )
                     }
                 }
+
+                override fun onClosed(eventSource: EventSource) {
+                    if (!done.isCompleted) done.complete(true)
+                }
+
+                override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
+                    val code = response?.code
+                    val msg = if (code != null && !response.isSuccessful) {
+                        "Server URL error ($code)"
+                    } else {
+                        "Gagal terhubung ke Server URL ($serverUrl): ${t?.message ?: "koneksi terputus"}"
+                    }
+                    callbacks.onError(msg, true)
+                    if (!done.isCompleted) done.complete(true)
+                }
+            }
+            val eventSource = factory.newEventSource(req, listener)
+            try {
+                done.await()
+            } finally {
+                eventSource.cancel()
             }
             true
         } catch (e: CancellationException) {
@@ -727,7 +744,7 @@ class GeminiEngine(
             arr.put(
                 JSONObject().put("role", "model").put(
                     "parts",
-                    JSONArray().put(JSONObject().put("text", continueFrom.takeLast(6000))),
+                    JSONArray().put(JSONObject().put("text", continueFrom.takeLast(8000))),
                 )
             )
             arr.put(
@@ -736,7 +753,7 @@ class GeminiEngine(
                     JSONArray().put(
                         JSONObject().put(
                             "text",
-                            "Lanjutkan tepat dari titik terakhir di atas tanpa mengulang yang sudah ditulis.",
+                            "Sesi sebelumnya sempat terhenti/disimpan ke memori lokal. File workspace & progres di atas sudah tersimpan. Lanjutkan tepat dari titik terakhir hingga tuntas tanpa mengulang langkah atau teks yang sudah ditulis.",
                         )
                     ),
                 )
@@ -893,46 +910,46 @@ class GeminiEngine(
         onStatus: (String) -> Unit,
     ): Pair<Boolean, JSONObject> {
         val ws = workspace ?: WorkspaceEngine.createEmptyWorkspace()
-
-        // Enforce DeviceSafetyMode before destructive or shell actions
-        val needsSafetyCheck = when (settings.deviceSafetyMode) {
-            DeviceSafetyMode.AUTONOMOUS -> false
-            DeviceSafetyMode.ALWAYS_ASK -> name in setOf("sandbox_run_command", "workspace_delete_file", "sandbox_clone_github")
-            DeviceSafetyMode.HIGH_RISK_ASK -> (name == "sandbox_run_command" && isHighRiskCommand(args.optString("command"))) ||
-                (name == "workspace_delete_file" && WorkspaceEngine.normalizeWorkspacePath(args.optString("path")) in setOf("package.json", "index.html", "src/App.tsx", "vite.config.ts"))
-        }
-        if (needsSafetyCheck && !isSafetyConfirmationApproved(latestUserPrompt)) {
-            val targetDesc = when (name) {
-                "sandbox_run_command" -> args.optString("command")
-                "workspace_delete_file" -> "Hapus file ${args.optString("path")}"
-                else -> "$name"
+        return try {
+            // Enforce DeviceSafetyMode before destructive or shell actions
+            val needsSafetyCheck = when (settings.deviceSafetyMode) {
+                DeviceSafetyMode.AUTONOMOUS -> false
+                DeviceSafetyMode.ALWAYS_ASK -> name in setOf("sandbox_run_command", "workspace_delete_file", "sandbox_clone_github")
+                DeviceSafetyMode.HIGH_RISK_ASK -> (name == "sandbox_run_command" && isHighRiskCommand(args.optString("command"))) ||
+                    (name == "workspace_delete_file" && WorkspaceEngine.normalizeWorkspacePath(args.optString("path")) in setOf("package.json", "index.html", "src/App.tsx", "vite.config.ts"))
             }
-            val clar = EmergentClarification(
-                id = "safety-${System.currentTimeMillis()}",
-                title = "Konfirmasi Keamanan Eksekusi",
-                subtitle = "Mode Keamanan (${settings.deviceSafetyMode.label}) meminta persetujuan Anda sebelum menjalankan aksi ini.",
-                recommendation = "Periksa target perintah di bawah sebelum menyetujui.",
-                questions = listOf(
-                    EmergentClarificationQuestion(
-                        id = "safety-approval",
-                        question = "Izinkan aksi: ${targetDesc.take(120)}?",
-                        type = "single",
-                        allowCustomInput = false,
-                        options = listOf(
-                            EmergentClarificationOption("approve", "Ya, jalankan aksi ini", "Lanjutkan eksekusi agent sekarang", recommended = true),
-                            EmergentClarificationOption("deny", "Batalkan", "Jangan jalankan perintah ini"),
-                        ),
-                    )
-                ),
-            )
-            onClarification(clar)
-            return false to JSONObject()
-                .put("error", "Menunggu konfirmasi keamanan user ($targetDesc)")
-                .put("awaitingUserConfirmation", true)
-                .put("summary", "Butuh izin user")
-        }
+            if (needsSafetyCheck && !isSafetyConfirmationApproved(latestUserPrompt)) {
+                val targetDesc = when (name) {
+                    "sandbox_run_command" -> args.optString("command")
+                    "workspace_delete_file" -> "Hapus file ${args.optString("path")}"
+                    else -> "$name"
+                }
+                val clar = EmergentClarification(
+                    id = "safety-${System.currentTimeMillis()}",
+                    title = "Konfirmasi Keamanan Eksekusi",
+                    subtitle = "Mode Keamanan (${settings.deviceSafetyMode.label}) meminta persetujuan Anda sebelum menjalankan aksi ini.",
+                    recommendation = "Periksa target perintah di bawah sebelum menyetujui.",
+                    questions = listOf(
+                        EmergentClarificationQuestion(
+                            id = "safety-approval",
+                            question = "Izinkan aksi: ${targetDesc.take(120)}?",
+                            type = "single",
+                            allowCustomInput = false,
+                            options = listOf(
+                                EmergentClarificationOption("approve", "Ya, jalankan aksi ini", "Lanjutkan eksekusi agent sekarang", recommended = true),
+                                EmergentClarificationOption("deny", "Batalkan", "Jangan jalankan perintah ini"),
+                            ),
+                        )
+                    ),
+                )
+                onClarification(clar)
+                return false to JSONObject()
+                    .put("error", "Menunggu konfirmasi keamanan user ($targetDesc)")
+                    .put("awaitingUserConfirmation", true)
+                    .put("summary", "Butuh izin user")
+            }
 
-        return when (name) {
+            when (name) {
             "emergent_ask_clarification" -> {
                 val qArr = args.optJSONArray("questions") ?: JSONArray()
                 val questions = (0 until minOf(qArr.length(), 5)).mapNotNull { qi ->
@@ -1269,7 +1286,13 @@ class GeminiEngine(
                 out.ok to JSONObject().put("ok", out.ok).put("previewUrl", out.previewUrl).put("output", out.output?.takeLast(4000)).put("summary", out.message ?: "Preview")
             }
 
-            else -> false to JSONObject().put("error", "Tool tidak dikenal: $name")
+                else -> false to JSONObject().put("error", "Tool tidak dikenal: $name")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            val msg = t.message?.take(220) ?: "Error eksekusi tool $name"
+            false to JSONObject().put("error", msg).put("summary", "Error: ${msg.take(70)}")
         }
     }
 

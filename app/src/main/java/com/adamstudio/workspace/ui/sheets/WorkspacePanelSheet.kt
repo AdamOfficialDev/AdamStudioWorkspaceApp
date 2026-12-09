@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Source
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Visibility
@@ -53,7 +54,10 @@ import androidx.compose.ui.unit.sp
 import com.adamstudio.workspace.data.model.VirtualWorkspace
 import com.adamstudio.workspace.data.remote.DaytonaSandboxSummary
 import com.adamstudio.workspace.data.remote.DaytonaVmTelemetry
+import com.adamstudio.workspace.domain.LocalGitCommitInfo
+import com.adamstudio.workspace.domain.UnifiedFileDiff
 import com.adamstudio.workspace.domain.WorkspaceEngine
+import com.adamstudio.workspace.ui.dialogs.LocalGitSnapshotsDialog
 import com.adamstudio.workspace.ui.components.PulsingStatusDot
 import com.adamstudio.workspace.ui.components.StudioAnimatedDialogShell
 import com.adamstudio.workspace.ui.components.StudioDialogHeader
@@ -80,6 +84,7 @@ fun WorkspacePanelSheet(
     terminalCwd: String = "~/adam-app",
     commandHistory: List<String> = emptyList(),
     vmTelemetry: DaytonaVmTelemetry? = null,
+    vmTelemetryHistory: List<DaytonaVmTelemetry> = emptyList(),
     vmTelemetryLoading: Boolean = false,
     vmTelemetryError: String? = null,
     daytonaBusy: Boolean,
@@ -93,6 +98,10 @@ fun WorkspacePanelSheet(
     onDeleteFile: (String) -> Unit,
     onExportZip: () -> Unit,
     onOpenGitHubPush: () -> Unit,
+    onCommitLocalSnapshot: suspend (String) -> Result<LocalGitCommitInfo> = { Result.failure(IllegalStateException("Unavailable")) },
+    onLoadLocalGitHistory: suspend () -> List<LocalGitCommitInfo> = { emptyList() },
+    onLoadLocalGitCommitDiff: suspend (String) -> List<UnifiedFileDiff> = { emptyList() },
+    onRestoreLocalGitCommit: suspend (String) -> Result<Int> = { Result.failure(IllegalStateException("Unavailable")) },
     onRunCommand: (String) -> Unit,
     onDeployPreview: (Int) -> Unit,
     onStopSandbox: () -> Unit,
@@ -122,6 +131,7 @@ fun WorkspacePanelSheet(
     }
 
     var showCreateFileDialog by remember { mutableStateOf(false) }
+    var showLocalGitDialog by remember { mutableStateOf(false) }
     var newFilePath by remember { mutableStateOf("src/components/Widget.tsx") }
     var busyElapsedSec by remember { mutableIntStateOf(0) }
 
@@ -247,6 +257,26 @@ fun WorkspacePanelSheet(
                                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp),
                                     )
                                 }
+                            }
+                        }
+
+                        StudioInteractiveSurface(
+                            onClick = { showLocalGitDialog = true },
+                            shape = CircleShape,
+                            color = colors.emerald.copy(alpha = 0.14f),
+                            borderColor = colors.emerald.copy(alpha = 0.4f),
+                            pressedScale = 0.9f,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .testTag("workspace_local_git_button"),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Filled.History,
+                                    contentDescription = "Snapshot Git Lokal",
+                                    tint = colors.emerald,
+                                    modifier = Modifier.size(17.dp),
+                                )
                             }
                         }
 
@@ -446,6 +476,7 @@ fun WorkspacePanelSheet(
                     else -> WorkspaceVmControlTab(
                         workspace = workspace,
                         vmTelemetry = vmTelemetry,
+                        vmTelemetryHistory = vmTelemetryHistory,
                         vmTelemetryLoading = vmTelemetryLoading,
                         vmTelemetryError = vmTelemetryError,
                         daytonaBusy = daytonaBusy,
@@ -528,5 +559,15 @@ fun WorkspacePanelSheet(
                 }
             }
         }
+    }
+
+    if (showLocalGitDialog) {
+        LocalGitSnapshotsDialog(
+            onCommitSnapshot = onCommitLocalSnapshot,
+            onLoadHistory = onLoadLocalGitHistory,
+            onLoadCommitDiff = onLoadLocalGitCommitDiff,
+            onRestoreCommit = onRestoreLocalGitCommit,
+            onDismiss = { showLocalGitDialog = false },
+        )
     }
 }

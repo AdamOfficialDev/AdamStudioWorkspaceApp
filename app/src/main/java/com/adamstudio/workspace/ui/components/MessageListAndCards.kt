@@ -484,48 +484,40 @@ private fun UserMessageBubble(
                             ) {
                                 message.attachments.forEach { att ->
                                     if (att.kind == "image" && (!att.data.isNullOrBlank() || !att.previewUri.isNullOrBlank())) {
-                                        val bmp = remember(att.id, att.data, att.previewUri) {
-                                            runCatching {
-                                                val bytes = StudioRepository.decodeAttachmentBytes(att)
-                                                bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
-                                            }.getOrNull()
-                                        }
-                                        if (bmp != null) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(76.dp)
-                                                    .clip(RoundedCornerShape(11.dp))
-                                                    .border(1.dp, colors.border, RoundedCornerShape(11.dp))
-                                                    .clickable { onPreviewImage(att) },
-                                            ) {
-                                                Image(
-                                                    bitmap = bmp,
-                                                    contentDescription = att.name,
-                                                    contentScale = ContentScale.Crop,
-                                                    modifier = Modifier.fillMaxSize(),
-                                                )
-                                                if (att.mimeType.equals("image/webp", ignoreCase = true) || att.size > 0L) {
-                                                    val tagText = buildString {
-                                                        if (att.mimeType.equals("image/webp", ignoreCase = true)) append("WEBP")
-                                                        if (att.size > 0L) {
-                                                            if (isNotEmpty()) append(" • ")
-                                                            append(StudioFormatUtils.formatBytes(att.size))
-                                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .size(76.dp)
+                                                .clip(RoundedCornerShape(11.dp))
+                                                .border(1.dp, colors.border, RoundedCornerShape(11.dp))
+                                                .clickable { onPreviewImage(att) },
+                                        ) {
+                                            StudioCoilAttachmentImage(
+                                                attachment = att,
+                                                contentDescription = att.name,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize(),
+                                            )
+                                            if (att.mimeType.equals("image/webp", ignoreCase = true) || att.size > 0L) {
+                                                val tagText = buildString {
+                                                    if (att.mimeType.equals("image/webp", ignoreCase = true)) append("WEBP")
+                                                    if (att.size > 0L) {
+                                                        if (isNotEmpty()) append(" • ")
+                                                        append(StudioFormatUtils.formatBytes(att.size))
                                                     }
-                                                    Surface(
-                                                        shape = RoundedCornerShape(topStart = 6.dp),
-                                                        color = Color.Black.copy(alpha = 0.65f),
-                                                        modifier = Modifier.align(Alignment.BottomEnd),
-                                                    ) {
-                                                        Text(
-                                                            text = tagText,
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            fontFamily = JetBrainsMonoFontFamily,
-                                                            fontSize = 8.sp,
-                                                            color = Color.White,
-                                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
-                                                        )
-                                                    }
+                                                }
+                                                Surface(
+                                                    shape = RoundedCornerShape(topStart = 6.dp),
+                                                    color = Color.Black.copy(alpha = 0.65f),
+                                                    modifier = Modifier.align(Alignment.BottomEnd),
+                                                ) {
+                                                    Text(
+                                                        text = tagText,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontFamily = JetBrainsMonoFontFamily,
+                                                        fontSize = 8.sp,
+                                                        color = Color.White,
+                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                                    )
                                                 }
                                             }
                                         }
@@ -848,7 +840,12 @@ private fun AssistantMessageCard(
             }
 
             val showTypingPlaceholder = content.isBlank() && isStreaming && thought.isBlank() && toolEvents.isEmpty()
-            val showResponseBubble = content.isNotBlank() || showTypingPlaceholder || grounding != null || !message.error.isNullOrBlank()
+            val showInterruptedNotice = !isStreaming && message.stopped && message.error.isNullOrBlank()
+            val showResponseBubble = content.isNotBlank() ||
+                showTypingPlaceholder ||
+                grounding != null ||
+                !message.error.isNullOrBlank() ||
+                showInterruptedNotice
 
             if (showResponseBubble) {
                 val assistantBubbleShape = RoundedCornerShape(
@@ -862,15 +859,23 @@ private fun AssistantMessageCard(
                     color = colors.card,
                     border = BorderStroke(
                         width = 1.dp,
-                        color = if (isStreaming) colors.primary.copy(alpha = 0.34f) else colors.border,
+                        color = when {
+                            isStreaming -> colors.primary.copy(alpha = 0.34f)
+                            showInterruptedNotice -> colors.amber.copy(alpha = 0.42f)
+                            else -> colors.border
+                        },
                     ),
                     shadowElevation = 2.dp,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         StudioGradientHairline(
-                            accent = if (isStreaming) colors.primary else colors.border,
-                            alpha = if (isStreaming) 0.55f else 0.25f,
+                            accent = when {
+                                isStreaming -> colors.primary
+                                showInterruptedNotice -> colors.amber
+                                else -> colors.border
+                            },
+                            alpha = if (isStreaming || showInterruptedNotice) 0.55f else 0.25f,
                             height = 1.dp,
                         )
                         Column(
@@ -930,6 +935,38 @@ private fun AssistantMessageCard(
                                         )
                                         TextButton(onClick = onContinue) {
                                             Text("Lanjutkan")
+                                        }
+                                    }
+                                }
+                            } else if (showInterruptedNotice) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = colors.amber.copy(alpha = 0.10f),
+                                    border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.36f)),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Schedule,
+                                            contentDescription = null,
+                                            tint = colors.amber,
+                                            modifier = Modifier.size(17.dp),
+                                        )
+                                        Text(
+                                            text = "Progres & respons tersimpan lokal — siap dilanjutkan dari titik terakhir.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.foreground.copy(alpha = 0.9f),
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        TextButton(
+                                            onClick = onContinue,
+                                            modifier = Modifier.testTag("assistant_banner_continue_button_${message.id}"),
+                                        ) {
+                                            Text("Lanjutkan", color = colors.emerald, fontWeight = FontWeight.SemiBold)
                                         }
                                     }
                                 }

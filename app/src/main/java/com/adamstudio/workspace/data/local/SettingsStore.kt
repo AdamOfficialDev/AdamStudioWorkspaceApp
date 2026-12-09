@@ -24,6 +24,11 @@ class SettingsStore(
         isLenient = true
     },
 ) {
+    private val vault = SecretVault(context)
+
+    val isEncryptionReady: Boolean
+        get() = vault.isEncryptionReady
+
     private val KEY_SETTINGS = stringPreferencesKey("settings_json_v3")
     private val KEY_ACTIVE_CONV_ID = stringPreferencesKey("active_conversation_id")
     private val KEY_ACTIVE_MODEL_ID = stringPreferencesKey("active_model_id")
@@ -34,7 +39,12 @@ class SettingsStore(
         if (raw.isNullOrBlank()) {
             AppSettings()
         } else {
-            runCatching { json.decodeFromString<AppSettings>(raw) }.getOrDefault(AppSettings())
+            val decoded = runCatching { json.decodeFromString<AppSettings>(raw) }.getOrDefault(AppSettings())
+            decoded.copy(
+                apiKey = vault.decrypt(decoded.apiKey),
+                githubToken = vault.decrypt(decoded.githubToken),
+                daytonaApiKey = vault.decrypt(decoded.daytonaApiKey),
+            )
         }
     }
 
@@ -48,6 +58,21 @@ class SettingsStore(
 
     suspend fun getSettingsOnce(): AppSettings = settingsFlow.first()
 
+    suspend fun migratePlaintextSecretsIfNeeded() {
+        if (!vault.isEncryptionReady) return
+        val raw = context.studioDataStore.data.first()[KEY_SETTINGS] ?: return
+        val stored = runCatching { json.decodeFromString<AppSettings>(raw) }.getOrNull() ?: return
+        val needsMigration = listOf(stored.apiKey, stored.githubToken, stored.daytonaApiKey)
+            .any { it.isNotBlank() && !it.startsWith(SecretVault.CIPHER_PREFIX) }
+        if (!needsMigration) return
+        val decrypted = stored.copy(
+            apiKey = vault.decrypt(stored.apiKey),
+            githubToken = vault.decrypt(stored.githubToken),
+            daytonaApiKey = vault.decrypt(stored.daytonaApiKey),
+        )
+        saveSettings(decrypted)
+    }
+
     suspend fun saveSettings(settings: AppSettings) {
         val sanitized = settings.copy(
             contextRecentMessages = settings.contextRecentMessages.coerceIn(1, 500),
@@ -56,8 +81,13 @@ class SettingsStore(
             autoContinueMaxRetries = settings.autoContinueMaxRetries.coerceIn(1, 20),
             maxOutputTokens = settings.maxOutputTokens.coerceIn(256, 65536),
         )
+        val encryptedForDisk = sanitized.copy(
+            apiKey = vault.encrypt(sanitized.apiKey),
+            githubToken = vault.encrypt(sanitized.githubToken),
+            daytonaApiKey = vault.encrypt(sanitized.daytonaApiKey),
+        )
         context.studioDataStore.edit { prefs ->
-            prefs[KEY_SETTINGS] = json.encodeToString(sanitized)
+            prefs[KEY_SETTINGS] = json.encodeToString(encryptedForDisk)
         }
     }
 

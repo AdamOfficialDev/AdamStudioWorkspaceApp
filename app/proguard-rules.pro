@@ -24,3 +24,20 @@
 -keepclassmembers class * {
     @android.webkit.JavascriptInterface <methods>;
 }
+
+# Google Tink
+-dontwarn com.google.crypto.tink.**
+-keepclassmembers class * extends com.google.crypto.tink.shaded.protobuf.GeneratedMessageLite { *; }
+
+# Eclipse JGit & SLF4J
+-dontwarn org.eclipse.jgit.**
+-dontwarn org.slf4j.**
+-dontwarn javax.management.**
+-dontwarn java.lang.management.**
+-dontwarn org.ietf.jgss.**
+-keep class org.eclipse.jgit.** { *; }
+
+# Sora Editor & DiffUtils & Vico
+-dontwarn io.github.rosemoe.**
+-dontwarn com.github.difflib.**
+-dontwarn com.patrykandpatrick.vico.**

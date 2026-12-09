@@ -478,21 +478,13 @@ fun ChatComposer(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        if (att.kind == "image" && !att.data.isNullOrBlank()) {
-                                            val bmp = remember(att.id) {
-                                                runCatching {
-                                                    val b = Base64.decode(att.data, Base64.DEFAULT)
-                                                    BitmapFactory.decodeByteArray(b, 0, b.size)?.asImageBitmap()
-                                                }.getOrNull()
-                                            }
-                                            if (bmp != null) {
-                                                Image(
-                                                    bitmap = bmp,
-                                                    contentDescription = att.name,
-                                                    contentScale = ContentScale.Crop,
-                                                    modifier = Modifier.size(34.dp).clip(RoundedCornerShape(7.dp)),
-                                                )
-                                            }
+                                        if (att.kind == "image" && (!att.data.isNullOrBlank() || !att.previewUri.isNullOrBlank())) {
+                                            StudioCoilAttachmentImage(
+                                                attachment = att,
+                                                contentDescription = att.name,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.size(34.dp).clip(RoundedCornerShape(7.dp)),
+                                            )
                                         } else {
                                             Icon(Icons.Filled.Description, null, tint = colors.primary, modifier = Modifier.size(16.dp))
                                         }

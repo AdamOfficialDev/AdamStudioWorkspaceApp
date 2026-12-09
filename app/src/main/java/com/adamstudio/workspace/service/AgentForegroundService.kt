@@ -1,0 +1,158 @@
+package com.adamstudio.workspace.service
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import com.adamstudio.workspace.MainActivity
+import com.adamstudio.workspace.R
+
+class AgentForegroundService : Service() {
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP_SERVICE -> {
+                stopForegroundCompat()
+                stopSelf()
+                return START_NOT_STICKY
+            }
+
+            ACTION_STOP_STREAM_FROM_NOTIF -> {
+                stopStreamHandler?.invoke()
+                stopForegroundCompat()
+                stopSelf()
+                return START_NOT_STICKY
+            }
+
+            else -> {
+                val title = intent?.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() }
+                    ?: "Adam Studio Agent Berjalan"
+                val detail = intent?.getStringExtra(EXTRA_DETAIL)?.takeIf { it.isNotBlank() }
+                    ?: "Menyinkronkan respons & file workspace ke database lokal…"
+                ensureChannel(this)
+                val notification = buildNotification(title, detail)
+                runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        startForeground(
+                            NOTIFICATION_ID,
+                            notification,
+                            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+                        )
+                    } else {
+                        startForeground(NOTIFICATION_ID, notification)
+                    }
+                }.onFailure {
+                    stopSelf()
+                }
+                return START_NOT_STICKY
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        stopForegroundCompat()
+        super.onDestroy()
+    }
+
+    private fun stopForegroundCompat() {
+        runCatching {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        }
+    }
+
+    private fun buildNotification(title: String, detail: String): Notification {
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val openPending = PendingIntent.getActivity(
+            this,
+            1001,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val stopIntent = Intent(this, AgentForegroundService::class.java).apply {
+            action = ACTION_STOP_STREAM_FROM_NOTIF
+        }
+        val stopPending = PendingIntent.getService(
+            this,
+            1002,
+            stopIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(detail)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(detail))
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .setProgress(0, 0, true)
+            .setContentIntent(openPending)
+            .addAction(0, "Hentikan", stopPending)
+            .build()
+    }
+
+    companion object {
+        const val CHANNEL_ID = "adam_agent_sync_channel"
+        const val NOTIFICATION_ID = 4107
+        private const val ACTION_START_OR_UPDATE = "com.adamstudio.workspace.action.START_OR_UPDATE"
+        private const val ACTION_STOP_SERVICE = "com.adamstudio.workspace.action.STOP_SERVICE"
+        private const val ACTION_STOP_STREAM_FROM_NOTIF = "com.adamstudio.workspace.action.STOP_STREAM"
+        private const val EXTRA_TITLE = "extra_title"
+        private const val EXTRA_DETAIL = "extra_detail"
+
+        @Volatile
+        var stopStreamHandler: (() -> Unit)? = null
+
+        fun ensureChannel(context: Context) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val nm = context.getSystemService(NotificationManager::class.java) ?: return
+                if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+                    val ch = NotificationChannel(
+                        CHANNEL_ID,
+                        "Proses AI & Sinkronisasi Workspace",
+                        NotificationManager.IMPORTANCE_LOW,
+                    ).apply {
+                        description = "Menjaga proses AI dan checkpoint workspace tetap berjalan saat aplikasi di-minimize."
+                        setShowBadge(false)
+                    }
+                    nm.createNotificationChannel(ch)
+                }
+            }
+        }
+
+        fun startOrUpdate(context: Context, title: String, detail: String) {
+            val appCtx = context.applicationContext
+            val intent = Intent(appCtx, AgentForegroundService::class.java).apply {
+                action = ACTION_START_OR_UPDATE
+                putExtra(EXTRA_TITLE, title)
+                putExtra(EXTRA_DETAIL, detail)
+            }
+            runCatching {
+                ContextCompat.startForegroundService(appCtx, intent)
+            }
+        }
+
+        fun stop(context: Context) {
+            val appCtx = context.applicationContext
+            runCatching {
+                appCtx.stopService(Intent(appCtx, AgentForegroundService::class.java))
+            }
+        }
+    }
+}

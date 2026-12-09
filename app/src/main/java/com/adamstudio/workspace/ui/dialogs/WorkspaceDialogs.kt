@@ -1,16 +1,15 @@
 package com.adamstudio.workspace.ui.dialogs
 
-import android.graphics.BitmapFactory
-import android.util.Base64
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import com.adamstudio.workspace.ui.components.StudioCoilPreviewImage
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -749,6 +748,7 @@ fun GitHubPushDialog(
 
     var busy by remember { mutableStateOf(false) }
     var diffSummary by remember { mutableStateOf<GitHubDiffSummary?>(null) }
+    var showUnifiedDiffs by remember { mutableStateOf(false) }
     var pushResult by remember { mutableStateOf<GitHubPushResult?>(null) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
@@ -880,6 +880,19 @@ fun GitHubPushDialog(
                             Text("PAT tidak memiliki scope 'workflow'.", style = MaterialTheme.typography.bodySmall, color = colors.amber)
                         }
                     }
+                    if (diff.fileDiffs.isNotEmpty()) {
+                        StudioSecondaryButton(
+                            text = if (showUnifiedDiffs) "Sembunyikan Detail Diff (${diff.fileDiffs.size} file)" else "Inspeksi Detail Diff Baris (+/-)",
+                            icon = Icons.Filled.Code,
+                            tint = colors.emerald,
+                            borderColor = colors.emerald.copy(alpha = 0.4f),
+                            onClick = { showUnifiedDiffs = !showUnifiedDiffs },
+                        )
+                        AnimatedVisibility(visible = showUnifiedDiffs) {
+                            UnifiedFileDiffListCard(diffs = diff.fileDiffs)
+                        }
+                    }
+
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         StudioSecondaryButton(
                             text = "AI Commit Short",
@@ -1451,18 +1464,7 @@ fun ImagePreviewDialog(
     onDismiss: () -> Unit,
 ) {
     val colors = LocalStudioColors.current
-    val bmp = remember(dataBase64, filePath) {
-        runCatching {
-            if (dataBase64.isNotBlank()) {
-                val bytes = Base64.decode(dataBase64, Base64.DEFAULT)
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-            } else if (!filePath.isNullOrBlank()) {
-                BitmapFactory.decodeFile(filePath)
-            } else {
-                null
-            }
-        }.getOrNull()
-    }
+    val hasSource = dataBase64.isNotBlank() || !filePath.isNullOrBlank()
 
     StudioAnimatedDialogShell(
         onDismiss = onDismiss,
@@ -1479,7 +1481,7 @@ fun ImagePreviewDialog(
         )
         HorizontalDivider(color = colors.border.copy(alpha = 0.7f))
 
-        if (bmp != null) {
+        if (hasSource) {
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = colors.background,
@@ -1488,8 +1490,9 @@ fun ImagePreviewDialog(
                     .fillMaxWidth()
                     .padding(14.dp),
             ) {
-                Image(
-                    bitmap = bmp.asImageBitmap(),
+                StudioCoilPreviewImage(
+                    dataBase64 = dataBase64,
+                    filePath = filePath,
                     contentDescription = title,
                     contentScale = ContentScale.Fit,
                     modifier = Modifier

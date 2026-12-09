@@ -1,13 +1,18 @@
 package com.adamstudio.workspace
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -27,16 +32,21 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.window.core.layout.WindowSizeClass
 import com.adamstudio.workspace.data.model.ModelCatalog
 import com.adamstudio.workspace.domain.ArtifactEngine
 import com.adamstudio.workspace.ui.components.ChatComposer
@@ -179,6 +189,11 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onStop() {
+        super.onStop()
+        viewModel.flushActiveStreamCheckpoint()
+    }
 }
 
 @Composable
@@ -225,13 +240,34 @@ private fun AdamStudioRootScreen(
     val terminalEntries by viewModel.terminalEntries.collectAsStateWithLifecycle()
     val terminalCwd by viewModel.terminalCwd.collectAsStateWithLifecycle()
     val commandHistory by viewModel.commandHistory.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     val vmTelemetry by viewModel.vmTelemetry.collectAsStateWithLifecycle()
+    val vmTelemetryHistory by viewModel.vmTelemetryHistory.collectAsStateWithLifecycle()
     val vmTelemetryLoading by viewModel.vmTelemetryLoading.collectAsStateWithLifecycle()
     val vmTelemetryError by viewModel.vmTelemetryError.collectAsStateWithLifecycle()
     val daytonaBusy by viewModel.daytonaBusy.collectAsStateWithLifecycle()
     val daytonaCommandLabel by viewModel.daytonaCommandLabel.collectAsStateWithLifecycle()
     val contextCompacting by viewModel.contextCompacting.collectAsStateWithLifecycle()
     val contextCompactProgress by viewModel.contextCompactProgress.collectAsStateWithLifecycle()
+
+    var askedNotificationPermissionThisSession by remember { mutableStateOf(false) }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (!granted) {
+            viewModel.showToast("Notifikasi proses AI dimatikan — progres tetap tersimpan lokal ke DB")
+        }
+    }
+    val requestNotificationPermissionIfNeeded: () -> Unit = {
+        if (
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !askedNotificationPermissionThisSession &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            askedNotificationPermissionThisSession = true
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
 
     LaunchedEffect(toastMsg) {
         val msg = toastMsg
@@ -250,12 +286,15 @@ private fun AdamStudioRootScreen(
     val allArtifacts by viewModel.activeArtifacts.collectAsStateWithLifecycle()
     val workspaceTelemetrySummary by viewModel.workspaceTelemetrySummary.collectAsStateWithLifecycle()
 
+    val windowSizeClass = currentWindowAdaptiveInfo(supportLargeAndXLargeWidth = true).windowSizeClass
+    val isAdaptiveExpandedWidth = windowSizeClass.isWidthAtLeastBreakpoint(WindowSizeClass.WIDTH_DP_EXPANDED_LOWER_BOUND)
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.background),
     ) {
-        val isWideTablet = maxWidth >= 840.dp
+        val isWideTablet = isAdaptiveExpandedWidth || maxWidth >= 840.dp
         val showPermanentSidebar = isWideTablet && !zenMode
 
         @Composable
@@ -367,7 +406,10 @@ private fun AdamStudioRootScreen(
                                 builderMode = effectiveBuilderMode,
                                 onSelectBuilderMode = viewModel::switchBuilderMode,
                                 onOpenWorkspace = { viewModel.setWorkspaceSheetOpen(true) },
-                                onSendPrompt = { prompt -> viewModel.sendMessage(overrideText = prompt) },
+                                onSendPrompt = { prompt ->
+                                    requestNotificationPermissionIfNeeded()
+                                    viewModel.sendMessage(overrideText = prompt)
+                                },
                                 onPrefillPrompt = viewModel::setComposerDraftFromTemplate,
                                 onOpenDialog = viewModel::openDialog,
                             )
@@ -409,7 +451,10 @@ private fun AdamStudioRootScreen(
                         transcribeStatus = transcribeStatus,
                         settings = settings,
                         onDraftChange = viewModel::updateComposerDraft,
-                        onSend = { viewModel.sendMessage() },
+                        onSend = {
+                            requestNotificationPermissionIfNeeded()
+                            viewModel.sendMessage()
+                        },
                         onStop = viewModel::stopStreaming,
                         onClearVisualTarget = viewModel::clearVisualTarget,
                         onRemoveAttachment = viewModel::removeAttachment,
@@ -492,6 +537,7 @@ private fun AdamStudioRootScreen(
                 terminalCwd = terminalCwd,
                 commandHistory = commandHistory,
                 vmTelemetry = vmTelemetry,
+                vmTelemetryHistory = vmTelemetryHistory,
                 vmTelemetryLoading = vmTelemetryLoading,
                 vmTelemetryError = vmTelemetryError,
                 daytonaBusy = daytonaBusy,
@@ -515,6 +561,10 @@ private fun AdamStudioRootScreen(
                 onOpenGitHubPush = {
                     viewModel.openDialog(StudioDialog.GitHubPush)
                 },
+                onCommitLocalSnapshot = viewModel::commitLocalWorkspaceSnapshot,
+                onLoadLocalGitHistory = viewModel::loadLocalGitHistory,
+                onLoadLocalGitCommitDiff = viewModel::loadLocalGitCommitDiff,
+                onRestoreLocalGitCommit = viewModel::restoreLocalGitCommit,
                 onRunCommand = viewModel::runDaytonaCommand,
                 onDeployPreview = { port -> viewModel.deployDaytonaPreview(port) },
                 onStopSandbox = viewModel::stopDaytonaSandbox,
@@ -552,6 +602,7 @@ private fun AdamStudioRootScreen(
                 settings = settings,
                 activeModelId = effectiveModelId,
                 keyPoolSummary = keyPoolSummary,
+                isVaultEncryptionReady = viewModel.isVaultEncryptionReady,
                 onSaveSettings = viewModel::updateSettings,
                 onSelectPersona = viewModel::selectPersona,
                 onProbeKeys = { viewModel.refreshKeyPoolStatus(probe = true) },

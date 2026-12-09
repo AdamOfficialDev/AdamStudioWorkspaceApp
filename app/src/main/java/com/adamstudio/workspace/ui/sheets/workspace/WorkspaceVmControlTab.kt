@@ -38,6 +38,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,12 +63,25 @@ import com.adamstudio.workspace.ui.components.StudioInteractiveSurface
 import com.adamstudio.workspace.ui.components.studioVerticalScrollbar
 import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
+import com.patrykandpatrick.vico.compose.cartesian.CartesianChartHost
+import com.patrykandpatrick.vico.compose.cartesian.axis.rememberBottom
+import com.patrykandpatrick.vico.compose.cartesian.axis.rememberStart
+import com.patrykandpatrick.vico.compose.cartesian.layer.rememberLine
+import com.patrykandpatrick.vico.compose.cartesian.layer.rememberLineCartesianLayer
+import com.patrykandpatrick.vico.compose.cartesian.rememberCartesianChart
+import com.patrykandpatrick.vico.compose.common.fill
+import com.patrykandpatrick.vico.core.cartesian.axis.HorizontalAxis
+import com.patrykandpatrick.vico.core.cartesian.axis.VerticalAxis
+import com.patrykandpatrick.vico.core.cartesian.data.CartesianChartModelProducer
+import com.patrykandpatrick.vico.core.cartesian.data.lineSeries
+import com.patrykandpatrick.vico.core.cartesian.layer.LineCartesianLayer
 import kotlinx.coroutines.launch
 
 @Composable
 fun WorkspaceVmControlTab(
     workspace: VirtualWorkspace,
     vmTelemetry: DaytonaVmTelemetry?,
+    vmTelemetryHistory: List<DaytonaVmTelemetry> = emptyList(),
     vmTelemetryLoading: Boolean,
     vmTelemetryError: String? = null,
     daytonaBusy: Boolean,
@@ -444,6 +458,11 @@ fun WorkspaceVmControlTab(
                                         )
                                     }
                                 }
+
+                                DaytonaTelemetryVicoChartCard(
+                                    samples = vmTelemetryHistory.filter { it.sandboxId == workspace.daytonaSandboxId }
+                                        .ifEmpty { listOf(vmTelemetry) },
+                                )
 
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -990,6 +1009,91 @@ private fun WorkspaceTelemetryTile(
                 color = accent,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DaytonaTelemetryVicoChartCard(
+    samples: List<DaytonaVmTelemetry>,
+) {
+    val colors = LocalStudioColors.current
+    val modelProducer = remember { CartesianChartModelProducer() }
+    val chartSamples = remember(samples) {
+        if (samples.size >= 2) samples else listOfNotNull(samples.firstOrNull(), samples.firstOrNull())
+    }
+
+    LaunchedEffect(chartSamples) {
+        if (chartSamples.isEmpty()) return@LaunchedEffect
+        val ramPcts = chartSamples.map { t ->
+            if (t.memoryTotalMb > 0) ((t.memoryUsedMb.toFloat() / t.memoryTotalMb.toFloat()) * 100f).coerceIn(0f, 100f) else 0f
+        }
+        val diskPcts = chartSamples.map { t ->
+            t.diskUsedPct.toFloat().coerceIn(0f, 100f)
+        }
+        modelProducer.runTransaction {
+            lineSeries {
+                series(ramPcts)
+                series(diskPcts)
+            }
+        }
+    }
+
+    if (chartSamples.isEmpty()) return
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = colors.background.copy(alpha = 0.72f),
+        border = BorderStroke(1.dp, colors.border),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(11.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Grafik Telemetri VM (Vico)",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.foreground,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        PulsingStatusDot(color = colors.emerald, active = false, size = 6.dp)
+                        Text("RAM %", fontFamily = JetBrainsMonoFontFamily, fontSize = 9.5.sp, color = colors.emerald)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        PulsingStatusDot(color = colors.primary, active = false, size = 6.dp)
+                        Text("Disk %", fontFamily = JetBrainsMonoFontFamily, fontSize = 9.5.sp, color = colors.primary)
+                    }
+                }
+            }
+
+            CartesianChartHost(
+                chart = rememberCartesianChart(
+                    rememberLineCartesianLayer(
+                        lineProvider = LineCartesianLayer.LineProvider.series(
+                            LineCartesianLayer.rememberLine(
+                                fill = LineCartesianLayer.LineFill.single(fill(colors.emerald)),
+                            ),
+                            LineCartesianLayer.rememberLine(
+                                fill = LineCartesianLayer.LineFill.single(fill(colors.primary)),
+                            ),
+                        ),
+                    ),
+                    startAxis = VerticalAxis.rememberStart(),
+                    bottomAxis = HorizontalAxis.rememberBottom(),
+                ),
+                modelProducer = modelProducer,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(126.dp),
             )
         }
     }

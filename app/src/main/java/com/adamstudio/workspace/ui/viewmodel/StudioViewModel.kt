@@ -53,16 +53,23 @@ import com.adamstudio.workspace.data.remote.GitHubRepoSummary
 import com.adamstudio.workspace.data.remote.KeyPoolCooldownManager
 import com.adamstudio.workspace.domain.ArtifactEngine
 import com.adamstudio.workspace.domain.ContextManagerEngine
+import com.adamstudio.workspace.domain.LocalGitCommitInfo
 import com.adamstudio.workspace.domain.ParsedImportResult
 import com.adamstudio.workspace.domain.SidebarDateBucket
 import com.adamstudio.workspace.domain.SidebarFilter
 import com.adamstudio.workspace.domain.StudioFormatUtils
+import com.adamstudio.workspace.domain.UnifiedFileDiff
 import com.adamstudio.workspace.domain.UniversalChatImporter
 import com.adamstudio.workspace.domain.WorkspaceEngine
+import com.adamstudio.workspace.domain.WorkspaceGitEngine
+import com.adamstudio.workspace.service.AgentForegroundService
+import com.adamstudio.workspace.service.WorkspaceSyncWorker
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -74,6 +81,8 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import java.io.ByteArrayOutputStream
@@ -90,6 +99,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     val gitHubClient = GitHubClient()
     val daytonaClient = DaytonaClient()
     val geminiEngine = GeminiEngine(keyPoolManager, gitHubClient, daytonaClient)
+    val isVaultEncryptionReady: Boolean
+        get() = settingsStore.isEncryptionReady
 
     private val wavRecorder = WavAudioRecorder()
     private val speechHelper = AndroidSpeechHelper(application)
@@ -387,6 +398,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val _vmTelemetry = MutableStateFlow<DaytonaVmTelemetry?>(null)
     val vmTelemetry: StateFlow<DaytonaVmTelemetry?> = _vmTelemetry.asStateFlow()
 
+    private val _vmTelemetryHistory = MutableStateFlow<List<DaytonaVmTelemetry>>(emptyList())
+    val vmTelemetryHistory: StateFlow<List<DaytonaVmTelemetry>> = _vmTelemetryHistory.asStateFlow()
+
     private val _vmTelemetryLoading = MutableStateFlow(false)
     val vmTelemetryLoading: StateFlow<Boolean> = _vmTelemetryLoading.asStateFlow()
 
@@ -408,10 +422,22 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private var streamJob: Job? = null
     private var recordingTimerJob: Job? = null
     private var usingAndroidRecognizer = false
+    @Volatile
+    private var activeCheckpointFlusher: (suspend () -> Unit)? = null
+    private val persistenceFallbackScope = CoroutineScope(Dispatchers.IO + NonCancellable)
 
     init {
         ttsController.setStateListener { playingId ->
             _playingTtsMessageId.value = playingId
+        }
+        AgentForegroundService.stopStreamHandler = { stopStreaming() }
+        runCatching { WorkspaceSyncWorker.schedulePeriodicSync(getApplication()) }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { settingsStore.migratePlaintextSecretsIfNeeded() }
+            val recovered = runCatching { repository.recoverInterruptedStreams() }.getOrDefault(0)
+            if (recovered > 0) {
+                showToast("Memulihkan $recovered sesi AI yang terhenti — ketuk Lanjut untuk meneruskan")
+            }
         }
         viewModelScope.launch {
             settingsStore.settingsFlow.collect { cfg ->
@@ -424,8 +450,18 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun flushActiveStreamCheckpoint() {
+        val flusher = activeCheckpointFlusher ?: return
+        persistenceFallbackScope.launch {
+            runCatching { flusher() }
+        }
+    }
+
     override fun onCleared() {
         super.onCleared()
+        flushActiveStreamCheckpoint()
+        AgentForegroundService.stopStreamHandler = null
+        AgentForegroundService.stop(getApplication())
         streamJob?.cancel()
         wavRecorder.cancel()
         speechHelper.stop()
@@ -1091,7 +1127,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             // Auto Smart-Rolling Compaction if needed
             var workingConv = initialConv
             val resolvedCtx = ContextManagerEngine.resolveEffectiveContextConfig(currentCfg, workingConv)
-            val historyMsgs = workingConv.messages.dropLast(1)
+            val assistantIndex = workingConv.messages.indexOfFirst { it.id == assistantMsgId }
+            val historyMsgs = if (assistantIndex >= 0) {
+                workingConv.messages.take(assistantIndex)
+            } else {
+                workingConv.messages.dropLast(1)
+            }
             if (resolvedCtx.contextMode == ContextMode.SMART_ROLLING && resolvedCtx.autoSummarize) {
                 val windowStart = max(0, historyMsgs.size - resolvedCtx.recentMessages)
                 val archived = workingConv.compactedContext?.archivedCount ?: 0
@@ -1127,6 +1168,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             val startMs = System.currentTimeMillis()
             var firstTokenAt: Long? = null
             val streamLock = Any()
+            val checkpointMutex = Mutex()
             val contentBuf = StringBuilder(continueFromMsg?.content.orEmpty())
             val thoughtBuf = StringBuilder(continueFromMsg?.thought.orEmpty())
             var toolEvents = continueFromMsg?.toolEvents.orEmpty()
@@ -1140,6 +1182,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             var finishedWithError: String? = null
             var lastEmitAtMs = 0L
             var pendingEmitJob: Job? = null
+            var lastCheckpointAtMs = System.currentTimeMillis()
+            var pendingCheckpointJob: Job? = null
+            var stateVersion = 1L
+            var savedVersion = 0L
 
             _streamState.value = ActiveStreamState(
                 conversationId = workingConv.id,
@@ -1154,6 +1200,98 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 usage = usage,
                 workspace = latestWs,
             )
+
+            fun buildConvSnapshotLocked(
+                isStreamingFlag: Boolean,
+                stoppedFlag: Boolean,
+                errorMsg: String?,
+            ): Conversation {
+                val nowMs = System.currentTimeMillis()
+                val elapsed = max(1L, nowMs - startMs)
+                val finalContent = contentBuf.toString()
+                val finalThought = thoughtBuf.toString().ifBlank { null }
+                val outTokens = (finalContent.length + (finalThought?.length ?: 0) + 3) / 4
+                val snapshotMsg = ChatMessage(
+                    id = assistantMsgId,
+                    role = "assistant",
+                    content = finalContent,
+                    thought = finalThought,
+                    statusText = latestStatusText.ifBlank { null },
+                    toolEvents = toolEvents.ifEmpty { null },
+                    clarification = clarification,
+                    plan = plan,
+                    grounding = grounding,
+                    createdAt = placeholderAssistant.createdAt,
+                    model = usedModel,
+                    usage = usage,
+                    metrics = com.adamstudio.workspace.data.model.StreamMetrics(
+                        ttftMs = firstTokenAt?.let { it - startMs },
+                        durationMs = elapsed,
+                        tokensPerSec = (outTokens * 1000.0) / elapsed,
+                    ),
+                    isStreaming = isStreamingFlag,
+                    stopped = stoppedFlag,
+                    error = errorMsg,
+                    isDemo = currentCfg.demoMode,
+                )
+                val liveMeta = conversations.value.find { it.id == workingConv.id }
+                return workingConv.copy(
+                    title = liveMeta?.title ?: workingConv.title,
+                    pinned = liveMeta?.pinned ?: workingConv.pinned,
+                    githubProject = liveMeta?.githubProject ?: workingConv.githubProject,
+                    workspace = latestWs,
+                    messages = workingConv.messages.map { if (it.id == assistantMsgId) snapshotMsg else it },
+                    updatedAt = nowMs,
+                )
+            }
+
+            suspend fun persistCheckpointNow(
+                isStreamingFlag: Boolean = true,
+                stoppedFlag: Boolean = false,
+                errorMsg: String? = null,
+                force: Boolean = false,
+            ) {
+                withContext(NonCancellable) {
+                    checkpointMutex.withLock {
+                        val (ver, convToSave) = synchronized(streamLock) {
+                            if (!force && stateVersion == savedVersion) {
+                                return@withLock
+                            }
+                            lastCheckpointAtMs = System.currentTimeMillis()
+                            stateVersion to buildConvSnapshotLocked(isStreamingFlag, stoppedFlag, errorMsg)
+                        }
+                        repository.saveConversation(convToSave)
+                        synchronized(streamLock) {
+                            if (ver > savedVersion) savedVersion = ver
+                        }
+                    }
+                }
+            }
+
+            fun scheduleCheckpointSave(urgent: Boolean) {
+                val minCheckpointIntervalMs = 750L
+                synchronized(streamLock) {
+                    if (urgent) {
+                        pendingCheckpointJob?.cancel()
+                        pendingCheckpointJob = null
+                        persistenceFallbackScope.launch {
+                            runCatching { persistCheckpointNow(isStreamingFlag = true, force = true) }
+                        }
+                    } else if (pendingCheckpointJob == null) {
+                        val nowMs = System.currentTimeMillis()
+                        val waitMs = (minCheckpointIntervalMs - (nowMs - lastCheckpointAtMs)).coerceIn(80L, minCheckpointIntervalMs)
+                        pendingCheckpointJob = viewModelScope.launch(Dispatchers.IO) {
+                            delay(waitMs)
+                            synchronized(streamLock) { pendingCheckpointJob = null }
+                            runCatching { persistCheckpointNow(isStreamingFlag = true) }
+                        }
+                    }
+                }
+            }
+
+            activeCheckpointFlusher = {
+                persistCheckpointNow(isStreamingFlag = true, force = true)
+            }
 
             fun pushSnapshotLocked() {
                 val nowMs = System.currentTimeMillis()
@@ -1206,6 +1344,32 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
 
+            fun buildContinueContextLocked(currentAttempt: Int): String? {
+                val hasPrevProgress = currentAttempt > 1 || continueFromMsg != null
+                if (!hasPrevProgress) return null
+                val rawContent = contentBuf.toString()
+                if (toolEvents.isEmpty() && rawContent.isNotBlank()) return rawContent
+                if (toolEvents.isEmpty() && rawContent.isBlank()) return null
+
+                return buildString {
+                    if (toolEvents.isNotEmpty()) {
+                        appendLine("[PROGRES TOOL & TRACING YANG SUDAH TERSIMPAN DI MEMORI LOKAL]")
+                        toolEvents.takeLast(25).forEach { ev ->
+                            val res = ev.resultSummary?.takeIf { it.isNotBlank() }?.let { " -> $it" }.orEmpty()
+                            appendLine("- [${ev.status}] ${ev.name}(${ev.argsSummary})$res")
+                        }
+                    }
+                    val wsFiles = latestWs?.files?.keys?.sorted().orEmpty()
+                    if (wsFiles.isNotEmpty()) {
+                        appendLine("File workspace saat ini (${wsFiles.size}): ${wsFiles.take(35).joinToString(", ")}")
+                    }
+                    if (rawContent.isNotBlank()) {
+                        appendLine("\n[TEKS PARSIAL SEBELUMNYA]")
+                        append(rawContent.takeLast(5500))
+                    }
+                }.trim()
+            }
+
             val latestPrompt = historyMsgs.lastOrNull()?.content.orEmpty()
             val apiHistory = withContext(Dispatchers.Default) {
                 ContextManagerEngine.buildEffectiveApiHistory(
@@ -1219,13 +1383,28 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
             val maxAttemptRetries = if (currentCfg.autoContinueOnError) currentCfg.autoContinueMaxRetries else 1
             var attempt = 0
+            var lastNotifUpdateAt = 0L
+            fun updateAgentNotification(detail: String, forceNotif: Boolean = false) {
+                val nowMs = System.currentTimeMillis()
+                if (!forceNotif && nowMs - lastNotifUpdateAt < 1800L) return
+                lastNotifUpdateAt = nowMs
+                val modeTitle = if (workingConv.builderMode == BuilderMode.EMERGENT) {
+                    "Emergent Agent • ${workingConv.title.take(28)}"
+                } else {
+                    "Adam Studio AI • ${workingConv.title.take(28)}"
+                }
+                AgentForegroundService.startOrUpdate(getApplication(), modeTitle, detail)
+            }
+
+            updateAgentNotification("Menghubungkan ke ${ModelCatalog.getModelInfo(workingConv.model).name}…", forceNotif = true)
+
             try {
                 while (attempt < maxAttemptRetries) {
                     attempt += 1
                     finishedWithError = null
                     var retryRequested = false
                     val continueTextSnapshot = synchronized(streamLock) {
-                        if (attempt > 1 || continueFromMsg != null) contentBuf.toString() else null
+                        buildContinueContextLocked(attempt)
                     }
 
                     geminiEngine.runChatStream(
@@ -1239,19 +1418,25 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         continueFrom = continueTextSnapshot,
                         callbacks = object : GeminiStreamCallbacks {
                             override fun onDelta(text: String) {
-                                synchronized(streamLock) {
+                                val chars = synchronized(streamLock) {
                                     if (firstTokenAt == null) firstTokenAt = System.currentTimeMillis()
                                     contentBuf.append(text)
+                                    stateVersion += 1
+                                    contentBuf.length
                                 }
                                 requestSnapshotEmit(immediate = false)
+                                scheduleCheckpointSave(urgent = false)
+                                updateAgentNotification("Mengalirkan respons ($chars kar.) • Tersimpan lokal")
                             }
 
                             override fun onThought(text: String) {
                                 synchronized(streamLock) {
                                     if (firstTokenAt == null) firstTokenAt = System.currentTimeMillis()
                                     thoughtBuf.append(text)
+                                    stateVersion += 1
                                 }
                                 requestSnapshotEmit(immediate = false)
+                                scheduleCheckpointSave(urgent = false)
                             }
 
                             override fun onStatus(message: String) {
@@ -1266,37 +1451,64 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                                     } else {
                                         toolEvents + event
                                     }
+                                    stateVersion += 1
                                 }
                                 requestSnapshotEmit(immediate = true)
+                                scheduleCheckpointSave(urgent = true)
+                                val toolLabel = if (event.status == "running") "Menjalankan ${event.name}" else "Selesai ${event.name}"
+                                updateAgentNotification("$toolLabel (${event.argsSummary.take(40)})", forceNotif = true)
                             }
 
                             override fun onClarification(c: EmergentClarification) {
-                                synchronized(streamLock) { clarification = c }
+                                synchronized(streamLock) {
+                                    clarification = c
+                                    stateVersion += 1
+                                }
                                 requestSnapshotEmit(immediate = true)
+                                scheduleCheckpointSave(urgent = true)
                             }
 
                             override fun onPlan(p: EmergentPlan) {
-                                synchronized(streamLock) { plan = p }
+                                synchronized(streamLock) {
+                                    plan = p
+                                    stateVersion += 1
+                                }
                                 requestSnapshotEmit(immediate = true)
+                                scheduleCheckpointSave(urgent = true)
                             }
 
                             override fun onWorkspaceChanged(workspace: VirtualWorkspace) {
-                                synchronized(streamLock) { latestWs = workspace }
+                                synchronized(streamLock) {
+                                    latestWs = workspace
+                                    stateVersion += 1
+                                }
                                 requestSnapshotEmit(immediate = true)
+                                scheduleCheckpointSave(urgent = true)
                             }
 
                             override fun onGrounding(g: GroundingMetadataInfo) {
-                                synchronized(streamLock) { grounding = g }
+                                synchronized(streamLock) {
+                                    grounding = g
+                                    stateVersion += 1
+                                }
                                 requestSnapshotEmit(immediate = true)
+                                scheduleCheckpointSave(urgent = true)
                             }
 
                             override fun onUsage(u: TokenUsage) {
-                                synchronized(streamLock) { usage = u }
+                                synchronized(streamLock) {
+                                    usage = u
+                                    stateVersion += 1
+                                }
                                 requestSnapshotEmit(immediate = false)
+                                scheduleCheckpointSave(urgent = false)
                             }
 
                             override fun onFinish(m: String, finishReason: String?) {
-                                usedModel = m
+                                synchronized(streamLock) {
+                                    usedModel = m
+                                    stateVersion += 1
+                                }
                             }
 
                             override fun onError(message: String, retryable: Boolean) {
@@ -1310,106 +1522,88 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
                     if (!retryRequested) break
                     requestSnapshotEmit(immediate = true, status = "Auto-Continue ($attempt/$maxAttemptRetries)…")
+                    scheduleCheckpointSave(urgent = true)
                     delay(1200)
                 }
 
-                val elapsed = max(1L, System.currentTimeMillis() - startMs)
-                var finalFirstTokenAt: Long? = null
-                val (finalContent, finalThought, finalTools, finalClar, finalPlan, finalGround, finalUsage, finalWs) = synchronized(streamLock) {
+                synchronized(streamLock) {
                     pendingEmitJob?.cancel()
                     pendingEmitJob = null
-                    finalFirstTokenAt = firstTokenAt
-                    FinalStreamSnapshot(
-                        content = contentBuf.toString(),
-                        thought = thoughtBuf.toString().ifBlank { null },
-                        tools = toolEvents.ifEmpty { null },
-                        clarification = clarification,
-                        plan = plan,
-                        grounding = grounding,
-                        usage = usage,
-                        workspace = latestWs,
-                    )
+                    pendingCheckpointJob?.cancel()
+                    pendingCheckpointJob = null
+                    stateVersion += 1
                 }
-                val outTokens = (finalContent.length + (finalThought?.length ?: 0) + 3) / 4
-                val finalAssistant = ChatMessage(
-                    id = assistantMsgId,
-                    role = "assistant",
-                    content = finalContent,
-                    thought = finalThought,
-                    toolEvents = finalTools,
-                    clarification = finalClar,
-                    plan = finalPlan,
-                    grounding = finalGround,
-                    createdAt = placeholderAssistant.createdAt,
-                    model = usedModel,
-                    usage = finalUsage,
-                    metrics = com.adamstudio.workspace.data.model.StreamMetrics(
-                        ttftMs = finalFirstTokenAt?.let { it - startMs },
-                        durationMs = elapsed,
-                        tokensPerSec = (outTokens * 1000.0) / elapsed,
-                    ),
-                    isStreaming = false,
-                    stopped = false,
-                    error = finishedWithError,
-                    isDemo = currentCfg.demoMode,
+                persistCheckpointNow(
+                    isStreamingFlag = false,
+                    stoppedFlag = finishedWithError != null,
+                    errorMsg = finishedWithError,
+                    force = true,
                 )
-                val finalConv = workingConv.copy(
-                    workspace = finalWs,
-                    messages = workingConv.messages.map { if (it.id == assistantMsgId) finalAssistant else it },
-                    updatedAt = System.currentTimeMillis(),
-                )
-                repository.saveConversation(finalConv)
                 refreshKeyPoolStatus(probe = false)
 
+                val finalSnapshotContent = synchronized(streamLock) { contentBuf.toString() }
                 if (finishedWithError == null && currentCfg.soundChime) {
                     SoundChimePlayer.playCompletionChime()
                 }
                 if (finishedWithError == null && currentCfg.autoOpenArtifacts) {
                     val arts = withContext(Dispatchers.Default) {
-                        ArtifactEngine.extractArtifactsFromMarkdown(assistantMsgId, finalAssistant.content)
+                        ArtifactEngine.extractArtifactsFromMarkdown(assistantMsgId, finalSnapshotContent)
                     }
                     if (arts.isNotEmpty()) _activeArtifact.value = arts.first()
                 }
             } catch (_: CancellationException) {
-                pendingEmitJob?.cancel()
-                val (stopContent, stopThought, stopTools, stopClar, stopPlan, stopGround, stopUsage, stopWs) = synchronized(streamLock) {
-                    FinalStreamSnapshot(
-                        content = contentBuf.toString(),
-                        thought = thoughtBuf.toString().ifBlank { null },
-                        tools = toolEvents.ifEmpty { null },
-                        clarification = clarification,
-                        plan = plan,
-                        grounding = grounding,
-                        usage = usage,
-                        workspace = latestWs,
+                synchronized(streamLock) {
+                    pendingEmitJob?.cancel()
+                    pendingEmitJob = null
+                    pendingCheckpointJob?.cancel()
+                    pendingCheckpointJob = null
+                    val fixedTools = toolEvents.map { ev ->
+                        if (ev.status == "running") {
+                            ev.copy(status = "error", resultSummary = ev.resultSummary ?: "Dihentikan — progres tersimpan")
+                        } else {
+                            ev
+                        }
+                    }
+                    toolEvents = fixedTools
+                    stateVersion += 1
+                }
+                persistCheckpointNow(
+                    isStreamingFlag = false,
+                    stoppedFlag = true,
+                    errorMsg = null,
+                    force = true,
+                )
+            } catch (t: Throwable) {
+                synchronized(streamLock) {
+                    pendingEmitJob?.cancel()
+                    pendingEmitJob = null
+                    pendingCheckpointJob?.cancel()
+                    pendingCheckpointJob = null
+                    val fixedTools = toolEvents.map { ev ->
+                        if (ev.status == "running") {
+                            ev.copy(status = "error", resultSummary = ev.resultSummary ?: "Terhenti — progres tersimpan")
+                        } else {
+                            ev
+                        }
+                    }
+                    toolEvents = fixedTools
+                    stateVersion += 1
+                }
+                val errMsg = t.message?.takeIf { it.isNotBlank() }
+                    ?: "Proses AI terhenti tak terduga (${t.javaClass.simpleName}). Progres sudah tersimpan lokal."
+                runCatching {
+                    persistCheckpointNow(
+                        isStreamingFlag = false,
+                        stoppedFlag = true,
+                        errorMsg = errMsg,
+                        force = true,
                     )
                 }
-                val stoppedAssistant = ChatMessage(
-                    id = assistantMsgId,
-                    role = "assistant",
-                    content = stopContent,
-                    thought = stopThought,
-                    toolEvents = stopTools,
-                    clarification = stopClar,
-                    plan = stopPlan,
-                    grounding = stopGround,
-                    createdAt = placeholderAssistant.createdAt,
-                    model = usedModel,
-                    usage = stopUsage,
-                    isStreaming = false,
-                    stopped = true,
-                    isDemo = currentCfg.demoMode,
-                )
-                val stoppedConv = workingConv.copy(
-                    workspace = stopWs,
-                    messages = workingConv.messages.map { if (it.id == assistantMsgId) stoppedAssistant else it },
-                    updatedAt = System.currentTimeMillis(),
-                )
-                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                    repository.saveConversation(stoppedConv)
-                }
             } finally {
+                activeCheckpointFlusher = null
                 pendingEmitJob?.cancel()
+                pendingCheckpointJob?.cancel()
+                AgentForegroundService.stop(getApplication())
                 _streamState.value = ActiveStreamState()
             }
         }
@@ -2160,6 +2354,8 @@ Adam Studio Cloud Shell — Perintah Lokal & VM:
             val duration = System.currentTimeMillis() - started
             res.onSuccess { tele ->
                 _vmTelemetry.value = tele
+                val sameSandboxHistory = _vmTelemetryHistory.value.filter { it.sandboxId == tele.sandboxId }
+                _vmTelemetryHistory.value = (sameSandboxHistory + tele).takeLast(18)
                 _vmTelemetryError.value = null
                 if (!silent) {
                     val portsLabel = if (tele.listeningPorts.isEmpty()) "tidak ada" else tele.listeningPorts.joinToString(", ") { ":$it" }
@@ -2351,6 +2547,64 @@ Adam Studio Cloud Shell — Perintah Lokal & VM:
             includeWorkflows = includeWorkflows,
             createBranch = createBranch,
         )
+    }
+
+    // =========================================================================
+    // Local Git Snapshot Engine (Eclipse JGit + java-diff-utils)
+    // =========================================================================
+
+    suspend fun commitLocalWorkspaceSnapshot(message: String): Result<LocalGitCommitInfo> {
+        val conv = activeConversation.value ?: return Result.failure(IllegalStateException("Belum ada sesi aktif"))
+        val ws = conv.workspace ?: return Result.failure(IllegalStateException("Workspace masih kosong"))
+        return WorkspaceGitEngine.commitWorkspaceSnapshot(
+            filesDir = getApplication<Application>().filesDir,
+            conversationId = conv.id,
+            files = ws.files,
+            commitMessage = message,
+        )
+    }
+
+    suspend fun loadLocalGitHistory(): List<LocalGitCommitInfo> {
+        val convId = activeConversationId.value ?: return emptyList()
+        return WorkspaceGitEngine.getCommitHistory(
+            filesDir = getApplication<Application>().filesDir,
+            conversationId = convId,
+        )
+    }
+
+    suspend fun loadLocalGitCommitDiff(commitId: String): List<UnifiedFileDiff> {
+        val convId = activeConversationId.value ?: return emptyList()
+        return WorkspaceGitEngine.getCommitUnifiedDiffs(
+            filesDir = getApplication<Application>().filesDir,
+            conversationId = convId,
+            commitId = commitId,
+        )
+    }
+
+    suspend fun restoreLocalGitCommit(commitId: String): Result<Int> {
+        val conv = activeConversation.value ?: return Result.failure(IllegalStateException("Belum ada sesi aktif"))
+        val res = WorkspaceGitEngine.loadFilesAtCommit(
+            filesDir = getApplication<Application>().filesDir,
+            conversationId = conv.id,
+            commitId = commitId,
+        )
+        return res.mapCatching { filesMap ->
+            if (filesMap.isEmpty()) error("Snapshot commit kosong")
+            var ws = WorkspaceEngine.createEmptyWorkspace()
+            ws = ws.copy(
+                projectId = conv.workspace?.projectId ?: ws.projectId,
+                plan = conv.workspace?.plan,
+                daytonaSandboxId = conv.workspace?.daytonaSandboxId,
+                daytonaPreviewUrl = conv.workspace?.daytonaPreviewUrl,
+                selectedPort = conv.workspace?.selectedPort ?: 5173,
+            )
+            filesMap.forEach { (p, content) ->
+                ws = WorkspaceEngine.upsertWorkspaceFile(ws, p, content)
+            }
+            repository.saveConversation(conv.copy(workspace = ws, updatedAt = System.currentTimeMillis()))
+            showToast("Workspace dipulihkan ke snapshot ${commitId.take(7)} (${filesMap.size} file)")
+            filesMap.size
+        }
     }
 
     // =========================================================================

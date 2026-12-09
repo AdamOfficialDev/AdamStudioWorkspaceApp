@@ -19,11 +19,24 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.io.FileOutputStream
 import java.util.concurrent.ConcurrentHashMap
+
+@Serializable
+private data class ExternalPayloadPointer(
+    val __externalPayloadVersion: Int = 1,
+    val fileName: String,
+    val byteLength: Int = 0,
+    val contentHash: Int = 0,
+    val updatedAt: Long = 0L,
+)
 
 @Entity(tableName = "conversations")
 data class ConversationEntity(
@@ -99,10 +112,19 @@ class StudioRepository(
     )
 
     private val decodeCache = ConcurrentHashMap<String, CachedConvEntry>()
+    private val convWriteLocks = ConcurrentHashMap<String, Mutex>()
+
+    private fun lockForConversation(id: String): Mutex =
+        convWriteLocks.getOrPut(id) { Mutex() }
 
     private val attachmentsDir: File?
         get() = filesDir?.let { base ->
             File(base, "attachments").apply { if (!exists()) mkdirs() }
+        }
+
+    private val conversationsDataDir: File?
+        get() = filesDir?.let { base ->
+            File(base, "conversations_data").apply { if (!exists()) mkdirs() }
         }
 
     val conversationsFlow: Flow<List<Conversation>> = dao.observeAll().map { entities ->
@@ -120,66 +142,88 @@ class StudioRepository(
             ) {
                 cached.conversation
             } else {
-                runCatching { json.decodeFromString<Conversation>(entity.payloadJson) }
-                    .getOrNull()
-                    ?.also { decoded ->
-                        decodeCache[entity.id] = CachedConvEntry(
-                            updatedAt = entity.updatedAt,
-                            payloadLen = len,
-                            payloadHash = hash,
-                            pinned = entity.pinned,
-                            conversation = decoded,
-                        )
-                    }
+                decodeEntityConversation(entity)?.also { decoded ->
+                    decodeCache[entity.id] = CachedConvEntry(
+                        updatedAt = entity.updatedAt,
+                        payloadLen = len,
+                        payloadHash = hash,
+                        pinned = entity.pinned,
+                        conversation = decoded,
+                    )
+                }
             }
         }
         decodeCache.keys.retainAll(activeIds)
         result
     }.flowOn(Dispatchers.IO)
 
+    suspend fun getAllConversationsOnce(): List<Conversation> = withContext(Dispatchers.IO) {
+        dao.getAllOnce().mapNotNull { decodeEntityConversation(it) }
+    }
+
+    /**
+     * Recover any conversation whose assistant message was left with `isStreaming = true`
+     * because the OS killed the process or an unexpected crash terminated an active stream.
+     * Preserves 100% of partial text, thoughts, tool traces, plans, and workspace edits.
+     */
+    suspend fun recoverInterruptedStreams(): Int = withContext(Dispatchers.IO) {
+        var recoveredCount = 0
+        val entities = runCatching { dao.getAllOnce() }.getOrElse { emptyList() }
+        for (entity in entities) {
+            val conv = decodeEntityConversation(entity) ?: continue
+            val hasOrphanedStream = conv.messages.any { it.isStreaming }
+            if (!hasOrphanedStream) continue
+
+            val fixedMessages = conv.messages.map { msg ->
+                if (!msg.isStreaming) {
+                    msg
+                } else {
+                    val fixedTools = msg.toolEvents?.map { ev ->
+                        if (ev.status == "running") {
+                            ev.copy(
+                                status = "error",
+                                resultSummary = ev.resultSummary
+                                    ?.takeIf { it.isNotBlank() }
+                                    ?: "Terhenti saat sesi ditutup — progres tersimpan lokal",
+                            )
+                        } else {
+                            ev
+                        }
+                    }
+                    msg.copy(
+                        isStreaming = false,
+                        stopped = true,
+                        statusText = null,
+                        toolEvents = fixedTools,
+                    )
+                }
+            }
+            saveConversation(
+                conv.copy(
+                    messages = fixedMessages,
+                    updatedAt = maxOf(conv.updatedAt, System.currentTimeMillis()),
+                )
+            )
+            recoveredCount += 1
+        }
+        recoveredCount
+    }
+
     suspend fun saveConversation(conversation: Conversation) {
         withContext(Dispatchers.IO) {
-            val sanitized = offloadAttachmentDataToDisk(conversation)
-            val encoded = json.encodeToString(sanitized)
-            decodeCache[sanitized.id] = CachedConvEntry(
-                updatedAt = sanitized.updatedAt,
-                payloadLen = encoded.length,
-                payloadHash = encoded.hashCode(),
-                pinned = sanitized.pinned,
-                conversation = sanitized,
-            )
-            val entity = ConversationEntity(
-                id = sanitized.id,
-                title = sanitized.title,
-                updatedAt = sanitized.updatedAt,
-                createdAt = sanitized.createdAt,
-                pinned = sanitized.pinned,
-                payloadJson = encoded,
-            )
-            dao.upsert(entity)
+            lockForConversation(conversation.id).withLock {
+                val entity = prepareEntityForStorage(conversation)
+                dao.upsert(entity)
+            }
         }
     }
 
     suspend fun saveAllConversations(conversations: List<Conversation>) {
         withContext(Dispatchers.IO) {
             val entities = conversations.map { conv ->
-                val sanitized = offloadAttachmentDataToDisk(conv)
-                val encoded = json.encodeToString(sanitized)
-                decodeCache[sanitized.id] = CachedConvEntry(
-                    updatedAt = sanitized.updatedAt,
-                    payloadLen = encoded.length,
-                    payloadHash = encoded.hashCode(),
-                    pinned = sanitized.pinned,
-                    conversation = sanitized,
-                )
-                ConversationEntity(
-                    id = sanitized.id,
-                    title = sanitized.title,
-                    updatedAt = sanitized.updatedAt,
-                    createdAt = sanitized.createdAt,
-                    pinned = sanitized.pinned,
-                    payloadJson = encoded,
-                )
+                lockForConversation(conv.id).withLock {
+                    prepareEntityForStorage(conv)
+                }
             }
             dao.upsertAll(entities)
         }
@@ -187,32 +231,35 @@ class StudioRepository(
 
     suspend fun deleteConversation(id: String) {
         withContext(Dispatchers.IO) {
-            val existing = decodeCache[id]?.conversation ?: dao.getByIdOnce(id)?.let {
-                runCatching { json.decodeFromString<Conversation>(it.payloadJson) }.getOrNull()
-            }
-            existing?.messages?.forEach { msg ->
-                msg.attachments?.forEach { att ->
-                    deleteLocalAttachmentFile(att)
+            lockForConversation(id).withLock {
+                val existing = decodeCache[id]?.conversation
+                    ?: dao.getByIdOnce(id)?.let { decodeEntityConversation(it) }
+                existing?.messages?.forEach { msg ->
+                    msg.attachments?.forEach { att ->
+                        deleteLocalAttachmentFile(att)
+                    }
                 }
+                deleteExternalPayloadFiles(id)
+                decodeCache.remove(id)
+                dao.deleteById(id)
             }
-            decodeCache.remove(id)
-            dao.deleteById(id)
+            convWriteLocks.remove(id)
         }
     }
 
     suspend fun clearAllConversations() {
         withContext(Dispatchers.IO) {
             decodeCache.clear()
+            convWriteLocks.clear()
             attachmentsDir?.listFiles()?.forEach { runCatching { it.delete() } }
+            conversationsDataDir?.listFiles()?.forEach { runCatching { it.delete() } }
             dao.deleteAll()
         }
     }
 
     suspend fun exportBackupJson(settings: AppSettings): String = withContext(Dispatchers.IO) {
         val convs = dao.getAllOnce().mapNotNull { entity ->
-            runCatching { json.decodeFromString<Conversation>(entity.payloadJson) }
-                .getOrNull()
-                ?.let { hydrateConversationAttachments(it) }
+            decodeEntityConversation(entity)?.let { hydrateConversationAttachments(it) }
         }
         val payload = StudioBackupPayload(
             version = 3,
@@ -235,6 +282,109 @@ class StudioRepository(
     fun hydrateAttachmentBase64(attachment: Attachment): String? {
         return readAttachmentBase64(attachment)
     }
+
+    private fun prepareEntityForStorage(conversation: Conversation): ConversationEntity {
+        val sanitized = offloadAttachmentDataToDisk(conversation)
+        val fullEncoded = json.encodeToString(sanitized)
+        val dataDir = conversationsDataDir
+
+        val storedPayloadJson = if (dataDir != null && fullEncoded.length >= EXTERNAL_PAYLOAD_THRESHOLD_CHARS) {
+            val fileName = "${safeStorageId(sanitized.id)}.json"
+            val written = writeAtomicPayloadFile(dataDir, fileName, fullEncoded)
+            if (written) {
+                json.encodeToString(
+                    ExternalPayloadPointer(
+                        __externalPayloadVersion = 1,
+                        fileName = fileName,
+                        byteLength = fullEncoded.length,
+                        contentHash = fullEncoded.hashCode(),
+                        updatedAt = sanitized.updatedAt,
+                    )
+                )
+            } else {
+                fullEncoded
+            }
+        } else {
+            deleteExternalPayloadFiles(sanitized.id)
+            fullEncoded
+        }
+
+        decodeCache[sanitized.id] = CachedConvEntry(
+            updatedAt = sanitized.updatedAt,
+            payloadLen = storedPayloadJson.length,
+            payloadHash = storedPayloadJson.hashCode(),
+            pinned = sanitized.pinned,
+            conversation = sanitized,
+        )
+        return ConversationEntity(
+            id = sanitized.id,
+            title = sanitized.title,
+            updatedAt = sanitized.updatedAt,
+            createdAt = sanitized.createdAt,
+            pinned = sanitized.pinned,
+            payloadJson = storedPayloadJson,
+        )
+    }
+
+    private fun decodeEntityConversation(entity: ConversationEntity): Conversation? {
+        val raw = entity.payloadJson
+        if (raw.contains("__externalPayloadVersion")) {
+            val pointer = runCatching { json.decodeFromString<ExternalPayloadPointer>(raw) }.getOrNull()
+            if (pointer != null) {
+                val dir = conversationsDataDir
+                if (dir != null) {
+                    val primary = File(dir, pointer.fileName)
+                    val backup = File(dir, "${pointer.fileName}.bak")
+                    val externalRaw = listOf(primary, backup).firstNotNullOfOrNull { f ->
+                        if (f.exists() && f.isFile && f.length() > 0L) {
+                            runCatching { f.readText(Charsets.UTF_8) }.getOrNull()
+                        } else {
+                            null
+                        }
+                    }
+                    if (!externalRaw.isNullOrBlank()) {
+                        return runCatching { json.decodeFromString<Conversation>(externalRaw) }.getOrNull()
+                    }
+                }
+            }
+        }
+        return runCatching { json.decodeFromString<Conversation>(raw) }.getOrNull()
+    }
+
+    private fun writeAtomicPayloadFile(dir: File, fileName: String, content: String): Boolean {
+        return runCatching {
+            val target = File(dir, fileName)
+            val tmp = File(dir, "$fileName.tmp")
+            val bak = File(dir, "$fileName.bak")
+            FileOutputStream(tmp).use { fos ->
+                fos.write(content.toByteArray(Charsets.UTF_8))
+                fos.flush()
+                runCatching { fos.fd.sync() }
+            }
+            if (target.exists() && target.length() > 0L) {
+                runCatching {
+                    if (bak.exists()) bak.delete()
+                    target.copyTo(bak, overwrite = true)
+                }
+            }
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun deleteExternalPayloadFiles(conversationId: String) {
+        val dir = conversationsDataDir ?: return
+        val base = safeStorageId(conversationId)
+        runCatching { File(dir, "$base.json").delete() }
+        runCatching { File(dir, "$base.json.bak").delete() }
+        runCatching { File(dir, "$base.json.tmp").delete() }
+    }
+
+    private fun safeStorageId(rawId: String): String =
+        rawId.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "conv" }
 
     private fun hydrateConversationAttachments(conversation: Conversation): Conversation {
         val hydratedMessages = conversation.messages.map { msg ->
@@ -299,6 +449,8 @@ class StudioRepository(
     }
 
     companion object {
+        private const val EXTERNAL_PAYLOAD_THRESHOLD_CHARS = 180_000
+
         fun readAttachmentBase64(attachment: Attachment): String? {
             if (!attachment.data.isNullOrBlank()) return attachment.data
             val path = attachment.previewUri?.takeIf { it.startsWith("/") } ?: return null

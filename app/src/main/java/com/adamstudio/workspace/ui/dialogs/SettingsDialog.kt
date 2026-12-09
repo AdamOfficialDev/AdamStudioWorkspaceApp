@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Psychology
@@ -111,6 +112,7 @@ fun SettingsDialog(
     settings: AppSettings,
     activeModelId: String,
     keyPoolSummary: KeyPoolStatusSummary?,
+    isVaultEncryptionReady: Boolean = true,
     onSaveSettings: (AppSettings) -> Unit,
     onSelectPersona: (String) -> Unit,
     onProbeKeys: () -> Unit,
@@ -197,30 +199,54 @@ fun SettingsDialog(
                                     accent = colors.primary,
                                     modifier = Modifier.weight(1f),
                                 )
-                                Surface(
-                                    shape = RoundedCornerShape(50),
-                                    color = if (keyCount > 0) colors.emerald.copy(alpha = 0.14f) else colors.amber.copy(alpha = 0.14f),
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (keyCount > 0) colors.emerald.copy(alpha = 0.35f) else colors.amber.copy(alpha = 0.35f),
-                                    ),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    if (isVaultEncryptionReady) {
+                                        Surface(
+                                            shape = RoundedCornerShape(50),
+                                            color = colors.primary.copy(alpha = 0.12f),
+                                            border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.3f)),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                Icon(Icons.Filled.Lock, null, tint = colors.primary, modifier = Modifier.size(11.dp))
+                                                Text(
+                                                    text = "Tink AES-256",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontSize = 9.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = colors.primary,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = if (keyCount > 0) colors.emerald.copy(alpha = 0.14f) else colors.amber.copy(alpha = 0.14f),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (keyCount > 0) colors.emerald.copy(alpha = 0.35f) else colors.amber.copy(alpha = 0.35f),
+                                        ),
                                     ) {
-                                        PulsingStatusDot(
-                                            color = if (keyCount > 0) colors.emerald else colors.amber,
-                                            active = keyCount > 0,
-                                            size = 6.dp,
-                                        )
-                                        Text(
-                                            text = if (keyCount > 0) "$keyCount Keys" else "Kosong",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = if (keyCount > 0) colors.emerald else colors.amber,
-                                        )
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        ) {
+                                            PulsingStatusDot(
+                                                color = if (keyCount > 0) colors.emerald else colors.amber,
+                                                active = keyCount > 0,
+                                                size = 6.dp,
+                                            )
+                                            Text(
+                                                text = if (keyCount > 0) "$keyCount Keys" else "Kosong",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (keyCount > 0) colors.emerald else colors.amber,
+                                            )
+                                        }
                                     }
                                 }
                             }

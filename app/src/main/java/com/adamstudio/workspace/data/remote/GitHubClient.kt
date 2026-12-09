@@ -4,6 +4,8 @@ import android.util.Base64
 import com.adamstudio.workspace.data.model.GitHubProjectContext
 import com.adamstudio.workspace.data.model.GitHubProjectFile
 import com.adamstudio.workspace.domain.StudioFormatUtils
+import com.adamstudio.workspace.domain.UnifiedFileDiff
+import com.adamstudio.workspace.domain.WorkspaceGitEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -53,6 +55,7 @@ data class GitHubDiffSummary(
     val missingWorkflowScope: Boolean,
     val addedFiles: List<Pair<String, String>>,
     val modifiedFiles: List<Pair<String, String>>,
+    val fileDiffs: List<UnifiedFileDiff> = emptyList(),
 )
 
 data class GitHubPushResult(
@@ -468,6 +471,46 @@ class GitHubClient(
                 deleted.any { it.lowercase().startsWith(".github/workflows/") }
             val missingWorkflow = hasWorkflow && oauthScopes.isNotEmpty() && !oauthScopes.contains("workflow")
 
+            val computedFileDiffs = buildList {
+                for ((path, content) in modified.take(20)) {
+                    val remoteOriginal = if (content.length <= 85_000) {
+                        fetchRawFile(owner, repo, targetBranch, path, token).orEmpty()
+                    } else {
+                        ""
+                    }
+                    add(
+                        WorkspaceGitEngine.generateUnifiedFileDiff(
+                            path = path,
+                            originalText = remoteOriginal,
+                            modifiedText = content,
+                            status = "modified",
+                        )
+                    )
+                }
+                for ((path, content) in added.take(15)) {
+                    add(
+                        WorkspaceGitEngine.generateUnifiedFileDiff(
+                            path = path,
+                            originalText = "",
+                            modifiedText = content.take(40_000),
+                            status = "added",
+                            maxDisplayLines = 80,
+                        )
+                    )
+                }
+                for (delPath in deleted.take(10)) {
+                    add(
+                        UnifiedFileDiff(
+                            path = delPath,
+                            status = "deleted",
+                            addedLines = 0,
+                            removedLines = 1,
+                            diffLines = listOf("- File $delPath akan dihapus dari repository"),
+                        )
+                    )
+                }
+            }
+
             GitHubDiffSummary(
                 ok = true,
                 owner = owner,
@@ -485,6 +528,7 @@ class GitHubClient(
                 missingWorkflowScope = missingWorkflow,
                 addedFiles = added,
                 modifiedFiles = modified,
+                fileDiffs = computedFileDiffs,
             )
         }
     }
