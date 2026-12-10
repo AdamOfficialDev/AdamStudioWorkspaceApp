@@ -105,7 +105,7 @@ class DaytonaClient(
             val labels = JSONObject().put("app", "adam-studio").put("source", "adam-studio")
             if (projectId.isNotBlank()) labels.put("adamProjectId", projectId)
             val candidates = listOf(
-                JSONObject().put("snapshot", "daytona-medium").put("public", true).put("autoStopInterval", 15).put("labels", labels),
+                JSONObject().put("snapshot", "daytona-large").put("public", true).put("autoStopInterval", 15).put("labels", labels),
                 JSONObject().put("language", "typescript").put("public", true).put("autoStopInterval", 15).put("labels", labels),
             )
             var createdId: String? = null
