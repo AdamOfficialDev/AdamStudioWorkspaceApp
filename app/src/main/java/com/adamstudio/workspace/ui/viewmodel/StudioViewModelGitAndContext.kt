@@ -67,20 +67,130 @@ internal fun StudioViewModel.cloneGitHubRepoIntoEmergentWorkspaceImpl() {
             files.forEach { (p, c) ->
                 ws = WorkspaceEngine.upsertWorkspaceFile(ws, p, c)
             }
-            repository.saveConversation(
-                conv.copy(
-                    builderMode = BuilderMode.EMERGENT,
-                    workspace = ws,
-                    updatedAt = System.currentTimeMillis(),
-                )
+            ws = ws.copy(deletedPaths = emptyList())
+            var currentConv = conv.copy(
+                builderMode = BuilderMode.EMERGENT,
+                workspace = ws,
+                updatedAt = System.currentTimeMillis(),
             )
+            repository.saveConversation(currentConv)
             _workspaceSheetOpen.value = true
-            val note = if (gh.totalFiles > files.size) {
+
+            val cfg = settings.value
+            val repoNote = if (gh.totalFiles > files.size) {
                 "${files.size}/${gh.totalFiles} file siap di Emergent IDE"
             } else {
                 "${files.size} file siap di Emergent IDE"
             }
-            showToast(note)
+
+            if (cfg.daytonaApiKey.isBlank()) {
+                showToast("$repoNote (isi DAYTONA_API_KEY untuk auto-VM)")
+                return@onSuccess
+            }
+            if (_daytonaBusy.value) {
+                showToast("$repoNote (VM sedang sibuk)")
+                return@onSuccess
+            }
+
+            _daytonaBusy.value = true
+            _daytonaCommandLabel.value = "Menyiapkan & Sync Daytona VM (daytona-large)…"
+            val entryId = StudioFormatUtils.generateId()
+            val started = System.currentTimeMillis()
+            appendTerminalEntry(
+                TerminalEntry(
+                    id = entryId,
+                    kind = "running",
+                    command = "daytona provision & sync (${gh.owner}/${gh.repo})",
+                    output = "Membuat / menyambungkan sandbox Daytona (daytona-large)…",
+                    cwd = "~/adam-app",
+                )
+            )
+            fun updateTerm(transform: (TerminalEntry) -> TerminalEntry) {
+                _terminalEntries.value = _terminalEntries.value.map { entry ->
+                    if (entry.id == entryId) transform(entry) else entry
+                }
+            }
+
+            var provisionedSandboxId: String? = ws.daytonaSandboxId
+            val vmRes = runCatching {
+                val sbId = daytonaClient.ensureSandbox(
+                    sandboxId = ws.daytonaSandboxId,
+                    projectId = ws.projectId.orEmpty(),
+                    apiKey = cfg.daytonaApiKey,
+                    apiUrl = cfg.daytonaApiUrl,
+                ).getOrThrow()
+                provisionedSandboxId = sbId
+
+                // Persist sandbox ID immediately so later steps never leave an orphaned VM
+                val midConv = activeConversation.value?.takeIf { it.id == conv.id } ?: currentConv
+                val midWs = (midConv.workspace ?: ws).copy(
+                    daytonaSandboxId = sbId,
+                    vmBacked = true,
+                )
+                currentConv = midConv.copy(workspace = midWs, updatedAt = System.currentTimeMillis())
+                repository.saveConversation(currentConv)
+
+                updateTerm { it.copy(output = "Sandbox $sbId aktif. Menyinkronkan ${files.size} file ke VM…") }
+                val runnableFiles = WorkspaceEngine.scaffoldRunnableProjectFiles(
+                    rawFiles = midWs.files,
+                    projectTitle = midWs.plan?.title ?: gh.repo,
+                    port = midWs.selectedPort,
+                )
+                var tb = daytonaClient.resolveToolboxBaseUrl(sbId, cfg.daytonaApiKey, cfg.daytonaApiUrl)
+                tb = daytonaClient.syncFiles(
+                    sandboxId = sbId,
+                    toolboxBaseUrl = tb,
+                    files = runnableFiles,
+                    deletedPaths = emptyList(),
+                    allowEmpty = false,
+                    projectId = midWs.projectId.orEmpty(),
+                    apiKey = cfg.daytonaApiKey,
+                    apiUrl = cfg.daytonaApiUrl,
+                )
+                val (allPaths, _) = runCatching {
+                    daytonaClient.listTree(sbId, tb, apiKey = cfg.daytonaApiKey, apiUrl = cfg.daytonaApiUrl)
+                }.getOrDefault(runnableFiles.map { it.first } to tb)
+
+                val latestConv = activeConversation.value?.takeIf { it.id == conv.id } ?: currentConv
+                val latestWs = (latestConv.workspace ?: midWs).copy(
+                    daytonaSandboxId = sbId,
+                    vmBacked = true,
+                    vmFileTree = allPaths.ifEmpty { runnableFiles.map { it.first }.sorted() },
+                    vmTotalFiles = if (allPaths.isNotEmpty()) allPaths.size else runnableFiles.size,
+                    deletedPaths = emptyList(),
+                    updatedAt = System.currentTimeMillis(),
+                )
+                repository.saveConversation(latestConv.copy(workspace = latestWs, updatedAt = System.currentTimeMillis()))
+                sbId to runnableFiles.size
+            }
+            val duration = System.currentTimeMillis() - started
+            _daytonaBusy.value = false
+            _daytonaCommandLabel.value = ""
+
+            vmRes.onSuccess { (sbId, syncedCount) ->
+                updateTerm { entry ->
+                    entry.copy(
+                        kind = "success",
+                        output = "Daytona VM $sbId (daytona-large) aktif & $syncedCount file tersinkron. Siap Run in Daytona atau Sandbox lokal.",
+                        durationMs = duration,
+                        exitCode = 0,
+                    )
+                }
+                showToast("$repoNote • Daytona VM siap!")
+                inspectDaytonaVm(silent = true)
+            }.onFailure { err ->
+                if (err is kotlinx.coroutines.CancellationException) throw err
+                val note = err.message ?: "Gagal menyiapkan Daytona VM"
+                updateTerm { entry ->
+                    entry.copy(
+                        kind = "error",
+                        output = "File tersimpan di IDE lokal, namun sync VM gagal${provisionedSandboxId?.let { " (VM: $it)" } ?: ""}: $note",
+                        durationMs = duration,
+                        exitCode = 1,
+                    )
+                }
+                showToast("$repoNote • VM: $note")
+            }
         }.onFailure { err ->
             showToast(err.message ?: "Gagal klon repo")
         }

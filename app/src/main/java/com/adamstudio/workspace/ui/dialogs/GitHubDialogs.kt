@@ -317,7 +317,7 @@ fun GitHubConnectorDialog(
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         StudioPrimaryButton(
-                            text = "Klon ke IDE",
+                            text = "Klon ke IDE & VM",
                             icon = Icons.Filled.Code,
                             accent = colors.emerald,
                             onClick = {

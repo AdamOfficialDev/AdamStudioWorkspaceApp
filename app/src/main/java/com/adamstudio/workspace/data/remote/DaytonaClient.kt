@@ -7,17 +7,18 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import org.json.JSONObject
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentHashMap
@@ -26,7 +27,7 @@ import java.util.concurrent.TimeUnit
 class DaytonaClient(
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(25, TimeUnit.SECONDS)
-        .readTimeout(190, TimeUnit.SECONDS)
+        .readTimeout(260, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
         .build(),
 ) {
@@ -94,19 +95,57 @@ class DaytonaClient(
             val (code, raw) = daytonaRequest("$base/sandbox/${URLEncoder.encode(sandboxId, "UTF-8")}", apiKey)
             if (code in 200..299) {
                 val obj = json.parseToJsonElement(raw).jsonObject
-                existingId = obj["id"]?.jsonPrimitive?.contentOrNull ?: sandboxId
-                existingState = obj["state"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val st = obj["state"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                if (st.lowercase() !in setOf("error", "destroyed", "build_failed")) {
+                    existingId = obj["id"]?.jsonPrimitive?.contentOrNull ?: sandboxId
+                    existingState = st
+                }
             } else if (code != 404) {
                 error(extractErrorMessage(raw, code))
             }
         }
 
+        // Reuse existing sandbox tagged for this Adam Studio project so we don't fail or create duplicate VMs
+        if (existingId == null && projectId.isNotBlank()) {
+            val existingList = suspendRunCatching { listSandboxes(apiKey, apiUrl) }.getOrDefault(emptyList())
+            val reusable = existingList
+                .filter { sb ->
+                    sb.labels["adamProjectId"] == projectId &&
+                        sb.state.lowercase() !in setOf("error", "destroyed", "build_failed")
+                }
+                .sortedBy { sb ->
+                    when (sb.state.lowercase()) {
+                        "started", "running" -> 0
+                        "starting", "creating" -> 1
+                        else -> 2
+                    }
+                }
+                .firstOrNull()
+            if (reusable != null) {
+                existingId = reusable.id
+                existingState = reusable.state
+            }
+        }
+
         if (existingId == null) {
-            val labels = JSONObject().put("app", "adam-studio").put("source", "adam-studio")
-            if (projectId.isNotBlank()) labels.put("adamProjectId", projectId)
+            val labelsJson = buildJsonObject {
+                put("app", "adam-studio")
+                put("source", "adam-studio")
+                if (projectId.isNotBlank()) put("adamProjectId", projectId)
+            }
             val candidates = listOf(
-                JSONObject().put("snapshot", "daytona-large").put("public", true).put("autoStopInterval", 15).put("labels", labels),
-                JSONObject().put("language", "typescript").put("public", true).put("autoStopInterval", 15).put("labels", labels),
+                buildJsonObject {
+                    put("snapshot", "daytona-large")
+                    put("public", true)
+                    put("autoStopInterval", 15)
+                    put("labels", labelsJson)
+                },
+                buildJsonObject {
+                    put("language", "typescript")
+                    put("public", true)
+                    put("autoStopInterval", 15)
+                    put("labels", labelsJson)
+                },
             )
             var createdId: String? = null
             var lastErr = "Gagal membuat Daytona sandbox."
@@ -130,14 +169,14 @@ class DaytonaClient(
             if (code !in 200..299) error(extractErrorMessage(raw, code))
         }
 
-        repeat(30) {
+        repeat(60) {
             val (code, raw) = daytonaRequest("$base/sandbox/${URLEncoder.encode(existingId, "UTF-8")}", apiKey)
             if (code in 200..299) {
                 val st = json.parseToJsonElement(raw).jsonObject["state"]?.jsonPrimitive?.contentOrNull.orEmpty().lowercase()
                 if (st == "started" || st == "running") return@suspendRunCatching existingId
                 if (st == "error" || st == "destroyed" || st == "build_failed") error("Daytona sandbox state: $st")
             }
-            delay(1400)
+            delay(1500)
         }
         error("Timeout menunggu Daytona sandbox aktif.")
     }
@@ -179,7 +218,10 @@ class DaytonaClient(
         } else {
             "bash -lc ${shellQuote(command)}"
         }
-        val body = JSONObject().put("command", wrapped).put("timeout", timeoutSec).toString()
+        val body = buildJsonObject {
+            put("command", wrapped)
+            put("timeout", timeoutSec)
+        }.toString()
         val endpoints = listOf(
             "$tb/process/execute",
             "$base/toolbox/${URLEncoder.encode(sandboxId, "UTF-8")}/toolbox/process/execute",
@@ -306,6 +348,10 @@ class DaytonaClient(
             val arr = json.parseToJsonElement(raw).jsonArray
             arr.mapNotNull { el ->
                 val obj = el as? JsonObject ?: return@mapNotNull null
+                val labelsMap = (obj["labels"] as? JsonObject)
+                    ?.mapNotNull { (k, v) -> v.jsonPrimitive.contentOrNull?.let { k to it } }
+                    ?.toMap()
+                    ?: emptyMap()
                 DaytonaSandboxSummary(
                     id = obj["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null,
                     state = obj["state"]?.jsonPrimitive?.contentOrNull ?: "unknown",
@@ -317,6 +363,7 @@ class DaytonaClient(
                     isPublic = obj["public"]?.jsonPrimitive?.booleanOrNull ?: false,
                     autoStopInterval = obj["autoStopInterval"]?.jsonPrimitive?.intOrNull,
                     createdAt = obj["createdAt"]?.jsonPrimitive?.contentOrNull,
+                    labels = labelsMap,
                 )
             }
         }.getOrDefault(emptyList())

@@ -1,6 +1,7 @@
 package com.adamstudio.workspace
 
 import com.adamstudio.workspace.data.model.WorkspaceFile
+import com.adamstudio.workspace.data.remote.DaytonaClient
 import com.adamstudio.workspace.data.remote.GitHubClient
 import com.adamstudio.workspace.data.remote.executeCancellable
 import com.adamstudio.workspace.data.remote.suspendRunCatching
@@ -11,8 +12,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.Call
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -146,5 +152,93 @@ class StopAndCloneRegressionTest {
         assertFalse("Should not generate duplicate postcss.config.js when postcss.config.mjs exists", scaffolded.containsKey("postcss.config.js"))
         assertTrue(scaffolded.containsKey("src/components/ui/button.tsx"))
         assertTrue(scaffolded.containsKey("src/lib/utils.ts"))
+    }
+
+    @Test
+    fun ensureSandbox_reusesExistingSandboxMatchingProjectLabel() = runBlocking {
+        var postCreateCalled = false
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                val body = when {
+                    req.method == "POST" && path == "/api/sandbox" -> {
+                        postCreateCalled = true
+                        """{"id":"sb-new","state":"started"}"""
+                    }
+                    req.method == "GET" && path == "/api/sandbox" -> {
+                        """[
+                            {"id":"sb-dead","state":"error","labels":{"adamProjectId":"ws-123"}},
+                            {"id":"sb-existing","state":"started","snapshot":"daytona-large","labels":{"adamProjectId":"ws-123"}}
+                        ]"""
+                    }
+                    req.method == "GET" && path == "/api/sandbox/sb-existing" -> {
+                        """{"id":"sb-existing","state":"started"}"""
+                    }
+                    else -> """{}"""
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val client = DaytonaClient(mockHttp)
+        val res = client.ensureSandbox(
+            sandboxId = null,
+            projectId = "ws-123",
+            apiKey = "test-key",
+            apiUrl = "https://mock.daytona.local/api",
+        )
+        assertTrue(res.isSuccess)
+        assertEquals("sb-existing", res.getOrNull())
+        assertFalse("Should reuse existing sandbox instead of creating duplicate", postCreateCalled)
+    }
+
+    @Test
+    fun ensureSandbox_createsDaytonaLargeSnapshotWithProjectLabel() = runBlocking {
+        var capturedCreatePayload = ""
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                val body = when {
+                    req.method == "GET" && path == "/api/sandbox" -> "[]"
+                    req.method == "POST" && path == "/api/sandbox" -> {
+                        val buf = Buffer()
+                        req.body?.writeTo(buf)
+                        capturedCreatePayload = buf.readUtf8()
+                        """{"id":"sb-large-1","state":"started"}"""
+                    }
+                    req.method == "GET" && path == "/api/sandbox/sb-large-1" -> {
+                        """{"id":"sb-large-1","state":"started"}"""
+                    }
+                    else -> """{}"""
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val client = DaytonaClient(mockHttp)
+        val res = client.ensureSandbox(
+            sandboxId = null,
+            projectId = "ws-999",
+            apiKey = "test-key",
+            apiUrl = "https://mock.daytona.local/api",
+        )
+        assertTrue(res.isSuccess)
+        assertEquals("sb-large-1", res.getOrNull())
+        assertTrue("Expected daytona-large snapshot in payload: $capturedCreatePayload", capturedCreatePayload.contains("\"snapshot\":\"daytona-large\""))
+        assertTrue("Expected adamProjectId label in payload: $capturedCreatePayload", capturedCreatePayload.contains("\"adamProjectId\":\"ws-999\""))
     }
 }

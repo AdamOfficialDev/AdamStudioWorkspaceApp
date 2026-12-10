@@ -104,6 +104,13 @@ Adam Studio Cloud Shell — Perintah Lokal & VM:
         val started = System.currentTimeMillis()
         val outRes = runCatching {
             val sbId = daytonaClient.ensureSandbox(ws.daytonaSandboxId, ws.projectId.orEmpty(), cfg.daytonaApiKey, cfg.daytonaApiUrl).getOrThrow()
+            val midConv = activeConversation.value?.takeIf { it.id == conv.id } ?: conv
+            val midWs = midConv.workspace ?: ws
+            if (midWs.daytonaSandboxId != sbId || !midWs.vmBacked) {
+                repository.saveConversation(
+                    midConv.copy(workspace = midWs.copy(daytonaSandboxId = sbId, vmBacked = true))
+                )
+            }
             var tb = daytonaClient.resolveToolboxBaseUrl(sbId, cfg.daytonaApiKey, cfg.daytonaApiUrl)
             val runnableFiles = if (ws.files.isNotEmpty()) {
                 WorkspaceEngine.scaffoldRunnableProjectFiles(ws.files, ws.plan?.title, port = ws.selectedPort)
@@ -205,6 +212,13 @@ internal fun StudioViewModel.syncFilesToDaytonaImpl() {
         val started = System.currentTimeMillis()
         val res = runCatching {
             val sbId = daytonaClient.ensureSandbox(ws.daytonaSandboxId, ws.projectId.orEmpty(), cfg.daytonaApiKey, cfg.daytonaApiUrl).getOrThrow()
+            val midConv = activeConversation.value?.takeIf { it.id == conv.id } ?: conv
+            val midWs = midConv.workspace ?: ws
+            if (midWs.daytonaSandboxId != sbId || !midWs.vmBacked) {
+                repository.saveConversation(
+                    midConv.copy(workspace = midWs.copy(daytonaSandboxId = sbId, vmBacked = true))
+                )
+            }
             val files = WorkspaceEngine.scaffoldRunnableProjectFiles(ws.files, ws.plan?.title, port = ws.selectedPort)
             daytonaClient.syncFiles(
                 sandboxId = sbId,

@@ -144,8 +144,9 @@ internal suspend fun DaytonaClient.deployAndPreviewImpl(
     apiKey: String,
     apiUrl: String? = null,
 ): DaytonaDeployResult {
+    var ensuredSbId: String? = sandboxId
     return suspendRunCatching {
-        val sbId = ensureSandbox(sandboxId, projectId, apiKey, apiUrl).getOrThrow()
+        val sbId = ensureSandbox(sandboxId, projectId, apiKey, apiUrl).getOrThrow().also { ensuredSbId = it }
         var tb = resolveToolboxBaseUrl(sbId, apiKey, apiUrl)
         if (files.isNotEmpty() || deletedPaths.isNotEmpty()) {
             tb = syncFiles(sbId, tb, files, deletedPaths, allowEmpty = deletedPaths.isNotEmpty(), projectId = projectId, apiKey = apiKey, apiUrl = apiUrl)
@@ -164,7 +165,7 @@ if [ -f package.json ]; then
   NEW_HASH="$(sha256sum package.json 2>/dev/null | awk '{print $1}')"
   OLD_HASH="$(cat .adam-pkg-hash 2>/dev/null || echo '')"
   if [ ! -d node_modules ] || [ "${'$'}NEW_HASH" != "${'$'}OLD_HASH" ]; then
-    npm install --no-audit --no-fund --prefer-offline 2>&1 || npm install --no-audit --no-fund 2>&1
+    (npm install --no-audit --no-fund --prefer-offline 2>&1 || npm install --no-audit --no-fund --legacy-peer-deps 2>&1) || exit 1
     printf '%s' "${'$'}NEW_HASH" > .adam-pkg-hash
   else
     echo "Dependencies sudah up-to-date (node_modules cache)."
@@ -179,11 +180,18 @@ fi
             }
         }
 
+        val viteNodeRunner = "import { pathToFileURL } from 'node:url'; import path from 'node:path'; " +
+            "const { createServer } = await import(pathToFileURL(path.resolve('node_modules/vite/dist/node/index.js')).href); " +
+            "const s = await createServer({ server: { host: '0.0.0.0', port: $port, strictPort: true, allowedHosts: true } }); " +
+            "await s.listen(); s.printUrls();"
+
         val runExpr = when {
             isStaticOnly ->
                 "if command -v python3 >/dev/null 2>&1; then exec python3 -m http.server $port --bind 0.0.0.0; else exec npx -y serve -l tcp://0.0.0.0:$port .; fi"
-            pkgContent.contains("vite") ->
-                "if [ -x ./node_modules/.bin/vite ]; then exec ./node_modules/.bin/vite --host 0.0.0.0 --port $port --strictPort; else exec npx vite --host 0.0.0.0 --port $port; fi"
+            pkgContent.contains("vite") && !pkgContent.contains("concurrently") ->
+                "if [ -f ./node_modules/vite/dist/node/index.js ]; then exec node --input-type=module -e ${shellQuote(viteNodeRunner)}; " +
+                    "elif [ -x ./node_modules/.bin/vite ]; then exec ./node_modules/.bin/vite --host 0.0.0.0 --port $port --strictPort; " +
+                    "else exec npx vite --host 0.0.0.0 --port $port; fi"
             pkgContent.contains("\"next\"") ->
                 "exec npx next dev -H 0.0.0.0 -p $port"
             pkgContent.contains("\"astro\"") ->
@@ -249,7 +257,7 @@ exit 1
             output = listOf(installOutput, startRes.output).filter { it.isNotBlank() }.joinToString("\n"),
         )
     }.getOrElse { e ->
-        DaytonaDeployResult(false, sandboxId, message = e.message ?: "Gagal deploy Daytona")
+        DaytonaDeployResult(false, ensuredSbId, message = e.message ?: "Gagal deploy Daytona")
     }
 }
 
@@ -378,8 +386,9 @@ internal suspend fun DaytonaClient.initTemplateInSandboxImpl(
     apiKey: String,
     apiUrl: String? = null,
 ): DaytonaCloneResult {
+    var ensuredSbId: String? = sandboxId
     return suspendRunCatching {
-        val sbId = ensureSandbox(sandboxId, projectId, apiKey, apiUrl).getOrThrow()
+        val sbId = ensureSandbox(sandboxId, projectId, apiKey, apiUrl).getOrThrow().also { ensuredSbId = it }
         var tb = resolveToolboxBaseUrl(sbId, apiKey, apiUrl)
         val safePort = port.coerceIn(1024, 65535)
         val normTemplate = template.trim().lowercase().ifBlank { "vite-react-ts" }
@@ -564,7 +573,7 @@ if [ -f package.json ]; then sha256sum package.json | awk '{print ${'$'}1}' > .a
             output = execRes.output,
         )
     }.getOrElse { e ->
-        DaytonaCloneResult(false, sandboxId, message = e.message ?: "Gagal scaffolding di Daytona")
+        DaytonaCloneResult(false, ensuredSbId, message = e.message ?: "Gagal scaffolding di Daytona")
     }
 }
 
@@ -579,8 +588,9 @@ internal suspend fun DaytonaClient.cloneGitHubIntoSandboxImpl(
     apiKey: String,
     apiUrl: String? = null,
 ): DaytonaCloneResult {
+    var ensuredSbId: String? = sandboxId
     return suspendRunCatching {
-        val sbId = ensureSandbox(sandboxId, projectId, apiKey, apiUrl).getOrThrow()
+        val sbId = ensureSandbox(sandboxId, projectId, apiKey, apiUrl).getOrThrow().also { ensuredSbId = it }
         var tb = resolveToolboxBaseUrl(sbId, apiKey, apiUrl)
         val appDir = "\$HOME/adam-app"
         val authUrl = if (githubToken.isNotBlank()) {
@@ -620,7 +630,7 @@ internal suspend fun DaytonaClient.cloneGitHubIntoSandboxImpl(
             output = cloneRes.output,
         )
     }.getOrElse { e ->
-        DaytonaCloneResult(false, sandboxId, message = e.message ?: "Gagal clone ke Daytona")
+        DaytonaCloneResult(false, ensuredSbId, message = e.message ?: "Gagal clone ke Daytona")
     }
 }
 

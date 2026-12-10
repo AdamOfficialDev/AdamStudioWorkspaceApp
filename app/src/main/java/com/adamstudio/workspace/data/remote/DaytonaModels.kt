@@ -37,6 +37,7 @@ data class DaytonaSandboxSummary(
     val isPublic: Boolean = false,
     val autoStopInterval: Int? = null,
     val createdAt: String? = null,
+    val labels: Map<String, String> = emptyMap(),
 )
 
 data class DaytonaVmTelemetry(

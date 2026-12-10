@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.webkit.ConsoleMessage
+import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -35,6 +37,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -45,6 +48,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,7 +67,14 @@ import com.adamstudio.workspace.ui.components.StudioInteractiveSurface
 import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
 import kotlinx.coroutines.delay
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import java.io.ByteArrayInputStream
+import java.io.FilterInputStream
+import java.io.InputStream
 import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -195,6 +206,8 @@ fun WorkspacePreviewTab(
                 "html:$compiledHtml"
             }
             var previewLoadError by remember(targetTag) { mutableStateOf<String?>(null) }
+            var isWebViewLoading by remember(targetTag) { mutableStateOf(useCloudVmPreview && cloudUrlWithToken != null) }
+            var webViewProgress by remember(targetTag) { mutableIntStateOf(0) }
             val previewHeaders = remember(workspace.daytonaPreviewToken) {
                 buildMap {
                     put("x-daytona-skip-preview-warning", "true")
@@ -203,6 +216,12 @@ fun WorkspacePreviewTab(
                     }
                 }
             }
+            val latestUseCloudVm by rememberUpdatedState(useCloudVmPreview)
+            val latestPreviewHeaders by rememberUpdatedState(previewHeaders)
+            val latestSelectedPort by rememberUpdatedState(selectedPort)
+            val latestAllowedCloudHost by rememberUpdatedState(
+                cloudUrlWithToken?.let { runCatching { Uri.parse(it).host?.lowercase() }.getOrNull() }
+            )
             Surface(
                 shape = frameShape,
                 color = colors.card,
@@ -299,14 +318,33 @@ fun WorkspacePreviewTab(
                             }
                         }
                     }
+                    if (useCloudVmPreview && isWebViewLoading) {
+                        LinearProgressIndicator(
+                            progress = { (webViewProgress / 100f).coerceIn(0.05f, 1f) },
+                            color = colors.primary,
+                            trackColor = colors.border.copy(alpha = 0.35f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(2.5.dp),
+                        )
+                    }
                     AndroidView(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth(),
                         factory = { ctx ->
                             WebView(ctx).apply {
+                                val wv = this
+                                setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                                CookieManager.getInstance().apply {
+                                    setAcceptCookie(true)
+                                    setAcceptThirdPartyCookies(wv, true)
+                                }
                                 settings.javaScriptEnabled = true
                                 settings.domStorageEnabled = true
+                                settings.databaseEnabled = true
+                                settings.javaScriptCanOpenWindowsAutomatically = true
+                                settings.cacheMode = WebSettings.LOAD_DEFAULT
                                 settings.allowFileAccess = false
                                 settings.allowContentAccess = false
                                 @Suppress("DEPRECATION")
@@ -317,9 +355,48 @@ fun WorkspacePreviewTab(
                                 settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                                 settings.useWideViewPort = true
                                 settings.loadWithOverviewMode = true
-                                webChromeClient = WebChromeClient()
-                                val allowedCloudHost = cloudUrlWithToken?.let { runCatching { Uri.parse(it).host?.lowercase() }.getOrNull() }
+                                webChromeClient = object : WebChromeClient() {
+                                    override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                        mainHandler.post {
+                                            webViewProgress = newProgress
+                                            if (newProgress >= 100) {
+                                                isWebViewLoading = false
+                                            }
+                                        }
+                                    }
+
+                                    override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                                        val msg = consoleMessage?.message()?.trim().orEmpty()
+                                        if (msg.isNotBlank() && latestUseCloudVm) {
+                                            val level = when (consoleMessage?.messageLevel()) {
+                                                ConsoleMessage.MessageLevel.ERROR -> "error"
+                                                ConsoleMessage.MessageLevel.WARNING -> "warn"
+                                                else -> "log"
+                                            }
+                                            mainHandler.post {
+                                                if (sandboxLogs.size >= 200) sandboxLogs.removeAt(0)
+                                                sandboxLogs.add(WorkspaceConsoleEntry(StudioFormatUtils.generateId(), level, msg))
+                                            }
+                                        }
+                                        return super.onConsoleMessage(consoleMessage)
+                                    }
+                                }
                                 webViewClient = object : WebViewClient() {
+                                    override fun onPageStarted(
+                                        view: WebView?,
+                                        url: String?,
+                                        favicon: android.graphics.Bitmap?,
+                                    ) {
+                                        mainHandler.post { isWebViewLoading = true }
+                                    }
+
+                                    override fun onPageFinished(view: WebView?, url: String?) {
+                                        mainHandler.post {
+                                            isWebViewLoading = false
+                                            webViewProgress = 100
+                                        }
+                                    }
+
                                     override fun shouldOverrideUrlLoading(
                                         view: WebView?,
                                         request: WebResourceRequest?,
@@ -332,10 +409,94 @@ fun WorkspacePreviewTab(
                                         if (reqUri.toString() == "about:blank") return false
                                         val host = reqUri.host?.lowercase().orEmpty()
                                         if (host == "adamstudio.local") return false
-                                        if (allowedCloudHost != null && host == allowedCloudHost && (scheme == "https" || (scheme == "http" && (host == "localhost" || host == "127.0.0.1")))) {
-                                            return false
-                                        }
-                                        return true
+                                        val allowedHost = latestAllowedCloudHost
+                                        val isLocalHttp = scheme == "http" && (host == "localhost" || host == "127.0.0.1" || (allowedHost != null && host == allowedHost))
+                                        val isAllowedDaytona = scheme == "https" && ((allowedHost != null && host == allowedHost) || isDaytonaPreviewHost(host))
+                                        return !(isLocalHttp || isAllowedDaytona)
+                                    }
+
+                                    override fun shouldInterceptRequest(
+                                        view: WebView?,
+                                        request: WebResourceRequest?,
+                                    ): WebResourceResponse? {
+                                        if (!latestUseCloudVm) return null
+                                        val req = request ?: return null
+                                        if (!req.method.equals("GET", ignoreCase = true)) return null
+                                        val reqUrl = req.url?.toString().orEmpty()
+                                        val scheme = req.url?.scheme?.lowercase().orEmpty()
+                                        if (scheme != "https" && scheme != "http") return null
+                                        val host = req.url?.host?.lowercase().orEmpty()
+                                        val allowedHost = latestAllowedCloudHost
+                                        if (host != allowedHost && !isDaytonaPreviewHost(host)) return null
+                                        val incomingHeaders = req.requestHeaders.orEmpty()
+                                        if (incomingHeaders.keys.any { it.equals("Range", ignoreCase = true) }) return null
+
+                                        return runCatching {
+                                            val reqBuilder = Request.Builder().url(reqUrl).get()
+                                            for ((k, v) in incomingHeaders) {
+                                                val lower = k.lowercase()
+                                                if (lower !in setOf("host", "connection", "content-length", "accept-encoding")) {
+                                                    reqBuilder.header(k, v)
+                                                }
+                                            }
+                                            for ((k, v) in latestPreviewHeaders) {
+                                                reqBuilder.header(k, v)
+                                            }
+                                            val cookieHeader = runCatching { CookieManager.getInstance().getCookie(reqUrl) }.getOrNull()
+                                            if (!cookieHeader.isNullOrBlank() && incomingHeaders.keys.none { it.equals("Cookie", ignoreCase = true) }) {
+                                                reqBuilder.header("Cookie", cookieHeader)
+                                            }
+
+                                            val response = daytonaPreviewHttpClient.newCall(reqBuilder.build()).execute()
+                                            val setCookies = response.headers("Set-Cookie")
+                                            if (setCookies.isNotEmpty()) {
+                                                runCatching {
+                                                    val cm = CookieManager.getInstance()
+                                                    setCookies.forEach { sc -> cm.setCookie(reqUrl, sc) }
+                                                    cm.flush()
+                                                }
+                                            }
+
+                                            val rawCt = response.header("Content-Type").orEmpty()
+                                            var mimeType = rawCt.substringBefore(';').trim()
+                                            if (mimeType.isBlank()) {
+                                                val pathLower = req.url?.path?.lowercase().orEmpty()
+                                                mimeType = when {
+                                                    pathLower.endsWith(".js") || pathLower.endsWith(".mjs") || pathLower.endsWith(".ts") || pathLower.endsWith(".tsx") || pathLower.endsWith(".jsx") -> "application/javascript"
+                                                    pathLower.endsWith(".css") -> "text/css"
+                                                    pathLower.endsWith(".svg") -> "image/svg+xml"
+                                                    pathLower.endsWith(".json") -> "application/json"
+                                                    pathLower.endsWith(".html") -> "text/html"
+                                                    else -> "application/octet-stream"
+                                                }
+                                            }
+                                            val charset = Regex("""charset=([^\s;]+)""", RegexOption.IGNORE_CASE)
+                                                .find(rawCt)?.groupValues?.getOrNull(1)?.trim()?.trim('"') ?: "utf-8"
+
+                                            val respHeaders = LinkedHashMap<String, String>()
+                                            for (i in 0 until response.headers.size) {
+                                                val name = response.headers.name(i)
+                                                val lower = name.lowercase()
+                                                if (lower !in setOf("content-encoding", "content-length", "transfer-encoding")) {
+                                                    respHeaders[name] = response.headers.value(i)
+                                                }
+                                            }
+
+                                            val code = response.code
+                                            val reason = response.message.ifBlank { daytonaHttpReasonPhrase(code) }
+                                            if (code == 204 || code == 304) {
+                                                response.close()
+                                                WebResourceResponse(mimeType, charset, code, reason, respHeaders, ByteArrayInputStream(ByteArray(0)))
+                                            } else {
+                                                val bodyStream = response.body?.byteStream()
+                                                if (bodyStream == null) {
+                                                    response.close()
+                                                    WebResourceResponse(mimeType, charset, code, reason, respHeaders, ByteArrayInputStream(ByteArray(0)))
+                                                } else {
+                                                    WebResourceResponse(mimeType, charset, code, reason, respHeaders, ResponseClosingInputStream(bodyStream, response))
+                                                }
+                                            }
+                                        }.getOrNull()
                                     }
 
                                     override fun onReceivedError(
@@ -345,10 +506,13 @@ fun WorkspacePreviewTab(
                                     ) {
                                         if (request?.isForMainFrame == true) {
                                             val desc = error?.description?.toString().orEmpty()
-                                            previewLoadError = if (desc.isNotBlank()) {
-                                                "Preview VM belum merespons ($desc). Coba Muat Ulang atau cek Dev Logs."
-                                            } else {
-                                                "Preview VM gagal dimuat. Pastikan dev server berjalan di port $selectedPort."
+                                            mainHandler.post {
+                                                isWebViewLoading = false
+                                                previewLoadError = if (desc.isNotBlank()) {
+                                                    "Preview VM belum merespons ($desc). Coba Muat Ulang atau cek Dev Logs."
+                                                } else {
+                                                    "Preview VM gagal dimuat. Pastikan dev server berjalan di port $latestSelectedPort."
+                                                }
                                             }
                                         }
                                     }
@@ -358,8 +522,12 @@ fun WorkspacePreviewTab(
                                         request: WebResourceRequest?,
                                         errorResponse: WebResourceResponse?,
                                     ) {
-                                        if (request?.isForMainFrame == true && (errorResponse?.statusCode ?: 200) >= 500) {
-                                            previewLoadError = "Server VM mengembalikan HTTP ${errorResponse?.statusCode}. Periksa Dev Logs."
+                                        val status = errorResponse?.statusCode ?: 200
+                                        if (request?.isForMainFrame == true && status >= 400) {
+                                            mainHandler.post {
+                                                isWebViewLoading = false
+                                                previewLoadError = "Server VM mengembalikan HTTP $status. Periksa Dev Logs atau klik Muat Ulang."
+                                            }
                                         }
                                     }
                                 }
@@ -399,8 +567,10 @@ fun WorkspacePreviewTab(
                                 wv.tag = targetTag
                                 previewLoadError = null
                                 if (useCloudVmPreview && cloudUrlWithToken != null) {
+                                    isWebViewLoading = true
                                     wv.loadUrl(cloudUrlWithToken, previewHeaders)
                                 } else {
+                                    isWebViewLoading = false
                                     wv.loadDataWithBaseURL("https://adamstudio.local/", compiledHtml, "text/html", "UTF-8", null)
                                 }
                             }
@@ -421,5 +591,55 @@ fun WorkspacePreviewTab(
             onFetchDevLogsAndOpenTerminal = onFetchDevLogsAndOpenTerminal,
             onClearLogs = { sandboxLogs.clear() },
         )
+    }
+}
+
+private val daytonaPreviewHttpClient: OkHttpClient by lazy {
+    OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+}
+
+private fun isDaytonaPreviewHost(host: String): Boolean {
+    val clean = host.lowercase()
+    return clean.endsWith(".daytona.works") ||
+        clean.endsWith(".daytona.app") ||
+        clean.endsWith(".daytona.io") ||
+        clean == "daytona.works" ||
+        clean == "daytona.app"
+}
+
+private fun daytonaHttpReasonPhrase(code: Int): String = when (code) {
+    200 -> "OK"
+    201 -> "Created"
+    204 -> "No Content"
+    301 -> "Moved Permanently"
+    302 -> "Found"
+    304 -> "Not Modified"
+    400 -> "Bad Request"
+    401 -> "Unauthorized"
+    403 -> "Forbidden"
+    404 -> "Not Found"
+    500 -> "Internal Server Error"
+    502 -> "Bad Gateway"
+    503 -> "Service Unavailable"
+    504 -> "Gateway Timeout"
+    else -> "HTTP $code"
+}
+
+private class ResponseClosingInputStream(
+    delegate: InputStream,
+    private val response: Response,
+) : FilterInputStream(delegate) {
+    override fun close() {
+        try {
+            super.close()
+        } finally {
+            runCatching { response.close() }
+        }
     }
 }
