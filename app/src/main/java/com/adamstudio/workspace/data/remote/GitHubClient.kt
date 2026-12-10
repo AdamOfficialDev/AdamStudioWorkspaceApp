@@ -108,19 +108,6 @@ class GitHubClient(
         rawFileCache[cacheKey] = System.currentTimeMillis() to content
     }
 
-    fun parseRepoSlug(input: String): Pair<String, String>? {
-        val raw = input.trim()
-        val urlMatch = Regex("""github\.com/([^/\s]+)/([^/\s#?]+)""", RegexOption.IGNORE_CASE).find(raw)
-        if (urlMatch != null) {
-            return urlMatch.groupValues[1] to urlMatch.groupValues[2].replace(Regex("\\.git$", RegexOption.IGNORE_CASE), "")
-        }
-        val parts = raw.trim('/').split('/')
-        if (parts.size >= 2 && parts[0].isNotBlank() && parts[1].isNotBlank()) {
-            return parts[0] to parts[1].replace(Regex("\\.git$", RegexOption.IGNORE_CASE), "")
-        }
-        return null
-    }
-
     private fun buildRequest(url: String, token: String, accept: String = "application/vnd.github+json"): Request.Builder {
         return Request.Builder()
             .url(url)

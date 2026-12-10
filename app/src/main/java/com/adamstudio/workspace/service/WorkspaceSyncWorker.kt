@@ -6,10 +6,7 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
-import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
-import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.OutOfQuotaPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
@@ -74,7 +71,6 @@ class WorkspaceSyncWorker(
 
     companion object {
         private const val PERIODIC_WORK_NAME = "adam_workspace_periodic_integrity"
-        private const val IMMEDIATE_WORK_NAME = "adam_workspace_immediate_recovery"
         private const val SYNC_NOTIFICATION_ID = 4108
 
         fun schedulePeriodicSync(context: Context) {
@@ -83,17 +79,6 @@ class WorkspaceSyncWorker(
             WorkManager.getInstance(context.applicationContext).enqueueUniquePeriodicWork(
                 PERIODIC_WORK_NAME,
                 ExistingPeriodicWorkPolicy.KEEP,
-                request,
-            )
-        }
-
-        fun enqueueImmediateRecovery(context: Context) {
-            val request = OneTimeWorkRequestBuilder<WorkspaceSyncWorker>()
-                .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
-                .build()
-            WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
-                IMMEDIATE_WORK_NAME,
-                ExistingWorkPolicy.REPLACE,
                 request,
             )
         }

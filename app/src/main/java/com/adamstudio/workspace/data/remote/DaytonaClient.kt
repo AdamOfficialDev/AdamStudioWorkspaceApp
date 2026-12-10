@@ -832,23 +832,6 @@ rm -rf $appDir && mkdir -p $appDir && git clone --depth 1 --branch ${shellQuote(
         content to totalLines
     }
 
-    suspend fun searchFiles(
-        sandboxId: String,
-        toolboxBaseUrl: String? = null,
-        pattern: String,
-        dir: String = "",
-        isRegex: Boolean = false,
-        apiKey: String,
-        apiUrl: String? = null,
-    ): List<String> {
-        val appDir = "\$HOME/adam-app"
-        val searchRoot = if (dir.isNotBlank()) "$appDir/${dir.trim().trim('/')}" else appDir
-        val flag = if (isRegex) "-rnE" else "-rnF"
-        val cmd = "grep $flag --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=dist ${shellQuote(pattern)} $searchRoot 2>/dev/null | sed 's|^'\"$appDir\"'/||' | head -n 60"
-        val res = execCommand(sandboxId, toolboxBaseUrl, cmd, apiKey = apiKey, apiUrl = apiUrl)
-        return res.output.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
-    }
-
     suspend fun listSandboxes(apiKey: String, apiUrl: String? = null): List<DaytonaSandboxSummary> {
         val base = normalizeBaseUrl(apiUrl)
         val (code, raw) = daytonaRequest("$base/sandbox", apiKey)
@@ -889,50 +872,6 @@ rm -rf $appDir && mkdir -p $appDir && git clone --depth 1 --branch ${shellQuote(
         val base = normalizeBaseUrl(apiUrl)
         val (code, _) = daytonaRequest("$base/sandbox/${URLEncoder.encode(sandboxId, "UTF-8")}", apiKey, method = "DELETE")
         return code in 200..299
-    }
-
-    suspend fun execShellWithCwd(
-        sandboxId: String,
-        toolboxBaseUrl: String? = null,
-        command: String,
-        currentCwd: String = "~/adam-app",
-        timeoutSec: Int = 120,
-        apiKey: String,
-        apiUrl: String? = null,
-    ): Pair<DaytonaExecResult, String> {
-        val resolvedDir = when {
-            currentCwd.startsWith("~/") -> "\$HOME/${currentCwd.removePrefix("~/")}"
-            currentCwd == "~" -> "\$HOME"
-            currentCwd.isBlank() -> "\$HOME/adam-app"
-            else -> currentCwd
-        }
-        val marker = "__ADAM_PWD_MARKER__"
-        val script = """
-mkdir -p "${'$'}HOME/adam-app"
-cd "$resolvedDir" 2>/dev/null || cd "${'$'}HOME/adam-app"
-$command
-__EC=$?
-printf '\n%s%s\n' '$marker' "${'$'}(pwd)"
-exit ${'$'}__EC
-""".trimIndent()
-        val res = execCommand(
-            sandboxId = sandboxId,
-            toolboxBaseUrl = toolboxBaseUrl,
-            command = script,
-            cwd = null,
-            timeoutSec = timeoutSec,
-            apiKey = apiKey,
-            apiUrl = apiUrl,
-        )
-        val idx = res.output.lastIndexOf(marker)
-        return if (idx >= 0) {
-            val cleanOut = res.output.substring(0, idx).trimEnd('\n', '\r')
-            val rawPwd = res.output.substring(idx + marker.length).lineSequence().firstOrNull()?.trim().orEmpty()
-            val prettyPwd = normalizePrettyPwd(rawPwd, currentCwd)
-            res.copy(output = cleanOut) to prettyPwd
-        } else {
-            res to currentCwd
-        }
     }
 
     suspend fun execShellWithCwdStreaming(

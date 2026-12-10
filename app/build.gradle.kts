@@ -122,7 +122,7 @@ dependencies {
 
     implementation(libs.coil.compose)
     implementation(libs.coil.svg)
-    implementation(libs.coil.network.okhttp)
+    // implementation(libs.coil.network.okhttp) // Unused: StudioMediaImage loads local Files & decoded Base64 bytes only
     implementation(libs.sora.editor)
     implementation(libs.sora.language.textmate)
     implementation(libs.java.diff.utils)

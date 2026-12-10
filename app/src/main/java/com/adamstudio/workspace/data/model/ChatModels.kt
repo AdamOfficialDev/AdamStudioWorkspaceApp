@@ -403,13 +403,6 @@ data class ActiveStreamState(
     val workspace: VirtualWorkspace? = null,
 )
 
-data class StudioBackupBundle(
-    val version: Int = 3,
-    val exportedAt: Long = System.currentTimeMillis(),
-    val conversations: List<Conversation>,
-    val settings: AppSettings? = null,
-)
-
 @Serializable
 data class StudioBackupPayload(
     val version: Int = 3,

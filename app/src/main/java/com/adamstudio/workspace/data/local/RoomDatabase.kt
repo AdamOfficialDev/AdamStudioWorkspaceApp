@@ -157,10 +157,6 @@ class StudioRepository(
         result
     }.flowOn(Dispatchers.IO)
 
-    suspend fun getAllConversationsOnce(): List<Conversation> = withContext(Dispatchers.IO) {
-        dao.getAllOnce().mapNotNull { decodeEntityConversation(it) }
-    }
-
     /**
      * Recover any conversation whose assistant message was left with `isStreaming = true`
      * because the OS killed the process or an unexpected crash terminated an active stream.
@@ -296,10 +292,6 @@ class StudioRepository(
             }
             payload.conversations to payload.settings
         }
-
-    fun hydrateAttachmentBase64(attachment: Attachment): String? {
-        return readAttachmentBase64(attachment)
-    }
 
     fun saveGeneratedImageAttachment(
         mimeType: String,
@@ -513,16 +505,6 @@ class StudioRepository(
             return runCatching {
                 Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
             }.getOrNull()
-        }
-
-        fun decodeAttachmentBytes(attachment: Attachment): ByteArray? {
-            if (!attachment.data.isNullOrBlank()) {
-                return runCatching { Base64.decode(attachment.data, Base64.DEFAULT) }.getOrNull()
-            }
-            val path = attachment.previewUri?.takeIf { it.startsWith("/") } ?: return null
-            val file = File(path)
-            if (!file.exists() || !file.isFile) return null
-            return runCatching { file.readBytes() }.getOrNull()
         }
 
         private fun attachmentExtension(mimeType: String, name: String): String {

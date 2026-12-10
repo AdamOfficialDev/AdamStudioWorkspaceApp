@@ -56,8 +56,6 @@ class SettingsStore(
         prefs[KEY_ACTIVE_MODEL_ID]?.takeIf { it.isNotBlank() } ?: ModelCatalog.DEFAULT_MODEL_ID
     }
 
-    suspend fun getSettingsOnce(): AppSettings = settingsFlow.first()
-
     suspend fun migratePlaintextSecretsIfNeeded() {
         if (!vault.isEncryptionReady) return
         val raw = context.studioDataStore.data.first()[KEY_SETTINGS] ?: return

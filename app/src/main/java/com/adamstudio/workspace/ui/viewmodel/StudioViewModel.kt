@@ -1792,12 +1792,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         if (all.isNotEmpty()) _activeArtifact.value = all.last()
     }
 
-    fun getAllArtifactsInActiveConversation(): List<ArtifactItem> {
-        val conv = activeConversation.value ?: return emptyList()
-        return conv.messages.filter { it.role == "assistant" }
-            .flatMap { ArtifactEngine.extractArtifactsFromMarkdown(it.id, it.content) }
-    }
-
     fun updateArtifactContent(artifact: ArtifactItem, newContent: String) {
         val conv = activeConversation.value ?: return
         val msgId = artifact.id.substringBefore("-artifact-", "")
