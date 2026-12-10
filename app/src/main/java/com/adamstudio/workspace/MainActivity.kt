@@ -2,19 +2,20 @@ package com.adamstudio.workspace
 
 import android.Manifest
 import android.animation.ObjectAnimator
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.View
 import android.view.animation.AccelerateDecelerateInterpolator
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.fragment.app.FragmentActivity
 import androidx.core.animation.doOnEnd
 import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
@@ -68,6 +69,7 @@ import com.adamstudio.workspace.ui.dialogs.GitHubConnectorDialog
 import com.adamstudio.workspace.ui.dialogs.GitHubPushDialog
 import com.adamstudio.workspace.ui.dialogs.ImagePreviewDialog
 import com.adamstudio.workspace.ui.dialogs.ImportChatDialog
+import com.adamstudio.workspace.ui.dialogs.MediaPreviewDialog
 import com.adamstudio.workspace.ui.dialogs.ModelSelectorDialog
 import com.adamstudio.workspace.ui.dialogs.PdfPreviewDialog
 import com.adamstudio.workspace.ui.dialogs.SettingsDialog
@@ -84,7 +86,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.nio.charset.StandardCharsets
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     private val viewModel: StudioViewModel by viewModels()
 
     private var pendingExportBytes: ByteArray? = null
@@ -173,6 +175,9 @@ class MainActivity : ComponentActivity() {
         }
 
         val isColdLaunch = savedInstanceState == null
+        if (isColdLaunch) {
+            viewModel.handleIncomingShareIntent(intent)
+        }
 
         setContent {
             val settings by viewModel.settings.collectAsStateWithLifecycle()
@@ -212,6 +217,12 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        viewModel.handleIncomingShareIntent(intent)
     }
 
     override fun onStop() {
@@ -282,6 +293,8 @@ private fun AdamStudioRootScreen(
     val daytonaCommandLabel by viewModel.daytonaCommandLabel.collectAsStateWithLifecycle()
     val contextCompacting by viewModel.contextCompacting.collectAsStateWithLifecycle()
     val contextCompactProgress by viewModel.contextCompactProgress.collectAsStateWithLifecycle()
+    val jumpToMessageId by viewModel.jumpToMessageId.collectAsStateWithLifecycle()
+    val highlightedMessageId by viewModel.highlightedMessageId.collectAsStateWithLifecycle()
 
     var askedNotificationPermissionThisSession by remember { mutableStateOf(false) }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -345,7 +358,7 @@ private fun AdamStudioRootScreen(
                 onSearchChange = viewModel::updateSidebarSearch,
                 onFilterChange = viewModel::updateSidebarFilter,
                 onSelectConversation = { id ->
-                    viewModel.selectConversation(id)
+                    viewModel.selectConversation(id, sidebarSearch)
                     if (closeDrawerAfterAction) scope.launch { drawerState.close() }
                 },
                 onNewChat = {
@@ -456,6 +469,11 @@ private fun AdamStudioRootScreen(
                                 playingTtsMessageId = playingTtsId,
                                 hasWorkspaceFiles = activeWsFiles,
                                 workspacePlan = activeWs?.plan,
+                                jumpToMessageId = jumpToMessageId,
+                                highlightedMessageId = highlightedMessageId,
+                                onJumpHandled = viewModel::clearPendingJumpMessage,
+                                onClearHighlight = viewModel::clearHighlightedMessage,
+                                onSaveImageToWorkspace = viewModel::saveImageAttachmentToWorkspaceAssets,
                                 onOpenArtifact = viewModel::openArtifact,
                                 onOpenWorkspace = { viewModel.setWorkspaceSheetOpen(true) },
                                 onSubmitClarification = viewModel::submitEmergentClarification,
@@ -641,14 +659,15 @@ private fun AdamStudioRootScreen(
                 onSelectPersona = viewModel::selectPersona,
                 onProbeKeys = { viewModel.refreshKeyPoolStatus(probe = true) },
                 onClearKeyCooldowns = viewModel::clearAllKeyCooldowns,
-                onExportBackup = {
+                onExportBackup = { includeSecrets ->
                     scope.launch {
-                        val backupJson = withContext(Dispatchers.IO) { viewModel.exportFullBackupJson() }
+                        val backupJson = withContext(Dispatchers.IO) { viewModel.exportFullBackupJson(includeSecrets) }
                         onExportBytes("adam-studio-backup.json", backupJson.toByteArray(StandardCharsets.UTF_8))
                     }
                 },
                 onImportBackup = onPickBackupJsonForRestore,
                 onClearAllConversations = viewModel::clearAllConversations,
+                onShowToast = viewModel::showToast,
                 onDismiss = { viewModel.openDialog(null) },
             )
 
@@ -698,7 +717,7 @@ private fun AdamStudioRootScreen(
 
             StudioDialog.Bookmarks -> BookmarksDialog(
                 conversations = conversations,
-                onSelectConversation = viewModel::selectConversation,
+                onSelectConversation = { id -> viewModel.selectConversation(id) },
                 onUnstarMessage = viewModel::toggleStarMessage,
                 onDismiss = { viewModel.openDialog(null) },
             )
@@ -711,7 +730,7 @@ private fun AdamStudioRootScreen(
                 onCycleSkin = viewModel::cycleThemeSkin,
                 onToggleZen = viewModel::toggleZenMode,
                 onOpenDialog = viewModel::openDialog,
-                onSelectConversation = viewModel::selectConversation,
+                onSelectConversation = { id -> viewModel.selectConversation(id) },
                 onDismiss = { viewModel.openDialog(null) },
             )
 
@@ -731,6 +750,15 @@ private fun AdamStudioRootScreen(
                 dataBase64 = dlg.dataBase64,
                 title = dlg.title,
                 filePath = dlg.filePath,
+                onDismiss = { viewModel.openDialog(null) },
+            )
+
+            is StudioDialog.MediaPreview -> MediaPreviewDialog(
+                dataBase64 = dlg.dataBase64,
+                mimeType = dlg.mimeType,
+                title = dlg.title,
+                filePath = dlg.filePath,
+                isVideo = dlg.isVideo,
                 onDismiss = { viewModel.openDialog(null) },
             )
 

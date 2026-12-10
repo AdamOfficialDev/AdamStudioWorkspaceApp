@@ -6,12 +6,13 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
-import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -140,40 +141,38 @@ private enum class ConsoleFilter(val label: String, val levelKey: String?) {
     ERROR("Error", "error"),
 }
 
-private class AdamArtifactJsBridge(
-    private val mainHandler: Handler,
-    private val onConsole: (String, String) -> Unit,
-    private val onError: (String) -> Unit,
-    private val onElementSelected: (VisualTarget) -> Unit,
+private fun dispatchArtifactBridgeMessage(
+    raw: String,
+    mainHandler: Handler,
+    onConsole: (String, String) -> Unit,
+    onError: (String) -> Unit,
+    onElementSelected: (VisualTarget) -> Unit,
 ) {
-    @JavascriptInterface
-    fun onMessage(raw: String) {
-        runCatching {
-            val obj = JSONObject(raw)
-            val type = obj.optString("type")
-            val payload = obj.optJSONObject("payload") ?: JSONObject()
-            mainHandler.post {
-                when (type) {
-                    "console" -> {
-                        val level = payload.optString("level", "log")
-                        val msg = payload.optString("message", "")
-                        onConsole(level, msg)
-                    }
-                    "error" -> {
-                        val msg = payload.optString("message", "Runtime error")
-                        onError(msg)
-                    }
-                    "element-selected" -> {
-                        onElementSelected(
-                            VisualTarget(
-                                id = StudioFormatUtils.generateId(),
-                                tagName = payload.optString("tagName", "element"),
-                                selector = payload.optString("selector", "element"),
-                                textSnippet = payload.optString("textSnippet", ""),
-                                outerHtml = payload.optString("outerHtml", ""),
-                            )
+    runCatching {
+        val obj = JSONObject(raw)
+        val type = obj.optString("type")
+        val payload = obj.optJSONObject("payload") ?: JSONObject()
+        mainHandler.post {
+            when (type) {
+                "console" -> {
+                    val level = payload.optString("level", "log")
+                    val msg = payload.optString("message", "")
+                    onConsole(level, msg)
+                }
+                "error" -> {
+                    val msg = payload.optString("message", "Runtime error")
+                    onError(msg)
+                }
+                "element-selected" -> {
+                    onElementSelected(
+                        VisualTarget(
+                            id = StudioFormatUtils.generateId(),
+                            tagName = payload.optString("tagName", "element"),
+                            selector = payload.optString("selector", "element"),
+                            textSnippet = payload.optString("textSnippet", ""),
+                            outerHtml = payload.optString("outerHtml", ""),
                         )
-                    }
+                    )
                 }
             }
         }
@@ -962,7 +961,13 @@ fun ArtifactPanelSheet(
                                                         settings.javaScriptEnabled = true
                                                         settings.domStorageEnabled = true
                                                         settings.allowFileAccess = false
-                                                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                                                        settings.allowContentAccess = false
+                                                        @Suppress("DEPRECATION")
+                                                        run {
+                                                            settings.allowFileAccessFromFileURLs = false
+                                                            settings.allowUniversalAccessFromFileURLs = false
+                                                        }
+                                                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                                                         settings.useWideViewPort = true
                                                         settings.loadWithOverviewMode = true
                                                         webChromeClient = WebChromeClient()
@@ -970,25 +975,40 @@ fun ArtifactPanelSheet(
                                                             override fun shouldOverrideUrlLoading(
                                                                 view: WebView?,
                                                                 request: WebResourceRequest?,
-                                                            ): Boolean = false
+                                                            ): Boolean {
+                                                                val reqUri = request?.url ?: return true
+                                                                if (reqUri.toString() == "about:blank") return false
+                                                                val scheme = reqUri.scheme?.lowercase().orEmpty()
+                                                                val host = reqUri.host?.lowercase().orEmpty()
+                                                                return !(scheme == "https" && host == "adamstudio.local")
+                                                            }
                                                         }
-                                                        addJavascriptInterface(
-                                                            AdamArtifactJsBridge(
-                                                                mainHandler = mainHandler,
-                                                                onConsole = { lvl, msg ->
-                                                                    consoleLogs.add(ArtifactConsoleEntry(StudioFormatUtils.generateId(), lvl, msg))
-                                                                },
-                                                                onError = { err ->
-                                                                    runtimeError = err
-                                                                    consoleLogs.add(ArtifactConsoleEntry(StudioFormatUtils.generateId(), "error", err))
-                                                                },
-                                                                onElementSelected = { vt ->
-                                                                    inspectorEnabled = false
-                                                                    onAttachVisualTarget(vt)
-                                                                },
-                                                            ),
-                                                            "AdamBridge",
-                                                        )
+                                                        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                                                            WebViewCompat.addWebMessageListener(
+                                                                this,
+                                                                "AdamBridge",
+                                                                setOf("https://adamstudio.local"),
+                                                            ) { _, message, sourceOrigin, isMainFrame, _ ->
+                                                                if (isMainFrame && sourceOrigin.toString() == "https://adamstudio.local") {
+                                                                    val raw = message.data ?: return@addWebMessageListener
+                                                                    dispatchArtifactBridgeMessage(
+                                                                        raw = raw,
+                                                                        mainHandler = mainHandler,
+                                                                        onConsole = { lvl, msg ->
+                                                                            consoleLogs.add(ArtifactConsoleEntry(StudioFormatUtils.generateId(), lvl, msg))
+                                                                        },
+                                                                        onError = { err ->
+                                                                            runtimeError = err
+                                                                            consoleLogs.add(ArtifactConsoleEntry(StudioFormatUtils.generateId(), "error", err))
+                                                                        },
+                                                                        onElementSelected = { vt ->
+                                                                            inspectorEnabled = false
+                                                                            onAttachVisualTarget(vt)
+                                                                        },
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
                                                         tag = previewHtml
                                                         loadDataWithBaseURL("https://adamstudio.local/", previewHtml, "text/html", "UTF-8", null)
                                                         webViewRef = this

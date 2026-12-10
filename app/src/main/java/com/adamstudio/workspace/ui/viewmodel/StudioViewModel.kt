@@ -7,6 +7,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Base64
+import androidx.core.content.IntentCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.adamstudio.workspace.audio.AndroidSpeechHelper
@@ -419,6 +420,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private val _contextCompactProgress = MutableStateFlow("")
     val contextCompactProgress: StateFlow<String> = _contextCompactProgress.asStateFlow()
 
+    private val _jumpToMessageId = MutableStateFlow<String?>(null)
+    val jumpToMessageId: StateFlow<String?> = _jumpToMessageId.asStateFlow()
+
+    private val _highlightedMessageId = MutableStateFlow<String?>(null)
+    val highlightedMessageId: StateFlow<String?> = _highlightedMessageId.asStateFlow()
+
     private var streamJob: Job? = null
     private var recordingTimerJob: Job? = null
     private var usingAndroidRecognizer = false
@@ -524,7 +531,25 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _composerDraft.value = template
     }
 
-    fun selectConversation(id: String?) {
+    fun clearPendingJumpMessage() {
+        _jumpToMessageId.value = null
+    }
+
+    fun clearHighlightedMessage() {
+        _highlightedMessageId.value = null
+    }
+
+    fun selectConversation(id: String?, searchQuery: String = "") {
+        val cleanQuery = searchQuery.trim()
+        val matchedId = if (id != null && cleanQuery.isNotEmpty()) {
+            conversations.value.find { it.id == id }?.let { conv ->
+                StudioFormatUtils.findMatchedMessageId(conv, cleanQuery)
+            }
+        } else {
+            null
+        }
+        _jumpToMessageId.value = matchedId
+        _highlightedMessageId.value = matchedId
         viewModelScope.launch {
             settingsStore.saveActiveConversationId(id)
         }
@@ -533,6 +558,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun newConversation() {
+        _jumpToMessageId.value = null
+        _highlightedMessageId.value = null
         viewModelScope.launch {
             settingsStore.saveActiveConversationId(null)
         }
@@ -850,6 +877,55 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun handleIncomingShareIntent(intent: Intent?) {
+        if (intent == null) return
+        val action = intent.action ?: return
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return
+
+        val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)?.trim().orEmpty()
+        val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim().orEmpty()
+        val combinedText = listOf(subject, sharedText)
+            .filter { it.isNotBlank() }
+            .distinct()
+            .joinToString("\n\n")
+
+        val uris = linkedSetOf<Uri>()
+        if (action == Intent.ACTION_SEND) {
+            IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.let { uri ->
+                if (uri.scheme in setOf("content", "android.resource")) {
+                    uris.add(uri)
+                }
+            }
+        } else {
+            IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                .orEmpty()
+                .forEach { uri ->
+                    if (uri.scheme in setOf("content", "android.resource")) {
+                        uris.add(uri)
+                    }
+                }
+        }
+        intent.clipData?.let { clip ->
+            for (i in 0 until clip.itemCount) {
+                val clipUri = clip.getItemAt(i).uri
+                if (clipUri != null && clipUri.scheme in setOf("content", "android.resource")) {
+                    uris.add(clipUri)
+                }
+            }
+        }
+
+        if (combinedText.isNotBlank()) {
+            val prev = _composerDraft.value.trimEnd()
+            _composerDraft.value = if (prev.isNotEmpty()) "$prev\n\n$combinedText" else combinedText
+        }
+        if (uris.isNotEmpty()) {
+            addAttachmentsFromUris(uris.toList())
+        } else if (combinedText.isNotBlank()) {
+            showToast("Konten dibagikan dimasukkan ke Composer")
+        }
+        intent.action = Intent.ACTION_MAIN
+    }
+
     private fun readAttachmentFromUri(uri: Uri): Attachment? {
         val cr = getApplication<Application>().contentResolver
         var fileName = "attachment"
@@ -1000,6 +1076,16 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     // Core Chat Streaming & Emergent Loop
     // =========================================================================
 
+    private fun isContinuationPromptText(raw: String): Boolean {
+        val cleaned = raw.trim().lowercase().trimEnd('.', '!', '?', ',')
+        if (cleaned.isEmpty()) return false
+        return cleaned in setOf(
+            "continue", "please continue", "continue please", "go on", "keep going", "resume",
+            "lanjut", "lanjutkan", "lanjutin", "teruskan", "silakan lanjut", "tolong lanjutkan",
+            "gas lanjut", "lanjutkan saja", "lanjut dari terakhir", "continue building",
+        ) || Regex("^(continue|lanjut|lanjutkan|resume)(\\s+(tahap|step|task|bagian|fase)\\s*\\d+.*)?$").matches(cleaned)
+    }
+
     fun sendMessage(overrideText: String? = null) {
         if (_streamState.value.isStreaming) return
         val text = (overrideText ?: _composerDraft.value).trim()
@@ -1014,6 +1100,30 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             _visualTarget.value = null
         }
 
+        val existingConv = activeConversation.value
+        if (existingConv != null && atts.isEmpty() && vTarget == null && isContinuationPromptText(text)) {
+            val lastAssistant = existingConv.messages.lastOrNull { it.role == "assistant" }
+            val activePlan = lastAssistant?.plan ?: existingConv.workspace?.plan
+            val hasIncompletePlan = activePlan != null && activePlan.tasks.any { it.status != "completed" }
+            val wasInterrupted = lastAssistant != null && (lastAssistant.stopped || !lastAssistant.error.isNullOrBlank())
+            if (lastAssistant != null && (wasInterrupted || hasIncompletePlan)) {
+                val syncedTarget = if (lastAssistant.plan == null && activePlan != null) {
+                    lastAssistant.copy(plan = activePlan)
+                } else {
+                    lastAssistant
+                }
+                val syncedConv = if (syncedTarget !== lastAssistant) {
+                    existingConv.copy(
+                        messages = existingConv.messages.map { if (it.id == syncedTarget.id) syncedTarget else it },
+                    )
+                } else {
+                    existingConv
+                }
+                startAssistantGeneration(syncedConv, continueFromMsg = syncedTarget)
+                return
+            }
+        }
+
         val currentCfg = settings.value
         val now = System.currentTimeMillis()
         val userMsg = ChatMessage(
@@ -1025,7 +1135,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             createdAt = now,
         )
 
-        val targetConv = activeConversation.value ?: Conversation(
+        val targetConv = existingConv ?: Conversation(
             id = StudioFormatUtils.generateId(),
             title = text.take(44).ifBlank { "Percakapan Baru" },
             model = activeModelId.value,
@@ -1172,14 +1282,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             val contentBuf = StringBuilder(continueFromMsg?.content.orEmpty())
             val thoughtBuf = StringBuilder(continueFromMsg?.thought.orEmpty())
             var toolEvents = continueFromMsg?.toolEvents.orEmpty()
+            var generatedAttachments = continueFromMsg?.attachments.orEmpty()
             var clarification: EmergentClarification? = continueFromMsg?.clarification
             var plan: EmergentPlan? = continueFromMsg?.plan
+                ?: workingConv.workspace?.plan?.takeIf { continueFromMsg != null }
             var grounding: GroundingMetadataInfo? = continueFromMsg?.grounding
             var usage: TokenUsage? = continueFromMsg?.usage
             var latestWs: VirtualWorkspace? = workingConv.workspace
             var latestStatusText = ""
             var usedModel = workingConv.model
             var finishedWithError: String? = null
+            var incompleteReason: String? = null
             var lastEmitAtMs = 0L
             var pendingEmitJob: Job? = null
             var lastCheckpointAtMs = System.currentTimeMillis()
@@ -1194,6 +1307,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 content = contentBuf.toString(),
                 thought = thoughtBuf.toString(),
                 toolEvents = toolEvents,
+                attachments = generatedAttachments,
                 clarification = clarification,
                 plan = plan,
                 grounding = grounding,
@@ -1218,6 +1332,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     thought = finalThought,
                     statusText = latestStatusText.ifBlank { null },
                     toolEvents = toolEvents.ifEmpty { null },
+                    attachments = generatedAttachments.ifEmpty { null },
                     clarification = clarification,
                     plan = plan,
                     grounding = grounding,
@@ -1307,6 +1422,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     thought = thoughtBuf.toString(),
                     statusText = latestStatusText,
                     toolEvents = toolEvents,
+                    attachments = generatedAttachments,
                     clarification = clarification,
                     plan = plan,
                     grounding = grounding,
@@ -1348,10 +1464,19 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 val hasPrevProgress = currentAttempt > 1 || continueFromMsg != null
                 if (!hasPrevProgress) return null
                 val rawContent = contentBuf.toString()
-                if (toolEvents.isEmpty() && rawContent.isNotBlank()) return rawContent
-                if (toolEvents.isEmpty() && rawContent.isBlank()) return null
+                val activePlan = plan ?: latestWs?.plan
+                if (toolEvents.isEmpty() && rawContent.isBlank() && activePlan == null) return null
 
                 return buildString {
+                    if (activePlan != null) {
+                        val doneCnt = activePlan.tasks.count { it.status == "completed" }
+                        appendLine("[EMERGENT BUILD PLAN AKTIF: ${activePlan.title} ($doneCnt/${activePlan.tasks.size} selesai, status=${activePlan.status})]")
+                        activePlan.tasks.forEach { t ->
+                            val det = t.detail?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                            appendLine("- [${t.status}] taskId=\"${t.id}\": ${t.title}$det")
+                        }
+                        appendLine()
+                    }
                     if (toolEvents.isNotEmpty()) {
                         appendLine("[PROGRES TOOL & TRACING YANG SUDAH TERSIMPAN DI MEMORI LOKAL]")
                         toolEvents.takeLast(25).forEach { ev ->
@@ -1402,6 +1527,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 while (attempt < maxAttemptRetries) {
                     attempt += 1
                     finishedWithError = null
+                    incompleteReason = null
                     var retryRequested = false
                     val continueTextSnapshot = synchronized(streamLock) {
                         buildContinueContextLocked(attempt)
@@ -1504,6 +1630,32 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                                 scheduleCheckpointSave(urgent = false)
                             }
 
+                            override fun onGeneratedImage(mimeType: String, base64Data: String) {
+                                val savedAtt = repository.saveGeneratedImageAttachment(
+                                    mimeType = mimeType,
+                                    base64Data = base64Data,
+                                    namePrefix = "gemini_asset",
+                                ) ?: return
+                                synchronized(streamLock) {
+                                    if (firstTokenAt == null) firstTokenAt = System.currentTimeMillis()
+                                    generatedAttachments = generatedAttachments + savedAtt
+                                    stateVersion += 1
+                                }
+                                requestSnapshotEmit(immediate = true, status = "Gambar AI diterima")
+                                scheduleCheckpointSave(urgent = true)
+                            }
+
+                            override fun onIncomplete(reason: String, retryable: Boolean) {
+                                synchronized(streamLock) {
+                                    latestStatusText = reason
+                                    stateVersion += 1
+                                }
+                                incompleteReason = reason
+                                if (retryable && attempt < maxAttemptRetries) {
+                                    retryRequested = true
+                                }
+                            }
+
                             override fun onFinish(m: String, finishReason: String?) {
                                 synchronized(streamLock) {
                                     usedModel = m
@@ -1533,16 +1685,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                     pendingCheckpointJob = null
                     stateVersion += 1
                 }
+                val isInterruptedIncomplete = finishedWithError != null || incompleteReason != null
                 persistCheckpointNow(
                     isStreamingFlag = false,
-                    stoppedFlag = finishedWithError != null,
+                    stoppedFlag = isInterruptedIncomplete,
                     errorMsg = finishedWithError,
                     force = true,
                 )
                 refreshKeyPoolStatus(probe = false)
 
                 val finalSnapshotContent = synchronized(streamLock) { contentBuf.toString() }
-                if (finishedWithError == null && currentCfg.soundChime) {
+                if (!isInterruptedIncomplete && currentCfg.soundChime) {
                     SoundChimePlayer.playCompletionChime()
                 }
                 if (finishedWithError == null && currentCfg.autoOpenArtifacts) {
@@ -1812,6 +1965,54 @@ ${artifact.content.take(12_000)}
         return WorkspaceEngine.buildProjectZipBytes(ws.files, ws.plan?.title)
     }
 
+    fun saveImageAttachmentToWorkspaceAssets(attachment: Attachment) {
+        val conv = activeConversation.value ?: run {
+            showToast("Buka sesi percakapan terlebih dahulu")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val rawB64 = attachment.data?.takeIf { it.isNotBlank() }
+                ?: StudioRepository.readAttachmentBase64(attachment)
+            if (rawB64.isNullOrBlank()) {
+                showToast("Data gambar tidak ditemukan")
+                return@launch
+            }
+            val cleanName = attachment.name
+                .substringAfterLast('/')
+                .substringAfterLast('\\')
+                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                .trim('_')
+                .ifBlank { "asset_${System.currentTimeMillis()}.png" }
+            val ext = cleanName.substringAfterLast('.', "").lowercase()
+            val safeExt = when {
+                ext in setOf("png", "jpg", "jpeg", "webp", "gif") -> ext
+                attachment.mimeType.contains("webp", ignoreCase = true) -> "webp"
+                attachment.mimeType.contains("jpeg", ignoreCase = true) || attachment.mimeType.contains("jpg", ignoreCase = true) -> "jpg"
+                else -> "png"
+            }
+            val fileName = if (cleanName.contains('.')) cleanName else "$cleanName.$safeExt"
+            val targetPath = WorkspaceEngine.normalizeWorkspacePath("public/assets/$fileName")
+            val safeMime = attachment.mimeType.takeIf { it.startsWith("image/", ignoreCase = true) } ?: "image/$safeExt"
+            val dataUri = "data:$safeMime;base64,${rawB64.replace(Regex("\\s+"), "")}"
+
+            val baseConv = activeConversation.value ?: conv
+            var nextWs = WorkspaceEngine.upsertWorkspaceFile(
+                baseConv.workspace ?: WorkspaceEngine.createEmptyWorkspace(),
+                targetPath,
+                dataUri,
+            )
+            nextWs = nextWs.copy(activePath = targetPath)
+            repository.saveConversation(
+                baseConv.copy(
+                    builderMode = BuilderMode.EMERGENT,
+                    workspace = nextWs,
+                    updatedAt = System.currentTimeMillis(),
+                )
+            )
+            showToast("Disimpan ke $targetPath")
+        }
+    }
+
     // =========================================================================
     // Daytona Cloud VM Terminal & Live Preview
     // =========================================================================
@@ -1895,6 +2096,21 @@ Adam Studio Cloud Shell — Perintah Lokal & VM:
 
         _daytonaBusy.value = true
         _daytonaCommandLabel.value = clean
+        val entryId = StudioFormatUtils.generateId()
+        appendTerminalEntry(
+            TerminalEntry(
+                id = entryId,
+                kind = "running",
+                command = clean,
+                output = "Menghubungkan ke Daytona VM…",
+                cwd = activeCwd,
+            )
+        )
+        fun updateEntry(transform: (TerminalEntry) -> TerminalEntry) {
+            _terminalEntries.value = _terminalEntries.value.map { entry ->
+                if (entry.id == entryId) transform(entry) else entry
+            }
+        }
         viewModelScope.launch {
             val started = System.currentTimeMillis()
             val outRes = runCatching {
@@ -1906,6 +2122,7 @@ Adam Studio Cloud Shell — Perintah Lokal & VM:
                     emptyList()
                 }
                 if (runnableFiles.isNotEmpty() || ws.deletedPaths.isNotEmpty()) {
+                    updateEntry { it.copy(output = "Menyinkronkan file workspace ke VM…") }
                     tb = daytonaClient.syncFiles(
                         sandboxId = sbId,
                         toolboxBaseUrl = tb,
@@ -1917,13 +2134,22 @@ Adam Studio Cloud Shell — Perintah Lokal & VM:
                         apiUrl = cfg.daytonaApiUrl,
                     )
                 }
-                val (exec, nextCwd) = daytonaClient.execShellWithCwd(
+                updateEntry { it.copy(output = "Menjalankan perintah di VM…") }
+                val (exec, nextCwd) = daytonaClient.execShellWithCwdStreaming(
                     sandboxId = sbId,
                     toolboxBaseUrl = tb,
                     command = clean,
                     currentCwd = activeCwd,
                     apiKey = cfg.daytonaApiKey,
                     apiUrl = cfg.daytonaApiUrl,
+                    onProgressOutput = { partial ->
+                        updateEntry { entry ->
+                            entry.copy(
+                                output = partial.ifBlank { "Menjalankan perintah di VM…" },
+                                durationMs = System.currentTimeMillis() - started,
+                            )
+                        }
+                    },
                 )
                 _terminalCwd.value = nextCwd
                 val latestConv = activeConversation.value ?: conv
@@ -1948,29 +2174,25 @@ Adam Studio Cloud Shell — Perintah Lokal & VM:
                     usedCwd != nextCwd -> "Direktori kerja berpindah ke $nextCwd"
                     else -> "(selesai, exit ${exec.exitCode})"
                 }
-                appendTerminalEntry(
-                    TerminalEntry(
-                        id = StudioFormatUtils.generateId(),
+                updateEntry { entry ->
+                    entry.copy(
                         kind = if (exec.exitCode == 0) "success" else "error",
-                        command = clean,
                         output = outBody,
                         durationMs = duration,
                         exitCode = exec.exitCode,
                         cwd = usedCwd,
                     )
-                )
+                }
             }.onFailure { err ->
-                appendTerminalEntry(
-                    TerminalEntry(
-                        id = StudioFormatUtils.generateId(),
+                updateEntry { entry ->
+                    entry.copy(
                         kind = "error",
-                        command = clean,
                         output = err.message ?: "Daytona command error",
                         durationMs = duration,
                         exitCode = 1,
                         cwd = activeCwd,
                     )
-                )
+                }
             }
         }
     }
@@ -2704,7 +2926,8 @@ Adam Studio Cloud Shell — Perintah Lokal & VM:
         return repository.json.encodeToString(conv)
     }
 
-    suspend fun exportFullBackupJson(): String = repository.exportBackupJson(settings.value)
+    suspend fun exportFullBackupJson(includeSecrets: Boolean = false): String =
+        repository.exportBackupJson(settings.value, includeSecrets = includeSecrets)
 
     suspend fun importFullBackupJson(rawJson: String): Result<Int> {
         return runCatching {

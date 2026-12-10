@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <exclude domain="sharedpref" path="adam_studio_tink_prefs.xml" />
+    <exclude domain="sharedpref" path="adam_studio_prefs.xml" />
+    <exclude domain="file" path="datastore/adam_studio_prefs.preferences_pb" />
+</full-backup-content>

@@ -190,10 +190,16 @@ class StudioRepository(
                             ev
                         }
                     }
+                    val planProgressNote = msg.plan
+                        ?.takeIf { p -> p.tasks.any { it.status != "completed" } }
+                        ?.let { p ->
+                            val done = p.tasks.count { it.status == "completed" }
+                            "Terhenti pada $done/${p.tasks.size} tahap Emergent Build Plan — siap dilanjutkan."
+                        }
                     msg.copy(
                         isStreaming = false,
                         stopped = true,
-                        statusText = null,
+                        statusText = planProgressNote ?: msg.statusText,
                         toolEvents = fixedTools,
                     )
                 }
@@ -257,15 +263,27 @@ class StudioRepository(
         }
     }
 
-    suspend fun exportBackupJson(settings: AppSettings): String = withContext(Dispatchers.IO) {
+    suspend fun exportBackupJson(
+        settings: AppSettings,
+        includeSecrets: Boolean = false,
+    ): String = withContext(Dispatchers.IO) {
         val convs = dao.getAllOnce().mapNotNull { entity ->
             decodeEntityConversation(entity)?.let { hydrateConversationAttachments(it) }
+        }
+        val exportedSettings = if (includeSecrets) {
+            settings
+        } else {
+            settings.copy(
+                apiKey = "",
+                githubToken = "",
+                daytonaApiKey = "",
+            )
         }
         val payload = StudioBackupPayload(
             version = 3,
             exportedAt = System.currentTimeMillis(),
             conversations = convs,
-            settings = settings,
+            settings = exportedSettings,
         )
         json.encodeToString(payload)
     }
@@ -281,6 +299,42 @@ class StudioRepository(
 
     fun hydrateAttachmentBase64(attachment: Attachment): String? {
         return readAttachmentBase64(attachment)
+    }
+
+    fun saveGeneratedImageAttachment(
+        mimeType: String,
+        base64Data: String,
+        namePrefix: String = "gemini_image",
+    ): Attachment? {
+        val cleanB64 = base64Data.trim()
+        if (cleanB64.isEmpty()) return null
+        val bytes = runCatching { Base64.decode(cleanB64, Base64.DEFAULT) }.getOrNull() ?: return null
+        if (bytes.isEmpty()) return null
+        val id = java.util.UUID.randomUUID().toString()
+        val ext = attachmentExtension(mimeType, "")
+        val fileName = "${namePrefix}_${System.currentTimeMillis()}.$ext"
+        val dir = attachmentsDir
+        val savedPath = if (dir != null) {
+            val targetFile = File(dir, "$id.$ext")
+            val ok = runCatching {
+                targetFile.writeBytes(bytes)
+                true
+            }.getOrDefault(false)
+            if (ok) targetFile.absolutePath else null
+        } else {
+            null
+        }
+        return Attachment(
+            id = id,
+            kind = "image",
+            name = fileName,
+            mimeType = mimeType.ifBlank { "image/png" },
+            size = bytes.size.toLong(),
+            data = if (bytes.size <= 900_000) cleanB64 else null,
+            previewUri = savedPath,
+            tokenCount = 258,
+            tokenExact = true,
+        )
     }
 
     private fun prepareEntityForStorage(conversation: Conversation): ConversationEntity {

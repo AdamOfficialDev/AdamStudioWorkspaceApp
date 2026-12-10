@@ -6,7 +6,11 @@ import com.adamstudio.workspace.data.model.GitHubProjectFile
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.domain.UnifiedFileDiff
 import com.adamstudio.workspace.domain.WorkspaceGitEngine
+import com.adamstudio.workspace.domain.WorkspaceToolHelpers
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -26,6 +30,7 @@ import org.json.JSONObject
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 data class GitHubRepoSummary(
@@ -81,6 +86,27 @@ class GitHubClient(
         """^(package\.json|tsconfig.*\.json|vite\.config\..*|next\.config\..*|tailwind\.config\..*|postcss\.config\..*|index\.html|src/|app/|pages/|components/|lib/|api/|server/)""",
         RegexOption.IGNORE_CASE,
     )
+    private val rawFileCache = ConcurrentHashMap<String, Pair<Long, String>>()
+
+    fun getCachedFilesForRepo(owner: String, repo: String, branch: String): Map<String, String> {
+        val prefix = "$owner/$repo/$branch/"
+        val out = LinkedHashMap<String, String>()
+        rawFileCache.forEach { (k, pair) ->
+            if (k.startsWith(prefix)) {
+                out[k.removePrefix(prefix)] = pair.second
+            }
+        }
+        return out
+    }
+
+    private fun putRawCache(cacheKey: String, content: String) {
+        if (content.length > 600_000) return
+        if (rawFileCache.size >= 40) {
+            val oldest = rawFileCache.entries.minByOrNull { it.value.first }?.key
+            if (oldest != null) rawFileCache.remove(oldest)
+        }
+        rawFileCache[cacheKey] = System.currentTimeMillis() to content
+    }
 
     fun parseRepoSlug(input: String): Pair<String, String>? {
         val raw = input.trim()
@@ -198,13 +224,20 @@ class GitHubClient(
         token: String,
         maxChars: Int = 0,
     ): String? = withContext(Dispatchers.IO) {
-        val encodedPath = filePath.split('/').joinToString("/") { enc(it) }
+        val cleanPath = filePath.trim().trimStart('/')
+        val cacheKey = "$owner/$repo/$branch/$cleanPath"
+        rawFileCache[cacheKey]?.let { (_, cachedText) ->
+            rawFileCache[cacheKey] = System.currentTimeMillis() to cachedText
+            return@withContext if (maxChars > 0 && cachedText.length > maxChars) cachedText.take(maxChars) else cachedText
+        }
+        val encodedPath = cleanPath.split('/').joinToString("/") { enc(it) }
         val url = "https://api.github.com/repos/${enc(owner)}/${enc(repo)}/contents/$encodedPath?ref=${enc(branch)}"
         runCatching {
             val req = buildRequest(url, token, accept = "application/vnd.github.raw+json").get().build()
             httpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@runCatching null
                 val text = resp.body?.string() ?: return@runCatching null
+                putRawCache(cacheKey, text)
                 if (maxChars > 0 && text.length > maxChars) text.take(maxChars) else text
             }
         }.getOrNull()
@@ -282,7 +315,7 @@ class GitHubClient(
             "https://api.github.com/search/code?q=${enc(fullQuery)}&per_page=10",
             token,
         ).get().build()
-        val matches = mutableListOf<Map<String, Any>>()
+        val apiPaths = mutableListOf<String>()
         runCatching {
             httpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@runCatching
@@ -290,23 +323,56 @@ class GitHubClient(
                 arr?.forEach { item ->
                     val obj = item as? JsonObject ?: return@forEach
                     val path = obj["path"]?.jsonPrimitive?.contentOrNull ?: return@forEach
-                    matches.add(mapOf("path" to path, "source" to "github_search"))
+                    apiPaths.add(path)
                 }
             }
         }
-        if (matches.isEmpty()) {
-            val qLower = q.lowercase()
-            project.pinnedFiles.forEach { pf ->
-                val idx = pf.content.lowercase().indexOf(qLower)
-                if (idx >= 0) {
-                    val snippet = pf.content.substring(maxOf(0, idx - 60), minOf(pf.content.length, idx + 140))
-                    matches.add(mapOf("path" to pf.path, "snippet" to snippet, "source" to "pinned"))
+
+        // Enrich top candidate paths concurrently so line numbers & enclosing symbols are immediately known
+        val loadedForLocate = LinkedHashMap<String, String>()
+        project.pinnedFiles.forEach { loadedForLocate[it.path] = it.content }
+        getCachedFilesForRepo(project.owner, project.repo, project.branch).forEach { (p, c) ->
+            loadedForLocate.putIfAbsent(p, c)
+        }
+        val toFetch = apiPaths.filter { !loadedForLocate.containsKey(it) }.take(4)
+        if (toFetch.isNotEmpty()) {
+            coroutineScope {
+                toFetch.map { p ->
+                    async {
+                        val content = fetchRawFile(project.owner, project.repo, project.branch, p, token)
+                        if (content != null) p to content else null
+                    }
+                }.awaitAll().filterNotNull().forEach { (p, c) ->
+                    loadedForLocate[p] = c
                 }
             }
-            if (matches.isEmpty()) {
-                project.treePaths.filter { it.lowercase().contains(qLower) }.take(12).forEach { p ->
-                    matches.add(mapOf("path" to p, "source" to "path_match"))
-                }
+        }
+
+        val report = WorkspaceToolHelpers.locateInFiles(
+            query = q,
+            files = loadedForLocate,
+            treePaths = project.treePaths,
+            kind = "all",
+            maxHits = 14,
+        )
+
+        val matches = mutableListOf<Map<String, Any>>()
+        report.lineHits.forEach { hit ->
+            val item = mutableMapOf<String, Any>(
+                "path" to hit.path,
+                "line" to hit.line,
+                "snippet" to hit.snippet,
+                "source" to if (hit.path in apiPaths) "github_search_exact" else "cached_exact",
+            )
+            hit.enclosingSymbol?.let { item["enclosingSymbol"] = it }
+            matches.add(item)
+        }
+        apiPaths.filter { p -> matches.none { it["path"] == p } }.forEach { p ->
+            matches.add(mapOf("path" to p, "source" to "github_search"))
+        }
+        if (matches.isEmpty()) {
+            report.fileHits.forEach { p ->
+                matches.add(mapOf("path" to p, "source" to "path_match"))
             }
         }
         matches

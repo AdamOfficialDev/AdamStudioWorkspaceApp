@@ -172,7 +172,7 @@ fun WorkspaceTerminalTab(
                 TerminalFilterKind.ALL -> true
                 TerminalFilterKind.SUCCESS -> entry.kind == "success"
                 TerminalFilterKind.ERROR -> entry.kind == "error"
-                TerminalFilterKind.INFO -> entry.kind == "info" || entry.kind == "system"
+                TerminalFilterKind.INFO -> entry.kind == "info" || entry.kind == "system" || entry.kind == "running"
             }
             val queryOk = q.isEmpty() ||
                 entry.output.lowercase().contains(q) ||
@@ -181,7 +181,8 @@ fun WorkspaceTerminalTab(
         }
     }
 
-    LaunchedEffect(filteredEntries.size) {
+    val lastEntryLen = filteredEntries.lastOrNull()?.output?.length ?: 0
+    LaunchedEffect(filteredEntries.size, lastEntryLen) {
         if (filteredEntries.isNotEmpty()) {
             terminalListState.animateScrollToItem(filteredEntries.lastIndex)
         }
@@ -732,10 +733,11 @@ fun WorkspaceTerminalTab(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(filteredEntries, key = { it.id }) { entry ->
+                    val isRunningEntry = entry.kind == "running"
                     val tint = when (entry.kind) {
                         "error" -> colors.destructive
                         "success" -> colors.emerald
-                        "info" -> colors.primary
+                        "info", "running" -> colors.primary
                         else -> colors.mutedForeground
                     }
                     val outputLines = remember(entry.output) { entry.output.lines() }
@@ -758,7 +760,7 @@ fun WorkspaceTerminalTab(
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = colors.card,
-                        border = BorderStroke(1.dp, tint.copy(alpha = 0.3f)),
+                        border = BorderStroke(1.dp, tint.copy(alpha = if (isRunningEntry) 0.55f else 0.3f)),
                         modifier = Modifier
                             .fillMaxWidth()
                             .animateItem(),
@@ -777,11 +779,15 @@ fun WorkspaceTerminalTab(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(6.5.dp)
-                                            .background(tint, CircleShape),
-                                    )
+                                    if (isRunningEntry) {
+                                        PulsingStatusDot(color = colors.primary, active = true, size = 7.dp)
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(6.5.dp)
+                                                .background(tint, CircleShape),
+                                        )
+                                    }
                                     Column(modifier = Modifier.weight(1f)) {
                                         if (!entry.cwd.isNullOrBlank() && !entry.command.isNullOrBlank()) {
                                             Text(
@@ -814,7 +820,21 @@ fun WorkspaceTerminalTab(
                                         fontSize = 9.5.sp,
                                         color = colors.mutedForeground,
                                     )
-                                    if (entry.exitCode != null) {
+                                    if (isRunningEntry) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = colors.primary.copy(alpha = 0.14f),
+                                        ) {
+                                            Text(
+                                                text = "RUNNING",
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                fontSize = 9.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = colors.primary,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                            )
+                                        }
+                                    } else if (entry.exitCode != null) {
                                         val ok = entry.exitCode == 0
                                         Surface(
                                             shape = RoundedCornerShape(6.dp),

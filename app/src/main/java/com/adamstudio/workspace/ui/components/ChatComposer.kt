@@ -60,6 +60,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Bolt
@@ -80,6 +81,7 @@ import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -475,14 +477,28 @@ fun ChatComposer(
                                     att.mimeType.equals("application/pdf", ignoreCase = true) ||
                                     att.name.endsWith(".pdf", ignoreCase = true)) &&
                                     (!att.data.isNullOrBlank() || !att.previewUri.isNullOrBlank())
+                                val isAudio = (att.kind.equals("audio", ignoreCase = true) ||
+                                    att.mimeType.startsWith("audio/", ignoreCase = true)) &&
+                                    (!att.data.isNullOrBlank() || !att.previewUri.isNullOrBlank())
+                                val isVideo = (att.kind.equals("video", ignoreCase = true) ||
+                                    att.mimeType.startsWith("video/", ignoreCase = true)) &&
+                                    (!att.data.isNullOrBlank() || !att.previewUri.isNullOrBlank())
+                                val isPlayableMedia = isAudio || isVideo
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
                                     color = colors.secondary,
-                                    border = BorderStroke(1.dp, if (isPdf) colors.amber.copy(alpha = 0.35f) else colors.border),
-                                    modifier = if (isImage || isPdf) {
+                                    border = BorderStroke(
+                                        1.dp,
+                                        when {
+                                            isPdf -> colors.amber.copy(alpha = 0.35f)
+                                            isPlayableMedia -> colors.primary.copy(alpha = 0.4f)
+                                            else -> colors.border
+                                        },
+                                    ),
+                                    modifier = if (isImage || isPdf || isPlayableMedia) {
                                         Modifier.clip(RoundedCornerShape(12.dp)).clickable {
-                                            if (isImage) {
-                                                onOpenDialog(
+                                            when {
+                                                isImage -> onOpenDialog(
                                                     StudioDialog.ImagePreview(
                                                         dataBase64 = att.data.orEmpty(),
                                                         mimeType = att.mimeType,
@@ -490,12 +506,20 @@ fun ChatComposer(
                                                         filePath = att.previewUri,
                                                     ),
                                                 )
-                                            } else if (isPdf) {
-                                                onOpenDialog(
+                                                isPdf -> onOpenDialog(
                                                     StudioDialog.PdfPreview(
                                                         dataBase64 = att.data.orEmpty(),
                                                         title = att.name,
                                                         filePath = att.previewUri,
+                                                    ),
+                                                )
+                                                isPlayableMedia -> onOpenDialog(
+                                                    StudioDialog.MediaPreview(
+                                                        dataBase64 = att.data.orEmpty(),
+                                                        mimeType = att.mimeType,
+                                                        title = att.name,
+                                                        filePath = att.previewUri,
+                                                        isVideo = isVideo,
                                                     ),
                                                 )
                                             }
@@ -509,17 +533,17 @@ fun ChatComposer(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        if (isImage) {
-                                            StudioCoilAttachmentImage(
+                                        when {
+                                            isImage -> StudioCoilAttachmentImage(
                                                 attachment = att,
                                                 contentDescription = att.name,
                                                 contentScale = ContentScale.Crop,
                                                 modifier = Modifier.size(34.dp).clip(RoundedCornerShape(7.dp)),
                                             )
-                                        } else if (isPdf) {
-                                            Icon(Icons.Filled.PictureAsPdf, "Pratinjau PDF", tint = colors.amber, modifier = Modifier.size(16.dp))
-                                        } else {
-                                            Icon(Icons.Filled.Description, null, tint = colors.primary, modifier = Modifier.size(16.dp))
+                                            isPdf -> Icon(Icons.Filled.PictureAsPdf, "Pratinjau PDF", tint = colors.amber, modifier = Modifier.size(16.dp))
+                                            isVideo -> Icon(Icons.Filled.Videocam, "Putar Video", tint = colors.primary, modifier = Modifier.size(16.dp))
+                                            isAudio -> Icon(Icons.Filled.Audiotrack, "Putar Audio", tint = colors.primary, modifier = Modifier.size(16.dp))
+                                            else -> Icon(Icons.Filled.Description, null, tint = colors.primary, modifier = Modifier.size(16.dp))
                                         }
                                         Column(modifier = Modifier.widthIn(max = 120.dp)) {
                                             Text(att.name, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)

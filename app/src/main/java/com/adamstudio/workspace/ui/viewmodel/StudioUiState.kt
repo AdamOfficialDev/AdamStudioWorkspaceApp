@@ -28,11 +28,18 @@ sealed interface StudioDialog {
         val title: String,
         val filePath: String? = null,
     ) : StudioDialog
+    data class MediaPreview(
+        val dataBase64: String,
+        val mimeType: String,
+        val title: String,
+        val filePath: String? = null,
+        val isVideo: Boolean = false,
+    ) : StudioDialog
 }
 
 data class TerminalEntry(
     val id: String,
-    val kind: String, // system | info | success | error
+    val kind: String, // system | info | running | success | error
     val command: String? = null,
     val output: String,
     val timestamp: Long = System.currentTimeMillis(),

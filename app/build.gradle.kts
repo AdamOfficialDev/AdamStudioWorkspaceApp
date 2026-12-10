@@ -131,6 +131,10 @@ dependencies {
     implementation(libs.eclipse.jgit)
     implementation(libs.zoomable)
     implementation(libs.jlatexmath.android)
+    implementation(libs.androidx.biometric)
+    implementation(libs.androidx.webkit)
+    implementation(libs.androidx.media3.exoplayer)
+    implementation(libs.androidx.media3.ui)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

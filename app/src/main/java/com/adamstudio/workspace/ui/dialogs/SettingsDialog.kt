@@ -97,6 +97,7 @@ import com.adamstudio.workspace.data.model.ThemeSkin
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.ui.components.PulsingStatusDot
 import com.adamstudio.workspace.ui.components.StudioAnimatedDialogShell
+import com.adamstudio.workspace.ui.components.StudioBiometricGate
 import com.adamstudio.workspace.ui.components.StudioDialogHeader
 import com.adamstudio.workspace.ui.components.StudioHorizontalScrollRow
 import com.adamstudio.workspace.ui.components.StudioInputField
@@ -125,9 +126,10 @@ fun SettingsDialog(
     onSelectPersona: (String) -> Unit,
     onProbeKeys: () -> Unit,
     onClearKeyCooldowns: () -> Unit,
-    onExportBackup: () -> Unit,
+    onExportBackup: (includeSecrets: Boolean) -> Unit,
     onImportBackup: () -> Unit,
     onClearAllConversations: () -> Unit,
+    onShowToast: (String) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val colors = LocalStudioColors.current
@@ -137,6 +139,7 @@ fun SettingsDialog(
     var draft by remember(settings) { mutableStateOf(settings) }
     var revealSecrets by remember { mutableStateOf(false) }
     var revealCloudSecrets by remember { mutableStateOf(false) }
+    var includeSecretsInBackup by remember { mutableStateOf(false) }
     var confirmClearAll by remember { mutableStateOf(false) }
 
     val settingsTabs = remember {
@@ -307,7 +310,13 @@ fun SettingsDialog(
                                         .clip(RoundedCornerShape(15.dp))
                                         .clickable {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            revealSecrets = true
+                                            StudioBiometricGate.authenticate(
+                                                context = context,
+                                                title = "Buka Vault Gemini API Key",
+                                                subtitle = "Verifikasi identitas untuk menampilkan dan mengedit API Key Gemini.",
+                                                onSuccess = { revealSecrets = true },
+                                                onError = { msg -> onShowToast(msg) },
+                                            )
                                         },
                                 ) {
                                     Row(
@@ -676,7 +685,19 @@ fun SettingsDialog(
                                         .clip(RoundedCornerShape(9.dp))
                                         .clickable {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            revealCloudSecrets = !revealCloudSecrets
+                                            if (revealCloudSecrets) {
+                                                revealCloudSecrets = false
+                                            } else if (draft.githubToken.isBlank() && draft.daytonaApiKey.isBlank()) {
+                                                revealCloudSecrets = true
+                                            } else {
+                                                StudioBiometricGate.authenticate(
+                                                    context = context,
+                                                    title = "Buka Vault Cloud Secrets",
+                                                    subtitle = "Verifikasi identitas untuk menampilkan GitHub PAT & Daytona API Key.",
+                                                    onSuccess = { revealCloudSecrets = true },
+                                                    onError = { msg -> onShowToast(msg) },
+                                                )
+                                            }
                                         },
                                 ) {
                                     Row(
@@ -1256,10 +1277,34 @@ fun SettingsDialog(
                                 accent = colors.primary,
                             )
                             Text(
-                                text = "Simpan seluruh percakapan, pengaturan, dan proyek IDE ke file JSON portabel atau pulihkan kapan saja.",
+                                text = "Simpan seluruh percakapan, pengaturan, dan proyek IDE ke file JSON portabel atau pulihkan kapan saja. Secara default semua API Key & token disensor agar aman dibagikan.",
                                 style = MaterialTheme.typography.bodySmall,
                                 fontSize = 12.sp,
                                 color = colors.mutedForeground,
+                            )
+
+                            StudioPremiumSwitchRow(
+                                title = "Sertakan API Key (butuh verifikasi Biometric)",
+                                subtitle = if (includeSecretsInBackup) {
+                                    "Aktif — API Key Gemini, GitHub PAT, & Daytona akan ikut diekspor plaintext."
+                                } else {
+                                    "Aman — secret key dikosongkan otomatis saat ekspor JSON."
+                                },
+                                checked = includeSecretsInBackup,
+                                onCheckedChange = { wantInclude ->
+                                    if (!wantInclude) {
+                                        includeSecretsInBackup = false
+                                    } else {
+                                        StudioBiometricGate.authenticate(
+                                            context = context,
+                                            title = "Ekspor Backup dengan Secret Key",
+                                            subtitle = "Verifikasi identitas untuk menyertakan API Key & token dalam file JSON.",
+                                            onSuccess = { includeSecretsInBackup = true },
+                                            onError = { msg -> onShowToast(msg) },
+                                        )
+                                    }
+                                },
+                                accent = colors.amber,
                             )
 
                             Row(
@@ -1267,7 +1312,19 @@ fun SettingsDialog(
                                 horizontalArrangement = Arrangement.spacedBy(9.dp),
                             ) {
                                 StudioInteractiveSurface(
-                                    onClick = onExportBackup,
+                                    onClick = {
+                                        if (includeSecretsInBackup) {
+                                            StudioBiometricGate.authenticate(
+                                                context = context,
+                                                title = "Konfirmasi Ekspor Secret Key",
+                                                subtitle = "Konfirmasi identitas sebelum mengekspor JSON berisi secret key.",
+                                                onSuccess = { onExportBackup(true) },
+                                                onError = { msg -> onShowToast(msg) },
+                                            )
+                                        } else {
+                                            onExportBackup(false)
+                                        }
+                                    },
                                     shape = RoundedCornerShape(14.dp),
                                     color = colors.primary.copy(alpha = 0.13f),
                                     borderColor = colors.primary.copy(alpha = 0.4f),
@@ -1288,7 +1345,12 @@ fun SettingsDialog(
                                             Icon(Icons.Filled.Backup, null, tint = colors.primary, modifier = Modifier.size(18.dp))
                                         }
                                         Text("Ekspor Backup", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = colors.foreground)
-                                        Text("Unduh arsip .json lengkap", style = MaterialTheme.typography.bodySmall, fontSize = 11.sp, color = colors.mutedForeground)
+                                        Text(
+                                            text = if (includeSecretsInBackup) "Termasuk API Key (plaintext)" else "Arsip .json aman (tanpa key)",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontSize = 11.sp,
+                                            color = if (includeSecretsInBackup) colors.amber else colors.mutedForeground,
+                                        )
                                     }
                                 }
 

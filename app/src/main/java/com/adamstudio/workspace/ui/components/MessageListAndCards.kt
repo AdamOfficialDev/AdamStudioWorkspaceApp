@@ -57,6 +57,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Bolt
@@ -83,13 +84,16 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RocketLaunch
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.ShowChart
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -160,6 +164,11 @@ fun ChatMessageList(
     playingTtsMessageId: String?,
     hasWorkspaceFiles: Boolean,
     workspacePlan: EmergentPlan? = null,
+    jumpToMessageId: String? = null,
+    highlightedMessageId: String? = null,
+    onJumpHandled: () -> Unit = {},
+    onClearHighlight: () -> Unit = {},
+    onSaveImageToWorkspace: (Attachment) -> Unit = {},
     onOpenArtifact: (ArtifactItem) -> Unit,
     onOpenWorkspace: () -> Unit,
     onSubmitClarification: (String, String) -> Unit,
@@ -201,9 +210,40 @@ fun ChatMessageList(
         lastHandledSessionKey = sessionKey
         lastHandledTailId = currentTailId
         if (isSessionSwitch) {
-            listState.scrollToItem(lastListItemIndex, scrollOffset = 100_000)
-        } else if (isNewBottomMessage) {
+            if (jumpToMessageId == null) {
+                listState.scrollToItem(lastListItemIndex, scrollOffset = 100_000)
+            }
+        } else if (isNewBottomMessage && jumpToMessageId == null) {
             listState.animateScrollToItem(lastListItemIndex)
+        }
+    }
+
+    LaunchedEffect(jumpToMessageId, messages.size) {
+        val targetId = jumpToMessageId ?: return@LaunchedEffect
+        val fullIdx = messages.indexOfFirst { it.id == targetId }
+        if (fullIdx < 0) {
+            onJumpHandled()
+            return@LaunchedEffect
+        }
+        val neededLimit = messages.size - fullIdx + 6
+        if (visibleLimit < neededLimit) {
+            visibleLimit = neededLimit
+            delay(90)
+        }
+        val effectiveVis = if (messages.size <= visibleLimit) messages else messages.takeLast(visibleLimit)
+        val hasHeaderNow = messages.size > visibleLimit
+        val visIdx = effectiveVis.indexOfFirst { it.id == targetId }
+        if (visIdx >= 0) {
+            val itemIdx = visIdx + if (hasHeaderNow) 1 else 0
+            listState.animateScrollToItem(itemIdx)
+        }
+        onJumpHandled()
+    }
+
+    LaunchedEffect(highlightedMessageId) {
+        if (highlightedMessageId != null) {
+            delay(2600)
+            onClearHighlight()
         }
     }
 
@@ -224,8 +264,20 @@ fun ChatMessageList(
     }
 
     val activeStreamMsgId = if (streamState.isStreaming) streamState.messageId else null
-    val latestPlanMsgId = remember(visibleMessages) {
-        visibleMessages.lastOrNull { it.role == "assistant" && it.plan != null }?.id
+    val latestPlanMsgId = remember(visibleMessages, streamState.isStreaming, streamState.messageId, streamState.plan) {
+        visibleMessages.lastOrNull { msg ->
+            msg.role == "assistant" && (
+                msg.plan != null || (streamState.isStreaming && streamState.messageId == msg.id && streamState.plan != null)
+            )
+        }?.id
+    }
+    val latestPlanRef = remember(visibleMessages, latestPlanMsgId, workspacePlan, streamState.isStreaming, streamState.messageId, streamState.plan) {
+        when {
+            streamState.isStreaming && streamState.plan != null -> streamState.plan
+            latestPlanMsgId != null && workspacePlan != null -> workspacePlan
+            latestPlanMsgId != null -> visibleMessages.find { it.id == latestPlanMsgId }?.plan
+            else -> workspacePlan
+        }
     }
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -295,9 +347,11 @@ fun ChatMessageList(
                 key = { it.id },
                 contentType = { it.role },
             ) { msg ->
+                val isMsgHighlighted = highlightedMessageId == msg.id
                 if (msg.role == "user") {
                     UserMessageBubble(
                         message = msg,
+                        isHighlighted = isMsgHighlighted,
                         onEdit = { newText -> onEditUserMessage(msg.id, newText) },
                         onOpenArtifact = onOpenArtifact,
                         onPreviewImage = { att ->
@@ -323,18 +377,46 @@ fun ChatMessageList(
                                 )
                             }
                         },
+                        onPreviewMedia = { att, isVideo ->
+                            if (!att.data.isNullOrBlank() || !att.previewUri.isNullOrBlank()) {
+                                onOpenDialog(
+                                    StudioDialog.MediaPreview(
+                                        dataBase64 = att.data.orEmpty(),
+                                        mimeType = att.mimeType,
+                                        title = att.name,
+                                        filePath = att.previewUri,
+                                        isVideo = isVideo,
+                                    ),
+                                )
+                            }
+                        },
                     )
                 } else {
                     val isActiveStreaming = activeStreamMsgId == msg.id
                     val effectiveContent = if (isActiveStreaming) streamState.content else msg.content
                     val effectiveThought = if (isActiveStreaming) streamState.thought else msg.thought.orEmpty()
                     val effectiveTools = if (isActiveStreaming) streamState.toolEvents else msg.toolEvents.orEmpty()
+                    val effectiveAttachments = if (isActiveStreaming) {
+                        streamState.attachments.ifEmpty { msg.attachments.orEmpty() }
+                    } else {
+                        msg.attachments.orEmpty()
+                    }
                     val effectiveClarification = if (isActiveStreaming) streamState.clarification else msg.clarification
-                    val effectivePlan = when {
+                    val rawEffectivePlan = when {
                         isActiveStreaming -> streamState.plan ?: msg.plan
                         msg.id == latestPlanMsgId && workspacePlan != null -> workspacePlan
                         else -> msg.plan
                     }
+                    val isSupersededIncompletePlan = !isActiveStreaming &&
+                        msg.id != latestPlanMsgId &&
+                        rawEffectivePlan != null &&
+                        rawEffectivePlan.status != "ready" &&
+                        latestPlanRef != null &&
+                        (
+                            rawEffectivePlan.title == latestPlanRef.title ||
+                                rawEffectivePlan.tasks.any { oldT -> latestPlanRef.tasks.any { it.id == oldT.id } }
+                            )
+                    val effectivePlan = if (isSupersededIncompletePlan) null else rawEffectivePlan
                     val effectiveGrounding = if (isActiveStreaming) streamState.grounding else msg.grounding
                     val effectiveUsage = if (isActiveStreaming) streamState.usage else msg.usage
                     val effectiveMetrics = if (isActiveStreaming) streamState.metrics else msg.metrics
@@ -342,12 +424,15 @@ fun ChatMessageList(
                     AssistantMessageCard(
                         message = msg,
                         isStreaming = isActiveStreaming,
+                        isHighlighted = isMsgHighlighted,
                         statusText = if (isActiveStreaming) streamState.statusText else "",
                         content = effectiveContent,
                         thought = effectiveThought,
                         toolEvents = effectiveTools,
+                        attachments = effectiveAttachments,
                         clarification = effectiveClarification,
                         plan = effectivePlan,
+                        planSupersededNotice = isSupersededIncompletePlan,
                         grounding = effectiveGrounding,
                         usage = effectiveUsage,
                         metrics = effectiveMetrics,
@@ -355,6 +440,8 @@ fun ChatMessageList(
                         hasWorkspaceFiles = hasWorkspaceFiles,
                         onOpenArtifact = onOpenArtifact,
                         onOpenWorkspace = onOpenWorkspace,
+                        onOpenDialog = onOpenDialog,
+                        onSaveImageToWorkspace = onSaveImageToWorkspace,
                         onSubmitClarification = { summary -> onSubmitClarification(msg.id, summary) },
                         onContinue = { onContinueMessage(msg.id) },
                         onRegenerate = { onRegenerateAssistant(msg.id) },
@@ -420,10 +507,12 @@ fun ChatMessageList(
 @Composable
 private fun UserMessageBubble(
     message: ChatMessage,
+    isHighlighted: Boolean = false,
     onEdit: (String) -> Unit,
     onOpenArtifact: (ArtifactItem) -> Unit,
     onPreviewImage: (Attachment) -> Unit,
     onPreviewPdf: (Attachment) -> Unit,
+    onPreviewMedia: (Attachment, Boolean) -> Unit,
 ) {
     val colors = LocalStudioColors.current
     val context = LocalContext.current
@@ -431,6 +520,11 @@ private fun UserMessageBubble(
     var editing by remember { mutableStateOf(false) }
     var editDraft by remember(message.id, message.content) { mutableStateOf(message.content) }
     var copied by remember { mutableStateOf(false) }
+    val highlightBorderColor by animateColorAsState(
+        targetValue = if (isHighlighted) colors.primary else colors.border,
+        animationSpec = tween(250),
+        label = "user_highlight_border",
+    )
 
     LaunchedEffect(copied) {
         if (copied) {
@@ -458,7 +552,7 @@ private fun UserMessageBubble(
                 Surface(
                     shape = bubbleShape,
                     color = Color.Transparent,
-                    border = BorderStroke(1.dp, colors.border),
+                    border = BorderStroke(if (isHighlighted) 2.dp else 1.dp, highlightBorderColor),
                     shadowElevation = 4.dp,
                     modifier = Modifier
                         .widthIn(max = 520.dp)
@@ -537,18 +631,32 @@ private fun UserMessageBubble(
                                         val isPdf = att.kind.equals("pdf", ignoreCase = true) ||
                                             att.mimeType.equals("application/pdf", ignoreCase = true) ||
                                             att.name.endsWith(".pdf", ignoreCase = true)
-                                        val canPreviewPdf = isPdf && (!att.data.isNullOrBlank() || !att.previewUri.isNullOrBlank())
+                                        val isAudio = att.kind.equals("audio", ignoreCase = true) ||
+                                            att.mimeType.startsWith("audio/", ignoreCase = true)
+                                        val isVideo = att.kind.equals("video", ignoreCase = true) ||
+                                            att.mimeType.startsWith("video/", ignoreCase = true)
+                                        val hasPayload = !att.data.isNullOrBlank() || !att.previewUri.isNullOrBlank()
+                                        val canPreviewPdf = isPdf && hasPayload
+                                        val canPlayMedia = (isAudio || isVideo) && hasPayload
                                         Row(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(10.dp))
-                                                .background(if (canPreviewPdf) colors.amber.copy(alpha = 0.12f) else colors.secondary)
+                                                .background(
+                                                    when {
+                                                        canPreviewPdf -> colors.amber.copy(alpha = 0.12f)
+                                                        canPlayMedia -> colors.primary.copy(alpha = 0.12f)
+                                                        else -> colors.secondary
+                                                    },
+                                                )
                                                 .then(
-                                                    if (canPreviewPdf) {
-                                                        Modifier
+                                                    when {
+                                                        canPreviewPdf -> Modifier
                                                             .border(1.dp, colors.amber.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
                                                             .clickable { onPreviewPdf(att) }
-                                                    } else {
-                                                        Modifier
+                                                        canPlayMedia -> Modifier
+                                                            .border(1.dp, colors.primary.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                                                            .clickable { onPreviewMedia(att, isVideo) }
+                                                        else -> Modifier
                                                     },
                                                 )
                                                 .padding(horizontal = 9.dp, vertical = 6.dp),
@@ -556,8 +664,17 @@ private fun UserMessageBubble(
                                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                                         ) {
                                             Icon(
-                                                imageVector = if (isPdf) Icons.Filled.PictureAsPdf else Icons.Filled.AttachFile,
-                                                contentDescription = if (canPreviewPdf) "Buka pratinjau PDF" else null,
+                                                imageVector = when {
+                                                    isPdf -> Icons.Filled.PictureAsPdf
+                                                    isVideo -> Icons.Filled.Videocam
+                                                    isAudio -> Icons.Filled.Audiotrack
+                                                    else -> Icons.Filled.AttachFile
+                                                },
+                                                contentDescription = when {
+                                                    canPreviewPdf -> "Buka pratinjau PDF"
+                                                    canPlayMedia -> "Putar lampiran media"
+                                                    else -> null
+                                                },
                                                 tint = if (isPdf) colors.amber else colors.primary,
                                                 modifier = Modifier.size(14.dp),
                                             )
@@ -576,6 +693,14 @@ private fun UserMessageBubble(
                                                     fontSize = 9.5.sp,
                                                     fontWeight = FontWeight.SemiBold,
                                                     color = colors.amber,
+                                                )
+                                            } else if (canPlayMedia) {
+                                                Text(
+                                                    text = "• Putar",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontSize = 9.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = colors.primary,
                                                 )
                                             }
                                         }
@@ -719,12 +844,15 @@ private fun UserMessageBubble(
 private fun AssistantMessageCard(
     message: ChatMessage,
     isStreaming: Boolean,
+    isHighlighted: Boolean = false,
     statusText: String,
     content: String,
     thought: String,
     toolEvents: List<ToolTraceItem>,
+    attachments: List<Attachment> = emptyList(),
     clarification: EmergentClarification?,
     plan: EmergentPlan?,
+    planSupersededNotice: Boolean = false,
     grounding: GroundingMetadataInfo?,
     usage: TokenUsage?,
     metrics: StreamMetrics?,
@@ -732,6 +860,8 @@ private fun AssistantMessageCard(
     hasWorkspaceFiles: Boolean,
     onOpenArtifact: (ArtifactItem) -> Unit,
     onOpenWorkspace: () -> Unit,
+    onOpenDialog: (StudioDialog) -> Unit = {},
+    onSaveImageToWorkspace: (Attachment) -> Unit = {},
     onSubmitClarification: (String) -> Unit,
     onContinue: () -> Unit,
     onRegenerate: () -> Unit,
@@ -877,12 +1007,41 @@ private fun AssistantMessageCard(
                     plan = plan,
                     hasWorkspaceFiles = hasWorkspaceFiles,
                     onOpenIde = onOpenWorkspace,
+                    isStreaming = isStreaming,
+                    isInterrupted = !isStreaming && (message.stopped || !message.error.isNullOrBlank()),
+                    onContinuePlan = onContinue,
                 )
+            } else if (planSupersededNotice) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = colors.cardElevated.copy(alpha = 0.72f),
+                    border = BorderStroke(1.dp, colors.border.copy(alpha = 0.75f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.RocketLaunch,
+                            contentDescription = null,
+                            tint = colors.emerald,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = "Emergent Build Plan dilanjutkan pada kartu progres di bawah.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.mutedForeground,
+                        )
+                    }
+                }
             }
 
-            val showTypingPlaceholder = content.isBlank() && isStreaming && thought.isBlank() && toolEvents.isEmpty()
-            val showInterruptedNotice = !isStreaming && message.stopped && message.error.isNullOrBlank()
+            val showTypingPlaceholder = content.isBlank() && attachments.isEmpty() && isStreaming && thought.isBlank() && toolEvents.isEmpty()
+            val showInterruptedNotice = !isStreaming && !planSupersededNotice && message.stopped && message.error.isNullOrBlank()
             val showResponseBubble = content.isNotBlank() ||
+                attachments.isNotEmpty() ||
                 showTypingPlaceholder ||
                 grounding != null ||
                 !message.error.isNullOrBlank() ||
@@ -895,16 +1054,22 @@ private fun AssistantMessageCard(
                     bottomEnd = 18.dp,
                     bottomStart = 18.dp,
                 )
+                val assistantHighlightColor by animateColorAsState(
+                    targetValue = when {
+                        isHighlighted -> colors.primary
+                        isStreaming -> colors.primary.copy(alpha = 0.34f)
+                        showInterruptedNotice -> colors.amber.copy(alpha = 0.42f)
+                        else -> colors.border
+                    },
+                    animationSpec = tween(250),
+                    label = "assistant_highlight_border",
+                )
                 Surface(
                     shape = assistantBubbleShape,
                     color = colors.card,
                     border = BorderStroke(
-                        width = 1.dp,
-                        color = when {
-                            isStreaming -> colors.primary.copy(alpha = 0.34f)
-                            showInterruptedNotice -> colors.amber.copy(alpha = 0.42f)
-                            else -> colors.border
-                        },
+                        width = if (isHighlighted) 2.dp else 1.dp,
+                        color = assistantHighlightColor,
                     ),
                     shadowElevation = 2.dp,
                     modifier = Modifier.fillMaxWidth(),
@@ -912,11 +1077,11 @@ private fun AssistantMessageCard(
                     Column(modifier = Modifier.fillMaxWidth()) {
                         StudioGradientHairline(
                             accent = when {
-                                isStreaming -> colors.primary
+                                isHighlighted || isStreaming -> colors.primary
                                 showInterruptedNotice -> colors.amber
                                 else -> colors.border
                             },
-                            alpha = if (isStreaming || showInterruptedNotice) 0.55f else 0.25f,
+                            alpha = if (isHighlighted || isStreaming || showInterruptedNotice) 0.55f else 0.25f,
                             height = 1.dp,
                         )
                         Column(
@@ -946,8 +1111,164 @@ private fun AssistantMessageCard(
                                 }
                             }
 
+                            if (attachments.isNotEmpty()) {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    attachments.forEach { att ->
+                                        val isImg = att.kind == "image" && (!att.data.isNullOrBlank() || !att.previewUri.isNullOrBlank())
+                                        val isAudio = att.kind.equals("audio", ignoreCase = true) || att.mimeType.startsWith("audio/", ignoreCase = true)
+                                        val isVideo = att.kind.equals("video", ignoreCase = true) || att.mimeType.startsWith("video/", ignoreCase = true)
+                                        if (isImg) {
+                                            Surface(
+                                                shape = RoundedCornerShape(14.dp),
+                                                color = colors.secondary.copy(alpha = 0.55f),
+                                                border = BorderStroke(1.dp, colors.border),
+                                                modifier = Modifier.fillMaxWidth(),
+                                            ) {
+                                                Column(modifier = Modifier.fillMaxWidth()) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .heightIn(min = 140.dp, max = 280.dp)
+                                                            .clickable {
+                                                                onOpenDialog(
+                                                                    StudioDialog.ImagePreview(
+                                                                        dataBase64 = att.data.orEmpty(),
+                                                                        mimeType = att.mimeType,
+                                                                        title = att.name,
+                                                                        filePath = att.previewUri,
+                                                                    ),
+                                                                )
+                                                            },
+                                                    ) {
+                                                        StudioCoilAttachmentImage(
+                                                            attachment = att,
+                                                            contentDescription = att.name,
+                                                            contentScale = ContentScale.Fit,
+                                                            modifier = Modifier.fillMaxSize(),
+                                                        )
+                                                        Surface(
+                                                            shape = RoundedCornerShape(8.dp),
+                                                            color = Color.Black.copy(alpha = 0.62f),
+                                                            modifier = Modifier
+                                                                .align(Alignment.TopEnd)
+                                                                .padding(8.dp),
+                                                        ) {
+                                                            Row(
+                                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                            ) {
+                                                                Icon(
+                                                                    imageVector = Icons.Filled.ZoomIn,
+                                                                    contentDescription = "Perbesar gambar",
+                                                                    tint = Color.White,
+                                                                    modifier = Modifier.size(13.dp),
+                                                                )
+                                                                Text(
+                                                                    text = "Zoom",
+                                                                    style = MaterialTheme.typography.labelSmall,
+                                                                    fontSize = 10.sp,
+                                                                    color = Color.White,
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                    ) {
+                                                        Column(modifier = Modifier.weight(1f)) {
+                                                            Text(
+                                                                text = att.name,
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                fontFamily = JetBrainsMonoFontFamily,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                            )
+                                                            Text(
+                                                                text = StudioFormatUtils.formatBytes(att.size),
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                fontSize = 10.sp,
+                                                                color = colors.mutedForeground,
+                                                            )
+                                                        }
+                                                        Spacer(Modifier.width(8.dp))
+                                                        StudioInteractiveSurface(
+                                                            onClick = { onSaveImageToWorkspace(att) },
+                                                            shape = RoundedCornerShape(10.dp),
+                                                            color = colors.primary.copy(alpha = 0.14f),
+                                                            borderColor = colors.primary.copy(alpha = 0.42f),
+                                                            pressedScale = 0.96f,
+                                                            modifier = Modifier.testTag("save_generated_image_${att.id}"),
+                                                        ) {
+                                                            Row(
+                                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                            ) {
+                                                                Icon(
+                                                                    imageVector = Icons.Filled.Save,
+                                                                    contentDescription = "Simpan ke public/assets/",
+                                                                    tint = colors.primary,
+                                                                    modifier = Modifier.size(14.dp),
+                                                                )
+                                                                Text(
+                                                                    text = "Simpan ke public/assets/",
+                                                                    style = MaterialTheme.typography.labelSmall,
+                                                                    fontWeight = FontWeight.SemiBold,
+                                                                    color = colors.primary,
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        } else if (isAudio || isVideo) {
+                                            StudioInteractiveSurface(
+                                                onClick = {
+                                                    onOpenDialog(
+                                                        StudioDialog.MediaPreview(
+                                                            dataBase64 = att.data.orEmpty(),
+                                                            mimeType = att.mimeType,
+                                                            title = att.name,
+                                                            filePath = att.previewUri,
+                                                            isVideo = isVideo,
+                                                        ),
+                                                    )
+                                                },
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = colors.primary.copy(alpha = 0.1f),
+                                                borderColor = colors.primary.copy(alpha = 0.35f),
+                                                pressedScale = 0.97f,
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                ) {
+                                                    Icon(
+                                                        imageVector = if (isVideo) Icons.Filled.Videocam else Icons.Filled.Audiotrack,
+                                                        contentDescription = "Putar media",
+                                                        tint = colors.primary,
+                                                        modifier = Modifier.size(16.dp),
+                                                    )
+                                                    Text(
+                                                        text = "${att.name} • Putar",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = colors.foreground,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
                             if (grounding != null) {
-                                if (content.isNotBlank()) {
+                                if (content.isNotBlank() || attachments.isNotEmpty()) {
                                     androidx.compose.material3.HorizontalDivider(
                                         color = colors.border.copy(alpha = 0.55f),
                                     )
@@ -998,7 +1319,8 @@ private fun AssistantMessageCard(
                                             modifier = Modifier.size(17.dp),
                                         )
                                         Text(
-                                            text = "Progres & respons tersimpan lokal — siap dilanjutkan dari titik terakhir.",
+                                            text = message.statusText?.takeIf { it.isNotBlank() }
+                                                ?: "Progres & respons tersimpan lokal — siap dilanjutkan dari titik terakhir.",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = colors.foreground.copy(alpha = 0.9f),
                                             modifier = Modifier.weight(1f),
@@ -1677,6 +1999,7 @@ fun ToolTraceCard(events: List<ToolTraceItem>) {
     val hasRunning = remember(events) { events.any { it.status == "running" } }
     val errorCount = remember(events) { events.count { it.status == "error" } }
     var expanded by remember(hasRunning) { mutableStateOf(hasRunning) }
+    val expandedDiffIds = remember { mutableStateMapOf<String, Boolean>() }
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val cardScale by animateFloatAsState(
@@ -2057,6 +2380,114 @@ fun ToolTraceCard(events: List<ToolTraceItem>) {
                                                         maxLines = 2,
                                                         overflow = TextOverflow.Ellipsis,
                                                     )
+                                                }
+
+                                                val diffLines = ev.diffLines.orEmpty()
+                                                if (diffLines.isNotEmpty()) {
+                                                    val isDiffExpanded = expandedDiffIds[ev.id] == true
+                                                    Spacer(Modifier.height(2.dp))
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    ) {
+                                                        StudioInteractiveSurface(
+                                                            onClick = { expandedDiffIds[ev.id] = !isDiffExpanded },
+                                                            shape = RoundedCornerShape(7.dp),
+                                                            color = colors.secondary,
+                                                            borderColor = if (isDiffExpanded) colors.primary.copy(alpha = 0.45f) else colors.border,
+                                                            pressedScale = 0.96f,
+                                                            modifier = Modifier.testTag("tool_diff_toggle_${ev.id}"),
+                                                        ) {
+                                                            Row(
+                                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                            ) {
+                                                                Icon(
+                                                                    imageVector = if (isDiffExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                                                    contentDescription = "Toggle diff file",
+                                                                    tint = colors.primary,
+                                                                    modifier = Modifier.size(13.dp),
+                                                                )
+                                                                Text(
+                                                                    text = if (isDiffExpanded) "Tutup Diff" else "Lihat Diff",
+                                                                    style = MaterialTheme.typography.labelSmall,
+                                                                    fontSize = 10.sp,
+                                                                    fontWeight = FontWeight.SemiBold,
+                                                                    color = colors.foreground,
+                                                                )
+                                                                if (ev.diffAdded > 0) {
+                                                                    Text(
+                                                                        text = "+${ev.diffAdded}",
+                                                                        style = MaterialTheme.typography.labelSmall,
+                                                                        fontFamily = JetBrainsMonoFontFamily,
+                                                                        fontSize = 9.5.sp,
+                                                                        fontWeight = FontWeight.Bold,
+                                                                        color = colors.emerald,
+                                                                    )
+                                                                }
+                                                                if (ev.diffRemoved > 0) {
+                                                                    Text(
+                                                                        text = "-${ev.diffRemoved}",
+                                                                        style = MaterialTheme.typography.labelSmall,
+                                                                        fontFamily = JetBrainsMonoFontFamily,
+                                                                        fontSize = 9.5.sp,
+                                                                        fontWeight = FontWeight.Bold,
+                                                                        color = colors.destructive,
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+
+                                                    AnimatedVisibility(
+                                                        visible = isDiffExpanded,
+                                                        enter = fadeIn(tween(140)) + expandVertically(),
+                                                        exit = fadeOut(tween(100)) + shrinkVertically(),
+                                                    ) {
+                                                        Surface(
+                                                            shape = RoundedCornerShape(8.dp),
+                                                            color = colors.codeBackground,
+                                                            border = BorderStroke(1.dp, colors.border.copy(alpha = 0.7f)),
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .padding(top = 4.dp),
+                                                        ) {
+                                                            Column(
+                                                                modifier = Modifier
+                                                                    .fillMaxWidth()
+                                                                    .horizontalScroll(rememberScrollState())
+                                                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                                                verticalArrangement = Arrangement.spacedBy(1.dp),
+                                                            ) {
+                                                                diffLines.forEach { dLine ->
+                                                                    val lineBg = when {
+                                                                        dLine.startsWith("+") -> colors.emerald.copy(alpha = 0.14f)
+                                                                        dLine.startsWith("-") -> colors.destructive.copy(alpha = 0.15f)
+                                                                        dLine.startsWith("@@") -> colors.primary.copy(alpha = 0.10f)
+                                                                        else -> Color.Transparent
+                                                                    }
+                                                                    val lineFg = when {
+                                                                        dLine.startsWith("+") -> colors.emerald
+                                                                        dLine.startsWith("-") -> colors.destructive
+                                                                        dLine.startsWith("@@") -> colors.primary
+                                                                        else -> colors.mutedForeground
+                                                                    }
+                                                                    Text(
+                                                                        text = dLine,
+                                                                        style = MaterialTheme.typography.labelSmall,
+                                                                        fontFamily = JetBrainsMonoFontFamily,
+                                                                        fontSize = 10.sp,
+                                                                        lineHeight = 14.sp,
+                                                                        color = lineFg,
+                                                                        modifier = Modifier
+                                                                            .background(lineBg, RoundedCornerShape(3.dp))
+                                                                            .padding(horizontal = 4.dp, vertical = 1.dp),
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
@@ -2828,27 +3259,35 @@ fun EmergentPlanCard(
     plan: EmergentPlan,
     hasWorkspaceFiles: Boolean,
     onOpenIde: () -> Unit,
+    isStreaming: Boolean = false,
+    isInterrupted: Boolean = false,
+    onContinuePlan: (() -> Unit)? = null,
 ) {
     val colors = LocalStudioColors.current
     val phases = listOf("planning" to "Plan", "building" to "Build", "verifying" to "Verify", "ready" to "Ready")
 
+    val isPlanIncomplete = plan.status.lowercase() in setOf("planning", "building", "verifying")
+    val isLivePhase = isStreaming && isPlanIncomplete
+    val isPausedPhase = !isStreaming && isInterrupted && isPlanIncomplete
+
     val statusAccent by animateColorAsState(
-        targetValue = when (plan.status.lowercase()) {
-            "ready" -> colors.emerald
-            "verifying" -> colors.amber
-            "building" -> colors.primary
-            "error" -> colors.destructive
+        targetValue = when {
+            isPausedPhase -> colors.amber
+            plan.status.equals("ready", ignoreCase = true) -> colors.emerald
+            plan.status.equals("verifying", ignoreCase = true) -> colors.amber
+            plan.status.equals("building", ignoreCase = true) -> colors.primary
+            plan.status.equals("error", ignoreCase = true) -> colors.destructive
             else -> colors.violet
         },
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "plan_status_accent",
     )
-    val isLivePhase = plan.status.lowercase() in setOf("planning", "building", "verifying")
-    val statusBadgeText = when (plan.status.lowercase()) {
-        "ready" -> "READY"
-        "verifying" -> "VERIFYING"
-        "building" -> "BUILDING"
-        "error" -> "ERROR"
+    val statusBadgeText = when {
+        isPausedPhase -> "TERJEDA"
+        plan.status.equals("ready", ignoreCase = true) -> "READY"
+        plan.status.equals("verifying", ignoreCase = true) -> "VERIFYING"
+        plan.status.equals("building", ignoreCase = true) -> "BUILDING"
+        plan.status.equals("error", ignoreCase = true) -> "ERROR"
         else -> "PLANNING"
     }
 
@@ -3022,41 +3461,76 @@ fun EmergentPlanCard(
                             }
                         }
 
-                        if (hasWorkspaceFiles) {
-                            Spacer(Modifier.width(8.dp))
-                            val ideGradientEnd = remember(colors.emerald, colors.primary) {
-                                lerp(colors.emerald, colors.primary, 0.28f)
-                            }
-                            StudioInteractiveSurface(
-                                onClick = onOpenIde,
-                                shape = RoundedCornerShape(11.dp),
-                                color = Color.Transparent,
-                                borderColor = colors.emerald.copy(alpha = 0.7f),
-                                pressedScale = 0.94f,
-                                modifier = Modifier
-                                    .background(
-                                        Brush.horizontalGradient(listOf(colors.emerald, ideGradientEnd)),
-                                        RoundedCornerShape(11.dp),
-                                    )
-                                    .testTag("plan_card_open_ide_button"),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (isPausedPhase && onContinuePlan != null) {
+                                Spacer(Modifier.width(4.dp))
+                                StudioInteractiveSurface(
+                                    onClick = onContinuePlan,
+                                    shape = RoundedCornerShape(11.dp),
+                                    color = colors.emerald.copy(alpha = 0.16f),
+                                    borderColor = colors.emerald.copy(alpha = 0.55f),
+                                    pressedScale = 0.94f,
+                                    modifier = Modifier.testTag("plan_card_continue_button"),
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Code,
-                                        contentDescription = null,
-                                        tint = colors.primaryForeground,
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                    Text(
-                                        text = "Buka IDE",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = colors.primaryForeground,
-                                    )
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.PlayArrow,
+                                            contentDescription = "Lanjutkan tahap build plan",
+                                            tint = colors.emerald,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                        Text(
+                                            text = "Lanjutkan",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = colors.emerald,
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (hasWorkspaceFiles) {
+                                val ideGradientEnd = remember(colors.emerald, colors.primary) {
+                                    lerp(colors.emerald, colors.primary, 0.28f)
+                                }
+                                StudioInteractiveSurface(
+                                    onClick = onOpenIde,
+                                    shape = RoundedCornerShape(11.dp),
+                                    color = Color.Transparent,
+                                    borderColor = colors.emerald.copy(alpha = 0.7f),
+                                    pressedScale = 0.94f,
+                                    modifier = Modifier
+                                        .background(
+                                            Brush.horizontalGradient(listOf(colors.emerald, ideGradientEnd)),
+                                            RoundedCornerShape(11.dp),
+                                        )
+                                        .testTag("plan_card_open_ide_button"),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Code,
+                                            contentDescription = null,
+                                            tint = colors.primaryForeground,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                        Text(
+                                            text = "Buka IDE",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = colors.primaryForeground,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -3312,6 +3786,7 @@ fun EmergentPlanCard(
                                         }
                                         val taskStatusLabel = when {
                                             isDone -> "Selesai"
+                                            isRunning && isPausedPhase -> "Terjeda"
                                             isRunning -> "Aktif"
                                             isFailed -> "Gagal"
                                             else -> "Antre"
@@ -3337,6 +3812,12 @@ fun EmergentPlanCard(
                                                             imageVector = Icons.Filled.CheckCircle,
                                                             contentDescription = null,
                                                             tint = colors.emerald,
+                                                            modifier = Modifier.size(16.dp),
+                                                        )
+                                                        isRunning && isPausedPhase -> Icon(
+                                                            imageVector = Icons.Filled.Schedule,
+                                                            contentDescription = "Tahap terjeda",
+                                                            tint = colors.amber,
                                                             modifier = Modifier.size(16.dp),
                                                         )
                                                         isRunning -> CircularProgressIndicator(

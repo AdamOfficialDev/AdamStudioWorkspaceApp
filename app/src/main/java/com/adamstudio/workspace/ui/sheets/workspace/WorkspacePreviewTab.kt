@@ -4,9 +4,9 @@ import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
-import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -14,6 +14,8 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
@@ -99,27 +101,25 @@ private data class WorkspaceConsoleEntry(
     val message: String,
 )
 
-private class AdamWorkspaceJsBridge(
-    private val mainHandler: Handler,
-    private val onBuildError: (String) -> Unit,
-    private val onBuildOk: () -> Unit,
-    private val onConsole: (String, String) -> Unit,
+private fun dispatchWorkspaceBridgeMessage(
+    raw: String,
+    mainHandler: Handler,
+    onBuildError: (String) -> Unit,
+    onBuildOk: () -> Unit,
+    onConsole: (String, String) -> Unit,
 ) {
-    @JavascriptInterface
-    fun onMessage(raw: String) {
-        runCatching {
-            val obj = JSONObject(raw)
-            val type = obj.optString("type")
-            val payload = obj.optJSONObject("payload") ?: JSONObject()
-            mainHandler.post {
-                when (type) {
-                    "build-error" -> onBuildError(payload.optString("error", "Runtime/build error"))
-                    "build-ok" -> onBuildOk()
-                    "console" -> {
-                        val level = payload.optString("level", "log")
-                        val msg = payload.optString("message", "")
-                        if (msg.isNotBlank()) onConsole(level, msg)
-                    }
+    runCatching {
+        val obj = JSONObject(raw)
+        val type = obj.optString("type")
+        val payload = obj.optJSONObject("payload") ?: JSONObject()
+        mainHandler.post {
+            when (type) {
+                "build-error" -> onBuildError(payload.optString("error", "Runtime/build error"))
+                "build-ok" -> onBuildOk()
+                "console" -> {
+                    val level = payload.optString("level", "log")
+                    val msg = payload.optString("message", "")
+                    if (msg.isNotBlank()) onConsole(level, msg)
                 }
             }
         }
@@ -693,15 +693,36 @@ fun WorkspacePreviewTab(
                             WebView(ctx).apply {
                                 settings.javaScriptEnabled = true
                                 settings.domStorageEnabled = true
-                                settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                                settings.allowFileAccess = false
+                                settings.allowContentAccess = false
+                                @Suppress("DEPRECATION")
+                                run {
+                                    settings.allowFileAccessFromFileURLs = false
+                                    settings.allowUniversalAccessFromFileURLs = false
+                                }
+                                settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                                 settings.useWideViewPort = true
                                 settings.loadWithOverviewMode = true
                                 webChromeClient = WebChromeClient()
+                                val allowedCloudHost = cloudUrlWithToken?.let { runCatching { Uri.parse(it).host?.lowercase() }.getOrNull() }
                                 webViewClient = object : WebViewClient() {
                                     override fun shouldOverrideUrlLoading(
                                         view: WebView?,
                                         request: WebResourceRequest?,
-                                    ): Boolean = false
+                                    ): Boolean {
+                                        val reqUri = request?.url ?: return true
+                                        val scheme = reqUri.scheme?.lowercase().orEmpty()
+                                        if (scheme in setOf("file", "content", "javascript", "intent", "vbscript", "data")) {
+                                            return true
+                                        }
+                                        if (reqUri.toString() == "about:blank") return false
+                                        val host = reqUri.host?.lowercase().orEmpty()
+                                        if (host == "adamstudio.local") return false
+                                        if (allowedCloudHost != null && host == allowedCloudHost && (scheme == "https" || (scheme == "http" && (host == "localhost" || host == "127.0.0.1")))) {
+                                            return false
+                                        }
+                                        return true
+                                    }
 
                                     override fun onReceivedError(
                                         view: WebView?,
@@ -728,20 +749,29 @@ fun WorkspacePreviewTab(
                                         }
                                     }
                                 }
-                                addJavascriptInterface(
-                                    AdamWorkspaceJsBridge(
-                                        mainHandler = mainHandler,
-                                        onBuildError = { err ->
-                                            buildError = err
-                                            sandboxLogs.add(WorkspaceConsoleEntry(StudioFormatUtils.generateId(), "error", err))
-                                        },
-                                        onBuildOk = { buildError = null },
-                                        onConsole = { lvl, msg ->
-                                            sandboxLogs.add(WorkspaceConsoleEntry(StudioFormatUtils.generateId(), lvl, msg))
-                                        },
-                                    ),
-                                    "AdamBridge",
-                                )
+                                if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                                    WebViewCompat.addWebMessageListener(
+                                        this,
+                                        "AdamBridge",
+                                        setOf("https://adamstudio.local"),
+                                    ) { _, message, sourceOrigin, isMainFrame, _ ->
+                                        if (isMainFrame && sourceOrigin.toString() == "https://adamstudio.local") {
+                                            val raw = message.data ?: return@addWebMessageListener
+                                            dispatchWorkspaceBridgeMessage(
+                                                raw = raw,
+                                                mainHandler = mainHandler,
+                                                onBuildError = { err ->
+                                                    buildError = err
+                                                    sandboxLogs.add(WorkspaceConsoleEntry(StudioFormatUtils.generateId(), "error", err))
+                                                },
+                                                onBuildOk = { buildError = null },
+                                                onConsole = { lvl, msg ->
+                                                    sandboxLogs.add(WorkspaceConsoleEntry(StudioFormatUtils.generateId(), lvl, msg))
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
                                 tag = targetTag
                                 if (useCloudVmPreview && cloudUrlWithToken != null) {
                                     loadUrl(cloudUrlWithToken, previewHeaders)

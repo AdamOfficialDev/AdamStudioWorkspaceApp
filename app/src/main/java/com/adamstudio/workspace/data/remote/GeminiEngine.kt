@@ -24,12 +24,14 @@ import com.adamstudio.workspace.data.model.VirtualWorkspace
 import com.adamstudio.workspace.domain.ContextManagerEngine
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.domain.WorkspaceEngine
+import com.adamstudio.workspace.domain.WorkspaceGitEngine
 import com.adamstudio.workspace.domain.WorkspaceToolHelpers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -54,6 +56,8 @@ interface GeminiStreamCallbacks {
     fun onWorkspaceChanged(workspace: VirtualWorkspace)
     fun onGrounding(grounding: GroundingMetadataInfo)
     fun onUsage(usage: TokenUsage)
+    fun onGeneratedImage(mimeType: String, base64Data: String) {}
+    fun onIncomplete(reason: String, retryable: Boolean) {}
     fun onFinish(usedModel: String, finishReason: String?)
     fun onError(message: String, retryable: Boolean)
 }
@@ -93,7 +97,7 @@ class GeminiEngine(
         "   - Buat 2-4 pertanyaan terstruktur: (a) Fitur Inti (`multiple` + `allowCustomInput: true`), (b) Gaya Visual / UX (`single`), (c) Target Pengguna / Integrasi.",
         "   - Setelah memanggil `emergent_ask_clarification`, HENTIKAN pemanggilan tool build di giliran ini.",
         "   - LEWATI Langkah 0 jika user baru saja menjawab klarifikasi, memberi spesifikasi file-level detail, meminta perbaikan bug/error, atau berkata \"langsung buat / pakai rekomendasi AI\".",
-        "1. PLANNING: Di awal pembangunan/perubahan kode, WAJIB panggil `emergent_set_plan`.",
+        "1. PLANNING: Di awal pembangunan/perubahan kode BARU (ketika belum ada `[ACTIVE EMERGENT BUILD PLAN]`), panggil `emergent_set_plan`. Jika `[ACTIVE EMERGENT BUILD PLAN]` sudah ada dengan task belum `completed`, DILARANG membuat ulang plan dari nol—langsung lanjutkan task tersisa dan update statusnya memakai `emergent_update_task`.",
         "2. SCAFFOLD SEKALI (DILARANG MENULIS CONFIG SATU PER SATU):",
         "   - Untuk proyek/website baru dari nol (atau workspace belum punya package.json/config), WAJIB panggil `workspace_init_project` 1x di awal (otomatis memakai CLI resmi `npm create vite` / `create-next-app` + `npm install` jika Daytona aktif, atau scaffold instan jika lokal).",
         "   - DILARANG memanggil `workspace_write_file` satu per satu hanya untuk membuat `package.json`, `vite.config.*`, `tsconfig.json`, `tailwind.config.*`, `postcss.config.*`, atau `index.html` standar — langsung fokus membangun fitur & komponen inti di `src/`.",
@@ -137,7 +141,19 @@ class GeminiEngine(
         var currentWorkspace = workspaceInitial ?: if (isEmergent) WorkspaceEngine.createEmptyWorkspace() else null
         val daytonaActive = !settings.daytonaApiKey.isBlank()
         val hasGitHubTools = githubProject != null && githubProject.agenticToolsEnabled
+        val attachmentFiles = collectTextAttachmentsMap(messages)
+        val hasLargeAttachment = attachmentFiles.values.any { text ->
+            text.length > 3500 || text.count { it == '\n' } > 80
+        }
+        val hasWorkspaceContext = currentWorkspace != null && (
+            currentWorkspace.files.isNotEmpty() ||
+                currentWorkspace.vmFileTree.isNotEmpty() ||
+                !currentWorkspace.daytonaSandboxId.isNullOrBlank()
+            )
+        val hasCodeIntelTools = isEmergent || hasGitHubTools || hasWorkspaceContext || hasLargeAttachment
+
         val activeDeclarations = JSONArray().apply {
+            if (hasCodeIntelTools) buildCodeIntelDeclarations().forEach { put(it) }
             if (hasGitHubTools) buildGitHubDeclarations().forEach { put(it) }
             if (isEmergent) buildWorkspaceDeclarations().forEach { put(it) }
             if (isEmergent && daytonaActive) buildDaytonaDeclarations().forEach { put(it) }
@@ -149,18 +165,58 @@ class GeminiEngine(
             ""
         }
 
+        val codeIntelHint = if (hasCodeIntelTools) {
+            listOf(
+                "[FAST CODE INTELLIGENCE AKTIF — BERLAKU DI MODE CHAT & EMERGENT]",
+                "- Gunakan `code_locate` untuk langsung menemukan posisi simbol (Lstart-Lend), baris kode, & nama file di repo/workspace/VM/lampiran besar dalam 1 langkah.",
+                "- Gunakan `code_outline` untuk memetakan struktur fungsi/class beserta nomor barisnya sebelum membaca file ribuan baris.",
+                "- Gunakan `code_read_lines(path, startLine, endLine)` (atau `workspace_read_file` / `github_read_file`) yang mengembalikan baris bernomor (`NNN| `) agar kamu tidak membaca ulang ribuan baris yang tidak relevan.",
+            ).joinToString("\n")
+        } else {
+            ""
+        }
+
+        val latestUserPrompt = messages.lastOrNull { it.role == "user" }?.content.orEmpty()
+        val isResumeTurn = !continueFrom.isNullOrBlank() || isContinuationUserText(latestUserPrompt)
+        val explicitResetRequested = isExplicitPlanResetText(latestUserPrompt)
+        val activePlanHint = if (isEmergent) {
+            buildActivePlanSystemSection(
+                plan = currentWorkspace?.plan,
+                workspace = currentWorkspace,
+                isResumeTurn = isResumeTurn,
+            )
+        } else {
+            ""
+        }
+
+        val preFlightHints = if (hasCodeIntelTools && latestUserPrompt.isNotBlank() && !isResumeTurn) {
+            buildPreFlightCodeHints(
+                prompt = latestUserPrompt,
+                workspace = currentWorkspace,
+                githubProject = githubProject,
+                attachmentFiles = attachmentFiles,
+                settings = settings,
+            )
+        } else {
+            ""
+        }
+
         val sysPrompt = listOfNotNull(
             universalMasterSkill,
             if (isEmergent) emergentAgentSkill else null,
+            activePlanHint.ifBlank { null },
+            codeIntelHint.ifBlank { null },
             daytonaHint.ifBlank { null },
             sessionSystemInstruction?.takeIf { it.isNotBlank() } ?: settings.systemInstruction.takeIf { it.isNotBlank() },
             gitHubClient.buildProjectSystemSection(githubProject).ifBlank { null },
+            preFlightHints.ifBlank { null },
         ).joinToString("\n\n")
 
         val workingContents = buildGeminiContents(messages, continueFrom)
         val declarationsEnabled = activeDeclarations.length() > 0
 
         val readOnlyTools = setOf(
+            "code_locate", "code_outline", "code_read_lines",
             "workspace_list_files", "workspace_search", "workspace_read_file",
             "workspace_read_files", "workspace_file_outline",
             "github_list_files", "github_search_code", "github_read_file",
@@ -173,9 +229,9 @@ class GeminiEngine(
         var clarificationEmitted = false
         var wroteFilesInRun = false
         var activeModel = model.ifBlank { ModelCatalog.DEFAULT_MODEL_ID }
-        val maxRounds = if (isEmergent) 28 else 8
+        val maxRounds = if (isEmergent) 28 else if (declarationsEnabled) 14 else 8
         var finalFinishReason: String? = null
-        val latestUserPrompt = messages.lastOrNull { it.role == "user" }?.content.orEmpty()
+        var hitMaxRounds = false
 
         for (round in 0 until maxRounds) {
             if (!coroutineContext.isActive) throw CancellationException()
@@ -229,7 +285,18 @@ class GeminiEngine(
                 )
                 callbacks.onToolEvent(trace)
 
-                val cacheKey = "${fc.name}::$argsSummary"
+                val targetDiffPath = if (fc.name == "workspace_write_file" || fc.name == "workspace_patch_file") {
+                    WorkspaceEngine.normalizeWorkspacePath(fc.args.optString("path"))
+                } else {
+                    ""
+                }
+                val prevFileContent = if (targetDiffPath.isNotBlank()) {
+                    currentWorkspace?.files?.get(targetDiffPath)?.content
+                } else {
+                    null
+                }
+
+                val cacheKey = "${fc.name}::${fc.args}"
                 val startedAt = System.currentTimeMillis()
                 val execOutput: Pair<Boolean, JSONObject> = if (readOnlyTools.contains(fc.name) && readCache.containsKey(cacheKey)) {
                     true to readCache[cacheKey]!!
@@ -239,8 +306,11 @@ class GeminiEngine(
                         args = fc.args,
                         workspace = currentWorkspace,
                         githubProject = githubProject,
+                        attachmentFiles = attachmentFiles,
                         settings = settings,
                         latestUserPrompt = latestUserPrompt,
+                        isResumeTurn = isResumeTurn,
+                        explicitResetRequested = explicitResetRequested,
                         onWorkspaceUpdate = { nextWs ->
                             currentWorkspace = nextWs
                             callbacks.onWorkspaceChanged(nextWs)
@@ -266,6 +336,23 @@ class GeminiEngine(
                     readCache.clear()
                 }
 
+                val unifiedDiff = if (execOutput.first && targetDiffPath.isNotBlank()) {
+                    val nextContent = currentWorkspace?.files?.get(targetDiffPath)?.content
+                    if (nextContent != null && nextContent != prevFileContent) {
+                        WorkspaceGitEngine.generateUnifiedFileDiff(
+                            path = targetDiffPath,
+                            originalText = prevFileContent.orEmpty(),
+                            modifiedText = nextContent,
+                            status = if (prevFileContent == null) "added" else "modified",
+                            maxDisplayLines = 70,
+                        )
+                    } else {
+                        null
+                    }
+                } else {
+                    null
+                }
+
                 val duration = System.currentTimeMillis() - startedAt
                 val summaryText = execOutput.second.optString("summary")
                     .ifBlank { if (execOutput.first) "Selesai" else execOutput.second.optString("error", "Gagal") }
@@ -273,6 +360,9 @@ class GeminiEngine(
                     status = if (execOutput.first) "done" else "error",
                     resultSummary = summaryText.take(140),
                     durationMs = duration,
+                    diffLines = unifiedDiff?.diffLines?.takeIf { it.isNotEmpty() },
+                    diffAdded = unifiedDiff?.addedLines ?: 0,
+                    diffRemoved = unifiedDiff?.removedLines ?: 0,
                 )
                 callbacks.onToolEvent(trace)
 
@@ -296,15 +386,24 @@ class GeminiEngine(
                 // One more round with tools disabled to let model emit a concise intro
                 continue
             }
+            if (round == maxRounds - 1) {
+                hitMaxRounds = true
+            }
         }
 
         val currentWsSnapshot = currentWorkspace
         val currentPlanSnapshot = currentWsSnapshot?.plan
         if (!clarificationEmitted && currentPlanSnapshot != null && currentPlanSnapshot.tasks.isNotEmpty()) {
             val allCompleted = currentPlanSnapshot.tasks.all { it.status == "completed" }
-            val reconciledTasks = if (!allCompleted && wroteFilesInRun && finalFinishReason == "STOP") {
-                currentPlanSnapshot.tasks.map { t ->
-                    if (t.status == "in_progress") t.copy(status = "completed") else t
+            val reconciledTasks = if (!allCompleted && wroteFilesInRun && !hitMaxRounds && finalFinishReason == "STOP") {
+                val activeOnlyOneOrLast = currentPlanSnapshot.tasks.count { it.status == "in_progress" } == 1 &&
+                    currentPlanSnapshot.tasks.none { it.status == "pending" }
+                if (activeOnlyOneOrLast) {
+                    currentPlanSnapshot.tasks.map { t ->
+                        if (t.status == "in_progress") t.copy(status = "completed") else t
+                    }
+                } else {
+                    currentPlanSnapshot.tasks
                 }
             } else {
                 currentPlanSnapshot.tasks
@@ -328,6 +427,33 @@ class GeminiEngine(
             }
         }
 
+        val finalPlan = currentWorkspace?.plan
+        val incompleteTaskCount = finalPlan?.tasks?.count { it.status == "pending" || it.status == "in_progress" } ?: 0
+        val doneTaskCount = finalPlan?.tasks?.count { it.status == "completed" } ?: 0
+        val totalTaskCount = finalPlan?.tasks?.size ?: 0
+        val incompleteInfo: Pair<String, Boolean>? = when {
+            clarificationEmitted -> null
+            hitMaxRounds -> {
+                val progressHint = if (totalTaskCount > 0) " (progres $doneTaskCount/$totalTaskCount tahap)" else ""
+                "Batas $maxRounds langkah agent tercapai$progressHint — siap dilanjutkan." to true
+            }
+            finalFinishReason.equals("MAX_TOKENS", ignoreCase = true) -> {
+                val progressHint = if (totalTaskCount > 0) " pada $doneTaskCount/$totalTaskCount tahap" else ""
+                "Respons mencapai batas panjang token$progressHint — siap dilanjutkan." to true
+            }
+            finalFinishReason == null -> {
+                val progressHint = if (totalTaskCount > 0) " pada $doneTaskCount/$totalTaskCount tahap" else ""
+                "Stream berhenti sebelum selesai$progressHint — siap dilanjutkan." to true
+            }
+            isEmergent && totalTaskCount > 0 && incompleteTaskCount > 0 -> {
+                "Eksekusi berhenti pada $doneTaskCount/$totalTaskCount tahap Emergent Build Plan — siap dilanjutkan." to false
+            }
+            else -> null
+        }
+
+        if (incompleteInfo != null) {
+            callbacks.onIncomplete(incompleteInfo.first, incompleteInfo.second)
+        }
         callbacks.onFinish(activeModel, finalFinishReason)
     }
 
@@ -407,6 +533,7 @@ class GeminiEngine(
                     withGoogleSearch = useSearch,
                     withUrlContext = useUrl,
                     withToolConfig = useToolConfig,
+                    responseImageOutput = currentModel.contains("image", ignoreCase = true),
                 )
 
                 val request = Request.Builder()
@@ -456,6 +583,11 @@ class GeminiEngine(
                                         val isThought = part.optBoolean("thought", false)
                                         val text = if (part.has("text")) part.optString("text") else ""
                                         val fc = part.optJSONObject("functionCall")
+                                        val inlineData = part.optJSONObject("inlineData") ?: part.optJSONObject("inline_data")
+                                        val inlineMime = inlineData?.optString("mimeType")
+                                            ?.ifBlank { inlineData.optString("mime_type") }
+                                            .orEmpty()
+                                        val inlineB64 = inlineData?.optString("data").orEmpty()
                                         when {
                                             isThought && text.isNotEmpty() -> callbacks.onThought(text)
                                             fc != null -> {
@@ -466,6 +598,10 @@ class GeminiEngine(
                                                         args = fc.optJSONObject("args") ?: JSONObject(),
                                                     )
                                                 )
+                                            }
+                                            !isThought && inlineMime.startsWith("image/", ignoreCase = true) && inlineB64.isNotBlank() -> {
+                                                modelParts.put(part)
+                                                callbacks.onGeneratedImage(inlineMime, inlineB64)
                                             }
                                             text.isNotEmpty() -> {
                                                 modelParts.put(part)
@@ -624,7 +760,7 @@ class GeminiEngine(
                     JSONArray().put(
                         JSONObject().put(
                             "text",
-                            "Sesi sebelumnya sempat terhenti/disimpan ke memori lokal. File workspace & progres di atas sudah tersimpan. Lanjutkan tepat dari titik terakhir hingga tuntas tanpa mengulang langkah atau teks yang sudah ditulis.",
+                            "Sesi sebelumnya sempat terhenti/disimpan ke memori lokal. File workspace, Emergent Build Plan, & progres di atas sudah tersimpan. Lanjutkan tepat dari task/tahap terakhir yang belum selesai hingga tuntas memakai `emergent_update_task` tanpa membuat ulang `emergent_set_plan` dari nol dan tanpa mengulang langkah atau teks yang sudah selesai.",
                         )
                     ),
                 )
@@ -644,8 +780,12 @@ class GeminiEngine(
         withGoogleSearch: Boolean,
         withUrlContext: Boolean,
         withToolConfig: Boolean,
+        responseImageOutput: Boolean = false,
     ): JSONObject {
         val genConfig = JSONObject().put("maxOutputTokens", maxOutputTokens)
+        if (responseImageOutput) {
+            genConfig.put("responseModalities", JSONArray().put("TEXT").put("IMAGE"))
+        }
         if (withThinkingConfig) {
             val apiLevel = ModelCatalog.THINKING_LEVEL_META[thinkingLevel]?.apiValue ?: "MEDIUM"
             genConfig.put(
@@ -750,13 +890,147 @@ class GeminiEngine(
         return false
     }
 
+    private fun isContinuationUserText(raw: String): Boolean {
+        val cleaned = raw.trim().lowercase().trimEnd('.', '!', '?', ',')
+        if (cleaned.isEmpty()) return false
+        return cleaned in setOf(
+            "continue", "please continue", "continue please", "go on", "keep going", "resume",
+            "lanjut", "lanjutkan", "lanjutin", "teruskan", "silakan lanjut", "tolong lanjutkan",
+            "gas lanjut", "lanjutkan saja", "lanjut dari terakhir", "continue building",
+        ) || Regex("^(continue|lanjut|lanjutkan|resume)(\\s+(tahap|step|task|bagian|fase)\\s*\\d+.*)?$").matches(cleaned)
+    }
+
+    private fun isExplicitPlanResetText(raw: String): Boolean {
+        return Regex(
+            "\\b(reset\\s+plan|buat\\s+ulang\\s+dari\\s+(awal|nol)|mulai\\s+dari\\s+(awal|nol)|start\\s+over|ulang\\s+dari\\s+awal)\\b",
+            RegexOption.IGNORE_CASE,
+        ).containsMatchIn(raw)
+    }
+
+    private fun buildActivePlanSystemSection(
+        plan: EmergentPlan?,
+        workspace: VirtualWorkspace?,
+        isResumeTurn: Boolean,
+    ): String {
+        if (plan == null) return ""
+        val doneCount = plan.tasks.count { it.status == "completed" }
+        val totalCount = plan.tasks.size
+        val hasRemaining = plan.tasks.any { it.status != "completed" }
+        val fileList = workspace?.files?.keys?.sorted().orEmpty()
+        return buildString {
+            if (hasRemaining) {
+                appendLine("[ACTIVE EMERGENT BUILD PLAN — WAJIB DILANJUTKAN, DILARANG BUAT ULANG DARI NOL]")
+            } else {
+                appendLine("[EXISTING EMERGENT BUILD PLAN — SELESAI ($doneCount/$totalCount)]")
+            }
+            appendLine("Judul: ${plan.title}")
+            appendLine("Status Plan: ${plan.status} | Progres: $doneCount/$totalCount tugas selesai")
+            if (plan.stack.isNotEmpty()) {
+                appendLine("Stack: ${plan.stack.joinToString(", ")}")
+            }
+            appendLine("Daftar Task (pakai `taskId` persis di bawah saat memanggil `emergent_update_task`):")
+            plan.tasks.forEachIndexed { idx, t ->
+                val detailSuffix = t.detail?.takeIf { it.isNotBlank() }?.let { " — $it" }.orEmpty()
+                appendLine("${idx + 1}. [${t.status}] taskId=\"${t.id}\" | ${t.title}$detailSuffix")
+            }
+            if (fileList.isNotEmpty()) {
+                appendLine("File Workspace Saat Ini (${fileList.size}): ${fileList.take(40).joinToString(", ")}")
+            }
+            if (hasRemaining) {
+                appendLine("ATURAN LANJUTAN WAJIB:")
+                appendLine("- Tahap yang sudah `[completed]` SUDAH SELESAI dan tersimpan di workspace. JANGAN mengulang atau me-reset task yang sudah `[completed]`.")
+                appendLine("- DILARANG memanggil `emergent_set_plan` untuk membuat blueprint baru dari awal selama task di atas masih berjalan.")
+                if (isResumeTurn) {
+                    appendLine("- User sedang meminta MELANJUTKAN sesi sebelumnya: langsung kerjakan task `[in_progress]` atau `[pending]` berikutnya dan update via `emergent_update_task(taskId=\"...\", status=\"...\")`.")
+                }
+            } else {
+                appendLine("- Jika user meminta modifikasi/fitur tambahan di proyek ini, kamu boleh memanggil `emergent_set_plan` dengan `mode=\"merge\"` agar riwayat tahap sebelumnya tetap terjaga.")
+            }
+        }.trim()
+    }
+
+    private fun mergePlanPreservingProgress(
+        prevPlan: EmergentPlan,
+        incomingTitle: String,
+        incomingSummary: String,
+        incomingStack: List<String>,
+        incomingTasks: List<EmergentPlanTask>,
+        explicitPlanStatus: String,
+        isResumeTurn: Boolean,
+    ): EmergentPlan {
+        fun normTitle(s: String): String = s.trim().lowercase().replace(Regex("\\s+"), " ")
+        val prevById = prevPlan.tasks.associateBy { it.id.lowercase() }
+        val prevByTitle = prevPlan.tasks.associateBy { normTitle(it.title) }
+        val prevHasIncomplete = prevPlan.tasks.any { it.status != "completed" }
+
+        // Match incoming tasks with existing tasks so completed stages can never be downgraded
+        val matchedPrevIds = mutableSetOf<String>()
+        val mergedFromIncoming = incomingTasks.map { inc ->
+            val prevMatch = prevById[inc.id.lowercase()] ?: prevByTitle[normTitle(inc.title)]
+            if (prevMatch != null) {
+                matchedPrevIds.add(prevMatch.id)
+                if (prevMatch.status == "completed") {
+                    prevMatch.copy(
+                        detail = inc.detail?.takeIf { it.isNotBlank() } ?: prevMatch.detail,
+                    )
+                } else {
+                    inc.copy(
+                        id = prevMatch.id,
+                        detail = inc.detail?.takeIf { it.isNotBlank() } ?: prevMatch.detail,
+                    )
+                }
+            } else {
+                inc
+            }
+        }
+
+        // If AI rewrote remaining steps or emitted unaligned tasks while resuming an incomplete plan,
+        // keep all existing completed tasks (and unfinished previous tasks if zero overlap on resume).
+        val unmappedCompletedPrev = prevPlan.tasks.filter { it.status == "completed" && it.id !in matchedPrevIds }
+        val finalTasks = when {
+            isResumeTurn && prevHasIncomplete && matchedPrevIds.isEmpty() -> {
+                val existingIds = prevPlan.tasks.map { it.id.lowercase() }.toSet()
+                val existingTitles = prevPlan.tasks.map { normTitle(it.title) }.toSet()
+                val extraNew = incomingTasks.filter {
+                    it.id.lowercase() !in existingIds && normTitle(it.title) !in existingTitles
+                }
+                if (incomingTasks.size <= prevPlan.tasks.count { it.status != "completed" }) {
+                    unmappedCompletedPrev + mergedFromIncoming
+                } else {
+                    prevPlan.tasks + extraNew
+                }
+            }
+            unmappedCompletedPrev.isNotEmpty() -> unmappedCompletedPrev + mergedFromIncoming
+            else -> mergedFromIncoming
+        }
+
+        val computedStatus = when {
+            finalTasks.isNotEmpty() && finalTasks.all { it.status == "completed" } -> "ready"
+            finalTasks.any { it.status == "in_progress" } -> "building"
+            finalTasks.any { it.status == "failed" } && finalTasks.none { it.status == "in_progress" } -> "error"
+            else -> explicitPlanStatus
+        }
+
+        return EmergentPlan(
+            title = prevPlan.title.ifBlank { incomingTitle },
+            summary = incomingSummary.ifBlank { prevPlan.summary },
+            stack = if (incomingStack.isNotEmpty()) incomingStack else prevPlan.stack,
+            tasks = finalTasks,
+            status = computedStatus,
+            updatedAt = System.currentTimeMillis(),
+        )
+    }
+
     private suspend fun executeAgentTool(
         name: String,
         args: JSONObject,
         workspace: VirtualWorkspace?,
         githubProject: GitHubProjectContext?,
+        attachmentFiles: Map<String, String> = emptyMap(),
         settings: AppSettings,
         latestUserPrompt: String,
+        isResumeTurn: Boolean,
+        explicitResetRequested: Boolean,
         onWorkspaceUpdate: (VirtualWorkspace) -> Unit,
         onClarification: (EmergentClarification) -> Unit,
         onPlan: (EmergentPlan) -> Unit,
@@ -765,6 +1039,52 @@ class GeminiEngine(
         val ws = workspace ?: WorkspaceEngine.createEmptyWorkspace()
         return try {
             when (name) {
+            "code_locate" -> {
+                val query = args.optString("query")
+                val dir = WorkspaceEngine.normalizeWorkspacePath(args.optString("dir"))
+                val kind = args.optString("kind", "all").ifBlank { "all" }
+                val isRegex = args.optBoolean("isRegex", false)
+                val includeSnippet = args.optBoolean("includeSnippet", true)
+                locateCodeUnified(
+                    query = query,
+                    dir = dir,
+                    kind = kind,
+                    isRegex = isRegex,
+                    includeSnippet = includeSnippet,
+                    ws = ws,
+                    attachmentFiles = attachmentFiles,
+                    githubProject = githubProject,
+                    settings = settings,
+                )
+            }
+
+            "code_outline" -> {
+                val rawPath = args.optString("path")
+                val query = args.optString("query")
+                outlineFileUnified(
+                    rawPath = rawPath,
+                    query = query,
+                    ws = ws,
+                    attachmentFiles = attachmentFiles,
+                    githubProject = githubProject,
+                    settings = settings,
+                )
+            }
+
+            "code_read_lines" -> {
+                val rawPath = args.optString("path")
+                val startLine = if (args.has("startLine")) args.optInt("startLine") else null
+                val endLine = if (args.has("endLine")) args.optInt("endLine") else null
+                readLinesUnified(
+                    rawPath = rawPath,
+                    startLine = startLine,
+                    endLine = endLine,
+                    ws = ws,
+                    attachmentFiles = attachmentFiles,
+                    githubProject = githubProject,
+                    settings = settings,
+                )
+            }
             "emergent_ask_clarification" -> {
                 val qArr = args.optJSONArray("questions") ?: JSONArray()
                 val questions = (0 until minOf(qArr.length(), 5)).mapNotNull { qi ->
@@ -816,19 +1136,54 @@ class GeminiEngine(
                         detail = t.optString("detail").ifBlank { null },
                     )
                 }
+                val incomingTitle = args.optString("title", "Emergent Build Plan")
+                val incomingSummary = args.optString("summary", "")
                 val explicitPlanStatus = args.optString("status", "building").let(::normalizePlanStatus)
-                val computedStatus = if (tasks.isNotEmpty() && tasks.all { it.status == "completed" }) "ready" else explicitPlanStatus
-                val plan = EmergentPlan(
-                    title = args.optString("title", "Emergent Build Plan"),
-                    summary = args.optString("summary", ""),
-                    stack = if (stack.isNotEmpty()) stack else listOf("React", "Tailwind CSS"),
-                    tasks = tasks,
-                    status = computedStatus,
-                    updatedAt = System.currentTimeMillis(),
-                )
+                val modeArg = args.optString("mode").trim().lowercase()
+                val prevPlan = ws.plan
+                val prevHasCompleted = prevPlan != null && prevPlan.tasks.any { it.status == "completed" }
+                val prevHasIncomplete = prevPlan != null && prevPlan.tasks.any { it.status != "completed" }
+                val shouldMergePreserve = prevPlan != null &&
+                    !explicitResetRequested &&
+                    modeArg != "replace" &&
+                    (modeArg == "merge" || (prevHasCompleted && (isResumeTurn || prevHasIncomplete)))
+
+                val plan = if (shouldMergePreserve && prevPlan != null) {
+                    mergePlanPreservingProgress(
+                        prevPlan = prevPlan,
+                        incomingTitle = incomingTitle,
+                        incomingSummary = incomingSummary,
+                        incomingStack = stack,
+                        incomingTasks = tasks,
+                        explicitPlanStatus = explicitPlanStatus,
+                        isResumeTurn = isResumeTurn,
+                    )
+                } else {
+                    val computedStatus = if (tasks.isNotEmpty() && tasks.all { it.status == "completed" }) "ready" else explicitPlanStatus
+                    EmergentPlan(
+                        title = incomingTitle,
+                        summary = incomingSummary,
+                        stack = if (stack.isNotEmpty()) stack else listOf("React", "Tailwind CSS"),
+                        tasks = tasks,
+                        status = computedStatus,
+                        updatedAt = System.currentTimeMillis(),
+                    )
+                }
                 onPlan(plan)
                 onWorkspaceUpdate(WorkspaceEngine.updateWorkspacePlan(ws, plan))
-                true to JSONObject().put("ok", true).put("summary", "Plan: ${plan.title}")
+                val respObj = JSONObject()
+                    .put("ok", true)
+                    .put("summary", if (shouldMergePreserve) "Plan dilanjutkan: ${plan.title}" else "Plan: ${plan.title}")
+                if (shouldMergePreserve) {
+                    respObj.put("mergedWithExistingPlan", true)
+                    respObj.put(
+                        "note",
+                        "Progres task yang sudah completed tetap dipertahankan. Gunakan emergent_update_task dengan taskId aktif berikut: ${
+                            plan.tasks.joinToString(", ") { "${it.id}(${it.status})" }
+                        }",
+                    )
+                }
+                true to respObj
             }
 
             "emergent_update_task" -> {
@@ -880,24 +1235,28 @@ class GeminiEngine(
             }
 
             "workspace_file_outline" -> {
-                val p = WorkspaceEngine.normalizeWorkspacePath(args.optString("path"))
-                val content = ws.files[p]?.content
-                    ?: githubProject?.let { gitHubClient.fetchRawFile(it.owner, it.repo, it.branch, p, settings.githubToken) }
-                    ?: return false to JSONObject().put("error", "File tidak ditemukan: $p")
-                val outline = WorkspaceToolHelpers.extractFileOutline(content, args.optString("query"))
-                true to JSONObject().put("path", p).put("symbols", JSONArray(outline)).put("summary", "${outline.size} simbol")
+                outlineFileUnified(
+                    rawPath = args.optString("path"),
+                    query = args.optString("query"),
+                    ws = ws,
+                    attachmentFiles = attachmentFiles,
+                    githubProject = githubProject,
+                    settings = settings,
+                )
             }
 
             "workspace_read_file" -> {
-                val p = WorkspaceEngine.normalizeWorkspacePath(args.optString("path"))
-                val full = ws.files[p]?.content
-                    ?: githubProject?.let { gitHubClient.fetchRawFile(it.owner, it.repo, it.branch, p, settings.githubToken) }
-                    ?: return false to JSONObject().put("error", "File tidak ditemukan: $p")
-                val lines = full.split('\n')
-                val s = if (args.has("startLine")) (args.optInt("startLine", 1) - 1).coerceIn(0, lines.size) else 0
-                val e = if (args.has("endLine")) args.optInt("endLine", lines.size).coerceIn(s, lines.size) else lines.size
-                val slice = lines.subList(s, e).joinToString("\n")
-                true to JSONObject().put("path", p).put("totalLines", lines.size).put("content", slice).put("summary", "$p (${lines.size} baris)")
+                val startLine = if (args.has("startLine")) args.optInt("startLine") else null
+                val endLine = if (args.has("endLine")) args.optInt("endLine") else null
+                readLinesUnified(
+                    rawPath = args.optString("path"),
+                    startLine = startLine,
+                    endLine = endLine,
+                    ws = ws,
+                    attachmentFiles = attachmentFiles,
+                    githubProject = githubProject,
+                    settings = settings,
+                )
             }
 
             "workspace_read_files" -> {
@@ -905,12 +1264,21 @@ class GeminiEngine(
                 val outArr = JSONArray()
                 for (i in 0 until minOf(reqArr.length(), 6)) {
                     val item = reqArr.optJSONObject(i) ?: continue
-                    val p = WorkspaceEngine.normalizeWorkspacePath(item.optString("path"))
-                    val full = ws.files[p]?.content
-                        ?: githubProject?.let { gitHubClient.fetchRawFile(it.owner, it.repo, it.branch, p, settings.githubToken) }
-                    if (full != null) {
-                        outArr.put(JSONObject().put("path", p).put("content", full.take(24_000)))
-                    }
+                    val rawP = item.optString("path")
+                    val startLine = if (item.has("startLine")) item.optInt("startLine") else null
+                    val endLine = if (item.has("endLine")) item.optInt("endLine") else null
+                    val (ok, obj) = readLinesUnified(
+                        rawPath = rawP,
+                        startLine = startLine,
+                        endLine = endLine,
+                        ws = ws,
+                        attachmentFiles = attachmentFiles,
+                        githubProject = githubProject,
+                        settings = settings,
+                        maxChars = 14_000,
+                        maxDefaultLines = 180,
+                    )
+                    if (ok) outArr.put(obj)
                 }
                 true to JSONObject().put("files", outArr).put("summary", "Dibaca ${outArr.length()} file")
             }
@@ -1043,18 +1411,17 @@ class GeminiEngine(
                 val pattern = args.optString("pattern")
                 val dir = WorkspaceEngine.normalizeWorkspacePath(args.optString("dir"))
                 val isRegex = args.optBoolean("isRegex", false)
-                val regex = if (isRegex) runCatching { Regex(pattern) }.getOrNull() else null
-                val matches = JSONArray()
-                ws.files.values.filter { dir.isEmpty() || it.path.startsWith(dir) }.forEach { f ->
-                    f.content.split('\n').forEachIndexed { lineIdx, line ->
-                        if (matches.length() >= 40) return@forEachIndexed
-                        val hit = if (regex != null) regex.containsMatchIn(line) else line.contains(pattern, ignoreCase = true)
-                        if (hit) {
-                            matches.put(JSONObject().put("path", f.path).put("line", lineIdx + 1).put("text", line.trim().take(160)))
-                        }
-                    }
-                }
-                true to JSONObject().put("matches", matches).put("summary", "${matches.length()} hasil")
+                locateCodeUnified(
+                    query = pattern,
+                    dir = dir,
+                    kind = "all",
+                    isRegex = isRegex,
+                    includeSnippet = true,
+                    ws = ws,
+                    attachmentFiles = attachmentFiles,
+                    githubProject = githubProject,
+                    settings = settings,
+                )
             }
 
             "github_list_files" -> {
@@ -1069,10 +1436,19 @@ class GeminiEngine(
                 val p = args.optString("path")
                 val content = gitHubClient.fetchRawFile(proj.owner, proj.repo, proj.branch, p, settings.githubToken)
                     ?: return false to JSONObject().put("error", "File tidak ditemukan di GitHub: $p")
-                val lines = content.split('\n')
-                val s = if (args.has("startLine")) (args.optInt("startLine", 1) - 1).coerceIn(0, lines.size) else 0
-                val e = if (args.has("endLine")) args.optInt("endLine", lines.size).coerceIn(s, lines.size) else lines.size
-                true to JSONObject().put("path", p).put("content", lines.subList(s, e).joinToString("\n")).put("totalLines", lines.size).put("summary", "$p")
+                val startLine = if (args.has("startLine")) args.optInt("startLine") else null
+                val endLine = if (args.has("endLine")) args.optInt("endLine") else null
+                val slice = WorkspaceToolHelpers.formatLineNumberedSlice(content, startLine, endLine)
+                val out = JSONObject()
+                    .put("path", p)
+                    .put("startLine", slice.startLine)
+                    .put("endLine", slice.endLine)
+                    .put("totalLines", slice.totalLines)
+                    .put("truncated", slice.truncated)
+                    .put("content", slice.content)
+                    .put("summary", "$p (L${slice.startLine}-L${slice.endLine}/${slice.totalLines})")
+                if (slice.outlineMap.isNotEmpty()) out.put("outlineMap", JSONArray(slice.outlineMap))
+                true to out
             }
 
             "github_search_code" -> {
@@ -1203,40 +1579,511 @@ class GeminiEngine(
         }
     }
 
+    private fun collectTextAttachmentsMap(messages: List<ChatMessage>): Map<String, String> {
+        val map = LinkedHashMap<String, String>()
+        for (m in messages) {
+            m.attachments.orEmpty().forEach { att ->
+                if (att.kind == "text" && !att.textContent.isNullOrBlank()) {
+                    val rawName = att.name.trim()
+                    if (rawName.isNotEmpty()) {
+                        map[rawName] = att.textContent
+                        val norm = WorkspaceEngine.normalizeWorkspacePath(rawName)
+                        if (norm.isNotEmpty()) map[norm] = att.textContent
+                    }
+                }
+            }
+        }
+        return map
+    }
+
+    private fun buildCombinedInMemoryFileMap(
+        ws: VirtualWorkspace?,
+        githubProject: GitHubProjectContext?,
+        attachmentFiles: Map<String, String>,
+    ): Map<String, String> {
+        val combined = LinkedHashMap<String, String>()
+        attachmentFiles.forEach { (k, v) -> combined[k] = v }
+        githubProject?.pinnedFiles?.forEach { pf ->
+            if (pf.content.isNotBlank()) combined[WorkspaceEngine.normalizeWorkspacePath(pf.path)] = pf.content
+        }
+        githubProject?.let { proj ->
+            gitHubClient.getCachedFilesForRepo(proj.owner, proj.repo, proj.branch).forEach { (p, txt) ->
+                combined[WorkspaceEngine.normalizeWorkspacePath(p)] = txt
+            }
+        }
+        ws?.files?.forEach { (p, wf) ->
+            combined[WorkspaceEngine.normalizeWorkspacePath(p)] = wf.content
+        }
+        return combined
+    }
+
+    private suspend fun buildPreFlightCodeHints(
+        prompt: String,
+        workspace: VirtualWorkspace?,
+        githubProject: GitHubProjectContext?,
+        attachmentFiles: Map<String, String>,
+        settings: AppSettings,
+    ): String {
+        val candidates = WorkspaceToolHelpers.extractPreFlightQueryCandidates(prompt)
+        if (candidates.isEmpty()) return ""
+        val inMemory = buildCombinedInMemoryFileMap(workspace, githubProject, attachmentFiles)
+        val treePaths = ((workspace?.vmFileTree.orEmpty()) + (githubProject?.treePaths.orEmpty())).distinct()
+        val symbolLines = linkedSetOf<String>()
+        val hitLines = linkedSetOf<String>()
+        val fileLines = linkedSetOf<String>()
+
+        withTimeoutOrNull(1800L) {
+            for (cand in candidates.take(3)) {
+                val localRep = WorkspaceToolHelpers.locateInFiles(
+                    query = cand,
+                    files = inMemory,
+                    treePaths = treePaths,
+                    kind = "all",
+                    maxHits = 6,
+                )
+                localRep.symbolHits.take(4).forEach { sp ->
+                    symbolLines.add("- ${sp.path}:L${sp.startLine}-L${sp.endLine} (${sp.kind} ${sp.name})")
+                }
+                localRep.lineHits.take(4).forEach { h ->
+                    val enc = h.enclosingSymbol?.let { " di $it" }.orEmpty()
+                    hitLines.add("- ${h.path}:L${h.line}$enc")
+                }
+                localRep.fileHits.take(4).forEach { f ->
+                    fileLines.add("- $f")
+                }
+            }
+
+            val sbId = workspace?.daytonaSandboxId
+            val vmHasMore = !sbId.isNullOrBlank() && settings.daytonaApiKey.isNotBlank() &&
+                (workspace.vmFileTree.size > workspace.files.size || symbolLines.isEmpty())
+            if (vmHasMore && sbId != null) {
+                for (cand in candidates.take(2)) {
+                    daytonaClient.locateCodeInSandbox(
+                        sandboxId = sbId,
+                        query = cand,
+                        kind = "all",
+                        includeSnippet = false,
+                        apiKey = settings.daytonaApiKey,
+                        apiUrl = settings.daytonaApiUrl,
+                    ).onSuccess { rawJson ->
+                        runCatching {
+                            val obj = JSONObject(rawJson)
+                            val syms = obj.optJSONArray("symbolHits") ?: JSONArray()
+                            for (i in 0 until minOf(syms.length(), 4)) {
+                                val s = syms.optJSONObject(i) ?: continue
+                                symbolLines.add(
+                                    "- ${s.optString("path")}:L${s.optInt("startLine")}-L${s.optInt("endLine")} (${s.optString("kind")} ${s.optString("name")})"
+                                )
+                            }
+                            val lh = obj.optJSONArray("lineHits") ?: JSONArray()
+                            for (i in 0 until minOf(lh.length(), 4)) {
+                                val h = lh.optJSONObject(i) ?: continue
+                                val enc = h.optString("enclosingSymbol").takeIf { it.isNotBlank() }?.let { " di $it" }.orEmpty()
+                                hitLines.add("- ${h.optString("path")}:L${h.optInt("line")}$enc")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (symbolLines.isEmpty() && hitLines.isEmpty() && fileLines.isEmpty()) return ""
+        return buildString {
+            appendLine("[PRE-FLIGHT CODE LOCATION HINTS — LOKASI BARIS TERVERIFIKASI]")
+            appendLine("Kandidat simbol/file terdeteksi dari pertanyaan user: ${candidates.joinToString(", ")}")
+            if (symbolLines.isNotEmpty()) {
+                appendLine("Simbol:")
+                symbolLines.take(8).forEach { appendLine(it) }
+            }
+            if (hitLines.isNotEmpty()) {
+                appendLine("Baris cocok:")
+                hitLines.take(8).forEach { appendLine(it) }
+            }
+            if (fileLines.isNotEmpty()) {
+                appendLine("File kandidat:")
+                fileLines.take(6).forEach { appendLine(it) }
+            }
+            appendLine("Langsung baca rentang baris terkait memakai `code_read_lines(path, startLine, endLine)` atau `code_outline(path)`.")
+        }.trim()
+    }
+
+    private suspend fun locateCodeUnified(
+        query: String,
+        dir: String,
+        kind: String,
+        isRegex: Boolean,
+        includeSnippet: Boolean,
+        ws: VirtualWorkspace,
+        attachmentFiles: Map<String, String>,
+        githubProject: GitHubProjectContext?,
+        settings: AppSettings,
+    ): Pair<Boolean, JSONObject> {
+        val q = query.trim()
+        if (q.isEmpty()) return false to JSONObject().put("error", "Parameter query wajib diisi.")
+
+        val combined = buildCombinedInMemoryFileMap(ws, githubProject, attachmentFiles)
+        val treePaths = (ws.vmFileTree + githubProject?.treePaths.orEmpty()).distinct()
+        val localRep = WorkspaceToolHelpers.locateInFiles(
+            query = q,
+            files = combined,
+            treePaths = treePaths,
+            dir = dir,
+            kind = kind,
+            isRegex = isRegex,
+            maxHits = 24,
+        )
+
+        val symSeen = LinkedHashSet<String>()
+        val symArr = JSONArray()
+        fun addSym(path: String, name: String, symKind: String, signature: String, startLine: Int, endLine: Int) {
+            val key = "$path::$name::$startLine"
+            if (symSeen.add(key) && symArr.length() < 30) {
+                symArr.put(
+                    JSONObject()
+                        .put("path", path)
+                        .put("name", name)
+                        .put("kind", symKind)
+                        .put("signature", signature)
+                        .put("startLine", startLine)
+                        .put("endLine", endLine)
+                )
+            }
+        }
+        localRep.symbolHits.forEach { sp -> addSym(sp.path, sp.name, sp.kind, sp.signature, sp.startLine, sp.endLine) }
+
+        val lineSeen = LinkedHashSet<String>()
+        val lineArr = JSONArray()
+        fun addLineHit(path: String, line: Int, enclosing: String?, snippet: String?) {
+            val key = "$path::$line"
+            if (lineSeen.add(key) && lineArr.length() < 30) {
+                val obj = JSONObject().put("path", path).put("line", line)
+                if (!enclosing.isNullOrBlank()) obj.put("enclosingSymbol", enclosing)
+                if (includeSnippet && !snippet.isNullOrBlank()) obj.put("snippet", snippet)
+                lineArr.put(obj)
+            }
+        }
+        localRep.lineHits.forEach { h -> addLineHit(h.path, h.line, h.enclosingSymbol, if (includeSnippet) h.snippet else null) }
+
+        val fileSeen = LinkedHashSet<String>(localRep.fileHits)
+        var indexedVmFiles = 0
+
+        val sbId = ws.daytonaSandboxId
+        if (!sbId.isNullOrBlank() && settings.daytonaApiKey.isNotBlank()) {
+            daytonaClient.locateCodeInSandbox(
+                sandboxId = sbId,
+                query = q,
+                dir = dir,
+                kind = kind,
+                isRegex = isRegex,
+                includeSnippet = includeSnippet,
+                apiKey = settings.daytonaApiKey,
+                apiUrl = settings.daytonaApiUrl,
+            ).onSuccess { raw ->
+                runCatching {
+                    val vmObj = JSONObject(raw)
+                    indexedVmFiles = vmObj.optInt("indexedFiles", 0)
+                    val vmSyms = vmObj.optJSONArray("symbolHits") ?: JSONArray()
+                    for (i in 0 until vmSyms.length()) {
+                        val s = vmSyms.optJSONObject(i) ?: continue
+                        addSym(
+                            s.optString("path"),
+                            s.optString("name"),
+                            s.optString("kind"),
+                            s.optString("signature"),
+                            s.optInt("startLine"),
+                            s.optInt("endLine"),
+                        )
+                    }
+                    val vmLines = vmObj.optJSONArray("lineHits") ?: JSONArray()
+                    for (i in 0 until vmLines.length()) {
+                        val h = vmLines.optJSONObject(i) ?: continue
+                        addLineHit(
+                            h.optString("path"),
+                            h.optInt("line"),
+                            h.optString("enclosingSymbol").ifBlank { null },
+                            if (includeSnippet) h.optString("snippet").ifBlank { null } else null,
+                        )
+                    }
+                    val vmFiles = vmObj.optJSONArray("fileHits") ?: JSONArray()
+                    for (i in 0 until vmFiles.length()) {
+                        vmFiles.optString(i).takeIf { it.isNotBlank() }?.let { fileSeen.add(it) }
+                    }
+                }
+            }
+        }
+
+        if (symArr.length() == 0 && lineArr.length() == 0 && githubProject != null) {
+            val ghHits = gitHubClient.searchCode(githubProject, q, settings.githubToken)
+            for (h in ghHits) {
+                val path = h["path"]?.toString().orEmpty()
+                val lno = (h["line"] as? Number)?.toInt() ?: 0
+                if (path.isNotBlank() && lno > 0) {
+                    addLineHit(
+                        path = path,
+                        line = lno,
+                        enclosing = h["enclosingSymbol"]?.toString(),
+                        snippet = if (includeSnippet) h["snippet"]?.toString() else null,
+                    )
+                } else if (path.isNotBlank()) {
+                    fileSeen.add(path)
+                }
+            }
+        }
+
+        val totalHits = symArr.length() + lineArr.length() + fileSeen.size
+        val out = JSONObject()
+            .put("query", q)
+            .put("symbolHits", symArr)
+            .put("lineHits", lineArr)
+            .put("fileHits", JSONArray(fileSeen.take(25)))
+            .put("summary", "${symArr.length()} simbol, ${lineArr.length()} baris, ${fileSeen.size} file")
+        if (indexedVmFiles > 0) out.put("indexedVmFiles", indexedVmFiles)
+        if (totalHits == 0) out.put("note", "Tidak ditemukan kecocokan untuk '$q'.")
+        return true to out
+    }
+
+    private suspend fun outlineFileUnified(
+        rawPath: String,
+        query: String,
+        ws: VirtualWorkspace,
+        attachmentFiles: Map<String, String>,
+        githubProject: GitHubProjectContext?,
+        settings: AppSettings,
+    ): Pair<Boolean, JSONObject> {
+        val p = WorkspaceEngine.normalizeWorkspacePath(rawPath)
+        val localText = ws.files[p]?.content
+            ?: attachmentFiles[rawPath.trim()]
+            ?: attachmentFiles[p]
+        if (localText != null) {
+            val symbols = WorkspaceToolHelpers.extractFileOutline(localText, query)
+            val totalLines = localText.count { it == '\n' } + 1
+            return true to JSONObject()
+                .put("path", p.ifBlank { rawPath })
+                .put("totalLines", totalLines)
+                .put("symbols", JSONArray(symbols))
+                .put("summary", "${symbols.size} simbol ($totalLines baris)")
+        }
+
+        val sbId = ws.daytonaSandboxId
+        if (!sbId.isNullOrBlank() && settings.daytonaApiKey.isNotBlank()) {
+            val vmRes = daytonaClient.outlineFileInSandbox(
+                sandboxId = sbId,
+                filePath = p,
+                query = query,
+                apiKey = settings.daytonaApiKey,
+                apiUrl = settings.daytonaApiUrl,
+            )
+            vmRes.getOrNull()?.let { rawJson ->
+                runCatching {
+                    val obj = JSONObject(rawJson)
+                    if (obj.optBoolean("ok", false)) {
+                        val syms = obj.optJSONArray("symbols") ?: JSONArray()
+                        val totalLines = obj.optInt("totalLines", 0)
+                        return true to JSONObject()
+                            .put("path", p)
+                            .put("totalLines", totalLines)
+                            .put("symbols", syms)
+                            .put("summary", "${syms.length()} simbol VM ($totalLines baris)")
+                    }
+                }
+            }
+        }
+
+        val ghText = githubProject?.let {
+            gitHubClient.fetchRawFile(it.owner, it.repo, it.branch, p, settings.githubToken)
+        } ?: return false to JSONObject().put("error", "File tidak ditemukan: $rawPath")
+        val symbols = WorkspaceToolHelpers.extractFileOutline(ghText, query)
+        val totalLines = ghText.count { it == '\n' } + 1
+        return true to JSONObject()
+            .put("path", p)
+            .put("totalLines", totalLines)
+            .put("symbols", JSONArray(symbols))
+            .put("summary", "${symbols.size} simbol ($totalLines baris)")
+    }
+
+    private suspend fun readLinesUnified(
+        rawPath: String,
+        startLine: Int?,
+        endLine: Int?,
+        ws: VirtualWorkspace,
+        attachmentFiles: Map<String, String>,
+        githubProject: GitHubProjectContext?,
+        settings: AppSettings,
+        maxChars: Int = 28_000,
+        maxDefaultLines: Int = 260,
+    ): Pair<Boolean, JSONObject> {
+        val p = WorkspaceEngine.normalizeWorkspacePath(rawPath)
+        val localText = ws.files[p]?.content
+            ?: attachmentFiles[rawPath.trim()]
+            ?: attachmentFiles[p]
+        if (localText != null) {
+            val slice = WorkspaceToolHelpers.formatLineNumberedSlice(
+                content = localText,
+                startLine = startLine,
+                endLine = endLine,
+                maxChars = maxChars,
+                maxDefaultLines = maxDefaultLines,
+            )
+            val out = JSONObject()
+                .put("path", p.ifBlank { rawPath })
+                .put("startLine", slice.startLine)
+                .put("endLine", slice.endLine)
+                .put("totalLines", slice.totalLines)
+                .put("truncated", slice.truncated)
+                .put("content", slice.content)
+                .put("summary", "${p.ifBlank { rawPath }} (L${slice.startLine}-L${slice.endLine}/${slice.totalLines})")
+            if (slice.outlineMap.isNotEmpty()) out.put("outlineMap", JSONArray(slice.outlineMap))
+            return true to out
+        }
+
+        val sbId = ws.daytonaSandboxId
+        if (!sbId.isNullOrBlank() && settings.daytonaApiKey.isNotBlank()) {
+            val hasExplicitRange = startLine != null || endLine != null
+            val reqStart = startLine?.coerceAtLeast(1) ?: 1
+            val reqEnd = endLine ?: if (!hasExplicitRange) maxDefaultLines else null
+            val vmRead = daytonaClient.readFile(
+                sandboxId = sbId,
+                filePath = p,
+                startLine = reqStart,
+                endLine = reqEnd,
+                apiKey = settings.daytonaApiKey,
+                apiUrl = settings.daytonaApiUrl,
+            )
+            vmRead.getOrNull()?.let { (rawSlice, totalLines) ->
+                val rawLines = rawSlice.trimEnd('\n').let { if (it.isEmpty()) emptyList() else it.split('\n') }
+                val width = maxOf(3, totalLines.toString().length)
+                val sb = StringBuilder()
+                var actualEnd = reqStart - 1
+                var truncated = !hasExplicitRange && totalLines > maxDefaultLines
+                for ((idx, ln) in rawLines.withIndex()) {
+                    val lineNo = reqStart + idx
+                    val formatted = "${lineNo.toString().padStart(width, ' ')}| $ln"
+                    if (sb.length + formatted.length + 1 > maxChars && sb.isNotEmpty()) {
+                        truncated = true
+                        break
+                    }
+                    if (sb.isNotEmpty()) sb.append('\n')
+                    sb.append(formatted)
+                    actualEnd = lineNo
+                }
+                val out = JSONObject()
+                    .put("path", p)
+                    .put("startLine", if (totalLines == 0) 0 else reqStart)
+                    .put("endLine", maxOf(actualEnd, if (totalLines == 0) 0 else reqStart))
+                    .put("totalLines", totalLines)
+                    .put("truncated", truncated)
+                    .put("content", sb.toString())
+                    .put("summary", "$p (L$reqStart-L${maxOf(actualEnd, reqStart)}/$totalLines)")
+                if ((truncated || totalLines > maxDefaultLines) && !hasExplicitRange) {
+                    daytonaClient.outlineFileInSandbox(
+                        sandboxId = sbId,
+                        filePath = p,
+                        apiKey = settings.daytonaApiKey,
+                        apiUrl = settings.daytonaApiUrl,
+                    ).onSuccess { outlineRaw ->
+                        runCatching {
+                            val syms = JSONObject(outlineRaw).optJSONArray("symbols")
+                            if (syms != null && syms.length() > 0) {
+                                val limited = JSONArray()
+                                for (i in 0 until minOf(syms.length(), 90)) limited.put(syms.getString(i))
+                                out.put("outlineMap", limited)
+                            }
+                        }
+                    }
+                }
+                return true to out
+            }
+        }
+
+        val ghText = githubProject?.let {
+            gitHubClient.fetchRawFile(it.owner, it.repo, it.branch, p, settings.githubToken)
+        } ?: return false to JSONObject().put("error", "File tidak ditemukan: $rawPath")
+        val slice = WorkspaceToolHelpers.formatLineNumberedSlice(
+            content = ghText,
+            startLine = startLine,
+            endLine = endLine,
+            maxChars = maxChars,
+            maxDefaultLines = maxDefaultLines,
+        )
+        val out = JSONObject()
+            .put("path", p)
+            .put("startLine", slice.startLine)
+            .put("endLine", slice.endLine)
+            .put("totalLines", slice.totalLines)
+            .put("truncated", slice.truncated)
+            .put("content", slice.content)
+            .put("summary", "$p (L${slice.startLine}-L${slice.endLine}/${slice.totalLines})")
+        if (slice.outlineMap.isNotEmpty()) out.put("outlineMap", JSONArray(slice.outlineMap))
+        return true to out
+    }
+
     private fun summarizeToolArgs(name: String, a: JSONObject): String = when {
         name.startsWith("sandbox_") -> a.optString("command").ifBlank { if (name == "sandbox_start_preview") "port ${a.optInt("port", 5173)}" else name }
         name == "workspace_init_project" -> a.optString("template", "vite-react-ts").ifBlank { "vite-react-ts" }
-        name == "workspace_search" -> "\"${a.optString("pattern").take(45)}\""
-        name == "workspace_read_file" || name == "workspace_write_file" || name == "workspace_patch_file" || name == "workspace_delete_file" ->
+        name == "code_locate" || name == "workspace_search" -> {
+            val q = a.optString("query").ifBlank { a.optString("pattern") }
+            "\"${q.take(45)}\""
+        }
+        name == "code_outline" || name == "workspace_file_outline" ->
+            WorkspaceEngine.normalizeWorkspacePath(a.optString("path")).ifBlank { name }
+        name == "code_read_lines" || name == "workspace_read_file" || name == "github_read_file" -> {
+            val p = WorkspaceEngine.normalizeWorkspacePath(a.optString("path")).ifBlank { name }
+            if (a.has("startLine") || a.has("endLine")) {
+                val s = if (a.has("startLine")) a.optInt("startLine") else 1
+                val e = if (a.has("endLine")) a.optInt("endLine").toString() else "end"
+                "$p:$s-$e"
+            } else {
+                p
+            }
+        }
+        name == "workspace_write_file" || name == "workspace_patch_file" || name == "workspace_delete_file" ->
             WorkspaceEngine.normalizeWorkspacePath(a.optString("path")).ifBlank { name }
         name == "emergent_update_task" -> "${a.optString("taskId")}:${a.optString("status")}"
         else -> a.optString("path").ifBlank { a.optString("title") }.ifBlank { name }
     }
 
+    private fun buildCodeIntelDeclarations(): List<JSONObject> = listOf(
+        toolDecl(
+            "code_locate",
+            "Cari lokasi simbol (nama class/fungsi/hook dengan Lstart-Lend), baris kode (+ enclosing symbol & snippet), atau nama file secara cepat di repo GitHub, VM Daytona, workspace, dan lampiran besar.",
+            """{"type":"OBJECT","properties":{"query":{"type":"STRING","description":"Nama fungsi/class/variabel, potongan kode, regex, atau fragmen path file."},"dir":{"type":"STRING","description":"Opsional: filter subfolder seperti src/components"},"kind":{"type":"STRING","enum":["all","symbol","text","file"],"description":"Default 'all'. Gunakan 'symbol' untuk lompat langsung ke definisi fungsi/class."},"isRegex":{"type":"BOOLEAN"},"includeSnippet":{"type":"BOOLEAN"}},"required":["query"]}""",
+        ),
+        toolDecl(
+            "code_outline",
+            "Ekstrak peta simbol (class, interface, fun/function, @Composable, hook, heading) beserta rentang baris Lstart-Lend dari file besar tanpa membaca seluruh isi file.",
+            """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"query":{"type":"STRING","description":"Opsional: filter nama simbol"}},"required":["path"]}""",
+        ),
+        toolDecl(
+            "code_read_lines",
+            "Baca baris tertentu dengan nomor baris (NNN| ) dari file workspace, GitHub, Daytona VM, atau lampiran besar. Selalu gunakan startLine/endLine untuk file ribuan baris.",
+            """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"startLine":{"type":"INTEGER"},"endLine":{"type":"INTEGER"}},"required":["path"]}""",
+        ),
+    )
+
     private fun buildWorkspaceDeclarations(): List<JSONObject> = listOf(
         toolDecl("emergent_ask_clarification", "Tampilkan kartu pertanyaan interaktif + rekomendasi AI.", """{"type":"OBJECT","properties":{"title":{"type":"STRING"},"subtitle":{"type":"STRING"},"recommendation":{"type":"STRING"},"questions":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"id":{"type":"STRING"},"question":{"type":"STRING"},"type":{"type":"STRING"},"placeholder":{"type":"STRING"},"allowCustomInput":{"type":"BOOLEAN"},"options":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"id":{"type":"STRING"},"label":{"type":"STRING"},"description":{"type":"STRING"},"recommended":{"type":"BOOLEAN"}},"required":["id","label"]}}},"required":["id","question","type"]}}},"required":["title","questions"]}"""),
-        toolDecl("emergent_set_plan", "Tetapkan Blueprint Plan & daftar task di Emergent Plan Card.", """{"type":"OBJECT","properties":{"title":{"type":"STRING"},"summary":{"type":"STRING"},"stack":{"type":"ARRAY","items":{"type":"STRING"}},"status":{"type":"STRING","enum":["planning","building","verifying","ready","error"]},"tasks":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"id":{"type":"STRING"},"title":{"type":"STRING"},"status":{"type":"STRING","enum":["pending","in_progress","completed","failed"]},"detail":{"type":"STRING"}},"required":["id","title","status"]}}},"required":["title","summary","tasks"]}"""),
+        toolDecl("emergent_set_plan", "Tetapkan Blueprint Plan & daftar task di Emergent Plan Card (gunakan mode='merge' saat menambah task lanjutan tanpa mereset tahap yang sudah selesai).", """{"type":"OBJECT","properties":{"title":{"type":"STRING"},"summary":{"type":"STRING"},"mode":{"type":"STRING","enum":["merge","replace"]},"stack":{"type":"ARRAY","items":{"type":"STRING"}},"status":{"type":"STRING","enum":["planning","building","verifying","ready","error"]},"tasks":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"id":{"type":"STRING"},"title":{"type":"STRING"},"status":{"type":"STRING","enum":["pending","in_progress","completed","failed"]},"detail":{"type":"STRING"}},"required":["id","title","status"]}}},"required":["title","summary","tasks"]}"""),
         toolDecl("emergent_update_task", "Update status satu task di Emergent Plan Card.", """{"type":"OBJECT","properties":{"taskId":{"type":"STRING"},"status":{"type":"STRING","enum":["pending","in_progress","completed","failed"]},"planStatus":{"type":"STRING","enum":["planning","building","verifying","ready","error"]},"detail":{"type":"STRING"}},"required":["taskId","status"]}"""),
         toolDecl("workspace_init_project", "Scaffold proyek baru sekaligus dalam 1 langkah (via CLI resmi di Daytona atau template instan). Gunakan ini daripada menulis package.json/vite.config/tsconfig satu per satu.", """{"type":"OBJECT","properties":{"template":{"type":"STRING","enum":["vite-react-ts","vite-vanilla-ts","nextjs-app","node-express-api","static-html"]},"projectTitle":{"type":"STRING"},"extraDependencies":{"type":"ARRAY","items":{"type":"STRING"}},"installDeps":{"type":"BOOLEAN"},"overwrite":{"type":"BOOLEAN"}},"required":["template"]}"""),
         toolDecl("workspace_list_files", "Daftar file di Emergent Virtual Workspace.", """{"type":"OBJECT","properties":{"dir":{"type":"STRING"},"query":{"type":"STRING"}}}"""),
-        toolDecl("workspace_file_outline", "Ekstrak daftar simbol & nomor baris dari file.", """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"query":{"type":"STRING"}},"required":["path"]}"""),
-        toolDecl("workspace_read_file", "Membaca file di workspace.", """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"startLine":{"type":"INTEGER"},"endLine":{"type":"INTEGER"}},"required":["path"]}"""),
-        toolDecl("workspace_read_files", "Membaca hingga 6 file sekaligus.", """{"type":"OBJECT","properties":{"files":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"path":{"type":"STRING"}},"required":["path"]}}},"required":["files"]}"""),
+        toolDecl("workspace_file_outline", "Ekstrak daftar simbol & rentang nomor baris (Lstart-Lend) dari file (termasuk file VM & GitHub).", """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"query":{"type":"STRING"}},"required":["path"]}"""),
+        toolDecl("workspace_read_file", "Membaca file dengan nomor baris (mendukung startLine/endLine & otomatis menyertakan outlineMap bila file besar).", """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"startLine":{"type":"INTEGER"},"endLine":{"type":"INTEGER"}},"required":["path"]}"""),
+        toolDecl("workspace_read_files", "Membaca hingga 6 file sekaligus (mendukung rentang startLine/endLine per file).", """{"type":"OBJECT","properties":{"files":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"path":{"type":"STRING"},"startLine":{"type":"INTEGER"},"endLine":{"type":"INTEGER"}},"required":["path"]}}},"required":["files"]}"""),
         toolDecl("workspace_write_file", "Menulis atau membuat file fitur/komponen lengkap tanpa placeholder (jangan dipakai untuk config boilerplate awal jika workspace_init_project belum dipanggil).", """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"content":{"type":"STRING"}},"required":["path","content"]}"""),
         toolDecl("workspace_patch_file", "Mengedit blok tertentu pada file yang sudah ada.", """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"startLine":{"type":"INTEGER"},"endLine":{"type":"INTEGER"},"search":{"type":"STRING"},"replace":{"type":"STRING"}},"required":["path","replace"]}"""),
         toolDecl("workspace_delete_file", "Menghapus file dari workspace.", """{"type":"OBJECT","properties":{"path":{"type":"STRING"}},"required":["path"]}"""),
         toolDecl("workspace_verify_project", "Memvalidasi entry point dan kebersihan proyek workspace.", """{"type":"OBJECT","properties":{}}"""),
-        toolDecl("workspace_search", "Mencari teks/regex di file proyek.", """{"type":"OBJECT","properties":{"pattern":{"type":"STRING"},"dir":{"type":"STRING"},"isRegex":{"type":"BOOLEAN"}},"required":["pattern"]}"""),
+        toolDecl("workspace_search", "Mencari simbol, teks/regex + enclosing symbol & snippet di workspace dan Daytona VM.", """{"type":"OBJECT","properties":{"pattern":{"type":"STRING"},"dir":{"type":"STRING"},"isRegex":{"type":"BOOLEAN"}},"required":["pattern"]}"""),
     )
 
     private fun buildGitHubDeclarations(): List<JSONObject> = listOf(
         toolDecl("github_list_files", "Daftar file di GitHub repo terhubung.", """{"type":"OBJECT","properties":{"prefix":{"type":"STRING"}}}"""),
-        toolDecl("github_read_file", "Membaca isi file dari GitHub repo.", """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"startLine":{"type":"INTEGER"},"endLine":{"type":"INTEGER"}},"required":["path"]}"""),
-        toolDecl("github_search_code", "Mencari kode di GitHub repo terhubung.", """{"type":"OBJECT","properties":{"query":{"type":"STRING"}},"required":["query"]}"""),
+        toolDecl("github_read_file", "Membaca isi file bernomor baris dari GitHub repo (otomatis outlineMap bila besar).", """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"startLine":{"type":"INTEGER"},"endLine":{"type":"INTEGER"}},"required":["path"]}"""),
+        toolDecl("github_search_code", "Mencari kode di GitHub repo terhubung dengan nomor baris & enclosing symbol.", """{"type":"OBJECT","properties":{"query":{"type":"STRING"}},"required":["query"]}"""),
     )
 
     private fun buildDaytonaDeclarations(): List<JSONObject> = listOf(
-        toolDecl("sandbox_clone_github", "Clone repository GitHub ke Daytona VM.", """{"type":"OBJECT","properties":{"owner":{"type":"STRING"},"repo":{"type":"STRING"},"branch":{"type":"STRING"}}}"""),
+        toolDecl("sandbox_clone_github", "Clone repository GitHub ke Daytona VM + otomatis membangun indeks simbol & baris.", """{"type":"OBJECT","properties":{"owner":{"type":"STRING"},"repo":{"type":"STRING"},"branch":{"type":"STRING"}}}"""),
         toolDecl("sandbox_run_command", "Jalankan command bash di Daytona Cloud VM.", """{"type":"OBJECT","properties":{"command":{"type":"STRING"}},"required":["command"]}"""),
         toolDecl("sandbox_start_preview", "Start dev server & preview URL di Daytona VM.", """{"type":"OBJECT","properties":{"port":{"type":"INTEGER"}}}"""),
     )
@@ -1546,6 +2393,11 @@ ${chunks[i]}
                 if (!coroutineContext.isActive) throw CancellationException()
                 val toolId = StudioFormatUtils.generateId()
                 val start = System.currentTimeMillis()
+                val prevDemoContent = if (name == "workspace_write_file" || name == "workspace_patch_file") {
+                    ws.files[argsSummary]?.content
+                } else {
+                    null
+                }
                 callbacks.onToolEvent(
                     ToolTraceItem(
                         id = toolId,
@@ -1557,6 +2409,22 @@ ${chunks[i]}
                 )
                 delay(delayMs)
                 val resultSummary = block()
+                val demoDiff = if (name == "workspace_write_file" || name == "workspace_patch_file") {
+                    val nextDemoContent = ws.files[argsSummary]?.content
+                    if (nextDemoContent != null && nextDemoContent != prevDemoContent) {
+                        WorkspaceGitEngine.generateUnifiedFileDiff(
+                            path = argsSummary,
+                            originalText = prevDemoContent.orEmpty(),
+                            modifiedText = nextDemoContent,
+                            status = if (prevDemoContent == null) "added" else "modified",
+                            maxDisplayLines = 70,
+                        )
+                    } else {
+                        null
+                    }
+                } else {
+                    null
+                }
                 callbacks.onToolEvent(
                     ToolTraceItem(
                         id = toolId,
@@ -1566,6 +2434,9 @@ ${chunks[i]}
                         resultSummary = resultSummary,
                         startedAt = start,
                         durationMs = System.currentTimeMillis() - start,
+                        diffLines = demoDiff?.diffLines?.takeIf { it.isNotEmpty() },
+                        diffAdded = demoDiff?.addedLines ?: 0,
+                        diffRemoved = demoDiff?.removedLines ?: 0,
                     )
                 )
             }

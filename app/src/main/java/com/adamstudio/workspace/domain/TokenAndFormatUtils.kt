@@ -209,6 +209,20 @@ object StudioFormatUtils {
         return null
     }
 
+    fun findMatchedMessageId(conv: Conversation, rawQuery: String): String? {
+        val qLower = rawQuery.trim().lowercase()
+        if (qLower.isEmpty()) return null
+        for (i in conv.messages.indices.reversed()) {
+            val msg = conv.messages[i]
+            if (msg.content.contains(qLower, ignoreCase = true) ||
+                msg.thought?.contains(qLower, ignoreCase = true) == true
+            ) {
+                return msg.id
+            }
+        }
+        return null
+    }
+
     fun computeLineDiff(oldText: String, newText: String): List<DiffLine> {
         val oldLines = oldText.split('\n')
         val newLines = newText.split('\n')

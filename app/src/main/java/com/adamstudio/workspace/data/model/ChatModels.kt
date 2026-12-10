@@ -129,6 +129,9 @@ data class ToolTraceItem(
     val startedAt: Long? = null,
     val durationMs: Long? = null,
     val cached: Boolean = false,
+    val diffLines: List<String>? = null,
+    val diffAdded: Int = 0,
+    val diffRemoved: Int = 0,
 )
 
 @Serializable
@@ -391,6 +394,7 @@ data class ActiveStreamState(
     val thought: String = "",
     val statusText: String = "",
     val toolEvents: List<ToolTraceItem> = emptyList(),
+    val attachments: List<Attachment> = emptyList(),
     val clarification: EmergentClarification? = null,
     val plan: EmergentPlan? = null,
     val grounding: GroundingMetadataInfo? = null,
