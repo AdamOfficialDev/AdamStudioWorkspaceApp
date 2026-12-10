@@ -61,3 +61,24 @@ data class DaytonaVmTelemetry(
     val gitDirtyCount: Int = 0,
     val probedAt: Long = System.currentTimeMillis(),
 )
+
+data class DaytonaScreenshotCapture(
+    val viewport: String,
+    val width: Int,
+    val height: Int,
+    val mimeType: String,
+    val base64Data: String,
+    val documentTitle: String = "",
+    val consoleErrors: List<String> = emptyList(),
+    val pageErrors: List<String> = emptyList(),
+    val horizontalOverflowPx: Int = 0,
+    val rootTextLength: Int = 0,
+)
+
+data class DaytonaScreenshotResult(
+    val ok: Boolean,
+    val sandboxId: String? = null,
+    val captures: List<DaytonaScreenshotCapture> = emptyList(),
+    val message: String? = null,
+    val output: String? = null,
+)

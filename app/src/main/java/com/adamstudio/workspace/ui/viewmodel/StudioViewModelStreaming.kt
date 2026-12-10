@@ -593,18 +593,34 @@ internal fun StudioViewModel.startAssistantGeneration(baseConv: Conversation, co
                             scheduleCheckpointSave(urgent = false)
                         }
 
-                        override fun onGeneratedImage(mimeType: String, base64Data: String) {
+                        override fun onGeneratedImage(
+                            mimeType: String,
+                            base64Data: String,
+                            fileName: String?,
+                            badgeLabel: String?,
+                            viewport: String?,
+                            comparisonGroup: String?,
+                        ) {
                             val savedAtt = repository.saveGeneratedImageAttachment(
                                 mimeType = mimeType,
                                 base64Data = base64Data,
-                                namePrefix = "gemini_asset",
+                                namePrefix = if (badgeLabel != null) "visual_qa" else "gemini_asset",
+                                explicitFileName = fileName,
+                                badgeLabel = badgeLabel,
+                                viewport = viewport,
+                                comparisonGroup = comparisonGroup,
                             ) ?: return
                             synchronized(streamLock) {
                                 if (firstTokenAt == null) firstTokenAt = System.currentTimeMillis()
                                 generatedAttachments = generatedAttachments + savedAtt
                                 stateVersion += 1
                             }
-                            requestSnapshotEmit(immediate = true, status = "Gambar AI diterima")
+                            val imgStatus = if (!badgeLabel.isNullOrBlank()) {
+                                "Screenshot Visual QA ($badgeLabel) diterima"
+                            } else {
+                                "Gambar AI diterima"
+                            }
+                            requestSnapshotEmit(immediate = true, status = imgStatus)
                             scheduleCheckpointSave(urgent = true)
                         }
 

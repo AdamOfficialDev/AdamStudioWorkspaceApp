@@ -89,6 +89,9 @@ data class Attachment(
     val tokenCount: Int? = null,
     val tokenExact: Boolean = false,
     val countingTokens: Boolean = false,
+    val badgeLabel: String? = null,
+    val viewport: String? = null,
+    val comparisonGroup: String? = null,
 )
 
 @Serializable
@@ -183,6 +186,8 @@ data class EmergentPlan(
     val title: String,
     val summary: String,
     val stack: List<String> = emptyList(),
+    val filesContract: List<String> = emptyList(),
+    val architectureNotes: String? = null,
     val tasks: List<EmergentPlanTask> = emptyList(),
     val status: String = "planning", // planning | building | verifying | ready | error
     val updatedAt: Long = System.currentTimeMillis(),

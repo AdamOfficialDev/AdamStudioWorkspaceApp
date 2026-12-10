@@ -1,6 +1,10 @@
 package com.adamstudio.workspace.domain
 
 import com.adamstudio.workspace.data.model.WorkspaceFile
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 
 data class CodeSymbolSpan(
     val path: String,
@@ -376,6 +380,39 @@ object WorkspaceToolHelpers {
         return candidates.take(4)
     }
 
+    data class PatchHunk(
+        val startLine: Int? = null,
+        val endLine: Int? = null,
+        val search: String? = null,
+        val replace: String,
+    )
+
+    private fun replaceTrimmedLineSpan(source: String, search: String, replace: String): String? {
+        val normSource = source.replace("\r\n", "\n")
+        val normSearch = search.replace("\r\n", "\n").trim('\n')
+        if (normSearch.isBlank()) return null
+        val srcLines = normSource.split('\n')
+        val needleLines = normSearch.split('\n')
+        if (needleLines.isEmpty() || needleLines.size > srcLines.size) return null
+
+        val trimmedNeedles = needleLines.map { it.trim() }
+        for (start in 0..(srcLines.size - needleLines.size)) {
+            var allMatch = true
+            for (offset in needleLines.indices) {
+                if (srcLines[start + offset].trim() != trimmedNeedles[offset]) {
+                    allMatch = false
+                    break
+                }
+            }
+            if (allMatch) {
+                val head = srcLines.take(start)
+                val tail = srcLines.drop(start + needleLines.size)
+                return (head + replace.replace("\r\n", "\n").split('\n') + tail).joinToString("\n")
+            }
+        }
+        return null
+    }
+
     fun applyPatch(
         original: String,
         startLine: Int?,
@@ -389,10 +426,12 @@ object WorkspaceToolHelpers {
             val e = endLine.coerceIn(s, lines.size)
             val segment = lines.subList(s, e).joinToString("\n")
             val updatedSegment = if (!search.isNullOrEmpty()) {
-                if (!segment.contains(search)) {
-                    return Result.failure(IllegalArgumentException("Teks search tidak ditemukan pada rentang baris $startLine-$endLine."))
+                if (segment.contains(search)) {
+                    segment.replaceFirst(search, replace)
+                } else {
+                    replaceTrimmedLineSpan(segment, search, replace)
+                        ?: return Result.failure(IllegalArgumentException("Teks search tidak ditemukan pada rentang baris $startLine-$endLine."))
                 }
-                segment.replaceFirst(search, replace)
             } else {
                 replace
             }
@@ -405,32 +444,258 @@ object WorkspaceToolHelpers {
         if (search.isNullOrEmpty()) {
             return Result.failure(IllegalArgumentException("Parameter 'search' atau 'startLine'+'endLine' wajib diisi."))
         }
-        if (!original.contains(search)) {
-            return Result.failure(IllegalArgumentException("Teks target tidak ditemukan di file."))
+        if (original.contains(search)) {
+            return Result.success(original.replaceFirst(search, replace))
         }
-        return Result.success(original.replaceFirst(search, replace))
+        val fuzzyReplaced = replaceTrimmedLineSpan(original, search, replace)
+        if (fuzzyReplaced != null) {
+            return Result.success(fuzzyReplaced)
+        }
+        return Result.failure(IllegalArgumentException("Teks target tidak ditemukan di file."))
     }
 
-    fun verifyWorkspaceProject(files: Map<String, WorkspaceFile>): Pair<Boolean, Map<String, Any>> {
+    fun applyMultiPatch(
+        original: String,
+        hunks: List<PatchHunk>,
+    ): Result<String> {
+        if (hunks.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Daftar patch kosong."))
+        }
+        var current = original
+        hunks.forEachIndexed { idx, hunk ->
+            val res = applyPatch(
+                original = current,
+                startLine = hunk.startLine,
+                endLine = hunk.endLine,
+                search = hunk.search,
+                replace = hunk.replace,
+            )
+            if (res.isFailure) {
+                return Result.failure(
+                    IllegalArgumentException("Patch #${idx + 1} gagal: ${res.exceptionOrNull()?.message ?: "tidak cocok"}"),
+                )
+            }
+            current = res.getOrThrow()
+        }
+        return Result.success(current)
+    }
+
+    private val offlinePreviewSupportedPackages = setOf(
+        "react",
+        "react-dom",
+        "lucide-react",
+        "framer-motion",
+        "clsx",
+        "tailwind-merge",
+        "class-variance-authority",
+        "tailwindcss",
+    )
+
+    private val nodeBuiltinModules = setOf(
+        "fs", "path", "os", "url", "http", "https", "crypto", "stream", "util",
+        "events", "buffer", "child_process", "process", "assert", "zlib", "net", "tls",
+    )
+
+    private val importSpecifierRegex = Regex(
+        """(?:^|\n)\s*(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"\n]+)['"]|import\(\s*['"]([^'"\n]+)['"]\s*\)""",
+    )
+
+    private fun resolveWorkspaceImportPath(fromPath: String, specifier: String, fileKeys: Set<String>): String? {
+        val resolvedBase = if (specifier.startsWith("@/")) {
+            "src/" + specifier.removePrefix("@/")
+        } else {
+            val parts = fromPath.split('/').dropLast(1).toMutableList()
+            for (seg in specifier.split('/')) {
+                when {
+                    seg.isEmpty() || seg == "." -> Unit
+                    seg == ".." -> if (parts.isNotEmpty()) parts.removeAt(parts.lastIndex)
+                    else -> parts.add(seg)
+                }
+            }
+            parts.joinToString("/")
+        }
+        val candidates = listOf(
+            resolvedBase,
+            "$resolvedBase.tsx",
+            "$resolvedBase.ts",
+            "$resolvedBase.jsx",
+            "$resolvedBase.js",
+            "$resolvedBase.json",
+            "$resolvedBase.css",
+            "$resolvedBase/index.tsx",
+            "$resolvedBase/index.ts",
+            "$resolvedBase/index.jsx",
+            "$resolvedBase/index.js",
+        )
+        return candidates.firstOrNull { it in fileKeys }
+    }
+
+    private fun extractPackageName(specifier: String): String {
+        return if (specifier.startsWith("@")) {
+            specifier.split('/').take(2).joinToString("/")
+        } else {
+            specifier.substringBefore('/')
+        }
+    }
+
+    private fun hasUnbalancedBraces(code: String): Boolean {
+        var braces = 0
+        var inStr: Char? = null
+        var esc = false
+        var inLineComment = false
+        var inBlockComment = false
+        var i = 0
+        while (i < code.length) {
+            val ch = code[i]
+            val next = code.getOrNull(i + 1)
+            if (inLineComment) {
+                if (ch == '\n') inLineComment = false
+                i += 1
+                continue
+            }
+            if (inBlockComment) {
+                if (ch == '*' && next == '/') {
+                    inBlockComment = false
+                    i += 2
+                    continue
+                }
+                i += 1
+                continue
+            }
+            if (inStr != null) {
+                if (esc) {
+                    esc = false
+                } else if (ch == '\\') {
+                    esc = true
+                } else if (ch == inStr) {
+                    inStr = null
+                }
+                i += 1
+                continue
+            }
+            if (ch == '/' && next == '/') {
+                inLineComment = true
+                i += 2
+                continue
+            }
+            if (ch == '/' && next == '*') {
+                inBlockComment = true
+                i += 2
+                continue
+            }
+            if (ch == '"' || ch == '\'' || ch == '`') {
+                inStr = ch
+            } else if (ch == '{') {
+                braces += 1
+            } else if (ch == '}') {
+                braces -= 1
+                if (braces < -2) return true
+            }
+            i += 1
+        }
+        return kotlin.math.abs(braces) > 1
+    }
+
+    fun verifyWorkspaceProject(
+        files: Map<String, WorkspaceFile>,
+        daytonaActive: Boolean = false,
+    ): Pair<Boolean, Map<String, Any>> {
         val paths = files.keys.toList()
         val issues = mutableListOf<String>()
+        val warnings = mutableListOf<String>()
+
         if (paths.isEmpty()) {
             issues.add("Workspace masih kosong (belum ada file).")
-        } else {
-            val entry = WorkspaceEngine.pickEntryPath(files)
-            if (entry.isBlank()) issues.add("Entry file tidak ditemukan.")
-            val todoRegex = Regex("""//\s*TODO|\.\.\.\s*rest of code""", RegexOption.IGNORE_CASE)
-            for ((path, file) in files) {
-                if (todoRegex.containsMatchIn(file.content)) {
-                    issues.add("$path mengandung placeholder TODO/kode disingkat.")
+            return false to mapOf(
+                "ok" to false,
+                "fileCount" to 0,
+                "entryPath" to "",
+                "issues" to issues,
+                "warnings" to warnings,
+            )
+        }
+
+        val entry = WorkspaceEngine.pickEntryPath(files)
+        if (entry.isBlank()) {
+            issues.add("Entry file tidak ditemukan.")
+        }
+
+        val todoRegex = Regex("""//\s*(?:TODO|FIXME)\b|\.\.\.\s*rest of code""", RegexOption.IGNORE_CASE)
+        val declaredPkgDeps = mutableSetOf<String>()
+        files["package.json"]?.content?.let { pkgRaw ->
+            runCatching {
+                val pkgJson = Json.parseToJsonElement(pkgRaw).jsonObject
+                listOf("dependencies", "devDependencies", "peerDependencies").forEach { key ->
+                    (pkgJson[key] as? JsonObject)?.keys?.forEach { dep -> declaredPkgDeps.add(dep) }
+                }
+            }.onFailure {
+                issues.add("package.json bukan JSON valid: ${it.message}")
+            }
+        }
+
+        val fileKeys = files.keys
+        val codeExtRegex = Regex("""\.(tsx|ts|jsx|js)$""", RegexOption.IGNORE_CASE)
+        for ((path, file) in files) {
+            if (todoRegex.containsMatchIn(file.content)) {
+                issues.add("$path mengandung placeholder TODO/FIXME atau kode disingkat.")
+            }
+            if (path.endsWith(".json", ignoreCase = true) && path != "package.json") {
+                runCatching {
+                    val elem = Json.parseToJsonElement(file.content)
+                    if (elem !is JsonObject && elem !is JsonArray) {
+                        issues.add("$path memiliki struktur JSON tidak valid.")
+                    }
+                }.onFailure {
+                    issues.add("$path memiliki sintaks JSON tidak valid.")
+                }
+            }
+            if (codeExtRegex.containsMatchIn(path)) {
+                if (hasUnbalancedBraces(file.content)) {
+                    issues.add("$path kemungkinan memiliki kurung kurawal `{ }` tidak seimbang / kode terpotong.")
+                }
+
+                importSpecifierRegex.findAll(file.content).forEach { m ->
+                    val spec = m.groupValues[1].ifBlank { m.groupValues[2] }.trim()
+                    if (spec.isBlank()) return@forEach
+                    if (spec.startsWith(".") || spec.startsWith("@/")) {
+                        val resolved = resolveWorkspaceImportPath(path, spec, fileKeys)
+                        if (resolved == null) {
+                            issues.add("$path mengimpor modul lokal '$spec' yang tidak ada di workspace.")
+                        }
+                    } else if (!spec.startsWith("http://") && !spec.startsWith("https://") && !spec.startsWith("node:")) {
+                        val pkg = extractPackageName(spec)
+                        if (pkg !in nodeBuiltinModules) {
+                            if (!daytonaActive && pkg !in offlinePreviewSupportedPackages) {
+                                issues.add(
+                                    "$path mengimpor paket '$pkg' yang tidak didukung oleh Preview WebView Lokal (tanpa Daytona VM). Gunakan paket inti atau aktifkan Daytona VM.",
+                                )
+                            } else if (daytonaActive && declaredPkgDeps.isNotEmpty() && pkg !in declaredPkgDeps) {
+                                warnings.add("$path mengimpor '$pkg' yang belum tercantum di package.json — pastikan sudah di-install.")
+                            }
+                        }
+                    }
                 }
             }
         }
+
+        // Verify React root component exports
+        val reactEntry = listOf("src/App.tsx", "src/App.jsx", "App.tsx", "App.jsx")
+            .firstOrNull { files.containsKey(it) }
+        if (reactEntry != null) {
+            val content = files[reactEntry]!!.content
+            val hasExport = Regex("""export\s+default\b|export\s+(?:function|const|class)\s+App\b""").containsMatchIn(content)
+            if (!hasExport) {
+                issues.add("$reactEntry belum mengekspor komponen App (`export default` atau `export function App`).")
+            }
+        }
+
         return (issues.isEmpty()) to mapOf(
             "ok" to issues.isEmpty(),
             "fileCount" to paths.size,
-            "entryPath" to WorkspaceEngine.pickEntryPath(files),
+            "entryPath" to entry,
+            "daytonaActive" to daytonaActive,
             "issues" to issues,
+            "warnings" to warnings,
         )
     }
 }

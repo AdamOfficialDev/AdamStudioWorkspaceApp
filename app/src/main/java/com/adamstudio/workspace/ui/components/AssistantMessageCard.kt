@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -48,11 +49,13 @@ import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CompareArrows
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.FormatQuote
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RocketLaunch
@@ -383,12 +386,51 @@ internal fun AssistantMessageCard(
                             }
 
                             if (attachments.isNotEmpty()) {
+                                val pairedComparisonGroups = remember(attachments) {
+                                    attachments
+                                        .filter {
+                                            it.kind == "image" &&
+                                                !it.comparisonGroup.isNullOrBlank() &&
+                                                (!it.data.isNullOrBlank() || !it.previewUri.isNullOrBlank())
+                                        }
+                                        .groupBy { it.comparisonGroup.orEmpty() }
+                                        .filterValues { it.size >= 2 }
+                                }
+                                val renderedGroupKeys = remember(attachments) { mutableSetOf<String>() }
+                                renderedGroupKeys.clear()
+
                                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     attachments.forEach { att ->
                                         val isImg = att.kind == "image" && (!att.data.isNullOrBlank() || !att.previewUri.isNullOrBlank())
                                         val isAudio = att.kind.equals("audio", ignoreCase = true) || att.mimeType.startsWith("audio/", ignoreCase = true)
                                         val isVideo = att.kind.equals("video", ignoreCase = true) || att.mimeType.startsWith("video/", ignoreCase = true)
-                                        if (isImg) {
+                                        val groupKey = att.comparisonGroup?.takeIf { it.isNotBlank() }
+                                        val pairedItems = if (isImg && groupKey != null) pairedComparisonGroups[groupKey] else null
+
+                                        if (isImg && pairedItems != null && groupKey != null) {
+                                            if (renderedGroupKeys.add(groupKey)) {
+                                                VisualQaComparisonCard(
+                                                    items = pairedItems,
+                                                    onOpenPreview = { target ->
+                                                        onOpenDialog(
+                                                            StudioDialog.ImagePreview(
+                                                                dataBase64 = target.data.orEmpty(),
+                                                                mimeType = target.mimeType,
+                                                                title = "${target.badgeLabel ?: "Preview"} • ${target.viewport ?: target.name}",
+                                                                filePath = target.previewUri,
+                                                            ),
+                                                        )
+                                                    },
+                                                    onSaveImageToWorkspace = onSaveImageToWorkspace,
+                                                )
+                                            }
+                                        } else if (isImg) {
+                                            val badgeAccent = when {
+                                                att.badgeLabel.equals("Before", ignoreCase = true) -> colors.amber
+                                                att.badgeLabel.equals("After", ignoreCase = true) -> colors.emerald
+                                                else -> colors.violet
+                                            }
+                                            val isWebp = att.mimeType.equals("image/webp", ignoreCase = true)
                                             Surface(
                                                 shape = RoundedCornerShape(14.dp),
                                                 color = colors.secondary.copy(alpha = 0.55f),
@@ -405,7 +447,7 @@ internal fun AssistantMessageCard(
                                                                     StudioDialog.ImagePreview(
                                                                         dataBase64 = att.data.orEmpty(),
                                                                         mimeType = att.mimeType,
-                                                                        title = att.name,
+                                                                        title = att.badgeLabel?.let { b -> "$b • ${att.viewport ?: att.name}" } ?: att.name,
                                                                         filePath = att.previewUri,
                                                                     ),
                                                                 )
@@ -413,10 +455,51 @@ internal fun AssistantMessageCard(
                                                     ) {
                                                         StudioCoilAttachmentImage(
                                                             attachment = att,
-                                                            contentDescription = att.name,
+                                                            contentDescription = att.badgeLabel?.let { b -> "Screenshot $b ${att.viewport.orEmpty()}" } ?: att.name,
                                                             contentScale = ContentScale.Fit,
                                                             modifier = Modifier.fillMaxSize(),
                                                         )
+                                                        if (!att.badgeLabel.isNullOrBlank() || !att.viewport.isNullOrBlank()) {
+                                                            Row(
+                                                                modifier = Modifier
+                                                                    .align(Alignment.TopStart)
+                                                                    .padding(8.dp),
+                                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                            ) {
+                                                                att.badgeLabel?.takeIf { it.isNotBlank() }?.let { badge ->
+                                                                    Surface(
+                                                                        shape = RoundedCornerShape(8.dp),
+                                                                        color = badgeAccent.copy(alpha = 0.88f),
+                                                                    ) {
+                                                                        Text(
+                                                                            text = badge.uppercase(Locale.US),
+                                                                            style = MaterialTheme.typography.labelSmall,
+                                                                            fontFamily = JetBrainsMonoFontFamily,
+                                                                            fontSize = 9.5.sp,
+                                                                            fontWeight = FontWeight.Bold,
+                                                                            color = Color.White,
+                                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                                                        )
+                                                                    }
+                                                                }
+                                                                att.viewport?.takeIf { it.isNotBlank() }?.let { vp ->
+                                                                    Surface(
+                                                                        shape = RoundedCornerShape(8.dp),
+                                                                        color = Color.Black.copy(alpha = 0.68f),
+                                                                    ) {
+                                                                        Text(
+                                                                            text = vp,
+                                                                            style = MaterialTheme.typography.labelSmall,
+                                                                            fontFamily = JetBrainsMonoFontFamily,
+                                                                            fontSize = 9.5.sp,
+                                                                            color = Color.White,
+                                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                                                        )
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
                                                         Surface(
                                                             shape = RoundedCornerShape(8.dp),
                                                             color = Color.Black.copy(alpha = 0.62f),
@@ -459,12 +542,34 @@ internal fun AssistantMessageCard(
                                                                 maxLines = 1,
                                                                 overflow = TextOverflow.Ellipsis,
                                                             )
-                                                            Text(
-                                                                text = StudioFormatUtils.formatBytes(att.size),
-                                                                style = MaterialTheme.typography.labelSmall,
-                                                                fontSize = 10.sp,
-                                                                color = colors.mutedForeground,
-                                                            )
+                                                            Row(
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                            ) {
+                                                                Text(
+                                                                    text = StudioFormatUtils.formatBytes(att.size),
+                                                                    style = MaterialTheme.typography.labelSmall,
+                                                                    fontSize = 10.sp,
+                                                                    color = colors.mutedForeground,
+                                                                )
+                                                                if (isWebp) {
+                                                                    Surface(
+                                                                        shape = RoundedCornerShape(4.dp),
+                                                                        color = colors.emerald.copy(alpha = 0.14f),
+                                                                        border = BorderStroke(0.8.dp, colors.emerald.copy(alpha = 0.35f)),
+                                                                    ) {
+                                                                        Text(
+                                                                            text = "WEBP",
+                                                                            style = MaterialTheme.typography.labelSmall,
+                                                                            fontFamily = JetBrainsMonoFontFamily,
+                                                                            fontSize = 8.5.sp,
+                                                                            fontWeight = FontWeight.Bold,
+                                                                            color = colors.emerald,
+                                                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                                                                        )
+                                                                    }
+                                                                }
+                                                            }
                                                         }
                                                         Spacer(Modifier.width(8.dp))
                                                         StudioInteractiveSurface(
@@ -946,6 +1051,196 @@ private fun GroundingSourcesBlock(grounding: GroundingMetadataInfo) {
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.widthIn(max = 180.dp),
                             )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VisualQaComparisonCard(
+    items: List<Attachment>,
+    onOpenPreview: (Attachment) -> Unit,
+    onSaveImageToWorkspace: (Attachment) -> Unit,
+) {
+    val colors = LocalStudioColors.current
+    val sorted = remember(items) {
+        items.sortedBy {
+            when {
+                it.badgeLabel.equals("Before", ignoreCase = true) -> 0
+                it.badgeLabel.equals("After", ignoreCase = true) -> 1
+                else -> 2
+            }
+        }
+    }
+    val viewportTitle = sorted.firstNotNullOfOrNull { it.viewport?.takeIf { v -> v.isNotBlank() } } ?: "Viewport"
+    val allWebp = sorted.all { it.mimeType.equals("image/webp", ignoreCase = true) }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = colors.secondary.copy(alpha = 0.55f),
+        border = BorderStroke(1.dp, colors.border),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.CompareArrows,
+                        contentDescription = null,
+                        tint = colors.violet,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = "Visual QA • $viewportTitle",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.foreground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (allWebp) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = colors.emerald.copy(alpha = 0.14f),
+                        border = BorderStroke(0.8.dp, colors.emerald.copy(alpha = 0.35f)),
+                    ) {
+                        Text(
+                            text = "WEBP",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.emerald,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                sorted.take(2).forEach { item ->
+                    val badgeText = item.badgeLabel?.takeIf { it.isNotBlank() } ?: "Preview"
+                    val isBefore = badgeText.equals("Before", ignoreCase = true)
+                    val badgeAccent = if (isBefore) colors.amber else colors.emerald
+
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = colors.card,
+                        border = BorderStroke(1.dp, badgeAccent.copy(alpha = 0.42f)),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(148.dp)
+                                    .clickable { onOpenPreview(item) }
+                                    .testTag("visual_qa_preview_${item.id}"),
+                            ) {
+                                StudioCoilAttachmentImage(
+                                    attachment = item,
+                                    contentDescription = "Screenshot $badgeText $viewportTitle",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = badgeAccent.copy(alpha = 0.9f),
+                                    modifier = Modifier
+                                        .align(Alignment.TopStart)
+                                        .padding(6.dp),
+                                ) {
+                                    Text(
+                                        text = badgeText.uppercase(Locale.US),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontSize = 8.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = Color.Black.copy(alpha = 0.62f),
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.ZoomIn,
+                                        contentDescription = "Zoom $badgeText",
+                                        tint = Color.White,
+                                        modifier = Modifier
+                                            .padding(4.dp)
+                                            .size(12.dp),
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = StudioFormatUtils.formatBytes(item.size),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 9.5.sp,
+                                    color = colors.mutedForeground,
+                                    maxLines = 1,
+                                )
+                                StudioInteractiveSurface(
+                                    onClick = { onSaveImageToWorkspace(item) },
+                                    shape = RoundedCornerShape(7.dp),
+                                    color = colors.primary.copy(alpha = 0.12f),
+                                    borderColor = colors.primary.copy(alpha = 0.35f),
+                                    pressedScale = 0.94f,
+                                    modifier = Modifier.testTag("save_generated_image_${item.id}"),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Save,
+                                            contentDescription = "Simpan $badgeText ke workspace",
+                                            tint = colors.primary,
+                                            modifier = Modifier.size(12.dp),
+                                        )
+                                        Text(
+                                            text = "Simpan",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colors.primary,
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }

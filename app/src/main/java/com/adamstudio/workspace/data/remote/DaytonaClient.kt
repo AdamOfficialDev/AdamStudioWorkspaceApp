@@ -552,4 +552,28 @@ class DaytonaClient(
         apiKey: String,
         apiUrl: String? = null,
     ): Result<String> = outlineFileInSandboxImpl(sandboxId, toolboxBaseUrl, filePath, query, apiKey, apiUrl)
+
+    suspend fun capturePreviewScreenshots(
+        sandboxId: String?,
+        projectId: String = "",
+        files: List<Pair<String, String>> = emptyList(),
+        deletedPaths: List<String> = emptyList(),
+        port: Int = 5173,
+        route: String = "/",
+        viewports: List<String> = listOf("desktop", "mobile"),
+        fullPage: Boolean = false,
+        apiKey: String,
+        apiUrl: String? = null,
+    ): DaytonaScreenshotResult = capturePreviewScreenshotsImpl(
+        sandboxId = sandboxId,
+        projectId = projectId,
+        files = files,
+        deletedPaths = deletedPaths,
+        port = port,
+        route = route,
+        viewports = viewports,
+        fullPage = fullPage,
+        apiKey = apiKey,
+        apiUrl = apiUrl,
+    )
 }

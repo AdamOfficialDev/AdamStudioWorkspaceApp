@@ -297,6 +297,10 @@ class StudioRepository(
         mimeType: String,
         base64Data: String,
         namePrefix: String = "gemini_image",
+        explicitFileName: String? = null,
+        badgeLabel: String? = null,
+        viewport: String? = null,
+        comparisonGroup: String? = null,
     ): Attachment? {
         val cleanB64 = base64Data.trim()
         if (cleanB64.isEmpty()) return null
@@ -304,7 +308,7 @@ class StudioRepository(
         if (bytes.isEmpty()) return null
         val id = java.util.UUID.randomUUID().toString()
         val ext = attachmentExtension(mimeType, "")
-        val fileName = "${namePrefix}_${System.currentTimeMillis()}.$ext"
+        val fileName = explicitFileName?.takeIf { it.isNotBlank() } ?: "${namePrefix}_${System.currentTimeMillis()}.$ext"
         val dir = attachmentsDir
         val savedPath = if (dir != null) {
             val targetFile = File(dir, "$id.$ext")
@@ -316,16 +320,20 @@ class StudioRepository(
         } else {
             null
         }
+        val resolvedMime = mimeType.ifBlank { "image/png" }
         return Attachment(
             id = id,
             kind = "image",
             name = fileName,
-            mimeType = mimeType.ifBlank { "image/png" },
+            mimeType = resolvedMime,
             size = bytes.size.toLong(),
-            data = if (bytes.size <= 900_000) cleanB64 else null,
+            data = if (savedPath == null && bytes.size <= 900_000) cleanB64 else null,
             previewUri = savedPath,
             tokenCount = 258,
             tokenExact = true,
+            badgeLabel = badgeLabel,
+            viewport = viewport,
+            comparisonGroup = comparisonGroup,
         )
     }
 

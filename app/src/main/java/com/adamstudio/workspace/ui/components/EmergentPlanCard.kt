@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Code
@@ -399,6 +400,82 @@ fun EmergentPlanCard(
                                             color = colors.foreground.copy(alpha = 0.9f),
                                             maxLines = 1,
                                         )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 3b. Architecture Contract & Target Files
+                    if (plan.filesContract.isNotEmpty() || !plan.architectureNotes.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(11.dp),
+                            color = colors.background.copy(alpha = 0.52f),
+                            border = BorderStroke(1.dp, colors.border.copy(alpha = 0.72f)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 11.dp, vertical = 9.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.AccountTree,
+                                        contentDescription = null,
+                                        tint = colors.primary,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Text(
+                                        text = if (plan.filesContract.isNotEmpty()) {
+                                            "Kontrak Arsitektur (${plan.filesContract.size} file)"
+                                        } else {
+                                            "Kontrak Arsitektur"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.foreground,
+                                    )
+                                }
+                                plan.architectureNotes?.takeIf { it.isNotBlank() }?.let { notes ->
+                                    MarkdownInlineText(
+                                        text = notes,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 11.sp,
+                                            lineHeight = 15.sp,
+                                        ),
+                                        color = colors.mutedForeground,
+                                    )
+                                }
+                                if (plan.filesContract.isNotEmpty()) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        plan.filesContract.forEach { targetPath ->
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = colors.card.copy(alpha = 0.85f),
+                                                border = BorderStroke(0.8.dp, colors.border),
+                                            ) {
+                                                Text(
+                                                    text = targetPath,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontFamily = JetBrainsMonoFontFamily,
+                                                    fontSize = 9.5.sp,
+                                                    color = colors.primary,
+                                                    maxLines = 1,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }

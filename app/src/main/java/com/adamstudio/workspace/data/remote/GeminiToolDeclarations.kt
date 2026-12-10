@@ -4,6 +4,13 @@ import com.adamstudio.workspace.domain.WorkspaceEngine
 import org.json.JSONObject
 
 internal fun summarizeToolArgs(name: String, a: JSONObject): String = when {
+    name == "sandbox_capture_screenshot" -> {
+        val phase = a.optString("phase", "check").ifBlank { "check" }
+        val vps = a.optJSONArray("viewports")?.let { arr ->
+            (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }.joinToString("+")
+        }.orEmpty().ifBlank { "desktop+mobile" }
+        "$phase ($vps)"
+    }
     name.startsWith("sandbox_") -> a.optString("command").ifBlank { if (name == "sandbox_start_preview") "port ${a.optInt("port", 5173)}" else name }
     name == "workspace_init_project" -> a.optString("template", "vite-react-ts").ifBlank { "vite-react-ts" }
     name == "code_locate" || name == "workspace_search" -> {
@@ -21,6 +28,10 @@ internal fun summarizeToolArgs(name: String, a: JSONObject): String = when {
         } else {
             p
         }
+    }
+    name == "workspace_write_files" -> {
+        val count = a.optJSONArray("files")?.length() ?: 0
+        "$count file (batch)"
     }
     name == "workspace_write_file" || name == "workspace_patch_file" || name == "workspace_delete_file" ->
         WorkspaceEngine.normalizeWorkspacePath(a.optString("path")).ifBlank { name }
@@ -48,17 +59,30 @@ internal fun buildCodeIntelDeclarations(): List<JSONObject> = listOf(
 
 internal fun buildWorkspaceDeclarations(): List<JSONObject> = listOf(
     toolDecl("emergent_ask_clarification", "Tampilkan kartu pertanyaan interaktif + rekomendasi AI.", """{"type":"OBJECT","properties":{"title":{"type":"STRING"},"subtitle":{"type":"STRING"},"recommendation":{"type":"STRING"},"questions":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"id":{"type":"STRING"},"question":{"type":"STRING"},"type":{"type":"STRING"},"placeholder":{"type":"STRING"},"allowCustomInput":{"type":"BOOLEAN"},"options":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"id":{"type":"STRING"},"label":{"type":"STRING"},"description":{"type":"STRING"},"recommended":{"type":"BOOLEAN"}},"required":["id","label"]}}},"required":["id","question","type"]}}},"required":["title","questions"]}"""),
-    toolDecl("emergent_set_plan", "Tetapkan Blueprint Plan & daftar task di Emergent Plan Card (gunakan mode='merge' saat menambah task lanjutan tanpa mereset tahap yang sudah selesai).", """{"type":"OBJECT","properties":{"title":{"type":"STRING"},"summary":{"type":"STRING"},"mode":{"type":"STRING","enum":["merge","replace"]},"stack":{"type":"ARRAY","items":{"type":"STRING"}},"status":{"type":"STRING","enum":["planning","building","verifying","ready","error"]},"tasks":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"id":{"type":"STRING"},"title":{"type":"STRING"},"status":{"type":"STRING","enum":["pending","in_progress","completed","failed"]},"detail":{"type":"STRING"}},"required":["id","title","status"]}}},"required":["title","summary","tasks"]}"""),
+    toolDecl(
+        "emergent_set_plan",
+        "Tetapkan Blueprint Plan, kontrak arsitektur (filesContract & architectureNotes), dan daftar task di Emergent Plan Card (gunakan mode='merge' saat menambah task lanjutan tanpa mereset tahap yang sudah selesai).",
+        """{"type":"OBJECT","properties":{"title":{"type":"STRING"},"summary":{"type":"STRING"},"mode":{"type":"STRING","enum":["merge","replace"]},"stack":{"type":"ARRAY","items":{"type":"STRING"}},"filesContract":{"type":"ARRAY","items":{"type":"STRING"},"description":"Daftar path file target yang akan dibuat/diubah agar konsisten antar putaran."},"architectureNotes":{"type":"STRING","description":"Kontrak tipe data bersama, struktur state/rute, dan token desain singkat."},"status":{"type":"STRING","enum":["planning","building","verifying","ready","error"]},"tasks":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"id":{"type":"STRING"},"title":{"type":"STRING"},"status":{"type":"STRING","enum":["pending","in_progress","completed","failed"]},"detail":{"type":"STRING"}},"required":["id","title","status"]}}},"required":["title","summary","tasks"]}""",
+    ),
     toolDecl("emergent_update_task", "Update status satu task di Emergent Plan Card.", """{"type":"OBJECT","properties":{"taskId":{"type":"STRING"},"status":{"type":"STRING","enum":["pending","in_progress","completed","failed"]},"planStatus":{"type":"STRING","enum":["planning","building","verifying","ready","error"]},"detail":{"type":"STRING"}},"required":["taskId","status"]}"""),
     toolDecl("workspace_init_project", "Scaffold proyek baru sekaligus dalam 1 langkah (via CLI resmi di Daytona atau template instan). Gunakan ini daripada menulis package.json/vite.config/tsconfig satu per satu.", """{"type":"OBJECT","properties":{"template":{"type":"STRING","enum":["vite-react-ts","vite-vanilla-ts","nextjs-app","node-express-api","static-html"]},"projectTitle":{"type":"STRING"},"extraDependencies":{"type":"ARRAY","items":{"type":"STRING"}},"installDeps":{"type":"BOOLEAN"},"overwrite":{"type":"BOOLEAN"}},"required":["template"]}"""),
     toolDecl("workspace_list_files", "Daftar file di Emergent Virtual Workspace.", """{"type":"OBJECT","properties":{"dir":{"type":"STRING"},"query":{"type":"STRING"}}}"""),
     toolDecl("workspace_file_outline", "Ekstrak daftar simbol & rentang nomor baris (Lstart-Lend) dari file (termasuk file VM & GitHub).", """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"query":{"type":"STRING"}},"required":["path"]}"""),
     toolDecl("workspace_read_file", "Membaca file dengan nomor baris (mendukung startLine/endLine & otomatis menyertakan outlineMap bila file besar).", """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"startLine":{"type":"INTEGER"},"endLine":{"type":"INTEGER"}},"required":["path"]}"""),
     toolDecl("workspace_read_files", "Membaca hingga 6 file sekaligus (mendukung rentang startLine/endLine per file).", """{"type":"OBJECT","properties":{"files":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"path":{"type":"STRING"},"startLine":{"type":"INTEGER"},"endLine":{"type":"INTEGER"}},"required":["path"]}}},"required":["files"]}"""),
-    toolDecl("workspace_write_file", "Menulis atau membuat file fitur/komponen lengkap tanpa placeholder (jangan dipakai untuk config boilerplate awal jika workspace_init_project belum dipanggil).", """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"content":{"type":"STRING"}},"required":["path","content"]}"""),
-    toolDecl("workspace_patch_file", "Mengedit blok tertentu pada file yang sudah ada.", """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"startLine":{"type":"INTEGER"},"endLine":{"type":"INTEGER"},"search":{"type":"STRING"},"replace":{"type":"STRING"}},"required":["path","replace"]}"""),
+    toolDecl("workspace_write_file", "Menulis atau membuat satu file fitur/komponen lengkap tanpa placeholder.", """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"content":{"type":"STRING"}},"required":["path","content"]}"""),
+    toolDecl(
+        "workspace_write_files",
+        "Menulis atau memperbarui hingga 8 file sekaligus dalam 1 putaran untuk menghemat langkah build.",
+        """{"type":"OBJECT","properties":{"files":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"path":{"type":"STRING"},"content":{"type":"STRING"}},"required":["path","content"]}}},"required":["files"]}""",
+    ),
+    toolDecl(
+        "workspace_patch_file",
+        "Mengedit satu atau beberapa blok (hunk) pada file yang sudah ada tanpa menulis ulang seluruh file.",
+        """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"startLine":{"type":"INTEGER"},"endLine":{"type":"INTEGER"},"search":{"type":"STRING"},"replace":{"type":"STRING"},"patches":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"startLine":{"type":"INTEGER"},"endLine":{"type":"INTEGER"},"search":{"type":"STRING"},"replace":{"type":"STRING"}},"required":["replace"]}}},"required":["path"]}""",
+    ),
     toolDecl("workspace_delete_file", "Menghapus file dari workspace.", """{"type":"OBJECT","properties":{"path":{"type":"STRING"}},"required":["path"]}"""),
-    toolDecl("workspace_verify_project", "Memvalidasi entry point dan kebersihan proyek workspace.", """{"type":"OBJECT","properties":{}}"""),
+    toolDecl("workspace_verify_project", "Memvalidasi import/export, kelengkapan kode, batas runtime lokal vs Daytona, dan menjalankan typecheck/build (jika Daytona aktif).", """{"type":"OBJECT","properties":{}}"""),
     toolDecl("workspace_search", "Mencari simbol, teks/regex + enclosing symbol & snippet di workspace dan Daytona VM.", """{"type":"OBJECT","properties":{"pattern":{"type":"STRING"},"dir":{"type":"STRING"},"isRegex":{"type":"BOOLEAN"}},"required":["pattern"]}"""),
 )
 
@@ -72,6 +96,11 @@ internal fun buildDaytonaDeclarations(): List<JSONObject> = listOf(
     toolDecl("sandbox_clone_github", "Clone repository GitHub ke Daytona VM + otomatis membangun indeks simbol & baris.", """{"type":"OBJECT","properties":{"owner":{"type":"STRING"},"repo":{"type":"STRING"},"branch":{"type":"STRING"}}}"""),
     toolDecl("sandbox_run_command", "Jalankan command bash di Daytona Cloud VM.", """{"type":"OBJECT","properties":{"command":{"type":"STRING"}},"required":["command"]}"""),
     toolDecl("sandbox_start_preview", "Start dev server & preview URL di Daytona VM.", """{"type":"OBJECT","properties":{"port":{"type":"INTEGER"}}}"""),
+    toolDecl(
+        "sandbox_capture_screenshot",
+        "Tangkap screenshot visual asli di Daytona VM (Desktop 1440x900 & Mobile 390x844), konversi ke WebP ringan untuk user & inspeksi AI, plus cek console/pageerror dan horizontal overflow.",
+        """{"type":"OBJECT","properties":{"port":{"type":"INTEGER","description":"Port server preview di VM (default 5173)."},"route":{"type":"STRING","description":"Path halaman yang akan difoto (default '/')."},"viewports":{"type":"ARRAY","items":{"type":"STRING","enum":["desktop","mobile","tablet"]},"description":"Default ['desktop','mobile'] untuk memeriksa responsivitas penuh."},"phase":{"type":"STRING","enum":["before","after","check"],"description":"Gunakan 'before' sebelum perbaikan UI, 'after' sesudah perbaikan UI agar user mendapat perbandingan Before-After, atau 'check' untuk audit."},"comparisonGroup":{"type":"STRING","description":"ID grup opsional agar foto before & after berpasangan di UI."},"fullPage":{"type":"BOOLEAN","description":"Default false (area layar penuh) agar teks tetap tajam."},"reason":{"type":"STRING"}},"required":[]}""",
+    ),
 )
 
 private fun toolDecl(name: String, desc: String, paramsJson: String): JSONObject {

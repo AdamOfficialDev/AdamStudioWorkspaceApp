@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Terminal
@@ -142,6 +143,12 @@ private fun rememberToolVisualMeta(name: String): ToolVisualMeta {
                 icon = Icons.Filled.DeleteOutline,
                 accent = colors.destructive,
             )
+            lower.contains("screenshot") || lower.contains("capture") -> ToolVisualMeta(
+                badge = "VISUAL QA",
+                verb = "Menangkap Layar",
+                icon = Icons.Filled.PhotoCamera,
+                accent = colors.violet,
+            )
             lower.contains("sandbox") || lower.contains("daytona") || lower.contains("exec") -> ToolVisualMeta(
                 badge = "VM",
                 verb = "Eksekusi VM",
@@ -220,7 +227,7 @@ fun ToolTraceCard(events: List<ToolTraceItem>) {
         }
         val checks = events.count {
             val l = it.name.lowercase()
-            l.contains("verify") || l.contains("sandbox") || l.contains("exec")
+            l.contains("verify") || l.contains("sandbox") || l.contains("exec") || l.contains("screenshot") || l.contains("capture")
         }
         listOfNotNull(
             reads.takeIf { it > 0 }?.let { "$it baca" },

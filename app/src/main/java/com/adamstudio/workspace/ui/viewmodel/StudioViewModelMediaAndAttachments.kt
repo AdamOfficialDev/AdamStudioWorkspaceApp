@@ -2,8 +2,6 @@ package com.adamstudio.workspace.ui.viewmodel
 
 import android.app.Application
 import android.content.Intent
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Base64
@@ -12,13 +10,12 @@ import androidx.lifecycle.viewModelScope
 import com.adamstudio.workspace.data.model.Attachment
 import com.adamstudio.workspace.data.model.SttMode
 import com.adamstudio.workspace.domain.StudioFormatUtils
+import com.adamstudio.workspace.domain.StudioImageCompressor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets
-import kotlin.math.max
 
 internal fun StudioViewModel.enhanceDraftPromptImpl() {
     if (_isEnhancingPrompt.value) return
@@ -250,66 +247,49 @@ internal fun StudioViewModel.readAttachmentFromUri(uri: Uri): Attachment? {
     val textExts = setOf("txt", "md", "ts", "tsx", "js", "jsx", "json", "py", "css", "html", "sql", "yaml", "yml", "sh", "csv", "xml", "kt", "java")
     return when {
         mime.startsWith("image/") || ext in setOf("jpg", "jpeg", "png", "webp", "bmp", "heic", "heif") -> {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
-            var sampleSize = 1
-            val longestBounds = max(bounds.outWidth, bounds.outHeight)
-            if (longestBounds > 1600) {
-                while ((longestBounds / (sampleSize * 2)) >= 1200) {
-                    sampleSize *= 2
-                }
-            }
-            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-            val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts)
-            val (finalBytes, finalMime, finalName, w, h) = if (decoded != null) {
-                val maxDim = max(decoded.width, decoded.height)
-                val bmp = if (maxDim > 1600) {
-                    val scale = 1600f / maxDim
-                    Bitmap.createScaledBitmap(
-                        decoded,
-                        max(1, (decoded.width * scale).toInt()),
-                        max(1, (decoded.height * scale).toInt()),
-                        true,
-                    )
-                } else {
-                    decoded
-                }
-                val webpFormat = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-                    Bitmap.CompressFormat.WEBP_LOSSY
-                } else {
-                    @Suppress("DEPRECATION")
-                    Bitmap.CompressFormat.WEBP
-                }
-                var encodedWebp = ByteArray(0)
-                for (quality in intArrayOf(82, 68, 54)) {
-                    val baos = ByteArrayOutputStream()
-                    bmp.compress(webpFormat, quality, baos)
-                    encodedWebp = baos.toByteArray()
-                    if (encodedWebp.size <= 900_000) break
-                }
-                val outWidth = bmp.width
-                val outHeight = bmp.height
-                if (bmp !== decoded) bmp.recycle()
-                decoded.recycle()
-
-                val baseName = fileName.substringBeforeLast('.').ifBlank { "image" }
-                if (encodedWebp.isNotEmpty() && (encodedWebp.size <= rawBytes.size || !mime.equals("image/webp", ignoreCase = true))) {
-                    FiveTuple(encodedWebp, "image/webp", "$baseName.webp", outWidth, outHeight)
-                } else {
-                    FiveTuple(rawBytes, if (mime.startsWith("image/")) mime else "image/webp", fileName, outWidth, outHeight)
-                }
+            val compressed = StudioImageCompressor.compressImageBytesToWebp(
+                rawBytes = rawBytes,
+                sourceMime = mime,
+                maxLongestSidePx = 1600,
+                maxTargetBytes = 900_000,
+            )
+            val baseName = fileName.substringBeforeLast('.').ifBlank { "image" }
+            val finalBytes: ByteArray
+            val finalMime: String
+            val finalName: String
+            val w: Int
+            val h: Int
+            val b64: String
+            if (compressed != null) {
+                if (compressed.bytes.size > 3_500_000) return null
+                finalBytes = compressed.bytes
+                finalMime = compressed.mimeType
+                finalName = if (compressed.mimeType == "image/webp") "$baseName.webp" else fileName
+                w = compressed.width
+                h = compressed.height
+                b64 = compressed.base64
             } else {
-                FiveTuple(rawBytes, mime, fileName, 0, 0)
+                if (rawBytes.size > 3_500_000) return null
+                finalBytes = rawBytes
+                finalMime = mime
+                finalName = fileName
+                w = 0
+                h = 0
+                b64 = Base64.encodeToString(rawBytes, Base64.NO_WRAP)
             }
-            if (finalBytes.size > 3_500_000) return null
             Attachment(
                 id = StudioFormatUtils.generateId(),
                 kind = "image",
                 name = finalName,
                 mimeType = finalMime,
                 size = finalBytes.size.toLong(),
-                data = Base64.encodeToString(finalBytes, Base64.NO_WRAP),
-                tokenCount = StudioFormatUtils.estimateAttachmentTokensLocal("image", finalBytes.size.toLong(), width = w, height = h),
+                data = b64,
+                tokenCount = StudioFormatUtils.estimateAttachmentTokensLocal(
+                    "image",
+                    finalBytes.size.toLong(),
+                    width = w,
+                    height = h,
+                ),
             )
         }
         mime.startsWith("video/") || ext in setOf("mp4", "webm", "mov") -> {
@@ -363,11 +343,3 @@ internal fun StudioViewModel.readAttachmentFromUri(uri: Uri): Attachment? {
         else -> null
     }
 }
-
-private data class FiveTuple<A, B, C, D, E>(
-    val first: A,
-    val second: B,
-    val third: C,
-    val fourth: D,
-    val fifth: E,
-)

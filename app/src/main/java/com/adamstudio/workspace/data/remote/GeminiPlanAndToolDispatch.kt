@@ -8,11 +8,24 @@ import com.adamstudio.workspace.data.model.EmergentPlan
 import com.adamstudio.workspace.data.model.EmergentPlanTask
 import com.adamstudio.workspace.data.model.GitHubProjectContext
 import com.adamstudio.workspace.data.model.VirtualWorkspace
+import com.adamstudio.workspace.domain.StudioImageCompressor
 import com.adamstudio.workspace.domain.WorkspaceEngine
 import com.adamstudio.workspace.domain.WorkspaceToolHelpers
 import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
+
+internal data class AgentMultimodalImage(
+    val mimeType: String,
+    val base64Data: String,
+    val caption: String,
+)
+
+internal data class AgentToolResult(
+    val ok: Boolean,
+    val json: JSONObject,
+    val multimodalImages: List<AgentMultimodalImage> = emptyList(),
+)
 
 internal fun normalizeTaskStatus(raw: String): String = when (raw.trim().lowercase()) {
     "completed", "complete", "done", "finished", "success", "passed", "selesai" -> "completed"
@@ -80,6 +93,12 @@ internal fun buildActivePlanSystemSection(
         if (plan.stack.isNotEmpty()) {
             appendLine("Stack: ${plan.stack.joinToString(", ")}")
         }
+        if (plan.filesContract.isNotEmpty()) {
+            appendLine("Kontrak File Target (${plan.filesContract.size}): ${plan.filesContract.joinToString(", ")}")
+        }
+        plan.architectureNotes?.takeIf { it.isNotBlank() }?.let { notes ->
+            appendLine("Kontrak Arsitektur: $notes")
+        }
         appendLine("Daftar Task (pakai `taskId` persis di bawah saat memanggil `emergent_update_task`):")
         plan.tasks.forEachIndexed { idx, t ->
             val detailSuffix = t.detail?.takeIf { it.isNotBlank() }?.let { " — $it" }.orEmpty()
@@ -106,6 +125,8 @@ internal fun mergePlanPreservingProgress(
     incomingTitle: String,
     incomingSummary: String,
     incomingStack: List<String>,
+    incomingFilesContract: List<String> = emptyList(),
+    incomingArchitectureNotes: String? = null,
     incomingTasks: List<EmergentPlanTask>,
     explicitPlanStatus: String,
     isResumeTurn: Boolean,
@@ -167,6 +188,8 @@ internal fun mergePlanPreservingProgress(
         title = prevPlan.title.ifBlank { incomingTitle },
         summary = incomingSummary.ifBlank { prevPlan.summary },
         stack = if (incomingStack.isNotEmpty()) incomingStack else prevPlan.stack,
+        filesContract = (prevPlan.filesContract + incomingFilesContract).distinct(),
+        architectureNotes = incomingArchitectureNotes?.takeIf { it.isNotBlank() } ?: prevPlan.architectureNotes,
         tasks = finalTasks,
         status = computedStatus,
         updatedAt = System.currentTimeMillis(),
@@ -186,9 +209,19 @@ internal suspend fun GeminiEngine.executeAgentTool(
     onWorkspaceUpdate: (VirtualWorkspace) -> Unit,
     onClarification: (EmergentClarification) -> Unit,
     onPlan: (EmergentPlan) -> Unit,
+    onScreenshotCaptured: (
+        mimeType: String,
+        base64Data: String,
+        fileName: String,
+        badgeLabel: String,
+        viewport: String,
+        comparisonGroup: String,
+    ) -> Unit = { _, _, _, _, _, _ -> },
     onStatus: (String) -> Unit,
-): Pair<Boolean, JSONObject> {
+): AgentToolResult {
     val ws = workspace ?: WorkspaceEngine.createEmptyWorkspace()
+    fun okRes(obj: JSONObject) = AgentToolResult(true, obj)
+    fun pairRes(p: Pair<Boolean, JSONObject>) = AgentToolResult(p.first, p.second)
     return try {
         when (name) {
         "code_locate" -> {
@@ -197,29 +230,33 @@ internal suspend fun GeminiEngine.executeAgentTool(
             val kind = args.optString("kind", "all").ifBlank { "all" }
             val isRegex = args.optBoolean("isRegex", false)
             val includeSnippet = args.optBoolean("includeSnippet", true)
-            locateCodeUnified(
-                query = query,
-                dir = dir,
-                kind = kind,
-                isRegex = isRegex,
-                includeSnippet = includeSnippet,
-                ws = ws,
-                attachmentFiles = attachmentFiles,
-                githubProject = githubProject,
-                settings = settings,
+            pairRes(
+                locateCodeUnified(
+                    query = query,
+                    dir = dir,
+                    kind = kind,
+                    isRegex = isRegex,
+                    includeSnippet = includeSnippet,
+                    ws = ws,
+                    attachmentFiles = attachmentFiles,
+                    githubProject = githubProject,
+                    settings = settings,
+                )
             )
         }
 
         "code_outline" -> {
             val rawPath = args.optString("path")
             val query = args.optString("query")
-            outlineFileUnified(
-                rawPath = rawPath,
-                query = query,
-                ws = ws,
-                attachmentFiles = attachmentFiles,
-                githubProject = githubProject,
-                settings = settings,
+            pairRes(
+                outlineFileUnified(
+                    rawPath = rawPath,
+                    query = query,
+                    ws = ws,
+                    attachmentFiles = attachmentFiles,
+                    githubProject = githubProject,
+                    settings = settings,
+                )
             )
         }
 
@@ -227,14 +264,16 @@ internal suspend fun GeminiEngine.executeAgentTool(
             val rawPath = args.optString("path")
             val startLine = if (args.has("startLine")) args.optInt("startLine") else null
             val endLine = if (args.has("endLine")) args.optInt("endLine") else null
-            readLinesUnified(
-                rawPath = rawPath,
-                startLine = startLine,
-                endLine = endLine,
-                ws = ws,
-                attachmentFiles = attachmentFiles,
-                githubProject = githubProject,
-                settings = settings,
+            pairRes(
+                readLinesUnified(
+                    rawPath = rawPath,
+                    startLine = startLine,
+                    endLine = endLine,
+                    ws = ws,
+                    attachmentFiles = attachmentFiles,
+                    githubProject = githubProject,
+                    settings = settings,
+                )
             )
         }
         "emergent_ask_clarification" -> {
@@ -269,15 +308,22 @@ internal suspend fun GeminiEngine.executeAgentTool(
                 questions = questions,
             )
             onClarification(clar)
-            true to JSONObject()
-                .put("ok", true)
-                .put("awaitingUserInput", true)
-                .put("summary", "Menanyakan ${questions.size} klarifikasi interaktif")
+            okRes(
+                JSONObject()
+                    .put("ok", true)
+                    .put("awaitingUserInput", true)
+                    .put("summary", "Menanyakan ${questions.size} klarifikasi interaktif"),
+            )
         }
 
         "emergent_set_plan" -> {
             val stackArr = args.optJSONArray("stack") ?: JSONArray()
             val stack = (0 until stackArr.length()).mapNotNull { stackArr.optString(it).takeIf { s -> s.isNotBlank() } }
+            val contractArr = args.optJSONArray("filesContract") ?: JSONArray()
+            val filesContract = (0 until contractArr.length())
+                .mapNotNull { WorkspaceEngine.normalizeWorkspacePath(contractArr.optString(it)).takeIf { s -> s.isNotBlank() } }
+                .distinct()
+            val archNotes = args.optString("architectureNotes").trim().ifBlank { null }
             val tArr = args.optJSONArray("tasks") ?: JSONArray()
             val tasks = (0 until tArr.length()).mapNotNull { i ->
                 val t = tArr.optJSONObject(i) ?: return@mapNotNull null
@@ -306,6 +352,8 @@ internal suspend fun GeminiEngine.executeAgentTool(
                     incomingTitle = incomingTitle,
                     incomingSummary = incomingSummary,
                     incomingStack = stack,
+                    incomingFilesContract = filesContract,
+                    incomingArchitectureNotes = archNotes,
                     incomingTasks = tasks,
                     explicitPlanStatus = explicitPlanStatus,
                     isResumeTurn = isResumeTurn,
@@ -316,6 +364,8 @@ internal suspend fun GeminiEngine.executeAgentTool(
                     title = incomingTitle,
                     summary = incomingSummary,
                     stack = if (stack.isNotEmpty()) stack else listOf("React", "Tailwind CSS"),
+                    filesContract = filesContract,
+                    architectureNotes = archNotes,
                     tasks = tasks,
                     status = computedStatus,
                     updatedAt = System.currentTimeMillis(),
@@ -335,11 +385,11 @@ internal suspend fun GeminiEngine.executeAgentTool(
                     }",
                 )
             }
-            true to respObj
+            okRes(respObj)
         }
 
         "emergent_update_task" -> {
-            val curPlan = ws.plan ?: return false to JSONObject().put("error", "Belum ada plan aktif.")
+            val curPlan = ws.plan ?: return AgentToolResult(false, JSONObject().put("error", "Belum ada plan aktif."))
             val taskId = args.optString("taskId")
             val status = normalizeTaskStatus(args.optString("status", "completed"))
             val detail = args.optString("detail").ifBlank { null }
@@ -354,9 +404,12 @@ internal suspend fun GeminiEngine.executeAgentTool(
             }
             if (matchedCount == 0) {
                 val availableIds = curPlan.tasks.joinToString(", ") { "${it.id} (${it.title})" }
-                return false to JSONObject()
-                    .put("error", "Task '$taskId' tidak cocok dengan daftar task aktif: $availableIds")
-                    .put("summary", "Task '$taskId' tidak ditemukan")
+                return AgentToolResult(
+                    false,
+                    JSONObject()
+                        .put("error", "Task '$taskId' tidak cocok dengan daftar task aktif: $availableIds")
+                        .put("summary", "Task '$taskId' tidak ditemukan"),
+                )
             }
             val rawPlanStatus = args.optString("planStatus").trim()
             val nextPlanStatus = when {
@@ -373,7 +426,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
             )
             onPlan(nextPlan)
             onWorkspaceUpdate(WorkspaceEngine.updateWorkspacePlan(ws, nextPlan))
-            true to JSONObject().put("ok", true).put("planStatus", nextPlanStatus).put("summary", "$taskId -> $status")
+            okRes(JSONObject().put("ok", true).put("planStatus", nextPlanStatus).put("summary", "$taskId -> $status"))
         }
 
         "workspace_list_files" -> {
@@ -383,31 +436,35 @@ internal suspend fun GeminiEngine.executeAgentTool(
             val filtered = baseList.filter { p ->
                 (dir.isEmpty() || p.startsWith(dir)) && (query.isEmpty() || p.lowercase().contains(query))
             }.take(300)
-            true to JSONObject().put("files", JSONArray(filtered)).put("total", filtered.size).put("summary", "${filtered.size} file")
+            okRes(JSONObject().put("files", JSONArray(filtered)).put("total", filtered.size).put("summary", "${filtered.size} file"))
         }
 
         "workspace_file_outline" -> {
-            outlineFileUnified(
-                rawPath = args.optString("path"),
-                query = args.optString("query"),
-                ws = ws,
-                attachmentFiles = attachmentFiles,
-                githubProject = githubProject,
-                settings = settings,
+            pairRes(
+                outlineFileUnified(
+                    rawPath = args.optString("path"),
+                    query = args.optString("query"),
+                    ws = ws,
+                    attachmentFiles = attachmentFiles,
+                    githubProject = githubProject,
+                    settings = settings,
+                )
             )
         }
 
         "workspace_read_file" -> {
             val startLine = if (args.has("startLine")) args.optInt("startLine") else null
             val endLine = if (args.has("endLine")) args.optInt("endLine") else null
-            readLinesUnified(
-                rawPath = args.optString("path"),
-                startLine = startLine,
-                endLine = endLine,
-                ws = ws,
-                attachmentFiles = attachmentFiles,
-                githubProject = githubProject,
-                settings = settings,
+            pairRes(
+                readLinesUnified(
+                    rawPath = args.optString("path"),
+                    startLine = startLine,
+                    endLine = endLine,
+                    ws = ws,
+                    attachmentFiles = attachmentFiles,
+                    githubProject = githubProject,
+                    settings = settings,
+                )
             )
         }
 
@@ -432,7 +489,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
                 )
                 if (ok) outArr.put(obj)
             }
-            true to JSONObject().put("files", outArr).put("summary", "Dibaca ${outArr.length()} file")
+            okRes(JSONObject().put("files", outArr).put("summary", "Dibaca ${outArr.length()} file"))
         }
 
         "workspace_init_project" -> {
@@ -476,13 +533,15 @@ internal suspend fun GeminiEngine.executeAgentTool(
                         }
                     }
                     onWorkspaceUpdate(nextWs)
-                    return true to JSONObject()
-                        .put("ok", true)
-                        .put("mode", "daytona-cli")
-                        .put("template", template)
-                        .put("files", JSONArray(syncedPaths))
-                        .put("totalVmFiles", cliOut.totalFiles)
-                        .put("summary", cliOut.message ?: "Scaffolded $template (${syncedPaths.size} file)")
+                    return okRes(
+                        JSONObject()
+                            .put("ok", true)
+                            .put("mode", "daytona-cli")
+                            .put("template", template)
+                            .put("files", JSONArray(syncedPaths))
+                            .put("totalVmFiles", cliOut.totalFiles)
+                            .put("summary", cliOut.message ?: "Scaffolded $template (${syncedPaths.size} file)"),
+                    )
                 }
             }
 
@@ -495,40 +554,92 @@ internal suspend fun GeminiEngine.executeAgentTool(
                 overwrite = overwrite,
             )
             onWorkspaceUpdate(nextWs)
-            true to JSONObject()
-                .put("ok", true)
-                .put("mode", "instant-template")
-                .put("template", template)
-                .put("files", JSONArray(addedPaths))
-                .put("summary", "Init $template (${addedPaths.size} file)")
+            okRes(
+                JSONObject()
+                    .put("ok", true)
+                    .put("mode", "instant-template")
+                    .put("template", template)
+                    .put("files", JSONArray(addedPaths))
+                    .put("summary", "Init $template (${addedPaths.size} file)"),
+            )
         }
 
         "workspace_write_file" -> {
             val p = WorkspaceEngine.normalizeWorkspacePath(args.optString("path"))
             val content = args.optString("content")
-            if (p.isBlank()) return false to JSONObject().put("error", "Path file wajib diisi.")
+            if (p.isBlank()) return AgentToolResult(false, JSONObject().put("error", "Path file wajib diisi."))
             val nextWs = WorkspaceEngine.upsertWorkspaceFile(ws, p, content)
             onWorkspaceUpdate(nextWs)
-            true to JSONObject().put("ok", true).put("path", p).put("bytes", content.length).put("summary", "Write $p")
+            okRes(JSONObject().put("ok", true).put("path", p).put("bytes", content.length).put("summary", "Write $p"))
+        }
+
+        "workspace_write_files" -> {
+            val arr = args.optJSONArray("files") ?: JSONArray()
+            if (arr.length() == 0) {
+                return AgentToolResult(false, JSONObject().put("error", "Parameter 'files' tidak boleh kosong."))
+            }
+            var nextWs = ws
+            val writtenPaths = mutableListOf<String>()
+            val detailsArr = JSONArray()
+            for (i in 0 until minOf(arr.length(), 8)) {
+                val item = arr.optJSONObject(i) ?: continue
+                val p = WorkspaceEngine.normalizeWorkspacePath(item.optString("path"))
+                val content = item.optString("content")
+                if (p.isBlank()) continue
+                nextWs = WorkspaceEngine.upsertWorkspaceFile(nextWs, p, content)
+                writtenPaths.add(p)
+                detailsArr.put(
+                    JSONObject()
+                        .put("path", p)
+                        .put("bytes", content.length)
+                        .put("lines", content.count { it == '\n' } + 1),
+                )
+            }
+            if (writtenPaths.isEmpty()) {
+                return AgentToolResult(false, JSONObject().put("error", "Tidak ada path file yang valid di 'files'."))
+            }
+            onWorkspaceUpdate(nextWs)
+            okRes(
+                JSONObject()
+                    .put("ok", true)
+                    .put("written", detailsArr)
+                    .put("count", writtenPaths.size)
+                    .put("summary", "Batch write ${writtenPaths.size} file (${writtenPaths.joinToString(", ").take(70)})"),
+            )
         }
 
         "workspace_patch_file" -> {
             val p = WorkspaceEngine.normalizeWorkspacePath(args.optString("path"))
-            val existing = ws.files[p]?.content ?: return false to JSONObject().put("error", "File $p tidak ditemukan di workspace.")
-            val res = WorkspaceToolHelpers.applyPatch(
-                original = existing,
-                startLine = if (args.has("startLine")) args.optInt("startLine") else null,
-                endLine = if (args.has("endLine")) args.optInt("endLine") else null,
-                search = if (args.has("search")) args.optString("search") else null,
-                replace = args.optString("replace"),
-            )
+            val existing = ws.files[p]?.content ?: return AgentToolResult(false, JSONObject().put("error", "File $p tidak ditemukan di workspace."))
+            val patchesArr = args.optJSONArray("patches")
+            val res = if (patchesArr != null && patchesArr.length() > 0) {
+                val hunks = (0 until patchesArr.length()).mapNotNull { idx ->
+                    val h = patchesArr.optJSONObject(idx) ?: return@mapNotNull null
+                    WorkspaceToolHelpers.PatchHunk(
+                        startLine = if (h.has("startLine")) h.optInt("startLine") else null,
+                        endLine = if (h.has("endLine")) h.optInt("endLine") else null,
+                        search = if (h.has("search")) h.optString("search") else null,
+                        replace = h.optString("replace"),
+                    )
+                }
+                WorkspaceToolHelpers.applyMultiPatch(existing, hunks)
+            } else {
+                WorkspaceToolHelpers.applyPatch(
+                    original = existing,
+                    startLine = if (args.has("startLine")) args.optInt("startLine") else null,
+                    endLine = if (args.has("endLine")) args.optInt("endLine") else null,
+                    search = if (args.has("search")) args.optString("search") else null,
+                    replace = args.optString("replace"),
+                )
+            }
             res.fold(
                 onSuccess = { nextContent ->
                     onWorkspaceUpdate(WorkspaceEngine.upsertWorkspaceFile(ws, p, nextContent))
-                    true to JSONObject().put("ok", true).put("path", p).put("summary", "Patched $p")
+                    val hunkLabel = if (patchesArr != null && patchesArr.length() > 1) " (${patchesArr.length()} hunks)" else ""
+                    okRes(JSONObject().put("ok", true).put("path", p).put("summary", "Patched $p$hunkLabel"))
                 },
                 onFailure = { err ->
-                    false to JSONObject().put("error", err.message ?: "Patch gagal")
+                    AgentToolResult(false, JSONObject().put("error", err.message ?: "Patch gagal"))
                 },
             )
         }
@@ -536,18 +647,94 @@ internal suspend fun GeminiEngine.executeAgentTool(
         "workspace_delete_file" -> {
             val p = WorkspaceEngine.normalizeWorkspacePath(args.optString("path"))
             onWorkspaceUpdate(WorkspaceEngine.removeWorkspaceFile(ws, p))
-            true to JSONObject().put("ok", true).put("path", p).put("summary", "Deleted $p")
+            okRes(JSONObject().put("ok", true).put("path", p).put("summary", "Deleted $p"))
         }
 
         "workspace_verify_project" -> {
-            val (ok, report) = WorkspaceToolHelpers.verifyWorkspaceProject(ws.files)
+            val daytonaActive = settings.daytonaApiKey.isNotBlank()
+            val (staticOk, reportMap) = WorkspaceToolHelpers.verifyWorkspaceProject(ws.files, daytonaActive = daytonaActive)
+            val reportJson = JSONObject(reportMap)
+            val combinedIssues = mutableListOf<String>()
+            reportJson.optJSONArray("issues")?.let { arr ->
+                for (i in 0 until arr.length()) arr.optString(i).takeIf { it.isNotBlank() }?.let { combinedIssues.add(it) }
+            }
+
+            var buildCheckPassed = true
+            var vmBuildOutput = ""
+            if (staticOk && daytonaActive && ws.files.containsKey("package.json")) {
+                onStatus("Menjalankan verifikasi tsc & build di Daytona VM…")
+                val runBuildRes = runCatching {
+                    val sbId = daytonaClient.ensureSandbox(ws.daytonaSandboxId, ws.projectId.orEmpty(), settings.daytonaApiKey, settings.daytonaApiUrl).getOrThrow()
+                    val filesToSync = WorkspaceEngine.scaffoldRunnableProjectFiles(ws.files, ws.plan?.title, port = ws.selectedPort)
+                    val tb = daytonaClient.syncFiles(
+                        sandboxId = sbId,
+                        files = filesToSync,
+                        deletedPaths = ws.deletedPaths,
+                        allowEmpty = ws.deletedPaths.isNotEmpty(),
+                        projectId = ws.projectId.orEmpty(),
+                        apiKey = settings.daytonaApiKey,
+                        apiUrl = settings.daytonaApiUrl,
+                    )
+                    val pathBootstrap = "export PATH=\"/usr/local/bin:\${'$'}HOME/.local/bin:\${'$'}PATH\"; " +
+                        "if ! command -v node >/dev/null 2>&1 && [ -s \"\${'$'}HOME/.nvm/nvm.sh\" ]; then . \"\${'$'}HOME/.nvm/nvm.sh\" >/dev/null 2>&1 || true; fi"
+                    val verifyCmd = """
+$pathBootstrap
+cd ${'$'}HOME/adam-app
+if [ -f package.json ] && [ ! -d node_modules ]; then
+  npm install --no-audit --no-fund --prefer-offline >/dev/null 2>&1 || npm install --no-audit --no-fund --legacy-peer-deps 2>&1 || exit 1
+fi
+if [ -f tsconfig.json ] && [ -x ./node_modules/.bin/tsc ]; then
+  ./node_modules/.bin/tsc --noEmit 2>&1 || exit 2
+fi
+if node -e "const p=JSON.parse(require('fs').readFileSync('package.json','utf8'));process.exit(p.scripts&&p.scripts.build?0:1)" 2>/dev/null; then
+  npm run build 2>&1 || exit 3
+fi
+echo "__ADAM_VERIFY_BUILD_OK__"
+""".trimIndent()
+                    val exec = daytonaClient.execCommand(
+                        sandboxId = sbId,
+                        toolboxBaseUrl = tb,
+                        command = verifyCmd,
+                        cwd = "\$HOME/adam-app",
+                        timeoutSec = 180,
+                        apiKey = settings.daytonaApiKey,
+                        apiUrl = settings.daytonaApiUrl,
+                    )
+                    if (!ws.vmBacked || ws.daytonaSandboxId != sbId) {
+                        onWorkspaceUpdate(ws.copy(daytonaSandboxId = sbId, vmBacked = true))
+                    }
+                    exec
+                }
+                runBuildRes.onSuccess { exec ->
+                    vmBuildOutput = exec.output.takeLast(3500)
+                    if (exec.exitCode != 0 || !exec.output.contains("__ADAM_VERIFY_BUILD_OK__")) {
+                        buildCheckPassed = false
+                        combinedIssues.add("Daytona VM tsc/build gagal (exit ${exec.exitCode}): ${vmBuildOutput.takeLast(500)}")
+                    }
+                }.onFailure { err ->
+                    buildCheckPassed = false
+                    combinedIssues.add("Gagal menjalankan verifikasi build di Daytona VM: ${err.message ?: "error"}")
+                }
+            }
+
+            val finalOk = staticOk && buildCheckPassed
+            reportJson.put("ok", finalOk)
+            reportJson.put("issues", JSONArray(combinedIssues))
+            if (vmBuildOutput.isNotBlank()) {
+                reportJson.put("vmBuildOutput", vmBuildOutput)
+            }
+
             ws.plan?.let { curPlan ->
-                val updatedTasks = if (ok) {
+                val updatedTasks = if (finalOk) {
                     curPlan.tasks.map { t -> if (t.status == "in_progress") t.copy(status = "completed") else t }
                 } else {
                     curPlan.tasks
                 }
-                val nextStatus = if (ok && updatedTasks.all { it.status == "completed" }) "ready" else if (ok) "verifying" else curPlan.status
+                val nextStatus = when {
+                    finalOk && updatedTasks.all { it.status == "completed" } -> "ready"
+                    finalOk -> "verifying"
+                    else -> "verifying"
+                }
                 val nextPlan = curPlan.copy(
                     tasks = updatedTasks,
                     status = nextStatus,
@@ -556,38 +743,45 @@ internal suspend fun GeminiEngine.executeAgentTool(
                 onPlan(nextPlan)
                 onWorkspaceUpdate(WorkspaceEngine.updateWorkspacePlan(ws, nextPlan))
             }
-            ok to JSONObject(report).put("summary", if (ok) "Verifikasi lolos" else "Ada catatan verifikasi")
+            val summary = if (finalOk) {
+                if (daytonaActive && ws.files.containsKey("package.json")) "Verifikasi statis & build VM lolos" else "Verifikasi statis lolos"
+            } else {
+                "Verifikasi menemukan ${combinedIssues.size} masalah"
+            }
+            AgentToolResult(finalOk, reportJson.put("summary", summary))
         }
 
         "workspace_search" -> {
             val pattern = args.optString("pattern")
             val dir = WorkspaceEngine.normalizeWorkspacePath(args.optString("dir"))
             val isRegex = args.optBoolean("isRegex", false)
-            locateCodeUnified(
-                query = pattern,
-                dir = dir,
-                kind = "all",
-                isRegex = isRegex,
-                includeSnippet = true,
-                ws = ws,
-                attachmentFiles = attachmentFiles,
-                githubProject = githubProject,
-                settings = settings,
+            pairRes(
+                locateCodeUnified(
+                    query = pattern,
+                    dir = dir,
+                    kind = "all",
+                    isRegex = isRegex,
+                    includeSnippet = true,
+                    ws = ws,
+                    attachmentFiles = attachmentFiles,
+                    githubProject = githubProject,
+                    settings = settings,
+                )
             )
         }
 
         "github_list_files" -> {
-            val proj = githubProject ?: return false to JSONObject().put("error", "GitHub repo belum terhubung.")
+            val proj = githubProject ?: return AgentToolResult(false, JSONObject().put("error", "GitHub repo belum terhubung."))
             val prefix = args.optString("prefix").trim().lowercase()
             val list = proj.treePaths.filter { prefix.isEmpty() || it.lowercase().contains(prefix) }.take(200)
-            true to JSONObject().put("files", JSONArray(list)).put("summary", "${list.size} file repo")
+            okRes(JSONObject().put("files", JSONArray(list)).put("summary", "${list.size} file repo"))
         }
 
         "github_read_file" -> {
-            val proj = githubProject ?: return false to JSONObject().put("error", "GitHub repo belum terhubung.")
+            val proj = githubProject ?: return AgentToolResult(false, JSONObject().put("error", "GitHub repo belum terhubung."))
             val p = args.optString("path")
             val content = gitHubClient.fetchRawFile(proj.owner, proj.repo, proj.branch, p, settings.githubToken)
-                ?: return false to JSONObject().put("error", "File tidak ditemukan di GitHub: $p")
+                ?: return AgentToolResult(false, JSONObject().put("error", "File tidak ditemukan di GitHub: $p"))
             val startLine = if (args.has("startLine")) args.optInt("startLine") else null
             val endLine = if (args.has("endLine")) args.optInt("endLine") else null
             val slice = WorkspaceToolHelpers.formatLineNumberedSlice(content, startLine, endLine)
@@ -600,17 +794,17 @@ internal suspend fun GeminiEngine.executeAgentTool(
                 .put("content", slice.content)
                 .put("summary", "$p (L${slice.startLine}-L${slice.endLine}/${slice.totalLines})")
             if (slice.outlineMap.isNotEmpty()) out.put("outlineMap", JSONArray(slice.outlineMap))
-            true to out
+            okRes(out)
         }
 
         "github_search_code" -> {
-            val proj = githubProject ?: return false to JSONObject().put("error", "GitHub repo belum terhubung.")
+            val proj = githubProject ?: return AgentToolResult(false, JSONObject().put("error", "GitHub repo belum terhubung."))
             val results = gitHubClient.searchCode(proj, args.optString("query"), settings.githubToken)
-            true to JSONObject().put("results", JSONArray(results)).put("summary", "${results.size} hasil")
+            okRes(JSONObject().put("results", JSONArray(results)).put("summary", "${results.size} hasil"))
         }
 
         "sandbox_clone_github" -> {
-            if (settings.daytonaApiKey.isBlank()) return false to JSONObject().put("error", "DAYTONA_API_KEY belum diisi.")
+            if (settings.daytonaApiKey.isBlank()) return AgentToolResult(false, JSONObject().put("error", "DAYTONA_API_KEY belum diisi."))
             val owner = args.optString("owner").ifBlank { githubProject?.owner.orEmpty() }
             val repo = args.optString("repo").ifBlank { githubProject?.repo.orEmpty() }
             val branch = args.optString("branch").ifBlank { githubProject?.branch ?: "main" }
@@ -637,11 +831,14 @@ internal suspend fun GeminiEngine.executeAgentTool(
                 }
                 onWorkspaceUpdate(nextWs)
             }
-            out.ok to JSONObject().put("ok", out.ok).put("sandboxId", out.sandboxId).put("totalFiles", out.totalFiles).put("summary", out.message ?: "Clone selesai")
+            AgentToolResult(
+                out.ok,
+                JSONObject().put("ok", out.ok).put("sandboxId", out.sandboxId).put("totalFiles", out.totalFiles).put("summary", out.message ?: "Clone selesai"),
+            )
         }
 
         "sandbox_run_command" -> {
-            if (settings.daytonaApiKey.isBlank()) return false to JSONObject().put("error", "DAYTONA_API_KEY belum diisi.")
+            if (settings.daytonaApiKey.isBlank()) return AgentToolResult(false, JSONObject().put("error", "DAYTONA_API_KEY belum diisi."))
             val cmd = args.optString("command")
             onStatus("Menjalankan di Daytona VM: ${cmd.take(50)}…")
             val sbId = daytonaClient.ensureSandbox(ws.daytonaSandboxId, ws.projectId.orEmpty(), settings.daytonaApiKey, settings.daytonaApiUrl).getOrThrow()
@@ -685,15 +882,18 @@ internal suspend fun GeminiEngine.executeAgentTool(
                 }
             }
             onWorkspaceUpdate(nextWs)
-            (exec.exitCode == 0) to JSONObject()
-                .put("exitCode", exec.exitCode)
-                .put("syncedFromVm", pulledCount)
-                .put("output", exec.output.takeLast(6000))
-                .put("summary", if (pulledCount > 0) "Exit ${exec.exitCode} (+$pulledCount file sync)" else "Exit ${exec.exitCode}")
+            AgentToolResult(
+                exec.exitCode == 0,
+                JSONObject()
+                    .put("exitCode", exec.exitCode)
+                    .put("syncedFromVm", pulledCount)
+                    .put("output", exec.output.takeLast(6000))
+                    .put("summary", if (pulledCount > 0) "Exit ${exec.exitCode} (+$pulledCount file sync)" else "Exit ${exec.exitCode}"),
+            )
         }
 
         "sandbox_start_preview" -> {
-            if (settings.daytonaApiKey.isBlank()) return false to JSONObject().put("error", "DAYTONA_API_KEY belum diisi.")
+            if (settings.daytonaApiKey.isBlank()) return AgentToolResult(false, JSONObject().put("error", "DAYTONA_API_KEY belum diisi."))
             val port = args.optInt("port", ws.selectedPort).coerceIn(1024, 65535)
             onStatus("Menjalankan Daytona Live Preview port $port…")
             val filesToDeploy = WorkspaceEngine.scaffoldRunnableProjectFiles(ws.files, ws.plan?.title, port = port)
@@ -718,15 +918,141 @@ internal suspend fun GeminiEngine.executeAgentTool(
                     )
                 )
             }
-            out.ok to JSONObject().put("ok", out.ok).put("previewUrl", out.previewUrl).put("output", out.output?.takeLast(4000)).put("summary", out.message ?: "Preview")
+            AgentToolResult(
+                out.ok,
+                JSONObject().put("ok", out.ok).put("previewUrl", out.previewUrl).put("output", out.output?.takeLast(4000)).put("summary", out.message ?: "Preview"),
+            )
         }
 
-            else -> false to JSONObject().put("error", "Tool tidak dikenal: $name")
+        "sandbox_capture_screenshot" -> {
+            if (settings.daytonaApiKey.isBlank()) {
+                return AgentToolResult(
+                    false,
+                    JSONObject().put("error", "DAYTONA_API_KEY belum diisi. Fitur screenshot Chromium VM membutuhkan Daytona VM aktif."),
+                )
+            }
+            val port = args.optInt("port", ws.selectedPort).coerceIn(1024, 65535)
+            val route = args.optString("route", "/").ifBlank { "/" }
+            val phase = args.optString("phase", "check").trim().lowercase().ifBlank { "check" }
+            val compGroup = args.optString("comparisonGroup").trim().ifBlank {
+                "qa-${ws.projectId ?: "app"}"
+            }
+            val fullPage = args.optBoolean("fullPage", false)
+            val vpArr = args.optJSONArray("viewports")
+            val viewports = if (vpArr != null && vpArr.length() > 0) {
+                (0 until vpArr.length()).mapNotNull { vpArr.optString(it).takeIf { s -> s.isNotBlank() } }
+            } else {
+                listOf("desktop", "mobile")
+            }
+
+            onStatus("Mengambil screenshot ${viewports.joinToString("+")} ($phase) di Daytona VM…")
+            val filesToSync = if (ws.files.isNotEmpty()) {
+                WorkspaceEngine.scaffoldRunnableProjectFiles(ws.files, ws.plan?.title, port = port)
+            } else {
+                emptyList()
+            }
+            val res = daytonaClient.capturePreviewScreenshots(
+                sandboxId = ws.daytonaSandboxId,
+                projectId = ws.projectId.orEmpty(),
+                files = filesToSync,
+                deletedPaths = ws.deletedPaths,
+                port = port,
+                route = route,
+                viewports = viewports,
+                fullPage = fullPage,
+                apiKey = settings.daytonaApiKey,
+                apiUrl = settings.daytonaApiUrl,
+            )
+            if (res.sandboxId != null && (!ws.vmBacked || ws.daytonaSandboxId != res.sandboxId)) {
+                onWorkspaceUpdate(ws.copy(daytonaSandboxId = res.sandboxId, vmBacked = true))
+            }
+            if (!res.ok || res.captures.isEmpty()) {
+                return AgentToolResult(
+                    false,
+                    JSONObject()
+                        .put("ok", false)
+                        .put("error", res.message ?: "Gagal menangkap screenshot.")
+                        .put("output", res.output?.takeLast(1200).orEmpty())
+                        .put("summary", res.message?.take(70) ?: "Screenshot gagal"),
+                )
+            }
+
+            val phaseBadge = when (phase) {
+                "before" -> "Before"
+                "after" -> "After"
+                else -> "Preview"
+            }
+            val metricsArr = JSONArray()
+            val multimodalList = mutableListOf<AgentMultimodalImage>()
+            var totalBytes = 0L
+
+            for (cap in res.captures) {
+                val webp = StudioImageCompressor.compressBase64ImageToWebp(
+                    base64Data = cap.base64Data,
+                    sourceMime = cap.mimeType,
+                    maxLongestSidePx = 1600,
+                    maxTargetBytes = 750_000,
+                )
+                val finalMime = webp?.mimeType ?: cap.mimeType
+                val finalB64 = webp?.base64 ?: cap.base64Data
+                val finalSize = webp?.bytes?.size?.toLong() ?: ((cap.base64Data.length * 3L) / 4L)
+                totalBytes += finalSize
+                val ext = if (finalMime.equals("image/webp", ignoreCase = true)) "webp" else "jpg"
+                val vpLabel = "${cap.viewport.replaceFirstChar { it.uppercase() }} ${cap.width}x${cap.height}"
+                val fileName = "vm_${cap.viewport}_${phase}_${cap.width}x${cap.height}.$ext"
+
+                onScreenshotCaptured(
+                    finalMime,
+                    finalB64,
+                    fileName,
+                    phaseBadge,
+                    vpLabel,
+                    "$compGroup:${cap.viewport}",
+                )
+
+                val caption = "[Screenshot $phaseBadge • $vpLabel ($finalMime, ${finalSize / 1024} KB) | route=$route | overflowPx=${cap.horizontalOverflowPx} | consoleErrors=${cap.consoleErrors.size} | pageErrors=${cap.pageErrors.size}]"
+                multimodalList.add(
+                    AgentMultimodalImage(
+                        mimeType = finalMime,
+                        base64Data = finalB64,
+                        caption = caption,
+                    )
+                )
+
+                metricsArr.put(
+                    JSONObject()
+                        .put("viewport", cap.viewport)
+                        .put("width", cap.width)
+                        .put("height", cap.height)
+                        .put("mimeType", finalMime)
+                        .put("sizeBytes", finalSize)
+                        .put("documentTitle", cap.documentTitle)
+                        .put("horizontalOverflowPx", cap.horizontalOverflowPx)
+                        .put("rootTextLength", cap.rootTextLength)
+                        .put("consoleErrors", JSONArray(cap.consoleErrors))
+                        .put("pageErrors", JSONArray(cap.pageErrors)),
+                )
+            }
+
+            val hasIssues = res.captures.any {
+                it.horizontalOverflowPx > 0 || it.consoleErrors.isNotEmpty() || it.pageErrors.isNotEmpty() || it.rootTextLength == 0
+            }
+            val resultJson = JSONObject()
+                .put("ok", true)
+                .put("phase", phase)
+                .put("route", route)
+                .put("hasVisualOrRuntimeIssues", hasIssues)
+                .put("captures", metricsArr)
+                .put("summary", "$phaseBadge ${res.captures.size} viewport WebP (${totalBytes / 1024} KB)")
+            AgentToolResult(true, resultJson, multimodalList)
+        }
+
+            else -> AgentToolResult(false, JSONObject().put("error", "Tool tidak dikenal: $name"))
         }
     } catch (e: CancellationException) {
         throw e
     } catch (t: Throwable) {
         val msg = t.message?.take(220) ?: "Error eksekusi tool $name"
-        false to JSONObject().put("error", msg).put("summary", "Error: ${msg.take(70)}")
+        AgentToolResult(false, JSONObject().put("error", msg).put("summary", "Error: ${msg.take(70)}"))
     }
 }

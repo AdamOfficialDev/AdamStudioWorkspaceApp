@@ -39,7 +39,14 @@ interface GeminiStreamCallbacks {
     fun onWorkspaceChanged(workspace: VirtualWorkspace)
     fun onGrounding(grounding: GroundingMetadataInfo)
     fun onUsage(usage: TokenUsage)
-    fun onGeneratedImage(mimeType: String, base64Data: String) {}
+    fun onGeneratedImage(
+        mimeType: String,
+        base64Data: String,
+        fileName: String? = null,
+        badgeLabel: String? = null,
+        viewport: String? = null,
+        comparisonGroup: String? = null,
+    ) {}
     fun onIncomplete(reason: String, retryable: Boolean) {}
     fun onFinish(usedModel: String, finishReason: String?)
     fun onError(message: String, retryable: Boolean)
@@ -88,15 +95,19 @@ class GeminiEngine(
         "   - Buat 2-4 pertanyaan terstruktur: (a) Fitur Inti (`multiple` + `allowCustomInput: true`), (b) Gaya Visual / UX (`single`), (c) Target Pengguna / Integrasi.",
         "   - Setelah memanggil `emergent_ask_clarification`, HENTIKAN pemanggilan tool build di giliran ini.",
         "   - LEWATI Langkah 0 jika user baru saja menjawab klarifikasi, memberi spesifikasi file-level detail, meminta perbaikan bug/error, atau berkata \"langsung buat / pakai rekomendasi AI\".",
-        "1. PLANNING: Di awal pembangunan/perubahan kode BARU (ketika belum ada `[ACTIVE EMERGENT BUILD PLAN]`), panggil `emergent_set_plan`. Jika `[ACTIVE EMERGENT BUILD PLAN]` sudah ada dengan task belum `completed`, DILARANG membuat ulang plan dari nol—langsung lanjutkan task tersisa dan update statusnya memakai `emergent_update_task`.",
+        "1. PLANNING & KONTRAK ARSITEKTUR: Di awal pembangunan/perubahan kode BARU (ketika belum ada `[ACTIVE EMERGENT BUILD PLAN]`), panggil `emergent_set_plan` dengan mengisi `filesContract` (daftar path file target) dan `architectureNotes` (tipe data bersama, struktur state/rute, & token warna/UI) agar konsisten di seluruh putaran. Jika `[ACTIVE EMERGENT BUILD PLAN]` sudah ada dengan task belum `completed`, DILARANG membuat ulang plan dari nol—langsung lanjutkan task tersisa via `emergent_update_task`.",
         "2. SCAFFOLD SEKALI (DILARANG MENULIS CONFIG SATU PER SATU):",
-        "   - Untuk proyek/website baru dari nol (atau workspace belum punya package.json/config), WAJIB panggil `workspace_init_project` 1x di awal (otomatis memakai CLI resmi `npm create vite` / `create-next-app` + `npm install` jika Daytona aktif, atau scaffold instan jika lokal).",
-        "   - DILARANG memanggil `workspace_write_file` satu per satu hanya untuk membuat `package.json`, `vite.config.*`, `tsconfig.json`, `tailwind.config.*`, `postcss.config.*`, atau `index.html` standar — langsung fokus membangun fitur & komponen inti di `src/`.",
-        "3. INSPECT: Gunakan `workspace_list_files`, `workspace_search`, `workspace_file_outline`, dan `workspace_read_file` secara terarah.",
-        "4. BUILD MODULAR: Buat & edit file fitur/komponen lewat `workspace_write_file` atau `workspace_patch_file`. Untuk app React baru gunakan entry src/App.tsx.",
+        "   - Untuk proyek/website baru dari nol (atau workspace belum punya package.json/config), WAJIB panggil `workspace_init_project` 1x di awal.",
+        "   - DILARANG menulis `package.json`, `vite.config.*`, `tsconfig.json`, `tailwind.config.*`, `postcss.config.*`, atau `index.html` standar satu per satu.",
+        "3. INSPECT: Gunakan `code_locate`, `code_outline`, `code_read_lines`, dan `workspace_read_files` secara terarah.",
+        "4. BUILD MODULAR EFISIEN: Gunakan `workspace_write_files` (hingga 8 file paralel dalam 1 putaran) untuk membuat modul/komponen sekaligus, dan `workspace_patch_file` (mendukung array `patches` multi-hunk) untuk mengedit file yang sudah ada. Untuk app React baru gunakan entry src/App.tsx.",
         "5. PROGRESS TRACKING: Update progres setiap task via `emergent_update_task`.",
-        "6. SELF-VERIFICATION: Panggil `workspace_verify_project` sebelum menulis ringkasan akhir.",
-        "7. FINAL REPORT: Jangan tulis ulang semua kode ke chat; berikan ringkasan elegan fitur, file, hasil verifikasi, dan saran lanjutan.",
+        "6. HARD VERIFICATION & VISUAL QA (WAJIB SEBELUM SELESAI):",
+        "   - WAJIB panggil `workspace_verify_project` setelah seluruh perubahan kode selesai (memeriksa import lokal, export, batas paket runtime, dan `tsc`/`npm run build` di VM).",
+        "   - Jika Daytona VM aktif dan aplikasi memiliki UI web, panggil `sandbox_capture_screenshot(viewports=[\"desktop\",\"mobile\"], phase=\"before\")` (atau `\"check\"`) untuk memeriksa hasil render WebP nyata Desktop (1440x900) & Mobile (390x844).",
+        "   - Jika hasil screenshot menunjukkan masalah nyata (`horizontalOverflowPx > 0`, `consoleErrors`/`pageErrors`, halaman blank, elemen terpotong/bertumpuk, atau tidak responsif): langsung perbaiki (maksimal 2 iterasi auto-fix visual), jalankan `workspace_verify_project`, lalu ambil `sandbox_capture_screenshot(..., phase=\"after\")` agar user melihat bukti Before–After dalam format WebP.",
+        "   - Jika layout sudah bersih tanpa error teknis tetapi masih ada opsi penyempurnaan estetika atau user meminta konfirmasi terlebih dahulu, tampilkan temuan singkat dan tawarkan konfirmasi via `emergent_ask_clarification` sebelum mengubah tampilan.",
+        "7. FINAL REPORT: Jangan tulis ulang semua kode ke chat; berikan ringkasan elegan fitur, file, hasil verifikasi/Build, dan hasil Visual QA yang benar-benar terverifikasi.",
     ).joinToString("\n")
 
     suspend fun runChatStream(
@@ -151,7 +162,20 @@ class GeminiEngine(
         }
 
         val daytonaHint = if (isEmergent && daytonaActive) {
-            "[DAYTONA CLOUD SANDBOX AKTIF]\nTool sandbox_run_command, sandbox_start_preview, dan sandbox_clone_github tersedia."
+            listOf(
+                "[DAYTONA CLOUD SANDBOX AKTIF — MODE FULL-STACK VM]",
+                "- Tool `sandbox_run_command`, `sandbox_start_preview`, `sandbox_clone_github`, dan `sandbox_capture_screenshot` tersedia.",
+                "- Kamu bebas memasang paket npm melalui `workspace_init_project(extraDependencies=...)` atau `sandbox_run_command(\"npm install ...\")`.",
+                "- `workspace_verify_project` otomatis menjalankan cek TypeScript (`tsc --noEmit`) & `npm run build` di dalam Daytona VM.",
+                "- Gunakan `sandbox_capture_screenshot` (Desktop 1440x900 & Mobile 390x844, otomatis WebP) untuk inspeksi UI/UX Before–After.",
+            ).joinToString("\n")
+        } else if (isEmergent) {
+            listOf(
+                "[MODE PREVIEW WEBVIEW LOKAL — DAYTONA VM TIDAK AKTIF]",
+                "- Karena Daytona VM belum aktif, Live Preview berjalan di WebView browser lokal Android.",
+                "- DILARANG mengimpor library npm eksternal selain paket inti yang sudah tersedia (`react`, `react-dom`, `lucide-react`, `framer-motion`, `clsx`, `tailwind-merge`, `class-variance-authority`). Untuk grafik/animasi/utility lain, bangun dengan SVG/Canvas/CSS/React murni agar preview lokal langsung berjalan tanpa error.",
+                "- Jika user meminta screenshot Chromium Desktop/Mobile di VM, jelaskan bahwa fitur tersebut membutuhkan `DAYTONA_API_KEY` diisi di Settings > Koneksi.",
+            ).joinToString("\n")
         } else {
             ""
         }
@@ -213,19 +237,27 @@ class GeminiEngine(
             "github_list_files", "github_search_code", "github_read_file",
         )
         val mutatingTools = setOf(
-            "workspace_init_project", "workspace_write_file", "workspace_patch_file", "workspace_delete_file",
+            "workspace_init_project", "workspace_write_file", "workspace_write_files",
+            "workspace_patch_file", "workspace_delete_file",
             "sandbox_clone_github", "sandbox_run_command",
         )
         val readCache = HashMap<String, JSONObject>()
         var clarificationEmitted = false
         var wroteFilesInRun = false
+        var verifiedSuccessfullyInRun = false
         var activeModel = model.ifBlank { ModelCatalog.DEFAULT_MODEL_ID }
         val maxRounds = if (isEmergent) 28 else if (declarationsEnabled) 14 else 8
         var finalFinishReason: String? = null
         var hitMaxRounds = false
+        val toolTurnIndexPairs = mutableListOf<Pair<Int, Int>>() // (modelTurnIdx, userToolRespTurnIdx)
 
         for (round in 0 until maxRounds) {
             if (!coroutineContext.isActive) throw CancellationException()
+            compactOlderToolTurnsInPlace(
+                workingContents = workingContents,
+                toolTurnIndexPairs = toolTurnIndexPairs,
+                keepRecentToolRounds = 2,
+            )
             val roundTools = if (clarificationEmitted || !declarationsEnabled) null else activeDeclarations
 
             val result = streamSingleRound(
@@ -258,6 +290,7 @@ class GeminiEngine(
             }
 
             // Append model turn containing functionCall parts
+            val modelTurnIdx = workingContents.length()
             workingContents.put(
                 JSONObject()
                     .put("role", "model")
@@ -278,21 +311,29 @@ class GeminiEngine(
                 )
                 callbacks.onToolEvent(trace)
 
-                val targetDiffPath = if (fc.name == "workspace_write_file" || fc.name == "workspace_patch_file") {
-                    WorkspaceEngine.normalizeWorkspacePath(fc.args.optString("path"))
-                } else {
-                    ""
-                }
-                val prevFileContent = if (targetDiffPath.isNotBlank()) {
-                    currentWorkspace?.files?.get(targetDiffPath)?.content
-                } else {
-                    null
+                val prevFilesSnapshot = when (fc.name) {
+                    "workspace_write_file", "workspace_patch_file" -> {
+                        val singlePath = WorkspaceEngine.normalizeWorkspacePath(fc.args.optString("path"))
+                        if (singlePath.isNotBlank()) mapOf(singlePath to currentWorkspace?.files?.get(singlePath)?.content) else emptyMap()
+                    }
+                    "workspace_write_files" -> {
+                        val arr = fc.args.optJSONArray("files")
+                        buildMap {
+                            if (arr != null) {
+                                for (i in 0 until minOf(arr.length(), 8)) {
+                                    val p = WorkspaceEngine.normalizeWorkspacePath(arr.optJSONObject(i)?.optString("path").orEmpty())
+                                    if (p.isNotBlank()) put(p, currentWorkspace?.files?.get(p)?.content)
+                                }
+                            }
+                        }
+                    }
+                    else -> emptyMap()
                 }
 
                 val cacheKey = "${fc.name}::${fc.args}"
                 val startedAt = System.currentTimeMillis()
-                val execOutput: Pair<Boolean, JSONObject> = if (readOnlyTools.contains(fc.name) && readCache.containsKey(cacheKey)) {
-                    true to readCache[cacheKey]!!
+                val execOutput: AgentToolResult = if (readOnlyTools.contains(fc.name) && readCache.containsKey(cacheKey)) {
+                    AgentToolResult(true, readCache[cacheKey]!!)
                 } else {
                     executeAgentTool(
                         name = fc.name,
@@ -315,48 +356,73 @@ class GeminiEngine(
                         onPlan = { plan ->
                             callbacks.onPlan(plan)
                         },
+                        onScreenshotCaptured = { mime, b64, fileName, badge, viewport, group ->
+                            callbacks.onGeneratedImage(
+                                mimeType = mime,
+                                base64Data = b64,
+                                fileName = fileName,
+                                badgeLabel = badge,
+                                viewport = viewport,
+                                comparisonGroup = group,
+                            )
+                        },
                         onStatus = { msg -> callbacks.onStatus(msg) },
                     )
                 }
                 coroutineContext.ensureActive()
 
-                if (execOutput.first && (fc.name == "workspace_init_project" || fc.name == "workspace_write_file" || fc.name == "workspace_patch_file")) {
+                if (execOutput.ok && fc.name in setOf("workspace_init_project", "workspace_write_file", "workspace_write_files", "workspace_patch_file")) {
                     wroteFilesInRun = true
+                    verifiedSuccessfullyInRun = false
+                } else if (execOutput.ok && fc.name in mutatingTools) {
+                    verifiedSuccessfullyInRun = false
                 }
-                if (readOnlyTools.contains(fc.name) && execOutput.first) {
-                    readCache[cacheKey] = execOutput.second
+                if (fc.name == "workspace_verify_project") {
+                    verifiedSuccessfullyInRun = execOutput.ok
+                }
+
+                if (readOnlyTools.contains(fc.name) && execOutput.ok) {
+                    readCache[cacheKey] = execOutput.json
                 }
                 if (mutatingTools.contains(fc.name)) {
                     readCache.clear()
                 }
 
-                val unifiedDiff = if (execOutput.first && targetDiffPath.isNotBlank()) {
-                    val nextContent = currentWorkspace?.files?.get(targetDiffPath)?.content
-                    if (nextContent != null && nextContent != prevFileContent) {
-                        WorkspaceGitEngine.generateUnifiedFileDiff(
-                            path = targetDiffPath,
-                            originalText = prevFileContent.orEmpty(),
-                            modifiedText = nextContent,
-                            status = if (prevFileContent == null) "added" else "modified",
-                            maxDisplayLines = 70,
-                        )
-                    } else {
-                        null
+                var diffLinesAgg: List<String>? = null
+                var diffAddedAgg = 0
+                var diffRemovedAgg = 0
+                if (execOutput.ok && prevFilesSnapshot.isNotEmpty()) {
+                    val combinedDiff = mutableListOf<String>()
+                    for ((p, prevContent) in prevFilesSnapshot) {
+                        val nextContent = currentWorkspace?.files?.get(p)?.content
+                        if (nextContent != null && nextContent != prevContent) {
+                            val d = WorkspaceGitEngine.generateUnifiedFileDiff(
+                                path = p,
+                                originalText = prevContent.orEmpty(),
+                                modifiedText = nextContent,
+                                status = if (prevContent == null) "added" else "modified",
+                                maxDisplayLines = if (prevFilesSnapshot.size > 1) 24 else 70,
+                            )
+                            diffAddedAgg += d.addedLines
+                            diffRemovedAgg += d.removedLines
+                            if (combinedDiff.size < 72 && d.diffLines.isNotEmpty()) {
+                                combinedDiff.addAll(d.diffLines.take(72 - combinedDiff.size))
+                            }
+                        }
                     }
-                } else {
-                    null
+                    if (combinedDiff.isNotEmpty()) diffLinesAgg = combinedDiff
                 }
 
                 val duration = System.currentTimeMillis() - startedAt
-                val summaryText = execOutput.second.optString("summary")
-                    .ifBlank { if (execOutput.first) "Selesai" else execOutput.second.optString("error", "Gagal") }
+                val summaryText = execOutput.json.optString("summary")
+                    .ifBlank { if (execOutput.ok) "Selesai" else execOutput.json.optString("error", "Gagal") }
                 trace = trace.copy(
-                    status = if (execOutput.first) "done" else "error",
+                    status = if (execOutput.ok) "done" else "error",
                     resultSummary = summaryText.take(140),
                     durationMs = duration,
-                    diffLines = unifiedDiff?.diffLines?.takeIf { it.isNotEmpty() },
-                    diffAdded = unifiedDiff?.addedLines ?: 0,
-                    diffRemoved = unifiedDiff?.removedLines ?: 0,
+                    diffLines = diffLinesAgg,
+                    diffAdded = diffAddedAgg,
+                    diffRemoved = diffRemovedAgg,
                 )
                 callbacks.onToolEvent(trace)
 
@@ -365,16 +431,29 @@ class GeminiEngine(
                         "functionResponse",
                         JSONObject()
                             .put("name", fc.name)
-                            .put("response", JSONObject().put("result", execOutput.second)),
+                            .put("response", JSONObject().put("result", execOutput.json)),
                     )
                 )
+                execOutput.multimodalImages.forEach { img ->
+                    responseParts.put(JSONObject().put("text", img.caption))
+                    responseParts.put(
+                        JSONObject().put(
+                            "inlineData",
+                            JSONObject()
+                                .put("mimeType", img.mimeType)
+                                .put("data", img.base64Data),
+                        )
+                    )
+                }
             }
 
+            val userToolTurnIdx = workingContents.length()
             workingContents.put(
                 JSONObject()
                     .put("role", "user")
                     .put("parts", responseParts)
             )
+            toolTurnIndexPairs.add(modelTurnIdx to userToolTurnIdx)
 
             if (clarificationEmitted) {
                 // One more round with tools disabled to let model emit a concise intro
@@ -387,9 +466,10 @@ class GeminiEngine(
 
         val currentWsSnapshot = currentWorkspace
         val currentPlanSnapshot = currentWsSnapshot?.plan
+        val verificationRequiredButMissing = wroteFilesInRun && !verifiedSuccessfullyInRun
         if (!clarificationEmitted && currentPlanSnapshot != null && currentPlanSnapshot.tasks.isNotEmpty()) {
             val allCompleted = currentPlanSnapshot.tasks.all { it.status == "completed" }
-            val reconciledTasks = if (!allCompleted && wroteFilesInRun && !hitMaxRounds && finalFinishReason == "STOP") {
+            val reconciledTasks = if (!allCompleted && wroteFilesInRun && verifiedSuccessfullyInRun && !hitMaxRounds && finalFinishReason == "STOP") {
                 val activeOnlyOneOrLast = currentPlanSnapshot.tasks.count { it.status == "in_progress" } == 1 &&
                     currentPlanSnapshot.tasks.none { it.status == "pending" }
                 if (activeOnlyOneOrLast) {
@@ -404,6 +484,7 @@ class GeminiEngine(
             }
             val nowDone = reconciledTasks.all { it.status == "completed" }
             val targetPlanStatus = when {
+                verificationRequiredButMissing -> "verifying"
                 nowDone -> "ready"
                 reconciledTasks.any { it.status == "failed" } && reconciledTasks.none { it.status == "in_progress" } -> "error"
                 else -> currentPlanSnapshot.status
@@ -439,6 +520,9 @@ class GeminiEngine(
                 val progressHint = if (totalTaskCount > 0) " pada $doneTaskCount/$totalTaskCount tahap" else ""
                 "Stream berhenti sebelum selesai$progressHint — siap dilanjutkan." to true
             }
+            isEmergent && verificationRequiredButMissing -> {
+                "Perubahan kode belum lolos verifikasi akhir (`workspace_verify_project`) — siap dilanjutkan untuk verifikasi & perbaikan." to false
+            }
             isEmergent && totalTaskCount > 0 && incompleteTaskCount > 0 -> {
                 "Eksekusi berhenti pada $doneTaskCount/$totalTaskCount tahap Emergent Build Plan — siap dilanjutkan." to false
             }
@@ -449,6 +533,63 @@ class GeminiEngine(
             callbacks.onIncomplete(incompleteInfo.first, incompleteInfo.second)
         }
         callbacks.onFinish(activeModel, finalFinishReason)
+    }
+
+    internal fun compactOlderToolTurnsInPlace(
+        workingContents: JSONArray,
+        toolTurnIndexPairs: List<Pair<Int, Int>>,
+        keepRecentToolRounds: Int = 2,
+    ) {
+        val cutoff = toolTurnIndexPairs.size - keepRecentToolRounds
+        if (cutoff <= 0) return
+
+        for (i in 0 until cutoff) {
+            val (modelIdx, userIdx) = toolTurnIndexPairs[i]
+            val modelTurn = workingContents.optJSONObject(modelIdx)
+            val modelParts = modelTurn?.optJSONArray("parts")
+            if (modelParts != null) {
+                for (pIdx in 0 until modelParts.length()) {
+                    val fc = modelParts.optJSONObject(pIdx)?.optJSONObject("functionCall") ?: continue
+                    val fnName = fc.optString("name")
+                    val args = fc.optJSONObject("args") ?: continue
+                    if (fnName == "workspace_write_file" && args.has("content")) {
+                        val content = args.optString("content")
+                        if (content.length > 300 && !content.startsWith("[pruned:")) {
+                            val lines = content.count { it == '\n' } + 1
+                            args.put("content", "[pruned: $lines baris, ${content.length} kar. — baca ulang via code_read_lines]")
+                        }
+                    } else if (fnName == "workspace_write_files") {
+                        val arr = args.optJSONArray("files") ?: continue
+                        for (fIdx in 0 until arr.length()) {
+                            val item = arr.optJSONObject(fIdx) ?: continue
+                            val content = item.optString("content")
+                            if (content.length > 300 && !content.startsWith("[pruned:")) {
+                                val lines = content.count { it == '\n' } + 1
+                                item.put("content", "[pruned: $lines baris, ${content.length} kar.]")
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Strip old screenshot inlineData blobs once the model has already processed them
+            if (i < toolTurnIndexPairs.size - 1) {
+                val userTurn = workingContents.optJSONObject(userIdx)
+                val userParts = userTurn?.optJSONArray("parts")
+                if (userParts != null) {
+                    val keptParts = JSONArray()
+                    for (pIdx in 0 until userParts.length()) {
+                        val part = userParts.optJSONObject(pIdx) ?: continue
+                        if (part.has("inlineData")) {
+                            keptParts.put(JSONObject().put("text", "[Gambar screenshot WebP telah dievaluasi pada putaran sebelumnya]"))
+                        } else {
+                            keptParts.put(part)
+                        }
+                    }
+                    userTurn.put("parts", keptParts)
+                }
+            }
+        }
     }
 
     // =========================================================================

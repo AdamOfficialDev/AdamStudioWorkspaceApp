@@ -290,6 +290,24 @@ ${chunks[i]}
     return Result.success(runningSummary)
 }
 
+internal fun splitWhitespacePreservingTokens(text: String): List<String> {
+    if (text.isEmpty()) return emptyList()
+    val tokens = ArrayList<String>(text.length / 5 + 4)
+    var i = 0
+    val len = text.length
+    while (i < len) {
+        val start = i
+        while (i < len && !text[i].isWhitespace()) {
+            i += 1
+        }
+        while (i < len && text[i].isWhitespace()) {
+            i += 1
+        }
+        tokens.add(text.substring(start, i))
+    }
+    return tokens
+}
+
 internal suspend fun runDemoSseStream(
     model: String,
     messages: List<ChatMessage>,
@@ -308,7 +326,7 @@ internal suspend fun runDemoSseStream(
     }
 
     suspend fun streamChunkedText(fullText: String, isThought: Boolean) {
-        val words = fullText.split(Regex("(?<=\\s+)"))
+        val words = splitWhitespacePreservingTokens(fullText)
         val buf = StringBuilder()
         for ((idx, token) in words.withIndex()) {
             if (!coroutineContext.isActive) throw CancellationException()
