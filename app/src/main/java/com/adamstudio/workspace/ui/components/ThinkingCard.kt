@@ -65,6 +65,7 @@ import com.adamstudio.workspace.data.model.ArtifactItem
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
+import com.adamstudio.workspace.ui.theme.LocalStudioDensity
 import java.util.Locale
 import kotlinx.coroutines.delay
 
@@ -77,6 +78,7 @@ fun ThinkingCard(
     onOpenArtifact: (ArtifactItem) -> Unit = {},
 ) {
     val colors = LocalStudioColors.current
+    val density = LocalStudioDensity.current
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     var expanded by remember(isStreaming) { mutableStateOf(isStreaming) }
@@ -150,7 +152,7 @@ fun ThinkingCard(
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         expanded = !expanded
                     }
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(horizontal = density.cardPadding - 2.dp, vertical = density.compactPadding),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -255,8 +257,12 @@ fun ThinkingCard(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                        .padding(
+                            start = density.compactPadding,
+                            end = density.compactPadding,
+                            bottom = density.compactPadding,
+                        ),
+                    verticalArrangement = Arrangement.spacedBy(density.compactPadding * 0.6f),
                 ) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),

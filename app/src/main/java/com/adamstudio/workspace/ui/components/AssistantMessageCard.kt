@@ -105,6 +105,7 @@ import com.adamstudio.workspace.data.model.ToolTraceItem
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
+import com.adamstudio.workspace.ui.theme.LocalStudioDensity
 import com.adamstudio.workspace.ui.viewmodel.StudioDialog
 import java.util.Locale
 import kotlinx.coroutines.delay
@@ -139,6 +140,7 @@ internal fun AssistantMessageCard(
     onToggleSpeak: () -> Unit,
 ) {
     val colors = LocalStudioColors.current
+    val density = LocalStudioDensity.current
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     var copied by remember { mutableStateOf(false) }
@@ -158,7 +160,7 @@ internal fun AssistantMessageCard(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 2.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(density.compactPadding),
     ) {
         // Top Header Row: Circular [A✦] + [CPU icon + model-id pill] + streaming status
         Row(
@@ -248,7 +250,7 @@ internal fun AssistantMessageCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(start = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(density.compactPadding),
         ) {
             if (thought.isNotBlank()) {
                 ThinkingCard(
@@ -356,8 +358,8 @@ internal fun AssistantMessageCard(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 15.dp, vertical = 13.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                                .padding(horizontal = density.bubblePaddingH, vertical = density.bubblePaddingV),
+                            verticalArrangement = Arrangement.spacedBy(density.compactPadding),
                         ) {
                             if (content.isNotBlank()) {
                                 MarkdownRenderer(

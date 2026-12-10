@@ -195,6 +195,16 @@ internal fun SettingsAppearanceTab(
                 )
             }
         }
+        Text(
+            text = if (draft.density == DensityMode.COMPACT) {
+                "Padat: memperkecil tinggi header, jarak antar-pesan, padding bubble, serta daftar riwayat di sidebar."
+            } else {
+                "Nyaman: memberi jarak lega pada header, kartu respons AI, welcome screen, dan daftar sesi."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            fontSize = 11.5.sp,
+            color = colors.mutedForeground,
+        )
     }
 }
 

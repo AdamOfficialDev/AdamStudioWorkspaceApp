@@ -63,6 +63,7 @@ import com.adamstudio.workspace.data.model.ChatMessage
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
+import com.adamstudio.workspace.ui.theme.LocalStudioDensity
 import kotlinx.coroutines.delay
 
 @Composable
@@ -76,6 +77,7 @@ internal fun UserMessageBubble(
     onPreviewMedia: (Attachment, Boolean) -> Unit,
 ) {
     val colors = LocalStudioColors.current
+    val density = LocalStudioDensity.current
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     var editing by remember { mutableStateOf(false) }
@@ -97,17 +99,17 @@ internal fun UserMessageBubble(
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.End,
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(density.compactPadding * 0.6f),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+            horizontalArrangement = Arrangement.spacedBy(density.itemSpacing * 0.85f, Alignment.End),
             verticalAlignment = Alignment.Top,
         ) {
             Column(
                 modifier = Modifier.weight(1f, fill = false),
                 horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(7.dp),
+                verticalArrangement = Arrangement.spacedBy(density.compactPadding * 0.7f),
             ) {
                 val bubbleShape = RoundedCornerShape(18.dp, 18.dp, 6.dp, 18.dp)
                 Surface(
@@ -123,8 +125,11 @@ internal fun UserMessageBubble(
                         ),
                 ) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 15.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(
+                            horizontal = density.bubblePaddingH,
+                            vertical = (density.bubblePaddingV - 1.dp).coerceAtLeast(7.dp),
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(density.itemSpacing * 0.67f),
                     ) {
                         message.visualTarget?.let { vt ->
                             Row(

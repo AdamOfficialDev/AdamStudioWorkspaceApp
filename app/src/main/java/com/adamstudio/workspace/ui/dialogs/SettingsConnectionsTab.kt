@@ -423,7 +423,11 @@ internal fun SettingsConnectionsTab(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             StudioInteractiveSurface(
                 onClick = {
-                    onSaveSettings(draft)
+                    val normalizedDraft = draft.copy(
+                        geminiBaseUrl = StudioFormatUtils.normalizeGeminiBaseUrl(draft.geminiBaseUrl),
+                    )
+                    onDraftChange(normalizedDraft)
+                    onSaveSettings(normalizedDraft)
                     onProbeKeys()
                 },
                 shape = RoundedCornerShape(13.dp),
@@ -558,6 +562,19 @@ internal fun SettingsConnectionsTab(
                 }
             }
         }
+
+        StudioInputField(
+            value = draft.geminiBaseUrl,
+            onValueChange = { onDraftChange(draft.copy(geminiBaseUrl = it)) },
+            label = "Gemini API Base URL (Opsional)",
+            placeholder = AppSettings.DEFAULT_GEMINI_BASE_URL,
+            leadingIcon = Icons.Filled.Cloud,
+            monospace = true,
+            showClearButton = true,
+            helperText = "Default: generativelanguage.googleapis.com. Isi URL proxy/gateway HTTPS atau http://localhost (cleartext diizinkan khusus localhost).",
+            accent = colors.primary,
+            modifier = Modifier.testTag("settings_gemini_base_url_input"),
+        )
     }
 
     StudioSectionSurface(accent = colors.violet) {

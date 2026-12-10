@@ -58,6 +58,29 @@ object StudioFormatUtils {
 
     fun countApiKeys(raw: String): Int = parseUniqueApiKeys(raw).size
 
+    fun normalizeGeminiBaseUrl(raw: String?): String {
+        val trimmed = raw?.trim().orEmpty().trimEnd('/')
+        if (trimmed.isEmpty()) return com.adamstudio.workspace.data.model.AppSettings.DEFAULT_GEMINI_BASE_URL
+        val withScheme = if (trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true)
+        ) {
+            trimmed
+        } else {
+            "https://$trimmed"
+        }
+        val withoutVersionSuffix = withScheme
+            .replace(Regex("/v1(?:beta)?$", RegexOption.IGNORE_CASE), "")
+            .trimEnd('/')
+        return if (withoutVersionSuffix.equals("http:/", ignoreCase = true) ||
+            withoutVersionSuffix.equals("https:/", ignoreCase = true) ||
+            withoutVersionSuffix.isBlank()
+        ) {
+            com.adamstudio.workspace.data.model.AppSettings.DEFAULT_GEMINI_BASE_URL
+        } else {
+            withoutVersionSuffix
+        }
+    }
+
     fun estimateTokens(text: String?): Int {
         if (text.isNullOrEmpty()) return 0
         return max(1, ceil(text.length / 4.0).toInt())

@@ -1,6 +1,7 @@
 package com.adamstudio.workspace.data.remote
 
 import com.adamstudio.workspace.data.local.StudioRepository
+import com.adamstudio.workspace.data.model.AppSettings
 import com.adamstudio.workspace.data.model.ChatMessage
 import com.adamstudio.workspace.data.model.GroundingMetadataInfo
 import com.adamstudio.workspace.data.model.GroundingSource
@@ -8,6 +9,7 @@ import com.adamstudio.workspace.data.model.ModelCatalog
 import com.adamstudio.workspace.data.model.ThinkingLevel
 import com.adamstudio.workspace.data.model.TokenUsage
 import com.adamstudio.workspace.data.model.UrlContextItem
+import com.adamstudio.workspace.domain.StudioFormatUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -54,8 +56,10 @@ internal suspend fun GeminiEngine.streamSingleRound(
     enableUrlContext: Boolean,
     autoFallback: Boolean,
     fallbackModel: String,
+    geminiBaseUrl: String = AppSettings.DEFAULT_GEMINI_BASE_URL,
     callbacks: GeminiStreamCallbacks,
 ): SingleRoundResult {
+    val normalizedBaseUrl = StudioFormatUtils.normalizeGeminiBaseUrl(geminiBaseUrl)
     val modelsToTry = buildList {
         add(targetModel)
         if (autoFallback && fallbackModel.isNotBlank() && fallbackModel != targetModel) {
@@ -73,7 +77,7 @@ internal suspend fun GeminiEngine.streamSingleRound(
 
         val candidates = keyPoolManager.buildOrderedCandidates(apiKeys, targetModel = currentModel)
         val usable = candidates.take(maxOf(candidates.size, 1))
-        val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/${
+        val endpoint = "$normalizedBaseUrl/v1beta/models/${
             URLEncoder.encode(currentModel, "UTF-8")
         }:streamGenerateContent?alt=sse"
 

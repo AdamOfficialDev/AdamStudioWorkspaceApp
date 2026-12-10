@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.GraphicEq
@@ -27,15 +28,18 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.adamstudio.workspace.audio.SoundChimePlayer
 import com.adamstudio.workspace.data.model.AppSettings
 import com.adamstudio.workspace.data.model.ContextMode
 import com.adamstudio.workspace.data.model.ModelCatalog
@@ -48,6 +52,7 @@ import com.adamstudio.workspace.ui.components.StudioPremiumSwitchRow
 import com.adamstudio.workspace.ui.components.StudioSectionSurface
 import com.adamstudio.workspace.ui.components.StudioSlider
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 @Composable
@@ -419,11 +424,46 @@ internal fun SettingsPersonaTab(
             }
         }
 
-        StudioPremiumSwitchRow(
-            title = "Chime Selesai Generate",
-            checked = draft.soundChime,
-            onCheckedChange = { onDraftChange(draft.copy(soundChime = it)) },
-        )
+        val chimeScope = rememberCoroutineScope()
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            StudioPremiumSwitchRow(
+                title = "Chime Selesai Generate",
+                subtitle = "Putar nada singkat lewat saluran Media saat AI selesai menjawab",
+                checked = draft.soundChime,
+                onCheckedChange = { onDraftChange(draft.copy(soundChime = it)) },
+                modifier = Modifier.weight(1f),
+            )
+            StudioInteractiveSurface(
+                onClick = { chimeScope.launch { SoundChimePlayer.playCompletionChime() } },
+                shape = RoundedCornerShape(10.dp),
+                color = colors.emerald.copy(alpha = 0.14f),
+                borderColor = colors.emerald.copy(alpha = 0.42f),
+                modifier = Modifier.testTag("settings_test_chime_button"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                        contentDescription = "Uji Suara Chime",
+                        tint = colors.emerald,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Text(
+                        text = "Uji",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.emerald,
+                    )
+                }
+            }
+        }
         StudioPremiumSwitchRow(
             title = "Buka Artifact Otomatis",
             checked = draft.autoOpenArtifacts,

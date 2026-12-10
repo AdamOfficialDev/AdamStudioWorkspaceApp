@@ -454,6 +454,7 @@ internal fun StudioViewModel.startAssistantGeneration(baseConv: Conversation, co
                         existingSummary = workingConv.compactedContext?.summaryPrefix,
                         model = workingConv.model,
                         rawApiKeys = currentCfg.apiKey,
+                        geminiBaseUrl = currentCfg.geminiBaseUrl,
                         onProgress = { p ->
                             requestSnapshotEmit(immediate = true, status = p)
                         },
@@ -657,10 +658,12 @@ internal fun StudioViewModel.startAssistantGeneration(baseConv: Conversation, co
             refreshKeyPoolStatus(probe = false)
 
             val finalSnapshotContent = synchronized(streamLock) { contentBuf.toString() }
-            if (!isInterruptedIncomplete && currentCfg.soundChime) {
-                SoundChimePlayer.playCompletionChime()
+            if (!isInterruptedIncomplete && settings.value.soundChime) {
+                viewModelScope.launch {
+                    SoundChimePlayer.playCompletionChime()
+                }
             }
-            if (finishedWithError == null && currentCfg.autoOpenArtifacts) {
+            if (finishedWithError == null && settings.value.autoOpenArtifacts) {
                 val arts = withContext(Dispatchers.Default) {
                     ArtifactEngine.extractArtifactsFromMarkdown(assistantMsgId, finalSnapshotContent)
                 }

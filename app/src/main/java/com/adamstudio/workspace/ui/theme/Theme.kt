@@ -50,6 +50,16 @@ data class StudioDensityMetrics(
     val itemSpacing: Dp,
     val cardPadding: Dp,
     val compactPadding: Dp,
+    val headerHeightTight: Dp = 50.dp,
+    val headerHeightNormal: Dp = 54.dp,
+    val headerPaddingH: Dp = 12.dp,
+    val listPaddingH: Dp = 14.dp,
+    val listPaddingV: Dp = 12.dp,
+    val messageSpacing: Dp = 18.dp,
+    val bubblePaddingH: Dp = 15.dp,
+    val bubblePaddingV: Dp = 13.dp,
+    val sectionSpacing: Dp = 18.dp,
+    val rowPaddingV: Dp = 9.dp,
 )
 
 private val ObsidianPalette = StudioColors(
@@ -162,6 +172,16 @@ val LocalStudioDensity = staticCompositionLocalOf {
         itemSpacing = 12.dp,
         cardPadding = 14.dp,
         compactPadding = 10.dp,
+        headerHeightTight = 50.dp,
+        headerHeightNormal = 54.dp,
+        headerPaddingH = 12.dp,
+        listPaddingH = 14.dp,
+        listPaddingV = 12.dp,
+        messageSpacing = 18.dp,
+        bubblePaddingH = 15.dp,
+        bubblePaddingV = 13.dp,
+        sectionSpacing = 18.dp,
+        rowPaddingV = 9.dp,
     )
 }
 
@@ -185,7 +205,17 @@ fun AdamStudioTheme(
             mode = DensityMode.COMPACT,
             itemSpacing = 8.dp,
             cardPadding = 10.dp,
-            compactPadding = 7.dp,
+            compactPadding = 6.dp,
+            headerHeightTight = 44.dp,
+            headerHeightNormal = 48.dp,
+            headerPaddingH = 9.dp,
+            listPaddingH = 10.dp,
+            listPaddingV = 8.dp,
+            messageSpacing = 11.dp,
+            bubblePaddingH = 11.dp,
+            bubblePaddingV = 9.dp,
+            sectionSpacing = 12.dp,
+            rowPaddingV = 6.dp,
         )
     } else {
         StudioDensityMetrics(
@@ -193,6 +223,16 @@ fun AdamStudioTheme(
             itemSpacing = 12.dp,
             cardPadding = 14.dp,
             compactPadding = 10.dp,
+            headerHeightTight = 50.dp,
+            headerHeightNormal = 54.dp,
+            headerPaddingH = 12.dp,
+            listPaddingH = 14.dp,
+            listPaddingV = 12.dp,
+            messageSpacing = 18.dp,
+            bubblePaddingH = 15.dp,
+            bubblePaddingV = 13.dp,
+            sectionSpacing = 18.dp,
+            rowPaddingV = 9.dp,
         )
     }
 

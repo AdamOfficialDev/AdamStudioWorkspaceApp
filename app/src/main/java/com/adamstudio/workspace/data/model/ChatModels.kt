@@ -324,6 +324,7 @@ data class Conversation(
 @Serializable
 data class AppSettings(
     val apiKey: String = "",
+    val geminiBaseUrl: String = DEFAULT_GEMINI_BASE_URL,
     val githubToken: String = "",
     val daytonaApiKey: String = "",
     val daytonaApiUrl: String = "https://app.daytona.io/api",
@@ -352,7 +353,11 @@ data class AppSettings(
     val density: DensityMode = DensityMode.COMFORTABLE,
     val autoContinueOnError: Boolean = false,
     val autoContinueMaxRetries: Int = 5,
-)
+) {
+    companion object {
+        const val DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com"
+    }
+}
 
 @Serializable
 data class KeyCooldownModelInfo(

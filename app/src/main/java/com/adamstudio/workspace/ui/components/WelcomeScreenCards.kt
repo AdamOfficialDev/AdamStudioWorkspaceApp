@@ -47,6 +47,7 @@ import com.adamstudio.workspace.data.model.BuilderMode
 import com.adamstudio.workspace.data.model.StarterPromptItem
 import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
+import com.adamstudio.workspace.ui.theme.LocalStudioDensity
 
 @Composable
 internal fun HeroSpecChip(
@@ -150,8 +151,8 @@ internal fun WorkspaceModeCard(
                 StudioGradientHairline(accent = accent, alpha = 0.8f)
             }
             Column(
-                modifier = Modifier.padding(horizontal = 13.dp, vertical = 13.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.padding(horizontal = LocalStudioDensity.current.cardPadding, vertical = LocalStudioDensity.current.cardPadding),
+                verticalArrangement = Arrangement.spacedBy(LocalStudioDensity.current.compactPadding),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -246,7 +247,7 @@ internal fun WorkspaceUtilityTile(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 11.dp, vertical = 10.dp),
+                .padding(horizontal = LocalStudioDensity.current.cardPadding - 1.dp, vertical = LocalStudioDensity.current.compactPadding),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(9.dp),
         ) {
@@ -332,8 +333,8 @@ internal fun StarterPromptCard(
         Column(modifier = Modifier.fillMaxWidth()) {
             StudioGradientHairline(accent = accent, alpha = 0.28f, height = 1.dp)
             Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(9.dp),
+                modifier = Modifier.padding(LocalStudioDensity.current.cardPadding),
+                verticalArrangement = Arrangement.spacedBy(LocalStudioDensity.current.compactPadding),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

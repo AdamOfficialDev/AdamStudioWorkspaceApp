@@ -1,6 +1,7 @@
 package com.adamstudio.workspace.data.remote
 
 import com.adamstudio.workspace.data.local.SettingsStore
+import com.adamstudio.workspace.data.model.AppSettings
 import com.adamstudio.workspace.data.model.KeyCooldownModelInfo
 import com.adamstudio.workspace.data.model.KeyPoolStatusItem
 import com.adamstudio.workspace.data.model.KeyPoolStatusSummary
@@ -38,12 +39,24 @@ data class CandidateKey(
 )
 
 class KeyPoolCooldownManager(
-    private val settingsStore: SettingsStore,
+    private val loadCooldownJson: suspend () -> String?,
+    private val saveCooldownJson: suspend (String) -> Unit,
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .build(),
 ) {
+    constructor(
+        settingsStore: SettingsStore,
+        httpClient: OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .build(),
+    ) : this(
+        loadCooldownJson = { settingsStore.loadCooldownStateJson() },
+        saveCooldownJson = { raw -> settingsStore.saveCooldownStateJson(raw) },
+        httpClient = httpClient,
+    )
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val mutex = Mutex()
     private val cooldownMap = LinkedHashMap<String, KeyCooldownEntry>()
@@ -64,7 +77,7 @@ class KeyPoolCooldownManager(
     suspend fun ensureHydrated() {
         mutex.withLock {
             if (hydrated) return
-            val raw = settingsStore.loadCooldownStateJson()
+            val raw = loadCooldownJson()
             if (!raw.isNullOrBlank()) {
                 runCatching {
                     val saved = json.decodeFromString<Map<String, KeyCooldownEntry>>(raw)
@@ -83,7 +96,7 @@ class KeyPoolCooldownManager(
 
     private suspend fun persistLocked() {
         runCatching {
-            settingsStore.saveCooldownStateJson(json.encodeToString(cooldownMap))
+            saveCooldownJson(json.encodeToString(cooldownMap))
         }
     }
 
@@ -223,13 +236,15 @@ class KeyPoolCooldownManager(
         rawKeys: String,
         targetModel: String = "",
         probe: Boolean = false,
+        geminiBaseUrl: String = AppSettings.DEFAULT_GEMINI_BASE_URL,
     ): KeyPoolStatusSummary {
         val keys = StudioFormatUtils.parseUniqueApiKeys(rawKeys)
         ensureHydrated()
 
         if (probe && keys.isNotEmpty()) {
             val probeModel = targetModel.ifBlank { "gemini-3.8-flash" }
-            val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/${
+            val baseUrl = StudioFormatUtils.normalizeGeminiBaseUrl(geminiBaseUrl)
+            val endpoint = "$baseUrl/v1beta/models/${
                 URLEncoder.encode(probeModel, "UTF-8")
             }:countTokens"
             val body = """{"contents":[{"role":"user","parts":[{"text":"ping"}]}]}"""

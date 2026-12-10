@@ -96,6 +96,7 @@ import com.adamstudio.workspace.data.model.StarterPromptItem
 import com.adamstudio.workspace.data.model.ThinkingLevel
 import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
+import com.adamstudio.workspace.ui.theme.LocalStudioDensity
 import com.adamstudio.workspace.ui.viewmodel.StudioDialog
 
 @Composable
@@ -114,6 +115,7 @@ fun WelcomeScreen(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalStudioColors.current
+    val studioDensity = LocalStudioDensity.current
     val density = LocalDensity.current
     var selectedCategory by remember { mutableStateOf("all") }
 
@@ -195,7 +197,7 @@ fun WelcomeScreen(
                 )
             }
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .padding(horizontal = studioDensity.listPaddingH, vertical = studioDensity.listPaddingV),
         contentAlignment = Alignment.TopCenter,
     ) {
         Column(
@@ -315,7 +317,7 @@ fun WelcomeScreen(
                 }
             }
 
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(studioDensity.cardPadding))
 
             // 2. Editorial Hero Showcase Card with Ambient Ring & Capability Strip
             Surface(
@@ -354,7 +356,10 @@ fun WelcomeScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 18.dp, vertical = 18.dp),
+                            .padding(
+                                horizontal = studioDensity.bubblePaddingH + 2.dp,
+                                vertical = studioDensity.cardPadding + 2.dp,
+                            ),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         StudioGradientHairline(
@@ -519,7 +524,7 @@ fun WelcomeScreen(
                 }
             }
 
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(studioDensity.sectionSpacing))
 
             // 3. Mode Workspace Switcher (2 Rich Primary Mode Cards)
             WelcomeSectionLabel(
@@ -559,7 +564,7 @@ fun WelcomeScreen(
                 )
             }
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(studioDensity.compactPadding))
 
             // 4. Quick Launch 2x2 Dock (No Truncation, Clear Icon Badges + Subtitles)
             Row(
@@ -587,7 +592,7 @@ fun WelcomeScreen(
                         .testTag("welcome_github_button"),
                 )
             }
-            Spacer(Modifier.height(9.dp))
+            Spacer(Modifier.height(studioDensity.itemSpacing * 0.75f))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(9.dp),
@@ -614,7 +619,7 @@ fun WelcomeScreen(
                 )
             }
 
-            Spacer(Modifier.height(22.dp))
+            Spacer(Modifier.height(studioDensity.sectionSpacing + 2.dp))
 
             // 5. Starter Blueprints & Prompts Section
             WelcomeSectionLabel(
@@ -686,7 +691,7 @@ fun WelcomeScreen(
                 }
             }
 
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(studioDensity.itemSpacing))
 
             AnimatedContent(
                 targetState = visiblePrompts,
@@ -695,7 +700,7 @@ fun WelcomeScreen(
                 },
                 label = "welcome_prompt_list",
             ) { prompts ->
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(studioDensity.compactPadding)) {
                     prompts.forEach { item ->
                         StarterPromptCard(
                             item = item,

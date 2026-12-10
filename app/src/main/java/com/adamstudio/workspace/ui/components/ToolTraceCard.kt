@@ -78,6 +78,7 @@ import androidx.compose.ui.unit.sp
 import com.adamstudio.workspace.data.model.ToolTraceItem
 import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
+import com.adamstudio.workspace.ui.theme.LocalStudioDensity
 import kotlinx.coroutines.delay
 
 private data class ToolVisualMeta(
@@ -166,6 +167,7 @@ private fun rememberToolVisualMeta(name: String): ToolVisualMeta {
 @Composable
 fun ToolTraceCard(events: List<ToolTraceItem>) {
     val colors = LocalStudioColors.current
+    val density = LocalStudioDensity.current
     val haptic = LocalHapticFeedback.current
     val hasRunning = remember(events) { events.any { it.status == "running" } }
     val errorCount = remember(events) { events.count { it.status == "error" } }
@@ -266,7 +268,7 @@ fun ToolTraceCard(events: List<ToolTraceItem>) {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         expanded = !expanded
                     }
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(horizontal = density.cardPadding - 2.dp, vertical = density.compactPadding),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -384,8 +386,12 @@ fun ToolTraceCard(events: List<ToolTraceItem>) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                        .padding(
+                            start = density.compactPadding,
+                            end = density.compactPadding,
+                            bottom = density.compactPadding,
+                        ),
+                    verticalArrangement = Arrangement.spacedBy(density.compactPadding * 0.6f),
                 ) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -443,7 +449,7 @@ fun ToolTraceCard(events: List<ToolTraceItem>) {
                                         modifier = Modifier.fillMaxWidth(),
                                     ) {
                                         Row(
-                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 8.dp),
+                                            modifier = Modifier.padding(horizontal = density.compactPadding, vertical = density.rowPaddingV - 1.dp),
                                             verticalAlignment = Alignment.Top,
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         ) {

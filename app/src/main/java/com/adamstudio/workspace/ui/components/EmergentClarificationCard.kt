@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.sp
 import com.adamstudio.workspace.data.model.EmergentClarification
 import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
+import com.adamstudio.workspace.ui.theme.LocalStudioDensity
 
 @Composable
 fun EmergentClarificationCard(
@@ -66,6 +67,7 @@ fun EmergentClarificationCard(
     onSubmit: (String) -> Unit,
 ) {
     val colors = LocalStudioColors.current
+    val density = LocalStudioDensity.current
     val haptic = LocalHapticFeedback.current
     val accent = colors.emerald
 
@@ -132,8 +134,8 @@ fun EmergentClarificationCard(
 
                 // 1. Editorial Hero Header
                 Column(
-                    modifier = Modifier.padding(horizontal = 15.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(11.dp),
+                    modifier = Modifier.padding(horizontal = density.bubblePaddingH, vertical = density.cardPadding),
+                    verticalArrangement = Arrangement.spacedBy(density.compactPadding),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -477,8 +479,8 @@ fun EmergentClarificationCard(
                                     thumbColor = accent,
                                     trackColor = colors.border.copy(alpha = 0.28f),
                                 )
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                                .padding(horizontal = density.cardPadding, vertical = density.itemSpacing),
+                            verticalArrangement = Arrangement.spacedBy(density.itemSpacing),
                         ) {
                             clarification.questions.forEachIndexed { qIdx, q ->
                                 val isMultiple = q.type == "multiple"

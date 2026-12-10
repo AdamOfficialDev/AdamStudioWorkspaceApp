@@ -657,7 +657,6 @@ private fun AdamStudioRootScreen(
                 keyPoolSummary = keyPoolSummary,
                 isVaultEncryptionReady = viewModel.isVaultEncryptionReady,
                 onSaveSettings = viewModel::updateSettings,
-                onSelectPersona = viewModel::selectPersona,
                 onProbeKeys = { viewModel.refreshKeyPoolStatus(probe = true) },
                 onClearKeyCooldowns = viewModel::clearAllKeyCooldowns,
                 onExportBackup = { includeSecrets ->

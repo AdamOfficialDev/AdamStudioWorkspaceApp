@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.sp
 import com.adamstudio.workspace.data.model.EmergentPlan
 import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
+import com.adamstudio.workspace.ui.theme.LocalStudioDensity
 import kotlinx.coroutines.delay
 
 @Composable
@@ -70,6 +71,7 @@ fun EmergentPlanCard(
     onContinuePlan: (() -> Unit)? = null,
 ) {
     val colors = LocalStudioColors.current
+    val density = LocalStudioDensity.current
     val phases = listOf("planning" to "Plan", "building" to "Build", "verifying" to "Verify", "ready" to "Ready")
 
     val isPlanIncomplete = plan.status.lowercase() in setOf("planning", "building", "verifying")
@@ -168,8 +170,8 @@ fun EmergentPlanCard(
             Column(modifier = Modifier.fillMaxWidth()) {
                 StudioGradientHairline(accent = statusAccent, alpha = 0.9f, height = 1.5.dp)
                 Column(
-                    modifier = Modifier.padding(15.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(density.cardPadding + 1.dp),
+                    verticalArrangement = Arrangement.spacedBy(density.itemSpacing),
                 ) {
                     // 1. Hero Header
                     Row(
@@ -605,7 +607,7 @@ fun EmergentPlanCard(
                                             modifier = Modifier.fillMaxWidth(),
                                         ) {
                                             Row(
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                                modifier = Modifier.padding(horizontal = density.compactPadding, vertical = density.rowPaddingV - 1.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(9.dp),
                                             ) {

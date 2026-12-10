@@ -663,6 +663,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 rawKeys = settings.value.apiKey,
                 targetModel = activeConversation.value?.model ?: activeModelId.value,
                 probe = probe,
+                geminiBaseUrl = settings.value.geminiBaseUrl,
             )
             _keyPoolSummary.value = summary
             if (probe) {

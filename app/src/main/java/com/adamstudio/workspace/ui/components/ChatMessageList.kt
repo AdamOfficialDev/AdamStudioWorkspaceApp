@@ -58,6 +58,7 @@ import com.adamstudio.workspace.data.model.Attachment
 import com.adamstudio.workspace.data.model.ChatMessage
 import com.adamstudio.workspace.data.model.EmergentPlan
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
+import com.adamstudio.workspace.ui.theme.LocalStudioDensity
 import com.adamstudio.workspace.ui.viewmodel.StudioDialog
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -87,6 +88,7 @@ fun ChatMessageList(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalStudioColors.current
+    val density = LocalStudioDensity.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
@@ -189,8 +191,13 @@ fun ChatMessageList(
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
+            contentPadding = PaddingValues(
+                start = density.listPaddingH,
+                end = density.listPaddingH,
+                top = density.listPaddingV,
+                bottom = density.listPaddingV * 2,
+            ),
+            verticalArrangement = Arrangement.spacedBy(density.messageSpacing),
         ) {
             if (hasHiddenHeader) {
                 item(key = "load_older_messages_pill", contentType = "load_older_pill") {

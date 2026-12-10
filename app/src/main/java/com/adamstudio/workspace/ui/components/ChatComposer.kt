@@ -127,6 +127,7 @@ import com.adamstudio.workspace.R
 import com.adamstudio.workspace.data.model.AppSettings
 import com.adamstudio.workspace.data.model.Attachment
 import com.adamstudio.workspace.data.model.BuilderMode
+import com.adamstudio.workspace.data.model.DensityMode
 import com.adamstudio.workspace.data.model.ModelCatalog
 import com.adamstudio.workspace.data.model.PersonaCatalog
 import com.adamstudio.workspace.data.model.ThinkingLevel
@@ -134,6 +135,7 @@ import com.adamstudio.workspace.data.model.VisualTarget
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
+import com.adamstudio.workspace.ui.theme.LocalStudioDensity
 import com.adamstudio.workspace.ui.viewmodel.StudioDialog
 
 @Composable
@@ -170,6 +172,8 @@ fun ChatComposer(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalStudioColors.current
+    val density = LocalStudioDensity.current
+    val isCompact = density.mode == DensityMode.COMPACT
     val haptic = LocalHapticFeedback.current
     var showAttachMenu by remember { mutableStateOf(false) }
     var showModeMenu by remember { mutableStateOf(false) }
@@ -232,8 +236,8 @@ fun ChatComposer(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            .padding(horizontal = density.headerPaddingH, vertical = if (isCompact) 5.dp else 8.dp),
+        verticalArrangement = Arrangement.spacedBy(density.compactPadding),
     ) {
         // Slash Command Autocomplete Popup
         AnimatedVisibility(
@@ -336,8 +340,8 @@ fun ChatComposer(
                 }
 
                 Column(
-                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(horizontal = density.cardPadding - 1.dp, vertical = density.compactPadding),
+                    verticalArrangement = Arrangement.spacedBy(density.compactPadding * 0.8f),
                 ) {
                     // Animated Recording / Transcribing Banner
                     AnimatedVisibility(

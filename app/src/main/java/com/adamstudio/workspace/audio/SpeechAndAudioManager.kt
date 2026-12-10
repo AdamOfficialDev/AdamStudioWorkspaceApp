@@ -3,9 +3,11 @@ package com.adamstudio.workspace.audio
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
+import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.media.ToneGenerator
 import android.os.Bundle
@@ -15,12 +17,18 @@ import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
 import java.util.UUID
+import kotlin.math.PI
+import kotlin.math.exp
+import kotlin.math.roundToInt
+import kotlin.math.sin
 
 object TranscriptNormalizer {
     private val replacements: List<Pair<Regex, String>> = listOf(
@@ -295,13 +303,94 @@ class StudioTtsController(context: Context) {
 }
 
 object SoundChimePlayer {
+    private const val SAMPLE_RATE = 44_100
+    private const val DURATION_MS = 480
+
+    internal fun buildCompletionChimePcm(): ShortArray {
+        val totalSamples = (SAMPLE_RATE * DURATION_MS) / 1000
+        val note2StartSample = (SAMPLE_RATE * 115) / 1000
+        val out = ShortArray(totalSamples)
+        val attackSamples = (SAMPLE_RATE * 10) / 1000
+
+        for (i in 0 until totalSamples) {
+            val t1 = i.toDouble() / SAMPLE_RATE
+            val env1 = if (i < attackSamples) {
+                i.toDouble() / attackSamples
+            } else {
+                exp(-8.5 * t1)
+            }
+            val tone1 = (sin(2.0 * PI * 1046.50 * t1) + 0.22 * sin(2.0 * PI * 2093.00 * t1)) * env1
+
+            val tone2 = if (i >= note2StartSample) {
+                val j = i - note2StartSample
+                val t2 = j.toDouble() / SAMPLE_RATE
+                val env2 = if (j < attackSamples) {
+                    j.toDouble() / attackSamples
+                } else {
+                    exp(-7.2 * t2)
+                }
+                (sin(2.0 * PI * 1567.98 * t2) + 0.18 * sin(2.0 * PI * 3135.96 * t2)) * env2
+            } else {
+                0.0
+            }
+
+            // Smooth end taper over final 20ms to eliminate any click on release
+            val remaining = totalSamples - 1 - i
+            val tailWindow = (SAMPLE_RATE * 20) / 1000
+            val tailGain = if (remaining < tailWindow) remaining.toDouble() / tailWindow else 1.0
+
+            val mixed = ((tone1 * 0.52) + (tone2 * 0.68)) * tailGain
+            val clamped = mixed.coerceIn(-0.92, 0.92)
+            out[i] = (clamped * Short.MAX_VALUE).roundToInt().toShort()
+        }
+        return out
+    }
+
     suspend fun playCompletionChime() {
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val tone = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 45)
-                tone.startTone(ToneGenerator.TONE_PROP_ACK, 120)
-                Thread.sleep(150)
-                tone.release()
+        withContext(Dispatchers.IO + NonCancellable) {
+            val pcm = buildCompletionChimePcm()
+            val playedViaTrack = runCatching {
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                val format = AudioFormat.Builder()
+                    .setSampleRate(SAMPLE_RATE)
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build()
+                val track = AudioTrack.Builder()
+                    .setAudioAttributes(attrs)
+                    .setAudioFormat(format)
+                    .setBufferSizeInBytes(pcm.size * 2)
+                    .setTransferMode(AudioTrack.MODE_STATIC)
+                    .build()
+                if (track.state != AudioTrack.STATE_INITIALIZED) {
+                    track.release()
+                    return@runCatching false
+                }
+                try {
+                    track.write(pcm, 0, pcm.size)
+                    track.setVolume(1.0f)
+                    track.play()
+                    delay(DURATION_MS + 60L)
+                    true
+                } finally {
+                    runCatching { track.stop() }
+                    runCatching { track.release() }
+                }
+            }.getOrDefault(false)
+
+            if (!playedViaTrack) {
+                runCatching {
+                    val tone = ToneGenerator(AudioManager.STREAM_MUSIC, 95)
+                    try {
+                        tone.startTone(ToneGenerator.TONE_PROP_BEEP2, 280)
+                        delay(340L)
+                    } finally {
+                        runCatching { tone.release() }
+                    }
+                }
             }
         }
     }

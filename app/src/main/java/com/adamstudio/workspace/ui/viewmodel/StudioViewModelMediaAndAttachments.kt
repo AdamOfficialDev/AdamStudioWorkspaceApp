@@ -35,6 +35,7 @@ internal fun StudioViewModel.enhanceDraftPromptImpl() {
             rawApiKeys = settings.value.apiKey,
             model = activeConversation.value?.model ?: activeModelId.value,
             demoMode = settings.value.demoMode,
+            geminiBaseUrl = settings.value.geminiBaseUrl,
         )
         _isEnhancingPrompt.value = false
         res.onSuccess { enhanced ->
@@ -126,6 +127,7 @@ internal fun StudioViewModel.stopAndProcessRecording() {
             wavBytes = wavBytes,
             rawApiKeys = settings.value.apiKey,
             model = activeModelId.value,
+            geminiBaseUrl = settings.value.geminiBaseUrl,
         )
         _isTranscribing.value = false
         _transcribeStatus.value = ""
@@ -162,6 +164,7 @@ internal fun StudioViewModel.addAttachmentsFromUrisImpl(uris: List<Uri>) {
                         model = activeConversation.value?.model ?: activeModelId.value,
                         attachment = att,
                         rawApiKeys = settings.value.apiKey,
+                        geminiBaseUrl = settings.value.geminiBaseUrl,
                     )
                     if (exact != null) {
                         _composerAttachments.value = _composerAttachments.value.map { cur ->

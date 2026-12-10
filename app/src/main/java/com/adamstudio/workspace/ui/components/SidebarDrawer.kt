@@ -98,12 +98,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.adamstudio.workspace.R
 import com.adamstudio.workspace.data.model.Conversation
+import com.adamstudio.workspace.data.model.DensityMode
 import com.adamstudio.workspace.data.model.KeyPoolStatusSummary
 import com.adamstudio.workspace.data.model.ThemeSkin
 import com.adamstudio.workspace.domain.SidebarFilter
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
+import com.adamstudio.workspace.ui.theme.LocalStudioDensity
 import com.adamstudio.workspace.ui.theme.paletteForSkin
 import com.adamstudio.workspace.ui.viewmodel.SidebarGroup
 import com.adamstudio.workspace.ui.viewmodel.WorkspaceTelemetrySummary
@@ -136,6 +138,8 @@ fun SidebarContent(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalStudioColors.current
+    val density = LocalStudioDensity.current
+    val isCompact = density.mode == DensityMode.COMPACT
     val haptic = LocalHapticFeedback.current
     var renamingConv by remember { mutableStateOf<Conversation?>(null) }
     var renameText by remember { mutableStateOf("") }
@@ -170,7 +174,12 @@ fun SidebarContent(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 14.dp, end = 10.dp, top = 12.dp, bottom = 10.dp),
+                .padding(
+                    start = density.listPaddingH,
+                    end = density.listPaddingH - 4.dp,
+                    top = density.listPaddingV,
+                    bottom = density.compactPadding,
+                ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -320,7 +329,7 @@ fun SidebarContent(
             )
         }
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(density.compactPadding))
 
         // Focus-Reactive Search Bar
         val searchBorder by animateColorAsState(
@@ -334,8 +343,8 @@ fun SidebarContent(
             border = BorderStroke(if (searchFocused) 1.3.dp else 1.dp, searchBorder),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp)
-                .height(40.dp),
+                .padding(horizontal = density.listPaddingH)
+                .height(if (isCompact) 36.dp else 40.dp),
         ) {
             Row(
                 modifier = Modifier
@@ -398,14 +407,14 @@ fun SidebarContent(
             }
         }
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(density.compactPadding))
 
         // Filter Pills with animated states & live counts
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 14.dp),
+                .padding(horizontal = density.listPaddingH),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -497,8 +506,13 @@ fun SidebarContent(
                     listState = listState,
                     thumbColor = colors.primary.copy(alpha = 0.65f),
                 ),
-            contentPadding = PaddingValues(start = 10.dp, end = 12.dp, top = 8.dp, bottom = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            contentPadding = PaddingValues(
+                start = density.listPaddingH - 4.dp,
+                end = density.listPaddingH - 2.dp,
+                top = density.listPaddingV - 2.dp,
+                bottom = density.listPaddingV,
+            ),
+            verticalArrangement = Arrangement.spacedBy(if (isCompact) 3.dp else 5.dp),
         ) {
             if (groups.isEmpty()) {
                 item {
@@ -632,8 +646,8 @@ fun SidebarContent(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                    .padding(horizontal = density.cardPadding - 2.dp, vertical = density.compactPadding),
+                verticalArrangement = Arrangement.spacedBy(if (isCompact) 5.dp else 6.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -689,7 +703,7 @@ fun SidebarContent(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 6.dp),
+                .padding(horizontal = 10.dp, vertical = if (isCompact) 4.dp else 6.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {

@@ -117,6 +117,7 @@ import com.adamstudio.workspace.R
 import com.adamstudio.workspace.data.model.ActiveStreamState
 import com.adamstudio.workspace.data.model.BuilderMode
 import com.adamstudio.workspace.data.model.Conversation
+import com.adamstudio.workspace.data.model.DensityMode
 import com.adamstudio.workspace.data.model.KeyPoolStatusSummary
 import com.adamstudio.workspace.data.model.ModelCatalog
 import com.adamstudio.workspace.data.model.ModelInfo
@@ -125,6 +126,7 @@ import com.adamstudio.workspace.data.model.ThinkingLevel
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
+import com.adamstudio.workspace.ui.theme.LocalStudioDensity
 import com.adamstudio.workspace.ui.theme.paletteForSkin
 import com.adamstudio.workspace.ui.viewmodel.ContextTelemetry
 import com.adamstudio.workspace.ui.viewmodel.StudioDialog
@@ -158,6 +160,8 @@ fun StudioHeader(
     onOpenDialog: (StudioDialog) -> Unit,
 ) {
     val colors = LocalStudioColors.current
+    val density = LocalStudioDensity.current
+    val isCompact = density.mode == DensityMode.COMPACT
     val haptic = LocalHapticFeedback.current
     var showSessionMenu by remember { mutableStateOf(false) }
     var showContextMenu by remember { mutableStateOf(false) }
@@ -188,10 +192,18 @@ fun StudioHeader(
         ) {
             val isTight = maxWidth < 370.dp
             val isWide = maxWidth >= 640.dp
-            val barHeight = if (isTight) 50.dp else 54.dp
-            val itemGap = if (isTight) 5.dp else 7.dp
-            val pillHeight = if (isTight) 32.dp else 34.dp
-            val iconBtnSize = if (isTight) 34.dp else 36.dp
+            val barHeight = if (isTight) density.headerHeightTight else density.headerHeightNormal
+            val itemGap = if (isTight || isCompact) 5.dp else 7.dp
+            val pillHeight = when {
+                isTight && isCompact -> 29.dp
+                isCompact || isTight -> 31.dp
+                else -> 34.dp
+            }
+            val iconBtnSize = when {
+                isTight && isCompact -> 31.dp
+                isCompact || isTight -> 33.dp
+                else -> 36.dp
+            }
 
             // Smart auto-shrink rules so right telemetry & actions never clip the session capsule
             val showIdeBadgeInsideCapsule = activeConversation?.builderMode == BuilderMode.EMERGENT &&
@@ -203,7 +215,7 @@ fun StudioHeader(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(barHeight)
-                    .padding(horizontal = if (isTight) 10.dp else 12.dp),
+                    .padding(horizontal = if (isTight) (density.headerPaddingH - 2.dp) else density.headerPaddingH),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(itemGap),
             ) {

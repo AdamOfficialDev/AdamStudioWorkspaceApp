@@ -241,6 +241,7 @@ internal suspend fun StudioViewModel.generateAiCommitMessageImpl(
         detailMode = detailMode,
         rawApiKeys = settings.value.apiKey,
         model = activeConversation.value?.model ?: activeModelId.value,
+        geminiBaseUrl = settings.value.geminiBaseUrl,
     )
 }
 
@@ -344,6 +345,7 @@ internal fun StudioViewModel.compactActiveContextWithAiImpl(keepRecentCount: Int
             existingSummary = conv.compactedContext?.summaryPrefix,
             model = conv.model,
             rawApiKeys = settings.value.apiKey,
+            geminiBaseUrl = settings.value.geminiBaseUrl,
             onProgress = { _contextCompactProgress.value = it },
         )
         _contextCompacting.value = false

@@ -47,6 +47,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.adamstudio.workspace.data.model.AppSettings
 import com.adamstudio.workspace.data.model.KeyPoolStatusSummary
+import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.ui.components.StudioAnimatedDialogShell
 import com.adamstudio.workspace.ui.components.StudioDialogHeader
 import com.adamstudio.workspace.ui.components.StudioPrimaryButton
@@ -63,7 +64,6 @@ fun SettingsDialog(
     keyPoolSummary: KeyPoolStatusSummary?,
     isVaultEncryptionReady: Boolean = true,
     onSaveSettings: (AppSettings) -> Unit,
-    onSelectPersona: (String) -> Unit,
     onProbeKeys: () -> Unit,
     onClearKeyCooldowns: () -> Unit,
     onExportBackup: (includeSecrets: Boolean) -> Unit,
@@ -200,7 +200,11 @@ fun SettingsDialog(
                     text = "Simpan Perubahan",
                     icon = Icons.Filled.Check,
                     onClick = {
-                        onSaveSettings(draft)
+                        onSaveSettings(
+                            draft.copy(
+                                geminiBaseUrl = StudioFormatUtils.normalizeGeminiBaseUrl(draft.geminiBaseUrl),
+                            )
+                        )
                         onDismiss()
                     },
                     modifier = Modifier
@@ -216,6 +220,7 @@ fun SettingsDialog(
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         draft = AppSettings(
                             apiKey = draft.apiKey,
+                            geminiBaseUrl = StudioFormatUtils.normalizeGeminiBaseUrl(draft.geminiBaseUrl),
                             githubToken = draft.githubToken,
                             daytonaApiKey = draft.daytonaApiKey,
                             daytonaApiUrl = draft.daytonaApiUrl,

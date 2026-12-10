@@ -35,6 +35,7 @@ internal suspend fun GeminiEngine.countAttachmentTokensExactImpl(
     model: String,
     attachment: Attachment,
     rawApiKeys: String,
+    geminiBaseUrl: String = AppSettings.DEFAULT_GEMINI_BASE_URL,
 ): Int? = withContext(Dispatchers.IO) {
     val keys = StudioFormatUtils.parseUniqueApiKeys(rawApiKeys)
     if (keys.isEmpty()) return@withContext null
@@ -54,7 +55,8 @@ internal suspend fun GeminiEngine.countAttachmentTokensExactImpl(
         return@withContext null
     }
 
-    val url = "https://generativelanguage.googleapis.com/v1beta/models/${URLEncoder.encode(model, "UTF-8")}:countTokens"
+    val baseUrl = StudioFormatUtils.normalizeGeminiBaseUrl(geminiBaseUrl)
+    val url = "$baseUrl/v1beta/models/${URLEncoder.encode(model, "UTF-8")}:countTokens"
     val body = JSONObject().put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts))).toString()
     for (key in keys.take(3)) {
         val req = Request.Builder()
@@ -83,16 +85,18 @@ internal suspend fun GeminiEngine.generateSingleTurnTextImpl(
     preferredModel: String,
     rawApiKeys: String,
     maxTokens: Int = 2048,
+    geminiBaseUrl: String = AppSettings.DEFAULT_GEMINI_BASE_URL,
 ): Result<String> = withContext(Dispatchers.IO) {
     val keys = StudioFormatUtils.parseUniqueApiKeys(rawApiKeys)
     if (keys.isEmpty()) return@withContext Result.failure(IllegalStateException("API Key belum diisi."))
+    val baseUrl = StudioFormatUtils.normalizeGeminiBaseUrl(geminiBaseUrl)
     val models = listOf(preferredModel, "gemini-2.5-flash", "gemini-3.8-flash")
         .distinct()
         .filter { it.isNotBlank() }
     var lastErr = "Gagal memanggil Gemini."
     for (m in models) {
         val candidates = keyPoolManager.buildOrderedCandidates(keys, targetModel = m)
-        val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/${URLEncoder.encode(m, "UTF-8")}:generateContent"
+        val endpoint = "$baseUrl/v1beta/models/${URLEncoder.encode(m, "UTF-8")}:generateContent"
         for (cand in candidates) {
             val payload = JSONObject()
                 .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
@@ -134,6 +138,7 @@ internal suspend fun GeminiEngine.enhancePromptImpl(
     rawApiKeys: String,
     model: String,
     demoMode: Boolean = false,
+    geminiBaseUrl: String = AppSettings.DEFAULT_GEMINI_BASE_URL,
 ): Result<String> {
     val clean = draft.trim()
     if (clean.length < 3) return Result.failure(IllegalArgumentException("Tulis minimal beberapa kata terlebih dahulu."))
@@ -157,7 +162,7 @@ Aturan:
 Draf Prompt User:
 $clean
 """.trimIndent()
-    return generateSingleTurnText(metaPrompt, model, rawApiKeys, maxTokens = 1024)
+    return generateSingleTurnText(metaPrompt, model, rawApiKeys, maxTokens = 1024, geminiBaseUrl = geminiBaseUrl)
 }
 
 internal suspend fun GeminiEngine.generateCommitMessageImpl(
@@ -170,6 +175,7 @@ internal suspend fun GeminiEngine.generateCommitMessageImpl(
     detailMode: Boolean,
     rawApiKeys: String,
     model: String,
+    geminiBaseUrl: String = AppSettings.DEFAULT_GEMINI_BASE_URL,
 ): Result<String> {
     val prompt = """
 Buatkan pesan commit Conventional Commits yang akurat untuk repository $owner/$repo (branch $branch).
@@ -179,17 +185,19 @@ File diubah: ${modifiedPaths.take(15).joinToString(", ").ifBlank { "-" }}
 File dihapus: ${deletedPaths.take(10).joinToString(", ").ifBlank { "-" }}
 Kembalikan hanya pesan commit-nya tanpa markdown fence.
 """.trimIndent()
-    return generateSingleTurnText(prompt, model, rawApiKeys, maxTokens = 320)
+    return generateSingleTurnText(prompt, model, rawApiKeys, maxTokens = 320, geminiBaseUrl = geminiBaseUrl)
 }
 
 internal suspend fun GeminiEngine.transcribeWavAudioImpl(
     wavBytes: ByteArray,
     rawApiKeys: String,
     model: String,
+    geminiBaseUrl: String = AppSettings.DEFAULT_GEMINI_BASE_URL,
 ): Result<String> =
     withContext(Dispatchers.IO) {
         val keys = StudioFormatUtils.parseUniqueApiKeys(rawApiKeys)
         if (keys.isEmpty()) return@withContext Result.failure(IllegalStateException("API Key belum diisi."))
+        val baseUrl = StudioFormatUtils.normalizeGeminiBaseUrl(geminiBaseUrl)
         val b64 = Base64.encodeToString(wavBytes, Base64.NO_WRAP)
         val fallbackModels = listOf(model, "gemini-2.5-flash", "gemini-3.8-flash")
             .distinct()
@@ -204,7 +212,7 @@ internal suspend fun GeminiEngine.transcribeWavAudioImpl(
 
         for (m in fallbackModels) {
             val candidates = keyPoolManager.buildOrderedCandidates(keys, targetModel = m)
-            val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/${URLEncoder.encode(m, "UTF-8")}:generateContent"
+            val endpoint = "$baseUrl/v1beta/models/${URLEncoder.encode(m, "UTF-8")}:generateContent"
             for (cand in candidates.take(2)) {
                 val req = Request.Builder()
                     .url(endpoint)
@@ -243,6 +251,7 @@ internal suspend fun GeminiEngine.compactContextIncrementalImpl(
     existingSummary: String?,
     model: String,
     rawApiKeys: String,
+    geminiBaseUrl: String = AppSettings.DEFAULT_GEMINI_BASE_URL,
     onProgress: (String) -> Unit,
 ): Result<String> {
     val chunks = ContextManagerEngine.buildCompactionChunks(messagesToCompact)
@@ -274,7 +283,7 @@ Rangkum riwayat percakapan berikut agar sesi AI dapat dilanjutkan tanpa kehilang
 ${chunks[i]}
 """.trimIndent()
         }
-        val res = generateSingleTurnText(prompt, model, rawApiKeys, maxTokens = 4096)
+        val res = generateSingleTurnText(prompt, model, rawApiKeys, maxTokens = 4096, geminiBaseUrl = geminiBaseUrl)
         if (res.isFailure) return res
         runningSummary = res.getOrThrow()
     }

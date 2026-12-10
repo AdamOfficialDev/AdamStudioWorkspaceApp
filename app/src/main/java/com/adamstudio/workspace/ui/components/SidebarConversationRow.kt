@@ -70,6 +70,7 @@ import com.adamstudio.workspace.data.model.Conversation
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
+import com.adamstudio.workspace.ui.theme.LocalStudioDensity
 
 @Composable
 internal fun SidebarConversationRow(
@@ -83,6 +84,7 @@ internal fun SidebarConversationRow(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalStudioColors.current
+    val density = LocalStudioDensity.current
     val haptic = LocalHapticFeedback.current
     var actionsExpanded by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -167,10 +169,10 @@ internal fun SidebarConversationRow(
                         .padding(
                             start = if (isActive) 8.dp else 10.dp,
                             end = 8.dp,
-                            top = 9.dp,
-                            bottom = 9.dp,
+                            top = density.rowPaddingV,
+                            bottom = density.rowPaddingV,
                         ),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(density.compactPadding * 0.6f),
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -380,7 +382,7 @@ internal fun SidebarConversationRow(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(colors.background.copy(alpha = 0.55f))
-                            .padding(horizontal = 8.dp, vertical = 7.dp),
+                            .padding(horizontal = 8.dp, vertical = density.rowPaddingV - 1.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         SidebarRowQuickActionPill(

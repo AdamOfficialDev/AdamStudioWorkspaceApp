@@ -241,6 +241,7 @@ class GeminiEngine(
                 enableUrlContext = settings.enableUrlContext && roundTools == null,
                 autoFallback = settings.autoFallbackOnOverload,
                 fallbackModel = settings.fallbackModel,
+                geminiBaseUrl = settings.geminiBaseUrl,
                 callbacks = callbacks,
             )
 
@@ -458,21 +459,24 @@ class GeminiEngine(
         model: String,
         attachment: Attachment,
         rawApiKeys: String,
-    ): Int? = countAttachmentTokensExactImpl(model, attachment, rawApiKeys)
+        geminiBaseUrl: String = AppSettings.DEFAULT_GEMINI_BASE_URL,
+    ): Int? = countAttachmentTokensExactImpl(model, attachment, rawApiKeys, geminiBaseUrl)
 
     suspend fun generateSingleTurnText(
         prompt: String,
         preferredModel: String,
         rawApiKeys: String,
         maxTokens: Int = 2048,
-    ): Result<String> = generateSingleTurnTextImpl(prompt, preferredModel, rawApiKeys, maxTokens)
+        geminiBaseUrl: String = AppSettings.DEFAULT_GEMINI_BASE_URL,
+    ): Result<String> = generateSingleTurnTextImpl(prompt, preferredModel, rawApiKeys, maxTokens, geminiBaseUrl)
 
     suspend fun enhancePrompt(
         draft: String,
         rawApiKeys: String,
         model: String,
         demoMode: Boolean = false,
-    ): Result<String> = enhancePromptImpl(draft, rawApiKeys, model, demoMode)
+        geminiBaseUrl: String = AppSettings.DEFAULT_GEMINI_BASE_URL,
+    ): Result<String> = enhancePromptImpl(draft, rawApiKeys, model, demoMode, geminiBaseUrl)
 
     suspend fun generateCommitMessage(
         owner: String,
@@ -484,18 +488,24 @@ class GeminiEngine(
         detailMode: Boolean,
         rawApiKeys: String,
         model: String,
+        geminiBaseUrl: String = AppSettings.DEFAULT_GEMINI_BASE_URL,
     ): Result<String> = generateCommitMessageImpl(
-        owner, repo, branch, addedPaths, modifiedPaths, deletedPaths, detailMode, rawApiKeys, model
+        owner, repo, branch, addedPaths, modifiedPaths, deletedPaths, detailMode, rawApiKeys, model, geminiBaseUrl
     )
 
-    suspend fun transcribeWavAudio(wavBytes: ByteArray, rawApiKeys: String, model: String): Result<String> =
-        transcribeWavAudioImpl(wavBytes, rawApiKeys, model)
+    suspend fun transcribeWavAudio(
+        wavBytes: ByteArray,
+        rawApiKeys: String,
+        model: String,
+        geminiBaseUrl: String = AppSettings.DEFAULT_GEMINI_BASE_URL,
+    ): Result<String> = transcribeWavAudioImpl(wavBytes, rawApiKeys, model, geminiBaseUrl)
 
     suspend fun compactContextIncremental(
         messagesToCompact: List<ChatMessage>,
         existingSummary: String?,
         model: String,
         rawApiKeys: String,
+        geminiBaseUrl: String = AppSettings.DEFAULT_GEMINI_BASE_URL,
         onProgress: (String) -> Unit,
-    ): Result<String> = compactContextIncrementalImpl(messagesToCompact, existingSummary, model, rawApiKeys, onProgress)
+    ): Result<String> = compactContextIncrementalImpl(messagesToCompact, existingSummary, model, rawApiKeys, geminiBaseUrl, onProgress)
 }

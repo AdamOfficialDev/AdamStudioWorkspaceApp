@@ -41,6 +41,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
+import com.adamstudio.workspace.ui.theme.LocalStudioDensity
 
 /**
  * Tactile spring-animated Surface that responds smoothly to press with scale + border highlight + optional haptic.
@@ -182,6 +183,7 @@ fun StudioSectionSurface(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = LocalStudioColors.current
+    val density = LocalStudioDensity.current
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = colors.card,
@@ -193,8 +195,8 @@ fun StudioSectionSurface(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                    .padding(density.cardPadding),
+                verticalArrangement = Arrangement.spacedBy(density.compactPadding),
                 content = content,
             )
         }
