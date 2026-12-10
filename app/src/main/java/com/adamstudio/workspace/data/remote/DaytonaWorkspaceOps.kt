@@ -40,32 +40,49 @@ internal suspend fun DaytonaClient.syncFilesImpl(
     allowEmpty: Boolean = false,
     appDir: String = "\$HOME/adam-app",
     projectId: String = "",
+    forceFull: Boolean = false,
     apiKey: String,
     apiUrl: String? = null,
 ): String {
-    val delClean = deletedPaths.map { it.replace('\\', '/').trimStart('/') }.filter { it.isNotBlank() && !it.contains("..") }
-    if (files.isEmpty() && delClean.isEmpty() && !allowEmpty) {
+    val explicitDeleted = deletedPaths.map { it.replace('\\', '/').trimStart('/') }.filter { it.isNotBlank() && !it.contains("..") }
+    if (files.isEmpty() && explicitDeleted.isEmpty() && !allowEmpty) {
         throw IllegalStateException("Tidak ada file untuk disinkronkan ke Daytona.")
     }
 
-    val prepCmd = if (projectId.isNotBlank()) {
-        val pidB64 = toB64(projectId)
-        listOf(
-            "mkdir -p \"$appDir\"",
-            "NEW_PID=\"\$(printf '%s' '$pidB64' | base64 -d)\"",
-            "OLD_PID=\"\$(cat \"$appDir/.adam-project-id\" 2>/dev/null || echo '')\"",
-            "if [ -n \"\$OLD_PID\" ] && [ \"\$OLD_PID\" != \"\$NEW_PID\" ]; then find \"$appDir\" -mindepth 1 -maxdepth 1 ! -name 'node_modules' -exec rm -rf {} +; fi",
-            "printf '%s' \"\$NEW_PID\" > \"$appDir/.adam-project-id\"",
-        ).joinToString(" && ")
-    } else {
-        "mkdir -p \"$appDir\""
+    val (deltaFiles, delClean, nextHashes) = computeDeltaSyncPlan(
+        sandboxId = sandboxId,
+        projectId = projectId,
+        files = files,
+        deletedPaths = explicitDeleted,
+        forceFull = forceFull,
+    )
+    if (deltaFiles.isEmpty() && delClean.isEmpty()) {
+        syncedFileHashes[sandboxId] = projectId to nextHashes
+        return toolboxBaseUrl ?: resolveToolboxBaseUrl(sandboxId, apiKey, apiUrl)
     }
 
-    val cmds = mutableListOf(prepCmd)
+    val needPrep = forceFull || syncedFileHashes[sandboxId]?.first != projectId
+    val cmds = mutableListOf<String>()
+    if (needPrep) {
+        val prepCmd = if (projectId.isNotBlank()) {
+            val pidB64 = toB64(projectId)
+            listOf(
+                "mkdir -p \"$appDir\"",
+                "NEW_PID=\"\$(printf '%s' '$pidB64' | base64 -d)\"",
+                "OLD_PID=\"\$(cat \"$appDir/.adam-project-id\" 2>/dev/null || echo '')\"",
+                "if [ -n \"\$OLD_PID\" ] && [ \"\$OLD_PID\" != \"\$NEW_PID\" ]; then find \"$appDir\" -mindepth 1 -maxdepth 1 ! -name 'node_modules' -exec rm -rf {} +; fi",
+                "printf '%s' \"\$NEW_PID\" > \"$appDir/.adam-project-id\"",
+            ).joinToString(" && ")
+        } else {
+            "mkdir -p \"$appDir\""
+        }
+        cmds.add(prepCmd)
+    } else {
+        cmds.add("mkdir -p \"$appDir\"")
+    }
+
     delClean.forEach { cmds.add("rm -f \"$appDir/\"${shellQuote(it)}") }
-    for ((rawPath, content) in files) {
-        val cleanPath = rawPath.replace('\\', '/').trimStart('/')
-        if (cleanPath.isBlank() || cleanPath.contains("..")) continue
+    for ((cleanPath, content) in deltaFiles) {
         val ext = cleanPath.substringAfterLast('.', "").lowercase()
         val b64 = if (ext in setOf("png", "jpg", "jpeg", "webp", "gif") &&
             content.startsWith("data:image/", ignoreCase = true) &&
@@ -113,6 +130,7 @@ internal suspend fun DaytonaClient.syncFilesImpl(
         lastTb = res.toolboxBaseUrl
         if (res.exitCode != 0) throw IllegalStateException("Gagal sync ke Daytona: ${res.output}")
     }
+    syncedFileHashes[sandboxId] = projectId to nextHashes
     return lastTb ?: resolveToolboxBaseUrl(sandboxId, apiKey, apiUrl)
 }
 
@@ -141,6 +159,7 @@ internal suspend fun DaytonaClient.deployAndPreviewImpl(
     files: List<Pair<String, String>>,
     deletedPaths: List<String> = emptyList(),
     port: Int = 5173,
+    preferBundle: Boolean = true,
     apiKey: String,
     apiUrl: String? = null,
 ): DaytonaDeployResult {
@@ -157,9 +176,13 @@ internal suspend fun DaytonaClient.deployAndPreviewImpl(
             pkgContent.contains("\"npx serve") ||
             (!pkgContent.contains("vite") && !pkgContent.contains("next") && !pkgContent.contains("astro") && !pkgContent.contains("react") && files.any { it.first.endsWith(".html") })
 
+        val pathBootstrap = "export PATH=\"/usr/local/bin:\${'$'}HOME/.local/bin:\${'$'}PATH\"; " +
+            "if ! command -v node >/dev/null 2>&1 && [ -s \"\${'$'}HOME/.nvm/nvm.sh\" ]; then . \"\${'$'}HOME/.nvm/nvm.sh\" >/dev/null 2>&1 || true; fi"
+
         var installOutput = ""
         if (pkgContent.isNotBlank() && !isStaticOnly) {
             val installCmd = """
+$pathBootstrap
 cd $appDir
 if [ -f package.json ]; then
   NEW_HASH="$(sha256sum package.json 2>/dev/null | awk '{print $1}')"
@@ -180,16 +203,64 @@ fi
             }
         }
 
-        val viteNodeRunner = "import { pathToFileURL } from 'node:url'; import path from 'node:path'; " +
+        val isViteProject = pkgContent.contains("vite") && !pkgContent.contains("concurrently")
+        var usePreviewBundleServer = false
+        var buildNote = ""
+        if (isViteProject && preferBundle) {
+            val srcSignature = contentSha256Hex(
+                files.sortedBy { it.first }.joinToString("\n") { "${it.first}:${contentSha256Hex(it.second)}" }
+            )
+            val buildCmd = """
+$pathBootstrap
+cd $appDir
+OLD_DIST_HASH="$(cat .adam-dist-hash 2>/dev/null || echo '')"
+if [ -f dist/index.html ] && [ "${'$'}OLD_DIST_HASH" = "$srcSignature" ]; then
+  echo "__ADAM_VITE_PREVIEW__ (cache valid)"
+  exit 0
+fi
+if [ -x ./node_modules/.bin/vite ]; then
+  ./node_modules/.bin/vite build --logLevel warn 2>&1
+else
+  npx vite build --logLevel warn 2>&1
+fi
+BUILD_EC=${'$'}?
+if [ "${'$'}BUILD_EC" -eq 0 ]; then
+  printf '%s' "$srcSignature" > .adam-dist-hash
+  echo "__ADAM_VITE_PREVIEW__"
+else
+  echo "__ADAM_VITE_DEV_FALLBACK__"
+fi
+""".trimIndent()
+            val buildRes = execCommand(sbId, tb, buildCmd, timeoutSec = 120, apiKey = apiKey, apiUrl = apiUrl)
+            tb = buildRes.toolboxBaseUrl
+            if (buildRes.output.contains("__ADAM_VITE_PREVIEW__")) {
+                usePreviewBundleServer = true
+                buildNote = "Mode Fast Bundle (vite build + preview)"
+            } else {
+                buildNote = "Vite build fallback ke dev server:\n${buildRes.output.takeLast(600)}"
+            }
+        }
+
+        val vitePreviewNodeRunner = "import { pathToFileURL } from 'node:url'; import path from 'node:path'; " +
+            "const { preview } = await import(pathToFileURL(path.resolve('node_modules/vite/dist/node/index.js')).href); " +
+            "const s = await preview({ preview: { host: '0.0.0.0', port: $port, strictPort: true, allowedHosts: true } }); " +
+            "s.printUrls?.(); console.log('Preview ready on :$port');"
+
+        val viteDevNodeRunner = "import { pathToFileURL } from 'node:url'; import path from 'node:path'; " +
             "const { createServer } = await import(pathToFileURL(path.resolve('node_modules/vite/dist/node/index.js')).href); " +
             "const s = await createServer({ server: { host: '0.0.0.0', port: $port, strictPort: true, allowedHosts: true } }); " +
-            "await s.listen(); s.printUrls();"
+            "await s.listen(); s.printUrls?.();"
 
         val runExpr = when {
             isStaticOnly ->
                 "if command -v python3 >/dev/null 2>&1; then exec python3 -m http.server $port --bind 0.0.0.0; else exec npx -y serve -l tcp://0.0.0.0:$port .; fi"
-            pkgContent.contains("vite") && !pkgContent.contains("concurrently") ->
-                "if [ -f ./node_modules/vite/dist/node/index.js ]; then exec node --input-type=module -e ${shellQuote(viteNodeRunner)}; " +
+            isViteProject && usePreviewBundleServer ->
+                "if [ -f ./node_modules/vite/dist/node/index.js ]; then exec node --input-type=module -e ${shellQuote(vitePreviewNodeRunner)}; " +
+                    "elif [ -x ./node_modules/.bin/vite ]; then exec ./node_modules/.bin/vite preview --host 0.0.0.0 --port $port --strictPort; " +
+                    "elif [ -d dist ] && command -v python3 >/dev/null 2>&1; then exec python3 -m http.server $port -d dist --bind 0.0.0.0; " +
+                    "else exec npx vite preview --host 0.0.0.0 --port $port --strictPort; fi"
+            isViteProject ->
+                "if [ -f ./node_modules/vite/dist/node/index.js ]; then exec node --input-type=module -e ${shellQuote(viteDevNodeRunner)}; " +
                     "elif [ -x ./node_modules/.bin/vite ]; then exec ./node_modules/.bin/vite --host 0.0.0.0 --port $port --strictPort; " +
                     "else exec npx vite --host 0.0.0.0 --port $port; fi"
             pkgContent.contains("\"next\"") ->
@@ -205,11 +276,18 @@ fi
             "elif command -v node >/dev/null 2>&1; then node -e \"fetch('http://127.0.0.1:$port').then(r=>process.exit(r.ok||r.status<500?0:1)).catch(()=>process.exit(1))\"; " +
             "else python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:$port')\"; fi"
 
+        val warmupExpr = if (isViteProject && !usePreviewBundleServer) {
+            "if command -v curl >/dev/null 2>&1; then curl -fsS -m 10 http://127.0.0.1:$port/src/main.tsx >/dev/null 2>&1 || curl -fsS -m 10 http://127.0.0.1:$port/src/main.jsx >/dev/null 2>&1 || true; fi"
+        } else {
+            ":"
+        }
+
         val startCmd = """
+$pathBootstrap
 cd $appDir
 if [ -f /tmp/adam-dev.pid ]; then
   OLD_PID="$(cat /tmp/adam-dev.pid 2>/dev/null || true)"
-  if [ -n "${'$'}OLD_PID" ]; then kill "${'$'}OLD_PID" >/dev/null 2>&1 || true; sleep 0.3; kill -9 "${'$'}OLD_PID" >/dev/null 2>&1 || true; fi
+  if [ -n "${'$'}OLD_PID" ]; then kill "${'$'}OLD_PID" >/dev/null 2>&1 || true; sleep 0.2; kill -9 "${'$'}OLD_PID" >/dev/null 2>&1 || true; fi
   rm -f /tmp/adam-dev.pid
 fi
 if command -v fuser >/dev/null 2>&1; then fuser -k $port/tcp >/dev/null 2>&1 || true; fi
@@ -221,9 +299,10 @@ else
 fi
 DEV_PID=$!
 echo "${'$'}DEV_PID" > /tmp/adam-dev.pid
-for i in $(seq 1 35); do
+for i in $(seq 1 75); do
   if ($probeExpr) >/dev/null 2>&1; then
-    echo "READY port=$port pid=${'$'}DEV_PID"
+    $warmupExpr
+    echo "READY port=$port pid=${'$'}DEV_PID mode=${if (usePreviewBundleServer) "bundle" else "dev"}"
     tail -n 12 /tmp/adam-dev.log 2>/dev/null || true
     exit 0
   fi
@@ -232,7 +311,7 @@ for i in $(seq 1 35); do
     cat /tmp/adam-dev.log 2>/dev/null || true
     exit 1
   fi
-  sleep 1
+  sleep 0.4
 done
 echo "Timeout waiting for port $port:"
 cat /tmp/adam-dev.log 2>/dev/null | tail -n 35
@@ -244,7 +323,7 @@ exit 1
                 ok = false,
                 sandboxId = sbId,
                 message = "Dev server gagal start di port $port.",
-                output = listOf(installOutput, startRes.output).filter { it.isNotBlank() }.joinToString("\n"),
+                output = listOf(installOutput, buildNote, startRes.output).filter { it.isNotBlank() }.joinToString("\n"),
             )
         }
         val (previewUrl, previewToken) = getPreviewUrl(sbId, port, apiKey, apiUrl)
@@ -253,8 +332,8 @@ exit 1
             sandboxId = sbId,
             previewUrl = previewUrl,
             previewToken = previewToken,
-            message = "Daytona Preview aktif di :$port",
-            output = listOf(installOutput, startRes.output).filter { it.isNotBlank() }.joinToString("\n"),
+            message = if (usePreviewBundleServer) "Daytona Fast Bundle aktif di :$port" else "Daytona Live Dev aktif di :$port",
+            output = listOf(installOutput, buildNote, startRes.output).filter { it.isNotBlank() }.joinToString("\n"),
         )
     }.getOrElse { e ->
         DaytonaDeployResult(false, ensuredSbId, message = e.message ?: "Gagal deploy Daytona")
@@ -563,6 +642,7 @@ if [ -f package.json ]; then sha256sum package.json | awk '{print ${'$'}1}' > .a
             )
         }
         val (allPaths, pulledFiles) = pullTreeAndFiles(sbId, tb, maxFiles = 500, apiKey = apiKey, apiUrl = apiUrl).getOrThrow()
+        markSyncedFiles(sbId, projectId, pulledFiles)
         DaytonaCloneResult(
             ok = true,
             sandboxId = sbId,
@@ -618,6 +698,7 @@ internal suspend fun DaytonaClient.cloneGitHubIntoSandboxImpl(
         val pickedPaths = if (maxWorkspaceFiles > 0) syncablePaths.take(maxWorkspaceFiles) else syncablePaths
         val (loaded, nextTb) = pullFilesBatchFromVm(sbId, tb, pickedPaths, apiKey, apiUrl)
         tb = nextTb
+        markSyncedFiles(sbId, projectId, loaded)
         // Build SQLite symbol index in VM immediately after clone so huge repos are instantly searchable
         suspendRunCatching { indexWorkspaceCode(sbId, tb, apiKey = apiKey, apiUrl = apiUrl) }
         DaytonaCloneResult(

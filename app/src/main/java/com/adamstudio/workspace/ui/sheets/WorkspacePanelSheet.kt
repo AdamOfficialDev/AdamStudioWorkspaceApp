@@ -104,6 +104,7 @@ fun WorkspacePanelSheet(
     onRestoreLocalGitCommit: suspend (String) -> Result<Int> = { Result.failure(IllegalStateException("Unavailable")) },
     onRunCommand: (String) -> Unit,
     onDeployPreview: (Int) -> Unit,
+    onDeployPreviewMode: (Int, Boolean) -> Unit = { port, _ -> onDeployPreview(port) },
     onStopSandbox: () -> Unit,
     onClearTerminal: () -> Unit,
     onFixWithAi: (String, String) -> Unit,
@@ -442,96 +443,107 @@ fun WorkspacePanelSheet(
                 }
             }
 
-            AnimatedContent(
-                targetState = selectedTab,
-                transitionSpec = {
-                    fadeIn(tween(170)) togetherWith fadeOut(tween(120))
-                },
-                modifier = Modifier.weight(1f),
-                label = "workspace_tab_body",
-            ) { tabIndex ->
-                when (tabIndex) {
-                    0 -> WorkspacePreviewTab(
-                        workspace = workspace,
-                        daytonaBusy = daytonaBusy,
-                        hasDaytonaKey = hasDaytonaKey,
-                        selectedPort = selectedPort,
-                        onSelectPort = { selectedPort = it },
-                        onDeployPreview = onDeployPreview,
-                        onFetchDevLogsAndOpenTerminal = {
-                            selectedTab = 2
-                            onFetchDevLogs()
-                        },
-                        onOpenVmTab = { selectedTab = 3 },
-                        onCloseSheet = onClose,
-                        onFixWithAi = onFixWithAi,
-                    )
+            Box(modifier = Modifier.weight(1f)) {
+                WorkspacePreviewTab(
+                    workspace = workspace,
+                    daytonaBusy = daytonaBusy,
+                    hasDaytonaKey = hasDaytonaKey,
+                    selectedPort = selectedPort,
+                    isTabVisible = selectedTab == 0,
+                    onSelectPort = { selectedPort = it },
+                    onDeployPreview = onDeployPreview,
+                    onDeployPreviewMode = onDeployPreviewMode,
+                    onFetchDevLogsAndOpenTerminal = {
+                        selectedTab = 2
+                        onFetchDevLogs()
+                    },
+                    onOpenVmTab = { selectedTab = 3 },
+                    onCloseSheet = onClose,
+                    onFixWithAi = onFixWithAi,
+                )
 
-                    1 -> WorkspaceFilesTab(
-                        workspace = workspace,
-                        daytonaBusy = daytonaBusy,
-                        hasDaytonaKey = hasDaytonaKey,
-                        onSelectActiveFile = onSelectActiveFile,
-                        onEditFile = onEditFile,
-                        onRequestCreateFile = { suggestedPath ->
-                            newFilePath = suggestedPath
-                            showCreateFileDialog = true
-                        },
-                        onRenameFile = onRenameFile,
-                        onDeleteFile = onDeleteFile,
-                        onScaffoldConfigs = onScaffoldConfigs,
-                        onSyncToDaytona = onSyncToDaytona,
-                        onPullFromDaytona = onPullFromDaytona,
-                        onAskAiAboutFile = onAskAiAboutFile,
-                    )
+                if (selectedTab != 0) {
+                    Surface(
+                        color = colors.background,
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        AnimatedContent(
+                            targetState = selectedTab,
+                            transitionSpec = {
+                                fadeIn(tween(170)) togetherWith fadeOut(tween(120))
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                            label = "workspace_tab_body",
+                        ) { tabIndex ->
+                            when (tabIndex) {
+                                1 -> WorkspaceFilesTab(
+                                    workspace = workspace,
+                                    daytonaBusy = daytonaBusy,
+                                    hasDaytonaKey = hasDaytonaKey,
+                                    onSelectActiveFile = onSelectActiveFile,
+                                    onEditFile = onEditFile,
+                                    onRequestCreateFile = { suggestedPath ->
+                                        newFilePath = suggestedPath
+                                        showCreateFileDialog = true
+                                    },
+                                    onRenameFile = onRenameFile,
+                                    onDeleteFile = onDeleteFile,
+                                    onScaffoldConfigs = onScaffoldConfigs,
+                                    onSyncToDaytona = onSyncToDaytona,
+                                    onPullFromDaytona = onPullFromDaytona,
+                                    onAskAiAboutFile = onAskAiAboutFile,
+                                )
 
-                    2 -> WorkspaceTerminalTab(
-                        workspace = workspace,
-                        terminalEntries = terminalEntries,
-                        terminalCwd = terminalCwd,
-                        commandHistory = commandHistory,
-                        vmTelemetry = vmTelemetry,
-                        daytonaBusy = daytonaBusy,
-                        hasDaytonaKey = hasDaytonaKey,
-                        selectedPort = selectedPort,
-                        onDeployPreview = onDeployPreview,
-                        onSyncToDaytona = onSyncToDaytona,
-                        onPullFromDaytona = onPullFromDaytona,
-                        onFetchDevLogs = onFetchDevLogs,
-                        onInspectVm = onInspectVm,
-                        onStopSandbox = onStopSandbox,
-                        onClearTerminal = onClearTerminal,
-                        onRunCommand = onRunCommand,
-                        onFixWithAi = { err, title ->
-                            onClose()
-                            onFixWithAi(err, title)
-                        },
-                    )
+                                2 -> WorkspaceTerminalTab(
+                                    workspace = workspace,
+                                    terminalEntries = terminalEntries,
+                                    terminalCwd = terminalCwd,
+                                    commandHistory = commandHistory,
+                                    vmTelemetry = vmTelemetry,
+                                    daytonaBusy = daytonaBusy,
+                                    hasDaytonaKey = hasDaytonaKey,
+                                    selectedPort = selectedPort,
+                                    onDeployPreview = onDeployPreview,
+                                    onSyncToDaytona = onSyncToDaytona,
+                                    onPullFromDaytona = onPullFromDaytona,
+                                    onFetchDevLogs = onFetchDevLogs,
+                                    onInspectVm = onInspectVm,
+                                    onStopSandbox = onStopSandbox,
+                                    onClearTerminal = onClearTerminal,
+                                    onRunCommand = onRunCommand,
+                                    onFixWithAi = { err, title ->
+                                        onClose()
+                                        onFixWithAi(err, title)
+                                    },
+                                )
 
-                    else -> WorkspaceVmControlTab(
-                        workspace = workspace,
-                        vmTelemetry = vmTelemetry,
-                        vmTelemetryHistory = vmTelemetryHistory,
-                        vmTelemetryLoading = vmTelemetryLoading,
-                        vmTelemetryError = vmTelemetryError,
-                        daytonaBusy = daytonaBusy,
-                        hasDaytonaKey = hasDaytonaKey,
-                        selectedPort = selectedPort,
-                        totalLines = totalLines,
-                        onSelectPort = { selectedPort = it },
-                        onDeployPreview = onDeployPreview,
-                        onSyncToDaytona = onSyncToDaytona,
-                        onPullFromDaytona = onPullFromDaytona,
-                        onStopSandbox = onStopSandbox,
-                        onInspectVm = onInspectVm,
-                        onOpenDaytonaSettings = onOpenDaytonaSettings,
-                        onListSandboxes = onListSandboxes,
-                        onAttachSandbox = onAttachSandbox,
-                        onStartSandbox = onStartSandbox,
-                        onDeleteSandbox = onDeleteSandbox,
-                        onReadVmEnv = onReadVmEnv,
-                        onSaveVmEnv = onSaveVmEnv,
-                    )
+                                else -> WorkspaceVmControlTab(
+                                    workspace = workspace,
+                                    vmTelemetry = vmTelemetry,
+                                    vmTelemetryHistory = vmTelemetryHistory,
+                                    vmTelemetryLoading = vmTelemetryLoading,
+                                    vmTelemetryError = vmTelemetryError,
+                                    daytonaBusy = daytonaBusy,
+                                    hasDaytonaKey = hasDaytonaKey,
+                                    selectedPort = selectedPort,
+                                    totalLines = totalLines,
+                                    onSelectPort = { selectedPort = it },
+                                    onDeployPreview = onDeployPreview,
+                                    onSyncToDaytona = onSyncToDaytona,
+                                    onPullFromDaytona = onPullFromDaytona,
+                                    onStopSandbox = onStopSandbox,
+                                    onInspectVm = onInspectVm,
+                                    onOpenDaytonaSettings = onOpenDaytonaSettings,
+                                    onListSandboxes = onListSandboxes,
+                                    onAttachSandbox = onAttachSandbox,
+                                    onStartSandbox = onStartSandbox,
+                                    onDeleteSandbox = onDeleteSandbox,
+                                    onReadVmEnv = onReadVmEnv,
+                                    onSaveVmEnv = onSaveVmEnv,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

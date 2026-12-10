@@ -117,7 +117,10 @@ internal fun WorkspacePreviewControlsBar(
     onUseCloudVmPreviewChange: (Boolean) -> Unit,
     onShowPortMenuChange: (Boolean) -> Unit,
     onSelectPort: (Int) -> Unit,
+    preferBundlePreview: Boolean = true,
+    onTogglePreferBundle: (Boolean) -> Unit = {},
     onDeployPreview: (Int) -> Unit,
+    onDeployPreviewWithMode: (Int, Boolean) -> Unit = { port, _ -> onDeployPreview(port) },
     onSelectViewport: (IdeViewport) -> Unit,
     onToggleSandboxConsole: () -> Unit,
     onReload: () -> Unit,
@@ -236,7 +239,26 @@ internal fun WorkspacePreviewControlsBar(
             }
 
             StudioInteractiveSurface(
-                onClick = { onDeployPreview(selectedPort) },
+                onClick = { onTogglePreferBundle(!preferBundlePreview) },
+                enabled = !daytonaBusy,
+                shape = RoundedCornerShape(9.dp),
+                color = if (preferBundlePreview) colors.emerald.copy(alpha = 0.14f) else colors.amber.copy(alpha = 0.14f),
+                borderColor = if (preferBundlePreview) colors.emerald.copy(alpha = 0.45f) else colors.amber.copy(alpha = 0.45f),
+                pressedScale = 0.94f,
+                modifier = Modifier.testTag("preview_bundle_mode_chip"),
+            ) {
+                Text(
+                    text = if (preferBundlePreview) "Fast" else "HMR",
+                    fontFamily = JetBrainsMonoFontFamily,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (preferBundlePreview) colors.emerald else colors.amber,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                )
+            }
+
+            StudioInteractiveSurface(
+                onClick = { onDeployPreviewWithMode(selectedPort, preferBundlePreview) },
                 enabled = !daytonaBusy,
                 shape = RoundedCornerShape(9.dp),
                 color = colors.primary.copy(alpha = 0.14f),

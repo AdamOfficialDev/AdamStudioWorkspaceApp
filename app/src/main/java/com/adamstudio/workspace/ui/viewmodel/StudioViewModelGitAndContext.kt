@@ -144,6 +144,7 @@ internal fun StudioViewModel.cloneGitHubRepoIntoEmergentWorkspaceImpl() {
                     deletedPaths = emptyList(),
                     allowEmpty = false,
                     projectId = midWs.projectId.orEmpty(),
+                    forceFull = true,
                     apiKey = cfg.daytonaApiKey,
                     apiUrl = cfg.daytonaApiUrl,
                 )

@@ -376,12 +376,66 @@ if __name__ == "__main__":
 
 private fun normalizePrettyPwd(rawPwd: String, fallback: String): String {
     if (rawPwd.isBlank()) return fallback
-    val m = Regex("^/(?:home|root)(?:/[^/]+)?(/.*)?$").find(rawPwd)
+    val m = Regex("^/(?:home/[^/]+|root)(/.*)?$").find(rawPwd)
     if (m != null) {
         val suffix = m.groupValues[1]
         return if (suffix.isEmpty()) "~" else "~$suffix"
     }
     return rawPwd
+}
+
+private const val FAST_META_PREFIX = "__ADAM_META__="
+
+internal fun isStreamingShellCommand(command: String): Boolean {
+    val clean = command.trim()
+    if (clean.isEmpty()) return false
+    val segments = clean.split(Regex("(?:&&|\\|\\||;|\\||\\n)+"))
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+    val versionFlagRegex = Regex("^(?:node|npm|npx|yarn|pnpm|bun|python|python3|pip|pip3|gradle|./gradlew|go|cargo|docker)\\s+(?:-v|-V|--version)\\b")
+    val heavyCmdRegex = Regex(
+        "^(?:npm|npx|yarn|pnpm|bun|vite|next|astro|tsc|pytest|pip|pip3|python|python3|node|\\./gradlew|gradle|cargo|docker|apt|apt-get|sleep|watch)\\b|" +
+            "^go\\s+(?:build|test|run|mod)\\b|" +
+            "^git\\s+(?:clone|pull|fetch|push|submodule)\\b|" +
+            "^tail\\s+[^\\n]*-f\\b",
+        RegexOption.IGNORE_CASE,
+    )
+    return segments.any { seg ->
+        if (versionFlagRegex.containsMatchIn(seg)) return@any false
+        heavyCmdRegex.containsMatchIn(seg)
+    }
+}
+
+internal fun parseFastExecMetaOutput(
+    rawOutput: String,
+    fallbackExitCode: Int,
+    currentCwd: String,
+): Pair<DaytonaExecResult, String> {
+    val lines = rawOutput.lines().toMutableList()
+    val metaIdx = lines.indexOfLast { it.startsWith(FAST_META_PREFIX) }
+    if (metaIdx < 0) {
+        return DaytonaExecResult(
+            exitCode = fallbackExitCode,
+            output = rawOutput.trimEnd('\r', '\n'),
+            toolboxBaseUrl = "",
+        ) to currentCwd
+    }
+    val metaLine = lines[metaIdx].removePrefix(FAST_META_PREFIX)
+    lines.removeAt(metaIdx)
+    val pipeIdx = metaLine.indexOf('|')
+    val parsedExit = if (pipeIdx >= 0) {
+        metaLine.substring(0, pipeIdx).trim().toIntOrNull() ?: fallbackExitCode
+    } else {
+        metaLine.trim().toIntOrNull() ?: fallbackExitCode
+    }
+    val rawPwd = if (pipeIdx >= 0) metaLine.substring(pipeIdx + 1).trim() else ""
+    val nextCwd = normalizePrettyPwd(rawPwd, currentCwd)
+    val cleanedOutput = lines.joinToString("\n").trimEnd('\r', '\n')
+    return DaytonaExecResult(
+        exitCode = parsedExit,
+        output = cleanedOutput,
+        toolboxBaseUrl = "",
+    ) to nextCwd
 }
 
 internal suspend fun DaytonaClient.execShellWithCwdStreamingImpl(
@@ -400,6 +454,41 @@ internal suspend fun DaytonaClient.execShellWithCwdStreamingImpl(
         currentCwd.isBlank() -> "\$HOME/adam-app"
         else -> currentCwd
     }
+    val pathBootstrap = """
+        export PATH="/usr/local/bin:${'$'}HOME/.local/bin:${'$'}PATH"
+        if ! command -v node >/dev/null 2>&1 && [ -s "${'$'}HOME/.nvm/nvm.sh" ]; then . "${'$'}HOME/.nvm/nvm.sh" >/dev/null 2>&1 || true; fi
+    """.trimIndent()
+
+    // Fast-path: execute quick commands (ls, pwd, git status, cat, cd, version checks) in 1 HTTP roundtrip
+    if (!isStreamingShellCommand(command)) {
+        val fastScriptB64 = toB64(
+            """
+            $pathBootstrap
+            mkdir -p "${'$'}HOME/adam-app"
+            cd "$resolvedDir" 2>/dev/null || cd "${'$'}HOME/adam-app"
+            {
+              $command
+            } 2>&1
+            __EC=${'$'}?
+            printf '\n${FAST_META_PREFIX}%s|%s\n' "${'$'}__EC" "${'$'}(pwd)"
+            """.trimIndent()
+        )
+        val fastRes = execCommand(
+            sandboxId = sandboxId,
+            toolboxBaseUrl = toolboxBaseUrl,
+            command = "echo '$fastScriptB64' | base64 -d | bash",
+            timeoutSec = minOf(timeoutSec.coerceIn(10, 45), 25),
+            apiKey = apiKey,
+            apiUrl = apiUrl,
+        )
+        val (parsedExec, nextCwd) = parseFastExecMetaOutput(
+            rawOutput = fastRes.output,
+            fallbackExitCode = fastRes.exitCode,
+            currentCwd = currentCwd,
+        )
+        return parsedExec.copy(toolboxBaseUrl = fastRes.toolboxBaseUrl) to nextCwd
+    }
+
     val runId = "${System.currentTimeMillis()}_${(1000..9999).random()}"
     val logFile = "/tmp/adam-cmd-$runId.log"
     val ecFile = "/tmp/adam-cmd-$runId.ec"
@@ -408,8 +497,7 @@ internal suspend fun DaytonaClient.execShellWithCwdStreamingImpl(
 
     val wrappedCmdB64 = toB64(
         """
-        export PATH="/usr/local/bin:${'$'}HOME/.local/bin:${'$'}PATH"
-        if [ -s "${'$'}HOME/.nvm/nvm.sh" ]; then . "${'$'}HOME/.nvm/nvm.sh" >/dev/null 2>&1 || true; fi
+        $pathBootstrap
         mkdir -p "${'$'}HOME/adam-app"
         cd "$resolvedDir" 2>/dev/null || cd "${'$'}HOME/adam-app"
         {
@@ -447,7 +535,13 @@ internal suspend fun DaytonaClient.execShellWithCwdStreamingImpl(
 
     try {
         while (System.currentTimeMillis() - startedMs < maxWaitMs) {
-            delay(if (pollIndex == 0) 350L else 1500L)
+            val pollDelayMs = when (pollIndex) {
+                0 -> 250L
+                1 -> 550L
+                2 -> 1000L
+                else -> 1500L
+            }
+            delay(pollDelayMs)
             pollIndex += 1
             val pollCmd = """
                 if [ -f "$ecFile" ]; then
@@ -528,7 +622,7 @@ internal suspend fun DaytonaClient.inspectVmTelemetryImpl(
     }
     val probeCmd = """
 export PATH="/usr/local/bin:${'$'}HOME/.local/bin:${'$'}PATH"
-if [ -s "${'$'}HOME/.nvm/nvm.sh" ]; then . "${'$'}HOME/.nvm/nvm.sh" >/dev/null 2>&1 || true; fi
+if ! command -v node >/dev/null 2>&1 && [ -s "${'$'}HOME/.nvm/nvm.sh" ]; then . "${'$'}HOME/.nvm/nvm.sh" >/dev/null 2>&1 || true; fi
 APP_DIR="${'$'}HOME/adam-app"
 mkdir -p "${'$'}APP_DIR"
 NODE_V="${'$'}(node -v 2>/dev/null || echo '-')"

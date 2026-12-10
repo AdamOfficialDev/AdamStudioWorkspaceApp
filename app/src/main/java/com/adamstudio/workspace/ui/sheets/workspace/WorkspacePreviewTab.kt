@@ -67,10 +67,14 @@ import com.adamstudio.workspace.ui.components.StudioInteractiveSurface
 import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
 import kotlinx.coroutines.delay
+import android.content.Context
+import okhttp3.Cache
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import java.io.ByteArrayInputStream
+import java.io.File
 import java.io.FilterInputStream
 import java.io.InputStream
 import java.net.URLEncoder
@@ -83,8 +87,10 @@ fun WorkspacePreviewTab(
     daytonaBusy: Boolean,
     hasDaytonaKey: Boolean,
     selectedPort: Int,
+    isTabVisible: Boolean = true,
     onSelectPort: (Int) -> Unit,
     onDeployPreview: (Int) -> Unit,
+    onDeployPreviewMode: (Int, Boolean) -> Unit = { port, _ -> onDeployPreview(port) },
     onFetchDevLogsAndOpenTerminal: () -> Unit,
     onOpenVmTab: () -> Unit,
     onCloseSheet: () -> Unit,
@@ -92,12 +98,16 @@ fun WorkspacePreviewTab(
 ) {
     val colors = LocalStudioColors.current
     val context = LocalContext.current
+    val previewHttpClient = remember(context.applicationContext) {
+        getDaytonaPreviewHttpClient(context.applicationContext)
+    }
     val uriHandler = LocalUriHandler.current
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
     var useCloudVmPreview by remember(workspace.daytonaPreviewUrl) {
         mutableStateOf(!workspace.daytonaPreviewUrl.isNullOrBlank())
     }
+    var preferBundlePreview by remember(workspace.projectId) { mutableStateOf(true) }
     var showPortMenu by remember { mutableStateOf(false) }
     var viewport by remember { mutableStateOf(IdeViewport.FULL) }
     var buildError by remember(workspace.updatedAt) { mutableStateOf(workspace.lastBuildError) }
@@ -153,7 +163,10 @@ fun WorkspacePreviewTab(
             onUseCloudVmPreviewChange = { useCloudVmPreview = it },
             onShowPortMenuChange = { showPortMenu = it },
             onSelectPort = onSelectPort,
+            preferBundlePreview = preferBundlePreview,
+            onTogglePreferBundle = { preferBundlePreview = it },
             onDeployPreview = onDeployPreview,
+            onDeployPreviewWithMode = onDeployPreviewMode,
             onSelectViewport = { viewport = it },
             onToggleSandboxConsole = { showSandboxConsole = !showSandboxConsole },
             onReload = {
@@ -208,6 +221,17 @@ fun WorkspacePreviewTab(
             var previewLoadError by remember(targetTag) { mutableStateOf<String?>(null) }
             var isWebViewLoading by remember(targetTag) { mutableStateOf(useCloudVmPreview && cloudUrlWithToken != null) }
             var webViewProgress by remember(targetTag) { mutableIntStateOf(0) }
+            LaunchedEffect(targetTag, useCloudVmPreview, isWebViewLoading) {
+                if (useCloudVmPreview && cloudUrlWithToken != null && isWebViewLoading) {
+                    delay(18_000)
+                    if (isWebViewLoading) {
+                        isWebViewLoading = false
+                        if (webViewProgress <= 20 && previewLoadError == null) {
+                            previewLoadError = "Preview VM lambat merespons atau port :$selectedPort belum siap. Coba Muat Ulang, cek Logs, atau Redeploy."
+                        }
+                    }
+                }
+            }
             val previewHeaders = remember(workspace.daytonaPreviewToken) {
                 buildMap {
                     put("x-daytona-skip-preview-warning", "true")
@@ -447,7 +471,7 @@ fun WorkspacePreviewTab(
                                                 reqBuilder.header("Cookie", cookieHeader)
                                             }
 
-                                            val response = daytonaPreviewHttpClient.newCall(reqBuilder.build()).execute()
+                                            val response = previewHttpClient.newCall(reqBuilder.build()).execute()
                                             val setCookies = response.headers("Set-Cookie")
                                             if (setCookies.isNotEmpty()) {
                                                 runCatching {
@@ -563,6 +587,10 @@ fun WorkspacePreviewTab(
                             }
                         },
                         update = { wv ->
+                            val nextVisibility = if (isTabVisible) android.view.View.VISIBLE else android.view.View.INVISIBLE
+                            if (wv.visibility != nextVisibility) {
+                                wv.visibility = nextVisibility
+                            }
                             if (wv.tag != targetTag) {
                                 wv.tag = targetTag
                                 previewLoadError = null
@@ -594,15 +622,31 @@ fun WorkspacePreviewTab(
     }
 }
 
-private val daytonaPreviewHttpClient: OkHttpClient by lazy {
-    OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .build()
+@Volatile
+private var cachedDaytonaPreviewHttpClient: OkHttpClient? = null
+
+private fun getDaytonaPreviewHttpClient(context: Context): OkHttpClient {
+    cachedDaytonaPreviewHttpClient?.let { return it }
+    return synchronized(WorkspacePreviewTabLock) {
+        cachedDaytonaPreviewHttpClient ?: OkHttpClient.Builder()
+            .dispatcher(
+                Dispatcher().apply {
+                    maxRequests = 64
+                    maxRequestsPerHost = 32
+                }
+            )
+            .cache(Cache(File(context.cacheDir, "daytona_preview_http_cache"), 32L * 1024L * 1024L))
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+            .also { cachedDaytonaPreviewHttpClient = it }
+    }
 }
+
+private object WorkspacePreviewTabLock
 
 private fun isDaytonaPreviewHost(host: String): Boolean {
     val clean = host.lowercase()

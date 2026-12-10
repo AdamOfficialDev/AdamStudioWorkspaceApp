@@ -4,6 +4,8 @@ import com.adamstudio.workspace.data.model.WorkspaceFile
 import com.adamstudio.workspace.data.remote.DaytonaClient
 import com.adamstudio.workspace.data.remote.GitHubClient
 import com.adamstudio.workspace.data.remote.executeCancellable
+import com.adamstudio.workspace.data.remote.isStreamingShellCommand
+import com.adamstudio.workspace.data.remote.parseFastExecMetaOutput
 import com.adamstudio.workspace.data.remote.suspendRunCatching
 import com.adamstudio.workspace.domain.WorkspaceEngine
 import kotlinx.coroutines.CancellationException
@@ -240,5 +242,114 @@ class StopAndCloneRegressionTest {
         assertEquals("sb-large-1", res.getOrNull())
         assertTrue("Expected daytona-large snapshot in payload: $capturedCreatePayload", capturedCreatePayload.contains("\"snapshot\":\"daytona-large\""))
         assertTrue("Expected adamProjectId label in payload: $capturedCreatePayload", capturedCreatePayload.contains("\"adamProjectId\":\"ws-999\""))
+    }
+
+    @Test
+    fun computeDeltaSyncPlan_skipsUnchangedFilesAndDetectsChangesAndDeletes() {
+        val client = DaytonaClient()
+        val initialFiles = listOf(
+            "package.json" to "{\"name\":\"demo\"}",
+            "src/App.tsx" to "export default function App(){return 1}",
+        )
+        val (up1, del1, hashes1) = client.computeDeltaSyncPlan("sb-1", "proj-1", initialFiles, emptyList(), forceFull = false)
+        assertEquals(2, up1.size)
+        assertTrue(del1.isEmpty())
+        client.markSyncedFiles("sb-1", "proj-1", initialFiles)
+        assertEquals(2, hashes1.size)
+
+        // Identical files -> 0 uploads, 0 deletes
+        val (up2, del2, _) = client.computeDeltaSyncPlan("sb-1", "proj-1", initialFiles, emptyList(), forceFull = false)
+        assertTrue("Expected 0 uploads for unchanged files", up2.isEmpty())
+        assertTrue(del2.isEmpty())
+
+        // Modify 1 file and remove 1 file
+        val updatedFiles = listOf("src/App.tsx" to "export default function App(){return 2}")
+        val (up3, del3, _) = client.computeDeltaSyncPlan("sb-1", "proj-1", updatedFiles, emptyList(), forceFull = false)
+        assertEquals(listOf("src/App.tsx"), up3.map { it.first })
+        assertEquals(listOf("package.json"), del3)
+
+        // forceFull uploads all current files
+        val (up4, _, _) = client.computeDeltaSyncPlan("sb-1", "proj-1", initialFiles, emptyList(), forceFull = true)
+        assertEquals(2, up4.size)
+    }
+
+    @Test
+    fun ensureSandboxAndToolboxCache_reusesFastAndInvalidatesOnStop() = runBlocking {
+        var getSandboxCalls = 0
+        var toolboxLookupCalls = 0
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                val body = when {
+                    req.method == "GET" && path == "/api/sandbox/sb-cached" -> {
+                        getSandboxCalls += 1
+                        """{"id":"sb-cached","state":"started"}"""
+                    }
+                    req.method == "GET" && path == "/api/sandbox/sb-cached/toolbox-proxy-url" -> {
+                        toolboxLookupCalls += 1
+                        """{"url":"https://proxy.daytona.local/toolbox"}"""
+                    }
+                    req.method == "POST" && path == "/api/sandbox/sb-cached/stop" -> """{"ok":true}"""
+                    else -> """{}"""
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val client = DaytonaClient(mockHttp)
+        assertEquals("sb-cached", client.ensureSandbox("sb-cached", "proj-1", "key", "https://mock.daytona.local/api").getOrNull())
+        assertEquals("sb-cached", client.ensureSandbox("sb-cached", "proj-1", "key", "https://mock.daytona.local/api").getOrNull())
+        assertEquals("Second ensureSandbox within TTL should hit local cache", 1, getSandboxCalls)
+
+        val tb1 = client.resolveToolboxBaseUrl("sb-cached", "key", "https://mock.daytona.local/api")
+        val tb2 = client.resolveToolboxBaseUrl("sb-cached", "key", "https://mock.daytona.local/api")
+        assertEquals("https://proxy.daytona.local/toolbox/sb-cached", tb1)
+        assertEquals(tb1, tb2)
+        assertEquals("Toolbox URL should be cached per sandbox", 1, toolboxLookupCalls)
+
+        client.stopSandbox("sb-cached", "key", "https://mock.daytona.local/api")
+        client.ensureSandbox("sb-cached", "proj-1", "key", "https://mock.daytona.local/api")
+        client.resolveToolboxBaseUrl("sb-cached", "key", "https://mock.daytona.local/api")
+        assertEquals(2, getSandboxCalls)
+        assertEquals(2, toolboxLookupCalls)
+    }
+
+    @Test
+    fun isStreamingShellCommand_classifiesQuickVsHeavyCommandsAccurately() {
+        assertFalse(isStreamingShellCommand("ls -la"))
+        assertFalse(isStreamingShellCommand("pwd"))
+        assertFalse(isStreamingShellCommand("git status"))
+        assertFalse(isStreamingShellCommand("node -v && npm --version"))
+        assertFalse(isStreamingShellCommand("df -h && free -m"))
+        assertFalse(isStreamingShellCommand("cd src/components && ls"))
+
+        assertTrue(isStreamingShellCommand("npm install"))
+        assertTrue(isStreamingShellCommand("cd web && npm run build"))
+        assertTrue(isStreamingShellCommand("npx vite --host 0.0.0.0"))
+        assertTrue(isStreamingShellCommand("python3 script.py"))
+        assertTrue(isStreamingShellCommand("git pull origin main"))
+        assertTrue(isStreamingShellCommand("./gradlew test"))
+    }
+
+    @Test
+    fun parseFastExecMetaOutput_extractsOutputExitCodeAndNormalizedCwd() {
+        val raw = "src/App.tsx\nsrc/main.tsx\n__ADAM_META__=0|/home/daytona/adam-app/src\n"
+        val (res, cwd) = parseFastExecMetaOutput(raw, fallbackExitCode = 1, currentCwd = "~/adam-app")
+        assertEquals(0, res.exitCode)
+        assertEquals("src/App.tsx\nsrc/main.tsx", res.output)
+        assertEquals("~/adam-app/src", cwd)
+
+        val errRaw = "cat: missing.txt: No such file\n__ADAM_META__=2|/root/adam-app\n"
+        val (errRes, rootCwd) = parseFastExecMetaOutput(errRaw, fallbackExitCode = 0, currentCwd = "~/adam-app/src")
+        assertEquals(2, errRes.exitCode)
+        assertEquals("cat: missing.txt: No such file", errRes.output)
+        assertEquals("~/adam-app", rootCwd)
     }
 }

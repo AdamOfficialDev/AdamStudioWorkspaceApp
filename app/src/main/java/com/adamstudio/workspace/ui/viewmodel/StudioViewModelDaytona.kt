@@ -118,7 +118,16 @@ Adam Studio Cloud Shell — Perintah Lokal & VM:
                 emptyList()
             }
             if (runnableFiles.isNotEmpty() || ws.deletedPaths.isNotEmpty()) {
-                updateEntry { it.copy(output = "Menyinkronkan file workspace ke VM…") }
+                val (deltaFiles, delClean, _) = daytonaClient.computeDeltaSyncPlan(
+                    sandboxId = sbId,
+                    projectId = ws.projectId.orEmpty(),
+                    files = runnableFiles,
+                    deletedPaths = ws.deletedPaths,
+                    forceFull = false,
+                )
+                if (deltaFiles.isNotEmpty() || delClean.isNotEmpty()) {
+                    updateEntry { it.copy(output = "Menyinkronkan ${deltaFiles.size} perubahan ke VM…") }
+                }
                 tb = daytonaClient.syncFiles(
                     sandboxId = sbId,
                     toolboxBaseUrl = tb,
@@ -126,6 +135,7 @@ Adam Studio Cloud Shell — Perintah Lokal & VM:
                     deletedPaths = ws.deletedPaths,
                     allowEmpty = ws.deletedPaths.isNotEmpty(),
                     projectId = ws.projectId.orEmpty(),
+                    forceFull = false,
                     apiKey = cfg.daytonaApiKey,
                     apiUrl = cfg.daytonaApiUrl,
                 )
@@ -226,6 +236,7 @@ internal fun StudioViewModel.syncFilesToDaytonaImpl() {
                 deletedPaths = ws.deletedPaths,
                 allowEmpty = ws.deletedPaths.isNotEmpty(),
                 projectId = ws.projectId.orEmpty(),
+                forceFull = true,
                 apiKey = cfg.daytonaApiKey,
                 apiUrl = cfg.daytonaApiUrl,
             )
@@ -308,6 +319,15 @@ internal fun StudioViewModel.pullFilesFromDaytonaImpl() {
                 vmTotalFiles = if (allPaths.isNotEmpty()) allPaths.size else pulled.size,
             )
             repository.saveConversation(latestConv.copy(workspace = updatedWs, updatedAt = System.currentTimeMillis()))
+            daytonaClient.markSyncedFiles(
+                sandboxId = sbId,
+                projectId = updatedWs.projectId.orEmpty(),
+                files = WorkspaceEngine.scaffoldRunnableProjectFiles(
+                    updatedWs.files,
+                    updatedWs.plan?.title,
+                    port = updatedWs.selectedPort,
+                ),
+            )
             appendTerminalEntry(
                 TerminalEntry(
                     id = StudioFormatUtils.generateId(),
@@ -378,7 +398,7 @@ internal fun StudioViewModel.fetchDaytonaDevLogsImpl() {
     }
 }
 
-internal fun StudioViewModel.deployDaytonaPreviewImpl(port: Int = 5173) {
+internal fun StudioViewModel.deployDaytonaPreviewImpl(port: Int = 5173, preferBundle: Boolean = true) {
     val cfg = settings.value
     if (cfg.daytonaApiKey.isBlank()) {
         showToast("DAYTONA_API_KEY belum diisi di Settings")
@@ -392,7 +412,11 @@ internal fun StudioViewModel.deployDaytonaPreviewImpl(port: Int = 5173) {
     }
     if (_daytonaBusy.value) return
     _daytonaBusy.value = true
-    _daytonaCommandLabel.value = "Deploy & Start Preview :$port"
+    _daytonaCommandLabel.value = if (preferBundle) {
+        "Build & Start Fast Preview :$port"
+    } else {
+        "Start Live HMR Preview :$port"
+    }
     viewModelScope.launch {
         val started = System.currentTimeMillis()
         val res = daytonaClient.deployAndPreview(
@@ -401,6 +425,7 @@ internal fun StudioViewModel.deployDaytonaPreviewImpl(port: Int = 5173) {
             files = WorkspaceEngine.scaffoldRunnableProjectFiles(ws.files, ws.plan?.title, port = port),
             deletedPaths = ws.deletedPaths,
             port = port,
+            preferBundle = preferBundle,
             apiKey = cfg.daytonaApiKey,
             apiUrl = cfg.daytonaApiUrl,
         )

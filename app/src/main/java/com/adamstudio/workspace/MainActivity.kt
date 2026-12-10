@@ -619,6 +619,7 @@ private fun AdamStudioRootScreen(
                 onRestoreLocalGitCommit = viewModel::restoreLocalGitCommit,
                 onRunCommand = viewModel::runDaytonaCommand,
                 onDeployPreview = { port -> viewModel.deployDaytonaPreview(port) },
+                onDeployPreviewMode = { port, preferBundle -> viewModel.deployDaytonaPreview(port, preferBundle) },
                 onStopSandbox = viewModel::stopDaytonaSandbox,
                 onClearTerminal = viewModel::clearTerminal,
                 onFixWithAi = viewModel::fixErrorWithAi,

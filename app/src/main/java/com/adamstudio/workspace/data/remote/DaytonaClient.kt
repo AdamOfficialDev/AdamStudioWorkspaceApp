@@ -21,6 +21,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -32,11 +33,67 @@ class DaytonaClient(
         .build(),
 ) {
     private val activeCalls: MutableSet<Call> = ConcurrentHashMap.newKeySet()
+    internal val toolboxUrlCache = ConcurrentHashMap<String, String>()
+    internal val verifiedActiveSandboxAt = ConcurrentHashMap<String, Long>()
+    internal val syncedFileHashes = ConcurrentHashMap<String, Pair<String, Map<String, String>>>()
 
     fun cancelActiveRequests() {
         activeCalls.toList().forEach { call ->
             runCatching { call.cancel() }
         }
+    }
+
+    fun invalidateSandboxCache(sandboxId: String) {
+        toolboxUrlCache.remove(sandboxId)
+        verifiedActiveSandboxAt.remove(sandboxId)
+        syncedFileHashes.remove(sandboxId)
+    }
+
+    internal fun contentSha256Hex(text: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(text.toByteArray(StandardCharsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    internal fun computeDeltaSyncPlan(
+        sandboxId: String,
+        projectId: String,
+        files: List<Pair<String, String>>,
+        deletedPaths: List<String>,
+        forceFull: Boolean,
+    ): Triple<List<Pair<String, String>>, List<String>, Map<String, String>> {
+        val nextHashes = LinkedHashMap<String, String>(files.size)
+        val normalizedFiles = ArrayList<Pair<String, String>>(files.size)
+        for ((rawPath, content) in files) {
+            val clean = rawPath.replace('\\', '/').trimStart('/')
+            if (clean.isBlank() || clean.contains("..")) continue
+            normalizedFiles.add(clean to content)
+            nextHashes[clean] = contentSha256Hex(content)
+        }
+        val explicitDeletes = deletedPaths
+            .map { it.replace('\\', '/').trimStart('/') }
+            .filter { it.isNotBlank() && !it.contains("..") }
+
+        val prev = syncedFileHashes[sandboxId]
+        if (forceFull || prev == null || (projectId.isNotBlank() && prev.first != projectId)) {
+            return Triple(normalizedFiles, explicitDeletes.distinct(), nextHashes)
+        }
+
+        val prevMap = prev.second
+        val changedFiles = normalizedFiles.filter { (clean, _) -> prevMap[clean] != nextHashes[clean] }
+        val removedFiles = prevMap.keys.filter { it !in nextHashes }
+        val allDeletes = (explicitDeletes + removedFiles).distinct()
+        return Triple(changedFiles, allDeletes, nextHashes)
+    }
+
+    internal fun markSyncedFiles(sandboxId: String, projectId: String, files: List<Pair<String, String>>) {
+        val hashes = LinkedHashMap<String, String>(files.size)
+        for ((rawPath, content) in files) {
+            val clean = rawPath.replace('\\', '/').trimStart('/')
+            if (clean.isNotBlank() && !clean.contains("..")) {
+                hashes[clean] = contentSha256Hex(content)
+            }
+        }
+        syncedFileHashes[sandboxId] = projectId to hashes
     }
 
     internal val json = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -86,8 +143,15 @@ class DaytonaClient(
         projectId: String = "",
         apiKey: String,
         apiUrl: String? = null,
+        forceRefresh: Boolean = false,
     ): Result<String> = suspendRunCatching {
         val base = normalizeBaseUrl(apiUrl)
+        if (!forceRefresh && !sandboxId.isNullOrBlank()) {
+            val lastOk = verifiedActiveSandboxAt[sandboxId]
+            if (lastOk != null && System.currentTimeMillis() - lastOk < 12_000L) {
+                return@suspendRunCatching sandboxId
+            }
+        }
         var existingId: String? = null
         var existingState = ""
 
@@ -99,9 +163,17 @@ class DaytonaClient(
                 if (st.lowercase() !in setOf("error", "destroyed", "build_failed")) {
                     existingId = obj["id"]?.jsonPrimitive?.contentOrNull ?: sandboxId
                     existingState = st
+                    if (st.lowercase() in setOf("started", "running")) {
+                        verifiedActiveSandboxAt[existingId] = System.currentTimeMillis()
+                        return@suspendRunCatching existingId
+                    }
+                } else {
+                    invalidateSandboxCache(sandboxId)
                 }
             } else if (code != 404) {
                 error(extractErrorMessage(raw, code))
+            } else {
+                invalidateSandboxCache(sandboxId)
             }
         }
 
@@ -173,7 +245,10 @@ class DaytonaClient(
             val (code, raw) = daytonaRequest("$base/sandbox/${URLEncoder.encode(existingId, "UTF-8")}", apiKey)
             if (code in 200..299) {
                 val st = json.parseToJsonElement(raw).jsonObject["state"]?.jsonPrimitive?.contentOrNull.orEmpty().lowercase()
-                if (st == "started" || st == "running") return@suspendRunCatching existingId
+                if (st == "started" || st == "running") {
+                    verifiedActiveSandboxAt[existingId] = System.currentTimeMillis()
+                    return@suspendRunCatching existingId
+                }
                 if (st == "error" || st == "destroyed" || st == "build_failed") error("Daytona sandbox state: $st")
             }
             delay(1500)
@@ -181,7 +256,15 @@ class DaytonaClient(
         error("Timeout menunggu Daytona sandbox aktif.")
     }
 
-    suspend fun resolveToolboxBaseUrl(sandboxId: String, apiKey: String, apiUrl: String? = null): String {
+    suspend fun resolveToolboxBaseUrl(
+        sandboxId: String,
+        apiKey: String,
+        apiUrl: String? = null,
+        forceRefresh: Boolean = false,
+    ): String {
+        if (!forceRefresh) {
+            toolboxUrlCache[sandboxId]?.let { return it }
+        }
         val base = normalizeBaseUrl(apiUrl)
         val encId = URLEncoder.encode(sandboxId, "UTF-8")
         suspendRunCatching {
@@ -191,15 +274,19 @@ class DaytonaClient(
                 val rawUrl = (obj["url"]?.jsonPrimitive?.contentOrNull
                     ?: obj["toolboxProxyUrl"]?.jsonPrimitive?.contentOrNull).orEmpty().trimEnd('/')
                 if (rawUrl.isNotBlank()) {
-                    return when {
+                    val resolved = when {
                         rawUrl.contains(sandboxId) -> rawUrl
                         rawUrl.endsWith("/toolbox") -> "$rawUrl/$encId"
                         else -> "$rawUrl/$encId"
                     }
+                    toolboxUrlCache[sandboxId] = resolved
+                    return resolved
                 }
             }
         }
-        return "$base/toolbox/$encId/toolbox"
+        val fallback = "$base/toolbox/$encId/toolbox"
+        toolboxUrlCache[sandboxId] = fallback
+        return fallback
     }
 
     suspend fun execCommand(
@@ -231,6 +318,7 @@ class DaytonaClient(
         for (ep in endpoints) {
             val (code, raw) = daytonaRequest(ep, apiKey, method = "POST", bodyJson = body)
             if (code in 200..299) {
+                verifiedActiveSandboxAt[sandboxId] = System.currentTimeMillis()
                 val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
                 val exitCode = obj?.get("exitCode")?.jsonPrimitive?.intOrNull ?: 0
                 val output = obj?.get("result")?.jsonPrimitive?.contentOrNull
@@ -240,8 +328,14 @@ class DaytonaClient(
                 return DaytonaExecResult(exitCode = exitCode, output = output, toolboxBaseUrl = tb)
             }
             lastError = extractErrorMessage(raw, code)
-            if (code != 404) throw IllegalStateException(lastError)
+            if (code == 404) {
+                toolboxUrlCache.remove(sandboxId)
+            } else {
+                verifiedActiveSandboxAt.remove(sandboxId)
+                throw IllegalStateException(lastError)
+            }
         }
+        verifiedActiveSandboxAt.remove(sandboxId)
         throw IllegalStateException(lastError)
     }
 
@@ -253,9 +347,10 @@ class DaytonaClient(
         allowEmpty: Boolean = false,
         appDir: String = "\$HOME/adam-app",
         projectId: String = "",
+        forceFull: Boolean = false,
         apiKey: String,
         apiUrl: String? = null,
-    ): String = syncFilesImpl(sandboxId, toolboxBaseUrl, files, deletedPaths, allowEmpty, appDir, projectId, apiKey, apiUrl)
+    ): String = syncFilesImpl(sandboxId, toolboxBaseUrl, files, deletedPaths, allowEmpty, appDir, projectId, forceFull, apiKey, apiUrl)
 
     suspend fun getPreviewUrl(sandboxId: String, port: Int = 5173, apiKey: String, apiUrl: String? = null): Pair<String, String?> =
         getPreviewUrlImpl(sandboxId, port, apiKey, apiUrl)
@@ -266,9 +361,10 @@ class DaytonaClient(
         files: List<Pair<String, String>>,
         deletedPaths: List<String> = emptyList(),
         port: Int = 5173,
+        preferBundle: Boolean = true,
         apiKey: String,
         apiUrl: String? = null,
-    ): DaytonaDeployResult = deployAndPreviewImpl(sandboxId, projectId, files, deletedPaths, port, apiKey, apiUrl)
+    ): DaytonaDeployResult = deployAndPreviewImpl(sandboxId, projectId, files, deletedPaths, port, preferBundle, apiKey, apiUrl)
 
     suspend fun readDevLogs(
         sandboxId: String,
@@ -370,18 +466,21 @@ class DaytonaClient(
     }
 
     suspend fun startSandbox(sandboxId: String, apiKey: String, apiUrl: String? = null): Boolean {
+        invalidateSandboxCache(sandboxId)
         val base = normalizeBaseUrl(apiUrl)
         val (code, _) = daytonaRequest("$base/sandbox/${URLEncoder.encode(sandboxId, "UTF-8")}/start", apiKey, method = "POST")
         return code in 200..299
     }
 
     suspend fun stopSandbox(sandboxId: String, apiKey: String, apiUrl: String? = null): Boolean {
+        invalidateSandboxCache(sandboxId)
         val base = normalizeBaseUrl(apiUrl)
         val (code, _) = daytonaRequest("$base/sandbox/${URLEncoder.encode(sandboxId, "UTF-8")}/stop", apiKey, method = "POST")
         return code in 200..299
     }
 
     suspend fun deleteSandbox(sandboxId: String, apiKey: String, apiUrl: String? = null): Boolean {
+        invalidateSandboxCache(sandboxId)
         val base = normalizeBaseUrl(apiUrl)
         val (code, _) = daytonaRequest("$base/sandbox/${URLEncoder.encode(sandboxId, "UTF-8")}", apiKey, method = "DELETE")
         return code in 200..299
