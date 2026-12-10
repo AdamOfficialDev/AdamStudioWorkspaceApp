@@ -1,0 +1,267 @@
+package com.adamstudio.workspace.domain
+
+import android.util.Base64
+import com.adamstudio.workspace.data.model.VirtualWorkspace
+import java.nio.charset.StandardCharsets
+
+internal fun compileWorkspaceHtmlImpl(workspace: VirtualWorkspace): Pair<String, String> {
+    val files = workspace.files
+    val filePaths = files.keys.toList()
+    if (filePaths.isEmpty()) {
+        return ("<!doctype html><html><body style=\"font-family:system-ui;background:#09090b;color:#a1a1aa;display:grid;place-items:center;height:100vh;margin:0\"><p>Belum ada file di Emergent Workspace.</p></body></html>" to "html")
+    }
+
+    val hasReactModules = filePaths.any { Regex("\\.(tsx|jsx)$", RegexOption.IGNORE_CASE).containsMatchIn(it) }
+    val cssFiles = filePaths.filter { it.lowercase().endsWith(".css") }
+    val combinedCss = cssFiles.joinToString("\n\n") { p ->
+        val cleaned = files[p]!!.content
+            .replace(Regex("^@tailwind\\s+[^;]+;\\s*$", RegexOption.MULTILINE), "")
+            .replace(Regex("^@import\\s+[\"']tailwindcss[^\"']*[\"'];?\\s*$", RegexOption.MULTILINE), "")
+        "/* $p */\n$cleaned"
+    }
+
+    val bridgeScript = """<script>(function(){
+function s(type, payload){try{var msg=JSON.stringify({type:type,payload:payload});if(window.AdamBridge&&typeof window.AdamBridge.postMessage==='function'){window.AdamBridge.postMessage(msg);}else if(window.AdamBridge&&typeof window.AdamBridge.onMessage==='function'){window.AdamBridge.onMessage(msg);}}catch(_){}}
+['log','warn','error'].forEach(function(fn){
+  var orig = console[fn];
+  console[fn] = function(){
+    try {
+      var msg = Array.prototype.slice.call(arguments).map(function(a){
+        if(typeof a === 'object'){try{return JSON.stringify(a);}catch(_){return String(a);}}
+        return String(a);
+      }).join(' ');
+      s('console', {level:fn, message:msg});
+    } catch(_){}
+    if(orig) orig.apply(console, arguments);
+  };
+});
+window.addEventListener('error',function(ev){s('build-error',{error:String(ev.error&&ev.error.stack||ev.message||'Runtime error')});});
+window.addEventListener('unhandledrejection',function(ev){s('build-error',{error:String(ev.reason||'Unhandled rejection')});});
+window.addEventListener('DOMContentLoaded',function(){s('build-ok',{});});
+})();</script>"""
+
+    if (!hasReactModules) {
+        val htmlKey = if (files.containsKey("index.html")) "index.html" else filePaths.firstOrNull { it.lowercase().endsWith(".html") }
+        val htmlFile = htmlKey?.let { files[it] }
+        val jsFiles = filePaths.filter { Regex("\\.(js|mjs)$", RegexOption.IGNORE_CASE).containsMatchIn(it) }
+
+        if (htmlFile != null) {
+            var doc = htmlFile.content
+            val inlinedCss = mutableSetOf<String>()
+            val inlinedJs = mutableSetOf<String>()
+
+            doc = doc.replace(Regex("""<link[^>]+href=["']\.?/?([^"']+\.css)["'][^>]*>""", RegexOption.IGNORE_CASE)) { m ->
+                val clean = WorkspaceEngine.normalizeWorkspacePath(m.groupValues[1])
+                val target = files[clean] ?: return@replace m.value
+                inlinedCss.add(clean)
+                "<style>\n${target.content}\n</style>"
+            }
+            doc = doc.replace(Regex("""<script[^>]+src=["']\.?/?([^"']+\.m?js)["'][^>]*></script>""", RegexOption.IGNORE_CASE)) { m ->
+                val clean = WorkspaceEngine.normalizeWorkspacePath(m.groupValues[1])
+                val target = files[clean] ?: return@replace m.value
+                inlinedJs.add(clean)
+                val isMod = m.value.contains("module", ignoreCase = true) || clean.lowercase().endsWith(".mjs")
+                "<script${if (isMod) " type=\"module\"" else ""}>\n${target.content.replace("</script", "<\\/script", ignoreCase = true)}\n</script>"
+            }
+            doc = if (Regex("<head[^>]*>", RegexOption.IGNORE_CASE).containsMatchIn(doc)) {
+                doc.replaceFirst(Regex("<head([^>]*)>", RegexOption.IGNORE_CASE), "<head$1>\n$bridgeScript")
+            } else {
+                "$bridgeScript\n$doc"
+            }
+            val remCss = cssFiles.filterNot { inlinedCss.contains(it) }.joinToString("\n\n") { "/* $it */\n${files[it]!!.content}" }
+            val remJs = jsFiles.filterNot { inlinedJs.contains(it) }.joinToString("\n\n") { "// $it\n${files[it]!!.content.replace("</script", "<\\/script", ignoreCase = true)}" }
+            if (remCss.isNotBlank()) {
+                doc = doc.replaceFirst(Regex("</head>", RegexOption.IGNORE_CASE), "<style>\n$remCss\n</style>\n</head>")
+            }
+            if (remJs.isNotBlank()) {
+                doc = doc.replaceFirst(Regex("</body>", RegexOption.IGNORE_CASE), "<script>\n$remJs\n</script>\n</body>")
+            }
+            return doc to "html"
+        }
+
+        val combinedJs = jsFiles.joinToString("\n\n") { "// $it\n${files[it]!!.content.replace("</script", "<\\/script", ignoreCase = true)}" }
+        val fallbackHtml = """<!doctype html><html lang="id"><head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" />
+$bridgeScript
+<script src="https://cdn.tailwindcss.com"></script>
+<style>$combinedCss</style></head>
+<body class="bg-zinc-950 text-zinc-100"><div id="app"></div>
+<script>$combinedJs</script></body></html>"""
+        return fallbackHtml to "html"
+    }
+
+    val moduleJson = org.json.JSONObject()
+    for (p in filePaths) {
+        if (Regex("\\.(tsx|ts|jsx|js)$", RegexOption.IGNORE_CASE).containsMatchIn(p)) {
+            moduleJson.put(p, files[p]!!.content)
+        }
+    }
+    val entryCandidate = listOf("src/App.tsx", "src/App.jsx", "App.tsx", "App.jsx", "src/main.tsx", "src/index.tsx")
+        .firstOrNull { moduleJson.has(it) } ?: moduleJson.keys().asSequence().firstOrNull().orEmpty()
+
+    val payloadJson = org.json.JSONObject()
+        .put("modules", moduleJson)
+        .put("entry", entryCandidate)
+        .toString()
+    val payloadB64 = Base64.encodeToString(payloadJson.toByteArray(StandardCharsets.UTF_8), Base64.NO_WRAP)
+
+    val bootScript = """
+(function(payloadB64){
+  function postBridge(type, payload){
+    try {
+      var msg = JSON.stringify({type:type,payload:payload});
+      if(window.AdamBridge && typeof window.AdamBridge.postMessage === 'function') window.AdamBridge.postMessage(msg);
+      else if(window.AdamBridge && typeof window.AdamBridge.onMessage === 'function') window.AdamBridge.onMessage(msg);
+    } catch(_){}
+  }
+  ['log','warn','error'].forEach(function(fn){
+    var orig = console[fn];
+    console[fn] = function(){
+      try {
+        var msg = Array.prototype.slice.call(arguments).map(function(a){
+          if(typeof a === 'object'){try{return JSON.stringify(a);}catch(_){return String(a);}}
+          return String(a);
+        }).join(' ');
+        postBridge('console', {level:fn, message:msg});
+      } catch(_){}
+      if(orig) orig.apply(console, arguments);
+    };
+  });
+  function showBootError(err){
+    var msg = (err && (err.stack || err.message)) ? String(err.stack || err.message) : String(err);
+    postBridge('build-error',{error:msg});
+    var rootEl = document.getElementById('root');
+    if (rootEl) {
+      rootEl.innerHTML = '<div style="margin:16px;padding:16px;font-family:monospace;background:#18181b;color:#fca5a5;border:1px solid rgba(239,68,68,.4);border-radius:12px;font-size:12px;white-space:pre-wrap;"><strong style="color:#f87171;display:block;margin-bottom:6px;">Preview Build / Runtime Error</strong>'+msg.replace(/</g,'&lt;')+'</div>';
+    }
+  }
+  window.addEventListener('error', function(ev){ showBootError(ev.error || ev.message || 'Runtime error'); });
+  window.addEventListener('unhandledrejection', function(ev){ showBootError(ev.reason || 'Unhandled rejection'); });
+  try {
+    if (!window.React || !window.ReactDOM) throw new Error('React CDN gagal dimuat. Cek koneksi internet.');
+    if (!window.Babel) throw new Error('Babel compiler CDN gagal dimuat.');
+    var bin = atob(payloadB64);
+    var bytes = new Uint8Array(bin.length);
+    for (var i=0;i<bin.length;i++) bytes[i] = bin.charCodeAt(i);
+    var parsed = JSON.parse(new TextDecoder().decode(bytes));
+    var RAW_MODULES = parsed.modules || {};
+    var ENTRY_PATH = parsed.entry || '';
+    var CACHE = {};
+    var LucideProxy = new Proxy({}, {
+      get: function(_t, prop) {
+        if (prop === '__esModule') return true;
+        return function LucideIcon(props) {
+          var p = props || {};
+          var size = p.size || 18;
+          var strokeWidth = p.strokeWidth || 2;
+          var className = p.className || '';
+          var iconMap = (window.lucide && window.lucide.icons) ? window.lucide.icons : {};
+          var name = String(prop);
+          var def = iconMap[name] || iconMap[name.replace(/([a-z0-9])([A-Z])/g,'$1-$2').toLowerCase()];
+          if (!Array.isArray(def)) {
+            return window.React.createElement('span', { className: 'inline-block shrink-0 ' + className, style: { width: size, height: size } });
+          }
+          var children = def.map(function(node, idx){ return window.React.createElement(node[0], Object.assign({ key: idx }, node[1] || {})); });
+          return window.React.createElement('svg', Object.assign({}, p, {
+            xmlns: 'http://www.w3.org/2000/svg', width: size, height: size, viewBox: '0 0 24 24',
+            fill: p.fill || 'none', stroke: p.stroke || 'currentColor', strokeWidth: strokeWidth,
+            strokeLinecap: 'round', strokeLinejoin: 'round', className: className
+          }), children);
+        };
+      }
+    });
+    var MotionTagProxy = new Proxy({}, {
+      get: function(_t, tag) {
+        if (tag === '__esModule') return true;
+        return window.React.forwardRef(function MotionComp(props, ref) {
+          var clean = {};
+          var skip = {initial:1,animate:1,exit:1,transition:1,variants:1,whileHover:1,whileTap:1,whileInView:1,viewport:1,layout:1,layoutId:1};
+          for (var k in (props || {})) { if (!skip[k]) clean[k] = props[k]; }
+          if (ref) clean.ref = ref;
+          return window.React.createElement(String(tag), clean, props && props.children);
+        });
+      }
+    });
+    var FramerShim = {
+      __esModule: true,
+      motion: MotionTagProxy,
+      AnimatePresence: function(props){ return window.React.createElement(window.React.Fragment, null, props && props.children); },
+      useAnimation: function(){ return { start: function(){}, stop: function(){}, set: function(){} }; },
+      useInView: function(){ return true; }
+    };
+    function resolveModulePath(fromPath, request) {
+      if (!request.startsWith('.') && !request.startsWith('@/')) return null;
+      var resolved = request;
+      if (request.startsWith('@/')) resolved = 'src/' + request.slice(2);
+      else {
+        var baseParts = fromPath.split('/').slice(0, -1);
+        var segs = request.split('/');
+        for (var i=0;i<segs.length;i++) {
+          if (!segs[i] || segs[i] === '.') continue;
+          if (segs[i] === '..') baseParts.pop();
+          else baseParts.push(segs[i]);
+        }
+        resolved = baseParts.join('/');
+      }
+      var cands = [resolved, resolved+'.tsx', resolved+'.ts', resolved+'.jsx', resolved+'.js', resolved+'/index.tsx', resolved+'/index.ts', resolved+'/index.jsx', resolved+'/index.js'];
+      for (var j=0;j<cands.length;j++) {
+        if (Object.prototype.hasOwnProperty.call(RAW_MODULES, cands[j])) return cands[j];
+      }
+      return null;
+    }
+    function loadModule(modPath) {
+      if (CACHE[modPath]) return CACHE[modPath].exports;
+      var code = RAW_MODULES[modPath];
+      if (typeof code !== 'string') throw new Error('Module tidak ditemukan: ' + modPath);
+      var mod = { exports: {} };
+      CACHE[modPath] = mod;
+      var transformed = window.Babel.transform(code, {
+        filename: modPath,
+        presets: [['env', { modules: 'commonjs' }], ['react', { runtime: 'classic' }], ['typescript', { isTSX: true, allExtensions: true }]]
+      }).code;
+      function localRequire(req) {
+        if (req === 'react') return window.React;
+        if (req === 'react-dom' || req === 'react-dom/client') return window.ReactDOM;
+        if (req === 'react/jsx-runtime' || req === 'react/jsx-dev-runtime') return { jsx: window.React.createElement, jsxs: window.React.createElement, Fragment: window.React.Fragment };
+        if (req === 'lucide-react') return LucideProxy;
+        if (req === 'framer-motion') return FramerShim;
+        if (/\.(css|scss|less)$/.test(req)) return {};
+        var target = resolveModulePath(modPath, req);
+        if (target) return loadModule(target);
+        if (req === 'clsx' || req === 'tailwind-merge') {
+          var cnFn = function() { return Array.prototype.slice.call(arguments).filter(Boolean).join(' '); };
+          return { cn: cnFn, twMerge: cnFn, clsx: cnFn, default: cnFn };
+        }
+        if (req === 'class-variance-authority') {
+          return { cva: function(base){ return function(){ return base || ''; }; } };
+        }
+        throw new Error('Dependency "' + req + '" memerlukan Daytona Cloud VM (file: ' + modPath + ').');
+      }
+      var fn = new Function('require', 'module', 'exports', 'React', 'ReactDOM', transformed);
+      fn(localRequire, mod, mod.exports, window.React, window.ReactDOM);
+      return mod.exports;
+    }
+    if (!ENTRY_PATH || !RAW_MODULES[ENTRY_PATH]) throw new Error('Entry module tidak ditemukan.');
+    var entryExports = loadModule(ENTRY_PATH);
+    var AppComp = entryExports.default || entryExports.App || Object.values(entryExports).find(function(v){ return typeof v === 'function'; });
+    var rootEl = document.getElementById('root');
+    if (!AppComp) throw new Error('Komponen root tidak ditemukan di ' + ENTRY_PATH);
+    var root = window.ReactDOM.createRoot(rootEl);
+    root.render(window.React.createElement(AppComp));
+    postBridge('build-ok',{});
+  } catch (err) {
+    showBootError(err);
+  }
+})(${org.json.JSONObject.quote(payloadB64)});
+""".trimIndent()
+
+    val reactHtml = """<!doctype html><html lang="id"><head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<script src="https://cdn.tailwindcss.com"></script>
+<script crossorigin src="https://cdn.jsdelivr.net/npm/react@18/umd/react.production.min.js"></script>
+<script crossorigin src="https://cdn.jsdelivr.net/npm/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@babel/standalone@7/babel.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/lucide@latest/dist/umd/lucide.min.js"></script>
+<style>html,body,#root{min-height:100%;height:100%;}body{margin:0;font-family:Inter,system-ui,-apple-system,sans-serif;}$combinedCss</style></head>
+<body class="bg-zinc-950 text-zinc-100 antialiased"><div id="root"></div>
+<script>$bootScript</script></body></html>"""
+    return reactHtml to "react-tsx"
+}

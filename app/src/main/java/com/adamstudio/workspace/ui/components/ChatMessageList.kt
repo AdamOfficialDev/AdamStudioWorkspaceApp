@@ -1,0 +1,410 @@
+package com.adamstudio.workspace.ui.components
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.adamstudio.workspace.data.model.ActiveStreamState
+import com.adamstudio.workspace.data.model.ArtifactItem
+import com.adamstudio.workspace.data.model.Attachment
+import com.adamstudio.workspace.data.model.ChatMessage
+import com.adamstudio.workspace.data.model.EmergentPlan
+import com.adamstudio.workspace.ui.theme.LocalStudioColors
+import com.adamstudio.workspace.ui.viewmodel.StudioDialog
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+@Composable
+fun ChatMessageList(
+    messages: List<ChatMessage>,
+    streamState: ActiveStreamState,
+    playingTtsMessageId: String?,
+    hasWorkspaceFiles: Boolean,
+    workspacePlan: EmergentPlan? = null,
+    jumpToMessageId: String? = null,
+    highlightedMessageId: String? = null,
+    onJumpHandled: () -> Unit = {},
+    onClearHighlight: () -> Unit = {},
+    onSaveImageToWorkspace: (Attachment) -> Unit = {},
+    onOpenArtifact: (ArtifactItem) -> Unit,
+    onOpenWorkspace: () -> Unit,
+    onSubmitClarification: (String, String) -> Unit,
+    onContinueMessage: (String) -> Unit,
+    onEditUserMessage: (String, String) -> Unit,
+    onRegenerateAssistant: (String) -> Unit,
+    onQuoteText: (String, Boolean) -> Unit,
+    onToggleStar: (String) -> Unit,
+    onToggleSpeak: (String, String) -> Unit,
+    onOpenDialog: (StudioDialog) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalStudioColors.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
+
+    val sessionKey = messages.firstOrNull()?.id
+    var visibleLimit by remember(sessionKey) { mutableIntStateOf(40) }
+    val hiddenCount = (messages.size - visibleLimit).coerceAtLeast(0)
+    val visibleMessages = remember(messages, visibleLimit) {
+        if (messages.size <= visibleLimit) messages else messages.takeLast(visibleLimit)
+    }
+    val hasHiddenHeader = hiddenCount > 0
+    val lastListItemIndex = (visibleMessages.size + if (hasHiddenHeader) 1 else 0) - 1
+
+    val showScrollToBottom by remember(lastListItemIndex) {
+        derivedStateOf { listState.canScrollForward && visibleMessages.isNotEmpty() }
+    }
+
+    var lastHandledSessionKey by remember { mutableStateOf<String?>(null) }
+    var lastHandledTailId by remember { mutableStateOf<String?>(null) }
+    val currentTailId = visibleMessages.lastOrNull()?.id
+
+    LaunchedEffect(sessionKey, currentTailId) {
+        if (visibleMessages.isEmpty() || lastListItemIndex < 0) return@LaunchedEffect
+        val isSessionSwitch = lastHandledSessionKey != sessionKey
+        val isNewBottomMessage = !isSessionSwitch && lastHandledTailId != currentTailId
+        lastHandledSessionKey = sessionKey
+        lastHandledTailId = currentTailId
+        if (isSessionSwitch) {
+            if (jumpToMessageId == null) {
+                listState.scrollToItem(lastListItemIndex, scrollOffset = 100_000)
+            }
+        } else if (isNewBottomMessage && jumpToMessageId == null) {
+            listState.animateScrollToItem(lastListItemIndex)
+        }
+    }
+
+    LaunchedEffect(jumpToMessageId, messages.size) {
+        val targetId = jumpToMessageId ?: return@LaunchedEffect
+        val fullIdx = messages.indexOfFirst { it.id == targetId }
+        if (fullIdx < 0) {
+            onJumpHandled()
+            return@LaunchedEffect
+        }
+        val neededLimit = messages.size - fullIdx + 6
+        if (visibleLimit < neededLimit) {
+            visibleLimit = neededLimit
+            delay(90)
+        }
+        val effectiveVis = if (messages.size <= visibleLimit) messages else messages.takeLast(visibleLimit)
+        val hasHeaderNow = messages.size > visibleLimit
+        val visIdx = effectiveVis.indexOfFirst { it.id == targetId }
+        if (visIdx >= 0) {
+            val itemIdx = visIdx + if (hasHeaderNow) 1 else 0
+            listState.animateScrollToItem(itemIdx)
+        }
+        onJumpHandled()
+    }
+
+    LaunchedEffect(highlightedMessageId) {
+        if (highlightedMessageId != null) {
+            delay(2600)
+            onClearHighlight()
+        }
+    }
+
+    LaunchedEffect(streamState.isStreaming, streamState.messageId) {
+        if (!streamState.isStreaming) return@LaunchedEffect
+        snapshotFlow {
+            Triple(streamState.content.length, streamState.thought.length, streamState.toolEvents.size)
+        }.collect {
+            delay(110)
+            val totalItems = listState.layoutInfo.totalItemsCount
+            if (totalItems > 0) {
+                val lastVis = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+                if (!listState.canScrollForward || lastVis >= totalItems - 2) {
+                    listState.scrollToItem(totalItems - 1, scrollOffset = 100_000)
+                }
+            }
+        }
+    }
+
+    val activeStreamMsgId = if (streamState.isStreaming) streamState.messageId else null
+    val latestPlanMsgId = remember(visibleMessages, streamState.isStreaming, streamState.messageId, streamState.plan) {
+        visibleMessages.lastOrNull { msg ->
+            msg.role == "assistant" && (
+                msg.plan != null || (streamState.isStreaming && streamState.messageId == msg.id && streamState.plan != null)
+            )
+        }?.id
+    }
+    val latestPlanRef = remember(visibleMessages, latestPlanMsgId, workspacePlan, streamState.isStreaming, streamState.messageId, streamState.plan) {
+        when {
+            streamState.isStreaming && streamState.plan != null -> streamState.plan
+            latestPlanMsgId != null && workspacePlan != null -> workspacePlan
+            latestPlanMsgId != null -> visibleMessages.find { it.id == latestPlanMsgId }?.plan
+            else -> workspacePlan
+        }
+    }
+
+    Box(modifier = modifier.fillMaxSize()) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+        ) {
+            if (hasHiddenHeader) {
+                item(key = "load_older_messages_pill", contentType = "load_older_pill") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val stepCount = minOf(40, hiddenCount)
+                        StudioInteractiveSurface(
+                            onClick = { visibleLimit += 40 },
+                            shape = RoundedCornerShape(50),
+                            color = colors.card,
+                            borderColor = colors.border,
+                            pressedScale = 0.95f,
+                            modifier = Modifier.testTag("load_older_messages_button"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Schedule,
+                                    contentDescription = null,
+                                    tint = colors.primary,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                                Text(
+                                    text = "Muat $stepCount pesan lama ($hiddenCount tersisa)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = colors.foreground,
+                                )
+                            }
+                        }
+                        if (hiddenCount > 40) {
+                            StudioInteractiveSurface(
+                                onClick = { visibleLimit = messages.size },
+                                shape = RoundedCornerShape(50),
+                                color = colors.secondary,
+                                borderColor = colors.border,
+                                pressedScale = 0.95f,
+                            ) {
+                                Text(
+                                    text = "Semua",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.mutedForeground,
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            items(
+                items = visibleMessages,
+                key = { it.id },
+                contentType = { it.role },
+            ) { msg ->
+                val isMsgHighlighted = highlightedMessageId == msg.id
+                if (msg.role == "user") {
+                    UserMessageBubble(
+                        message = msg,
+                        isHighlighted = isMsgHighlighted,
+                        onEdit = { newText -> onEditUserMessage(msg.id, newText) },
+                        onOpenArtifact = onOpenArtifact,
+                        onPreviewImage = { att ->
+                            if (!att.data.isNullOrBlank() || !att.previewUri.isNullOrBlank()) {
+                                onOpenDialog(
+                                    StudioDialog.ImagePreview(
+                                        dataBase64 = att.data.orEmpty(),
+                                        mimeType = att.mimeType,
+                                        title = att.name,
+                                        filePath = att.previewUri,
+                                    ),
+                                )
+                            }
+                        },
+                        onPreviewPdf = { att ->
+                            if (!att.data.isNullOrBlank() || !att.previewUri.isNullOrBlank()) {
+                                onOpenDialog(
+                                    StudioDialog.PdfPreview(
+                                        dataBase64 = att.data.orEmpty(),
+                                        title = att.name,
+                                        filePath = att.previewUri,
+                                    ),
+                                )
+                            }
+                        },
+                        onPreviewMedia = { att, isVideo ->
+                            if (!att.data.isNullOrBlank() || !att.previewUri.isNullOrBlank()) {
+                                onOpenDialog(
+                                    StudioDialog.MediaPreview(
+                                        dataBase64 = att.data.orEmpty(),
+                                        mimeType = att.mimeType,
+                                        title = att.name,
+                                        filePath = att.previewUri,
+                                        isVideo = isVideo,
+                                    ),
+                                )
+                            }
+                        },
+                    )
+                } else {
+                    val isActiveStreaming = activeStreamMsgId == msg.id
+                    val effectiveContent = if (isActiveStreaming) streamState.content else msg.content
+                    val effectiveThought = if (isActiveStreaming) streamState.thought else msg.thought.orEmpty()
+                    val effectiveTools = if (isActiveStreaming) streamState.toolEvents else msg.toolEvents.orEmpty()
+                    val effectiveAttachments = if (isActiveStreaming) {
+                        streamState.attachments.ifEmpty { msg.attachments.orEmpty() }
+                    } else {
+                        msg.attachments.orEmpty()
+                    }
+                    val effectiveClarification = if (isActiveStreaming) streamState.clarification else msg.clarification
+                    val rawEffectivePlan = when {
+                        isActiveStreaming -> streamState.plan ?: msg.plan
+                        msg.id == latestPlanMsgId && workspacePlan != null -> workspacePlan
+                        else -> msg.plan
+                    }
+                    val isSupersededIncompletePlan = !isActiveStreaming &&
+                        msg.id != latestPlanMsgId &&
+                        rawEffectivePlan != null &&
+                        rawEffectivePlan.status != "ready" &&
+                        latestPlanRef != null &&
+                        (
+                            rawEffectivePlan.title == latestPlanRef.title ||
+                                rawEffectivePlan.tasks.any { oldT -> latestPlanRef.tasks.any { it.id == oldT.id } }
+                            )
+                    val effectivePlan = if (isSupersededIncompletePlan) null else rawEffectivePlan
+                    val effectiveGrounding = if (isActiveStreaming) streamState.grounding else msg.grounding
+                    val effectiveUsage = if (isActiveStreaming) streamState.usage else msg.usage
+                    val effectiveMetrics = if (isActiveStreaming) streamState.metrics else msg.metrics
+
+                    AssistantMessageCard(
+                        message = msg,
+                        isStreaming = isActiveStreaming,
+                        isHighlighted = isMsgHighlighted,
+                        statusText = if (isActiveStreaming) streamState.statusText else "",
+                        content = effectiveContent,
+                        thought = effectiveThought,
+                        toolEvents = effectiveTools,
+                        attachments = effectiveAttachments,
+                        clarification = effectiveClarification,
+                        plan = effectivePlan,
+                        planSupersededNotice = isSupersededIncompletePlan,
+                        grounding = effectiveGrounding,
+                        usage = effectiveUsage,
+                        metrics = effectiveMetrics,
+                        isSpeaking = playingTtsMessageId == msg.id,
+                        hasWorkspaceFiles = hasWorkspaceFiles,
+                        onOpenArtifact = onOpenArtifact,
+                        onOpenWorkspace = onOpenWorkspace,
+                        onOpenDialog = onOpenDialog,
+                        onSaveImageToWorkspace = onSaveImageToWorkspace,
+                        onSubmitClarification = { summary -> onSubmitClarification(msg.id, summary) },
+                        onContinue = { onContinueMessage(msg.id) },
+                        onRegenerate = { onRegenerateAssistant(msg.id) },
+                        onQuote = { explain -> onQuoteText(effectiveContent, explain) },
+                        onToggleStar = { onToggleStar(msg.id) },
+                        onToggleSpeak = { onToggleSpeak(msg.id, effectiveContent) },
+                    )
+                }
+            }
+        }
+
+        // Floating Scroll-to-Bottom Pill Button matching Web Studio UI
+        AnimatedVisibility(
+            visible = showScrollToBottom,
+            enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.78f, animationSpec = spring(stiffness = Spring.StiffnessMedium)),
+            exit = fadeOut(tween(150)) + scaleOut(targetScale = 0.78f),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 10.dp),
+        ) {
+            val scrollInteraction = remember { MutableInteractionSource() }
+            val scrollPressed by scrollInteraction.collectIsPressedAsState()
+            val scrollScale by animateFloatAsState(
+                targetValue = if (scrollPressed) 0.88f else 1f,
+                animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                label = "scroll_btn_scale",
+            )
+            Surface(
+                shape = CircleShape,
+                color = colors.cardElevated,
+                border = BorderStroke(1.dp, colors.border),
+                shadowElevation = 10.dp,
+                modifier = Modifier
+                    .scale(scrollScale)
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .clickable(
+                        interactionSource = scrollInteraction,
+                        indication = null,
+                    ) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        scope.launch {
+                            if (lastListItemIndex >= 0) {
+                                listState.scrollToItem(lastListItemIndex, scrollOffset = 100_000)
+                            }
+                        }
+                    }
+                    .testTag("scroll_to_bottom_button"),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Filled.ArrowDownward,
+                        contentDescription = "Gulir ke bawah",
+                        tint = colors.foreground,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+        }
+    }
+}

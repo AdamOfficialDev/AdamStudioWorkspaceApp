@@ -1,0 +1,362 @@
+package com.adamstudio.workspace.domain
+
+import android.util.Base64
+import com.adamstudio.workspace.data.model.EmergentPlan
+import com.adamstudio.workspace.data.model.VirtualWorkspace
+import com.adamstudio.workspace.data.model.WorkspaceFile
+import java.io.ByteArrayOutputStream
+import java.nio.charset.StandardCharsets
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+object WorkspaceEngine {
+    fun detectLanguageFromPath(filePath: String): String {
+        val lower = filePath.lowercase()
+        return when {
+            lower.endsWith(".tsx") -> "tsx"
+            lower.endsWith(".ts") -> "typescript"
+            lower.endsWith(".jsx") -> "jsx"
+            lower.endsWith(".js") || lower.endsWith(".mjs") -> "javascript"
+            lower.endsWith(".css") -> "css"
+            lower.endsWith(".html") || lower.endsWith(".htm") -> "html"
+            lower.endsWith(".json") -> "json"
+            lower.endsWith(".md") -> "markdown"
+            lower.endsWith(".svg") -> "svg"
+            lower.endsWith(".kt") -> "kotlin"
+            else -> "text"
+        }
+    }
+
+    fun normalizeWorkspacePath(rawPath: String): String {
+        return rawPath.trim()
+            .replace('\\', '/')
+            .removePrefix("./")
+            .trimStart('/')
+            .replace(Regex("/{2,}"), "/")
+    }
+
+    fun generateWorkspaceProjectId(): String {
+        return "ws-${System.currentTimeMillis().toString(36)}-${(1000..9999).random()}"
+    }
+
+    fun createEmptyWorkspace(): VirtualWorkspace {
+        return VirtualWorkspace(
+            projectId = generateWorkspaceProjectId(),
+            files = emptyMap(),
+            activePath = "",
+            entryPath = "",
+            lastBuildError = null,
+            updatedAt = System.currentTimeMillis(),
+        )
+    }
+
+    fun pickEntryPath(files: Map<String, WorkspaceFile>, currentEntry: String? = null): String {
+        val keys = files.keys
+        if (keys.isEmpty()) return ""
+        if (!currentEntry.isNullOrBlank() && files.containsKey(currentEntry)) return currentEntry
+        val priority = listOf(
+            "src/App.tsx", "src/App.jsx", "App.tsx", "App.jsx",
+            "src/main.tsx", "index.html", "app.js", "index.js",
+        )
+        priority.firstOrNull { files.containsKey(it) }?.let { return it }
+        return keys.firstOrNull { Regex("\\.(html|tsx|jsx)$", RegexOption.IGNORE_CASE).containsMatchIn(it) }
+            ?: keys.first()
+    }
+
+    fun upsertWorkspaceFile(
+        workspace: VirtualWorkspace?,
+        filePath: String,
+        content: String,
+    ): VirtualWorkspace {
+        val base = workspace ?: createEmptyWorkspace()
+        val cleanPath = normalizeWorkspacePath(filePath)
+        if (cleanPath.isBlank()) return base
+
+        val file = WorkspaceFile(
+            path = cleanPath,
+            content = content,
+            language = detectLanguageFromPath(cleanPath),
+            updatedAt = System.currentTimeMillis(),
+        )
+        val nextFiles = base.files.toMutableMap().apply { put(cleanPath, file) }
+        val nextDeleted = base.deletedPaths.filterNot { it == cleanPath }
+        val nextVmTree = if (base.vmFileTree.isNotEmpty() && !base.vmFileTree.contains(cleanPath)) {
+            (base.vmFileTree + cleanPath).sorted()
+        } else {
+            base.vmFileTree
+        }
+        return base.copy(
+            projectId = base.projectId ?: generateWorkspaceProjectId(),
+            files = nextFiles,
+            activePath = if (base.activePath.isNotBlank() && nextFiles.containsKey(base.activePath)) base.activePath else cleanPath,
+            entryPath = pickEntryPath(nextFiles, base.entryPath),
+            lastBuildError = null,
+            vmFileTree = nextVmTree,
+            deletedPaths = nextDeleted,
+            updatedAt = System.currentTimeMillis(),
+        )
+    }
+
+    fun removeWorkspaceFile(workspace: VirtualWorkspace?, filePath: String): VirtualWorkspace {
+        if (workspace == null) return createEmptyWorkspace()
+        val cleanPath = normalizeWorkspacePath(filePath)
+        val nextFiles = workspace.files.toMutableMap().apply { remove(cleanPath) }
+        val isVm = workspace.vmBacked || workspace.vmFileTree.isNotEmpty()
+        val nextDeleted = if (isVm) (workspace.deletedPaths + cleanPath).distinct() else workspace.deletedPaths
+        val nextVmTree = workspace.vmFileTree.filterNot { it == cleanPath }
+        return workspace.copy(
+            files = nextFiles,
+            activePath = if (workspace.activePath == cleanPath) nextFiles.keys.firstOrNull().orEmpty() else workspace.activePath,
+            entryPath = pickEntryPath(nextFiles, workspace.entryPath),
+            vmFileTree = nextVmTree,
+            deletedPaths = nextDeleted,
+            updatedAt = System.currentTimeMillis(),
+        )
+    }
+
+    fun updateWorkspacePlan(workspace: VirtualWorkspace?, plan: EmergentPlan): VirtualWorkspace {
+        val base = workspace ?: createEmptyWorkspace()
+        return base.copy(
+            projectId = base.projectId ?: generateWorkspaceProjectId(),
+            plan = plan,
+            updatedAt = System.currentTimeMillis(),
+        )
+    }
+
+    fun compileWorkspaceToHtml(workspace: VirtualWorkspace): Pair<String, String> =
+        compileWorkspaceHtmlImpl(workspace)
+
+    fun scaffoldRunnableProjectFiles(
+        rawFiles: Map<String, WorkspaceFile>,
+        projectTitle: String?,
+        port: Int = 5173,
+    ): List<Pair<String, String>> {
+        val safePort = port.coerceIn(1024, 65535)
+        val resultMap = LinkedHashMap<String, String>()
+        rawFiles.values.forEach { resultMap[it.path] = it.content }
+        val keys = resultMap.keys.toList()
+        val hasReact = keys.any { Regex("\\.(tsx|jsx)$", RegexOption.IGNORE_CASE).containsMatchIn(it) }
+        val slug = (projectTitle ?: "adam-emergent-app")
+            .lowercase()
+            .replace(Regex("[^a-z0-9-]+"), "-")
+            .trim('-')
+            .ifBlank { "adam-emergent-app" }
+
+        if (hasReact) {
+            if (!resultMap.containsKey("package.json")) {
+                resultMap["package.json"] = """
+{
+  "name": "$slug",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0 --port $safePort",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host 0.0.0.0 --port $safePort"
+  },
+  "dependencies": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "lucide-react": "^0.469.0",
+    "clsx": "^2.1.1",
+    "tailwind-merge": "^2.5.4"
+  },
+  "devDependencies": {
+    "@types/node": "^22.9.0",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "autoprefixer": "^10.4.20",
+    "postcss": "^8.4.49",
+    "tailwindcss": "^3.4.15",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.14"
+  }
+}
+""".trimIndent() + "\n"
+            }
+            if (!resultMap.containsKey("vite.config.ts") && !resultMap.containsKey("vite.config.js")) {
+                resultMap["vite.config.ts"] = """import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+import path from 'path';
+
+export default defineConfig({
+  plugins: [react()],
+  resolve: {
+    alias: {
+      '@': path.resolve(__dirname, './src'),
+    },
+  },
+  server: {
+    host: '0.0.0.0',
+    port: $safePort,
+    allowedHosts: true,
+  },
+  preview: {
+    host: '0.0.0.0',
+    port: $safePort,
+    allowedHosts: true,
+  },
+});
+"""
+            }
+            if (!resultMap.containsKey("tsconfig.json")) {
+                resultMap["tsconfig.json"] = """{
+  "compilerOptions": {
+    "target": "ES2020",
+    "useDefineForClassFields": true,
+    "lib": ["ES2020", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "skipLibCheck": true,
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "noEmit": true,
+    "jsx": "react-jsx",
+    "strict": false,
+    "baseUrl": ".",
+    "paths": {
+      "@/*": ["./src/*"]
+    }
+  },
+  "include": ["src", "App.tsx", "App.jsx"]
+}
+"""
+            }
+            if (!resultMap.containsKey("tailwind.config.js") && !resultMap.containsKey("tailwind.config.ts")) {
+                resultMap["tailwind.config.js"] = """/** @type {import('tailwindcss').Config} */
+export default {
+  content: [
+    "./index.html",
+    "./*.{js,ts,jsx,tsx}",
+    "./src/**/*.{js,ts,jsx,tsx}",
+  ],
+  theme: {
+    extend: {},
+  },
+  plugins: [],
+};
+"""
+            }
+            if (!resultMap.containsKey("postcss.config.js") && !resultMap.containsKey("postcss.config.cjs")) {
+                resultMap["postcss.config.js"] = """export default {
+  plugins: {
+    tailwindcss: {},
+    autoprefixer: {},
+  },
+};
+"""
+            }
+            if (!resultMap.containsKey("src/index.css") && !resultMap.containsKey("src/styles.css") && !resultMap.containsKey("index.css")) {
+                resultMap["src/index.css"] = """@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+}
+
+body {
+  margin: 0;
+  font-family: Inter, system-ui, -apple-system, sans-serif;
+}
+"""
+            }
+            if (!resultMap.containsKey("index.html")) {
+                resultMap["index.html"] = """<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>${projectTitle ?: "Emergent App"}</title>
+  </head>
+  <body class="bg-zinc-950 text-zinc-100 antialiased">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+"""
+            }
+            if (!resultMap.containsKey("src/main.tsx") && !resultMap.containsKey("src/main.jsx")) {
+                val appImport = when {
+                    resultMap.containsKey("src/App.tsx") || resultMap.containsKey("src/App.jsx") -> "./App"
+                    else -> "../App"
+                }
+                val cssImport = when {
+                    resultMap.containsKey("src/index.css") -> "import './index.css';\n"
+                    resultMap.containsKey("src/styles.css") -> "import './styles.css';\n"
+                    resultMap.containsKey("index.css") -> "import '../index.css';\n"
+                    else -> ""
+                }
+                resultMap["src/main.tsx"] = """import React from 'react';
+import ReactDOM from 'react-dom/client';
+${cssImport}import App from '$appImport';
+
+ReactDOM.createRoot(document.getElementById('root')!).render(
+  <React.StrictMode>
+    <App />
+  </React.StrictMode>,
+);
+"""
+            }
+        } else if (!resultMap.containsKey("package.json")) {
+            resultMap["package.json"] = """{"name":"$slug","private":true,"version":"0.1.0","scripts":{"dev":"npx -y serve -l tcp://0.0.0.0:$safePort .","build":"echo 'Static HTML ready'"}}""" + "\n"
+        }
+
+        if (!resultMap.containsKey("README.md")) {
+            resultMap["README.md"] = "# ${projectTitle ?: "Emergent App"}\n\nDibangun dengan Adam Studio Android (Emergent E1).\n\n```bash\nnpm install\nnpm run dev\n```\n"
+        }
+
+        return resultMap.entries.sortedBy { it.key }.map { it.key to it.value }
+    }
+
+    fun buildProjectZipBytes(
+        files: Map<String, WorkspaceFile>,
+        projectTitle: String?,
+    ): ByteArray {
+        val entries = scaffoldRunnableProjectFiles(files, projectTitle)
+        val baos = ByteArrayOutputStream()
+        ZipOutputStream(baos).use { zos ->
+            for ((path, content) in entries) {
+                zos.putNextEntry(ZipEntry(path))
+                val lowerExt = path.substringAfterLast('.', "").lowercase()
+                val isImageDataUri = lowerExt in setOf("png", "jpg", "jpeg", "webp", "gif") &&
+                    content.startsWith("data:image/", ignoreCase = true) &&
+                    content.contains(";base64,", ignoreCase = true)
+                val entryBytes = if (isImageDataUri) {
+                    val b64Payload = content.substringAfter(";base64,", "")
+                    runCatching { Base64.decode(b64Payload, Base64.DEFAULT) }
+                        .getOrElse { content.toByteArray(StandardCharsets.UTF_8) }
+                } else {
+                    content.toByteArray(StandardCharsets.UTF_8)
+                }
+                zos.write(entryBytes)
+                zos.closeEntry()
+            }
+        }
+        return baos.toByteArray()
+    }
+
+    fun initProjectTemplate(
+        ws: VirtualWorkspace,
+        template: String,
+        projectTitle: String?,
+        port: Int = 5173,
+        extraDependencies: List<String> = emptyList(),
+        overwrite: Boolean = false,
+    ): Pair<VirtualWorkspace, List<String>> =
+        initProjectTemplateImpl(ws, template, projectTitle, port, extraDependencies, overwrite)
+
+    internal fun parseNpmPackageSpec(spec: String): Pair<String, String> {
+        val trimmed = spec.trim()
+        if (trimmed.isBlank()) return "" to ""
+        val atIdx = trimmed.lastIndexOf('@')
+        return if (atIdx > 0) {
+            trimmed.substring(0, atIdx).trim() to trimmed.substring(atIdx + 1).trim().ifBlank { "latest" }
+        } else {
+            trimmed to "latest"
+        }
+    }
+}

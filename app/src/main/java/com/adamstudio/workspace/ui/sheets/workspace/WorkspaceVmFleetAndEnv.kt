@@ -1,0 +1,369 @@
+package com.adamstudio.workspace.ui.sheets.workspace
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.adamstudio.workspace.data.model.VirtualWorkspace
+import com.adamstudio.workspace.data.remote.DaytonaSandboxSummary
+import com.adamstudio.workspace.ui.components.PulsingStatusDot
+import com.adamstudio.workspace.ui.components.StudioGradientHairline
+import com.adamstudio.workspace.ui.components.StudioInteractiveSurface
+import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
+import com.adamstudio.workspace.ui.theme.LocalStudioColors
+
+@Composable
+internal fun DaytonaVmFleetCard(
+    workspace: VirtualWorkspace,
+    sandboxes: List<DaytonaSandboxSummary>,
+    loadingSandboxes: Boolean,
+    sandboxesLoadedOnce: Boolean,
+    selectedPort: Int,
+    onRefreshSandboxes: () -> Unit,
+    onStartSandbox: (String) -> Unit,
+    onAttachSandbox: (String, Int) -> Unit,
+    onRequestDeleteSandbox: (String) -> Unit,
+) {
+    val colors = LocalStudioColors.current
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = colors.card,
+        border = BorderStroke(1.dp, colors.border),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            StudioGradientHairline(accent = colors.primary, alpha = 0.55f)
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(Icons.Filled.Cloud, null, tint = colors.primary, modifier = Modifier.size(18.dp))
+                        Text(
+                            text = "Daytona Cloud VM Fleet",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.foreground,
+                        )
+                    }
+                    StudioInteractiveSurface(
+                        onClick = onRefreshSandboxes,
+                        shape = RoundedCornerShape(9.dp),
+                        color = colors.primary.copy(alpha = 0.14f),
+                        borderColor = colors.primary.copy(alpha = 0.4f),
+                        pressedScale = 0.94f,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            if (loadingSandboxes) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(12.dp),
+                                    strokeWidth = 1.8.dp,
+                                    color = colors.primary,
+                                )
+                            } else {
+                                Icon(Icons.Filled.Refresh, null, modifier = Modifier.size(13.dp), tint = colors.primary)
+                            }
+                            Text(
+                                text = if (sandboxesLoadedOnce) "Refresh VM" else "Muat Daftar VM",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.primary,
+                            )
+                        }
+                    }
+                }
+
+                if (!sandboxesLoadedOnce && sandboxes.isEmpty()) {
+                    Text(
+                        text = "Muat daftar sandbox Daytona Anda untuk menyambungkan ulang VM yang sudah ada, menyalakan VM yang berhenti, atau menghapus VM.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.mutedForeground,
+                    )
+                } else if (sandboxes.isEmpty()) {
+                    Text(
+                        text = "Tidak ada sandbox aktif di akun Daytona Anda.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.mutedForeground,
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        sandboxes.forEach { sb ->
+                            val isCurrent = sb.id == workspace.daytonaSandboxId
+                            val isRunning = sb.state.equals("started", ignoreCase = true) || sb.state.equals("running", ignoreCase = true)
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = colors.background.copy(alpha = 0.75f),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isCurrent) colors.emerald.copy(alpha = 0.55f) else colors.border,
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    PulsingStatusDot(
+                                        color = if (isRunning) colors.emerald else colors.amber,
+                                        active = isRunning,
+                                        size = 7.dp,
+                                    )
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = sb.id,
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (isCurrent) colors.emerald else colors.foreground,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        val spec = listOfNotNull(
+                                            sb.state.uppercase(),
+                                            sb.cpu?.let { "${it} vCPU" },
+                                            sb.memory?.let { "${it} GB" },
+                                            sb.disk?.let { "${it} GB Disk" },
+                                            sb.snapshot?.takeIf { it.isNotBlank() },
+                                        ).joinToString(" • ")
+                                        Text(
+                                            text = spec,
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            fontSize = 10.sp,
+                                            color = colors.mutedForeground,
+                                        )
+                                    }
+                                    if (!isRunning) {
+                                        StudioInteractiveSurface(
+                                            onClick = { onStartSandbox(sb.id) },
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = colors.emerald.copy(alpha = 0.14f),
+                                            borderColor = colors.emerald.copy(alpha = 0.4f),
+                                            pressedScale = 0.94f,
+                                        ) {
+                                            Text(
+                                                text = "Start",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = colors.emerald,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                            )
+                                        }
+                                    }
+                                    if (!isCurrent) {
+                                        StudioInteractiveSurface(
+                                            onClick = { onAttachSandbox(sb.id, selectedPort) },
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = colors.primary.copy(alpha = 0.14f),
+                                            borderColor = colors.primary.copy(alpha = 0.4f),
+                                            pressedScale = 0.94f,
+                                        ) {
+                                            Text(
+                                                text = "Hubungkan",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = colors.primary,
+                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                            )
+                                        }
+                                    } else {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = colors.emerald.copy(alpha = 0.14f),
+                                        ) {
+                                            Text(
+                                                text = "Terhubung",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = colors.emerald,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                            )
+                                        }
+                                    }
+                                    StudioInteractiveSurface(
+                                        onClick = { onRequestDeleteSandbox(sb.id) },
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = colors.destructive.copy(alpha = 0.12f),
+                                        borderColor = colors.destructive.copy(alpha = 0.35f),
+                                        pressedScale = 0.92f,
+                                        modifier = Modifier.size(30.dp),
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                Icons.Filled.DeleteOutline,
+                                                contentDescription = "Hapus Sandbox",
+                                                tint = colors.destructive,
+                                                modifier = Modifier.size(15.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun WorkspaceEnvironmentMetadataCard(
+    workspace: VirtualWorkspace,
+    hasVmActive: Boolean,
+    totalLines: Int,
+) {
+    val colors = LocalStudioColors.current
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = colors.card,
+        border = BorderStroke(1.dp, colors.border),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            StudioGradientHairline(accent = colors.emerald, alpha = 0.55f)
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(Icons.Filled.Memory, null, tint = colors.emerald, modifier = Modifier.size(17.dp))
+                        Text(
+                            text = "Environment Metadata",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.foreground,
+                        )
+                    }
+                    Text(
+                        text = "${workspace.files.size} file • $totalLines ln",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = JetBrainsMonoFontFamily,
+                        color = colors.mutedForeground,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    WorkspaceTelemetryTile(
+                        label = "Project ID",
+                        value = workspace.projectId ?: "local-sandbox",
+                        accent = colors.foreground,
+                        modifier = Modifier.weight(1f),
+                    )
+                    WorkspaceTelemetryTile(
+                        label = "Entry File",
+                        value = workspace.entryPath.ifBlank { "-" },
+                        accent = colors.primary,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    WorkspaceTelemetryTile(
+                        label = "Daytona Sandbox",
+                        value = workspace.daytonaSandboxId ?: "Belum terhubung",
+                        accent = if (hasVmActive) colors.emerald else colors.mutedForeground,
+                        modifier = Modifier.weight(1f),
+                    )
+                    WorkspaceTelemetryTile(
+                        label = "Preview URL",
+                        value = workspace.daytonaPreviewUrl ?: "In-App Sandbox",
+                        accent = if (!workspace.daytonaPreviewUrl.isNullOrBlank()) colors.primary else colors.mutedForeground,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ConfirmDeleteSandboxDialog(
+    targetId: String?,
+    onDismiss: () -> Unit,
+    onConfirmDelete: (String) -> Unit,
+) {
+    val colors = LocalStudioColors.current
+    targetId?.let { id ->
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            containerColor = colors.popover,
+            title = { Text("Hapus Daytona Sandbox?", color = colors.foreground) },
+            text = {
+                Text(
+                    text = "Sandbox '$id' beserta isi VM-nya akan dihapus permanen dari akun Daytona Anda.",
+                    color = colors.mutedForeground,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { onConfirmDelete(id) },
+                    colors = ButtonDefaults.textButtonColors(contentColor = colors.destructive),
+                ) {
+                    Text("Hapus", fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismiss) {
+                    Text("Batal", color = colors.mutedForeground)
+                }
+            },
+        )
+    }
+}

@@ -1,0 +1,82 @@
+package com.adamstudio.workspace.data.remote
+
+import com.adamstudio.workspace.domain.WorkspaceEngine
+import org.json.JSONObject
+
+internal fun summarizeToolArgs(name: String, a: JSONObject): String = when {
+    name.startsWith("sandbox_") -> a.optString("command").ifBlank { if (name == "sandbox_start_preview") "port ${a.optInt("port", 5173)}" else name }
+    name == "workspace_init_project" -> a.optString("template", "vite-react-ts").ifBlank { "vite-react-ts" }
+    name == "code_locate" || name == "workspace_search" -> {
+        val q = a.optString("query").ifBlank { a.optString("pattern") }
+        "\"${q.take(45)}\""
+    }
+    name == "code_outline" || name == "workspace_file_outline" ->
+        WorkspaceEngine.normalizeWorkspacePath(a.optString("path")).ifBlank { name }
+    name == "code_read_lines" || name == "workspace_read_file" || name == "github_read_file" -> {
+        val p = WorkspaceEngine.normalizeWorkspacePath(a.optString("path")).ifBlank { name }
+        if (a.has("startLine") || a.has("endLine")) {
+            val s = if (a.has("startLine")) a.optInt("startLine") else 1
+            val e = if (a.has("endLine")) a.optInt("endLine").toString() else "end"
+            "$p:$s-$e"
+        } else {
+            p
+        }
+    }
+    name == "workspace_write_file" || name == "workspace_patch_file" || name == "workspace_delete_file" ->
+        WorkspaceEngine.normalizeWorkspacePath(a.optString("path")).ifBlank { name }
+    name == "emergent_update_task" -> "${a.optString("taskId")}:${a.optString("status")}"
+    else -> a.optString("path").ifBlank { a.optString("title") }.ifBlank { name }
+}
+
+internal fun buildCodeIntelDeclarations(): List<JSONObject> = listOf(
+    toolDecl(
+        "code_locate",
+        "Cari lokasi simbol (nama class/fungsi/hook dengan Lstart-Lend), baris kode (+ enclosing symbol & snippet), atau nama file secara cepat di repo GitHub, VM Daytona, workspace, dan lampiran besar.",
+        """{"type":"OBJECT","properties":{"query":{"type":"STRING","description":"Nama fungsi/class/variabel, potongan kode, regex, atau fragmen path file."},"dir":{"type":"STRING","description":"Opsional: filter subfolder seperti src/components"},"kind":{"type":"STRING","enum":["all","symbol","text","file"],"description":"Default 'all'. Gunakan 'symbol' untuk lompat langsung ke definisi fungsi/class."},"isRegex":{"type":"BOOLEAN"},"includeSnippet":{"type":"BOOLEAN"}},"required":["query"]}""",
+    ),
+    toolDecl(
+        "code_outline",
+        "Ekstrak peta simbol (class, interface, fun/function, @Composable, hook, heading) beserta rentang baris Lstart-Lend dari file besar tanpa membaca seluruh isi file.",
+        """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"query":{"type":"STRING","description":"Opsional: filter nama simbol"}},"required":["path"]}""",
+    ),
+    toolDecl(
+        "code_read_lines",
+        "Baca baris tertentu dengan nomor baris (NNN| ) dari file workspace, GitHub, Daytona VM, atau lampiran besar. Selalu gunakan startLine/endLine untuk file ribuan baris.",
+        """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"startLine":{"type":"INTEGER"},"endLine":{"type":"INTEGER"}},"required":["path"]}""",
+    ),
+)
+
+internal fun buildWorkspaceDeclarations(): List<JSONObject> = listOf(
+    toolDecl("emergent_ask_clarification", "Tampilkan kartu pertanyaan interaktif + rekomendasi AI.", """{"type":"OBJECT","properties":{"title":{"type":"STRING"},"subtitle":{"type":"STRING"},"recommendation":{"type":"STRING"},"questions":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"id":{"type":"STRING"},"question":{"type":"STRING"},"type":{"type":"STRING"},"placeholder":{"type":"STRING"},"allowCustomInput":{"type":"BOOLEAN"},"options":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"id":{"type":"STRING"},"label":{"type":"STRING"},"description":{"type":"STRING"},"recommended":{"type":"BOOLEAN"}},"required":["id","label"]}}},"required":["id","question","type"]}}},"required":["title","questions"]}"""),
+    toolDecl("emergent_set_plan", "Tetapkan Blueprint Plan & daftar task di Emergent Plan Card (gunakan mode='merge' saat menambah task lanjutan tanpa mereset tahap yang sudah selesai).", """{"type":"OBJECT","properties":{"title":{"type":"STRING"},"summary":{"type":"STRING"},"mode":{"type":"STRING","enum":["merge","replace"]},"stack":{"type":"ARRAY","items":{"type":"STRING"}},"status":{"type":"STRING","enum":["planning","building","verifying","ready","error"]},"tasks":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"id":{"type":"STRING"},"title":{"type":"STRING"},"status":{"type":"STRING","enum":["pending","in_progress","completed","failed"]},"detail":{"type":"STRING"}},"required":["id","title","status"]}}},"required":["title","summary","tasks"]}"""),
+    toolDecl("emergent_update_task", "Update status satu task di Emergent Plan Card.", """{"type":"OBJECT","properties":{"taskId":{"type":"STRING"},"status":{"type":"STRING","enum":["pending","in_progress","completed","failed"]},"planStatus":{"type":"STRING","enum":["planning","building","verifying","ready","error"]},"detail":{"type":"STRING"}},"required":["taskId","status"]}"""),
+    toolDecl("workspace_init_project", "Scaffold proyek baru sekaligus dalam 1 langkah (via CLI resmi di Daytona atau template instan). Gunakan ini daripada menulis package.json/vite.config/tsconfig satu per satu.", """{"type":"OBJECT","properties":{"template":{"type":"STRING","enum":["vite-react-ts","vite-vanilla-ts","nextjs-app","node-express-api","static-html"]},"projectTitle":{"type":"STRING"},"extraDependencies":{"type":"ARRAY","items":{"type":"STRING"}},"installDeps":{"type":"BOOLEAN"},"overwrite":{"type":"BOOLEAN"}},"required":["template"]}"""),
+    toolDecl("workspace_list_files", "Daftar file di Emergent Virtual Workspace.", """{"type":"OBJECT","properties":{"dir":{"type":"STRING"},"query":{"type":"STRING"}}}"""),
+    toolDecl("workspace_file_outline", "Ekstrak daftar simbol & rentang nomor baris (Lstart-Lend) dari file (termasuk file VM & GitHub).", """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"query":{"type":"STRING"}},"required":["path"]}"""),
+    toolDecl("workspace_read_file", "Membaca file dengan nomor baris (mendukung startLine/endLine & otomatis menyertakan outlineMap bila file besar).", """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"startLine":{"type":"INTEGER"},"endLine":{"type":"INTEGER"}},"required":["path"]}"""),
+    toolDecl("workspace_read_files", "Membaca hingga 6 file sekaligus (mendukung rentang startLine/endLine per file).", """{"type":"OBJECT","properties":{"files":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"path":{"type":"STRING"},"startLine":{"type":"INTEGER"},"endLine":{"type":"INTEGER"}},"required":["path"]}}},"required":["files"]}"""),
+    toolDecl("workspace_write_file", "Menulis atau membuat file fitur/komponen lengkap tanpa placeholder (jangan dipakai untuk config boilerplate awal jika workspace_init_project belum dipanggil).", """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"content":{"type":"STRING"}},"required":["path","content"]}"""),
+    toolDecl("workspace_patch_file", "Mengedit blok tertentu pada file yang sudah ada.", """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"startLine":{"type":"INTEGER"},"endLine":{"type":"INTEGER"},"search":{"type":"STRING"},"replace":{"type":"STRING"}},"required":["path","replace"]}"""),
+    toolDecl("workspace_delete_file", "Menghapus file dari workspace.", """{"type":"OBJECT","properties":{"path":{"type":"STRING"}},"required":["path"]}"""),
+    toolDecl("workspace_verify_project", "Memvalidasi entry point dan kebersihan proyek workspace.", """{"type":"OBJECT","properties":{}}"""),
+    toolDecl("workspace_search", "Mencari simbol, teks/regex + enclosing symbol & snippet di workspace dan Daytona VM.", """{"type":"OBJECT","properties":{"pattern":{"type":"STRING"},"dir":{"type":"STRING"},"isRegex":{"type":"BOOLEAN"}},"required":["pattern"]}"""),
+)
+
+internal fun buildGitHubDeclarations(): List<JSONObject> = listOf(
+    toolDecl("github_list_files", "Daftar file di GitHub repo terhubung.", """{"type":"OBJECT","properties":{"prefix":{"type":"STRING"}}}"""),
+    toolDecl("github_read_file", "Membaca isi file bernomor baris dari GitHub repo (otomatis outlineMap bila besar).", """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"startLine":{"type":"INTEGER"},"endLine":{"type":"INTEGER"}},"required":["path"]}"""),
+    toolDecl("github_search_code", "Mencari kode di GitHub repo terhubung dengan nomor baris & enclosing symbol.", """{"type":"OBJECT","properties":{"query":{"type":"STRING"}},"required":["query"]}"""),
+)
+
+internal fun buildDaytonaDeclarations(): List<JSONObject> = listOf(
+    toolDecl("sandbox_clone_github", "Clone repository GitHub ke Daytona VM + otomatis membangun indeks simbol & baris.", """{"type":"OBJECT","properties":{"owner":{"type":"STRING"},"repo":{"type":"STRING"},"branch":{"type":"STRING"}}}"""),
+    toolDecl("sandbox_run_command", "Jalankan command bash di Daytona Cloud VM.", """{"type":"OBJECT","properties":{"command":{"type":"STRING"}},"required":["command"]}"""),
+    toolDecl("sandbox_start_preview", "Start dev server & preview URL di Daytona VM.", """{"type":"OBJECT","properties":{"port":{"type":"INTEGER"}}}"""),
+)
+
+private fun toolDecl(name: String, desc: String, paramsJson: String): JSONObject {
+    return JSONObject()
+        .put("name", name)
+        .put("description", desc)
+        .put("parameters", JSONObject(paramsJson))
+}
