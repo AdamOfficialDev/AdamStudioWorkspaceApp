@@ -1,8 +1,13 @@
 package com.adamstudio.workspace.data.remote
 
+import android.util.Base64
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import org.json.JSONObject
 import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+import kotlin.coroutines.coroutineContext
 
 private val skipSyncPrefixes = listOf(".adam-")
 private val skipSyncExact = setOf("package-lock.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb", ".DS_Store")
@@ -11,6 +16,10 @@ private val binaryExtensions = setOf(
     "woff", "woff2", "ttf", "otf", "eot",
     "pdf", "zip", "gz", "tar", "7z", "rar",
     "mp3", "mp4", "wav", "ogg", "webm", "wasm", "exe", "bin",
+)
+private val prioritySyncRegex = Regex(
+    """^(package\.json|tsconfig.*\.json|vite\.config\..*|next\.config\..*|tailwind\.config\..*|postcss\.config\..*|index\.html|src/|app/|pages/|components/|lib/|hooks/|api/|server/)""",
+    RegexOption.IGNORE_CASE,
 )
 
 private fun isSyncableTextPath(path: String): Boolean {
@@ -42,18 +51,18 @@ internal suspend fun DaytonaClient.syncFilesImpl(
     val prepCmd = if (projectId.isNotBlank()) {
         val pidB64 = toB64(projectId)
         listOf(
-            "mkdir -p $appDir",
+            "mkdir -p \"$appDir\"",
             "NEW_PID=\"\$(printf '%s' '$pidB64' | base64 -d)\"",
-            "OLD_PID=\"\$(cat $appDir/.adam-project-id 2>/dev/null || echo '')\"",
-            "if [ -n \"\$OLD_PID\" ] && [ \"\$OLD_PID\" != \"\$NEW_PID\" ]; then find $appDir -mindepth 1 -maxdepth 1 ! -name 'node_modules' -exec rm -rf {} +; fi",
-            "printf '%s' \"\$NEW_PID\" > $appDir/.adam-project-id",
+            "OLD_PID=\"\$(cat \"$appDir/.adam-project-id\" 2>/dev/null || echo '')\"",
+            "if [ -n \"\$OLD_PID\" ] && [ \"\$OLD_PID\" != \"\$NEW_PID\" ]; then find \"$appDir\" -mindepth 1 -maxdepth 1 ! -name 'node_modules' -exec rm -rf {} +; fi",
+            "printf '%s' \"\$NEW_PID\" > \"$appDir/.adam-project-id\"",
         ).joinToString(" && ")
     } else {
-        "mkdir -p $appDir"
+        "mkdir -p \"$appDir\""
     }
 
     val cmds = mutableListOf(prepCmd)
-    delClean.forEach { cmds.add("rm -f \"$appDir/$it\"") }
+    delClean.forEach { cmds.add("rm -f \"$appDir/\"${shellQuote(it)}") }
     for ((rawPath, content) in files) {
         val cleanPath = rawPath.replace('\\', '/').trimStart('/')
         if (cleanPath.isBlank() || cleanPath.contains("..")) continue
@@ -66,26 +75,28 @@ internal suspend fun DaytonaClient.syncFilesImpl(
         } else {
             toB64(content)
         }
-        val target = "$appDir/$cleanPath"
-        val dir = if (target.contains('/')) target.substringBeforeLast('/') else appDir
+        val targetExpr = "\"$appDir/\"${shellQuote(cleanPath)}"
+        val relDir = if (cleanPath.contains('/')) cleanPath.substringBeforeLast('/') else ""
+        val dirExpr = if (relDir.isNotBlank()) "\"$appDir/\"${shellQuote(relDir)}" else "\"$appDir\""
         if (b64.length <= 20_000) {
-            cmds.add("mkdir -p \"$dir\" && printf '%s' '$b64' | base64 -d > \"$target\"")
+            cmds.add("mkdir -p $dirExpr && printf '%s' '$b64' | base64 -d > $targetExpr")
         } else {
             val tmp = "/tmp/adam-up-${(10000..99999).random()}.b64"
-            cmds.add("mkdir -p \"$dir\" && rm -f $tmp")
+            cmds.add("mkdir -p $dirExpr && rm -f $tmp")
             var off = 0
             while (off < b64.length) {
                 val chunk = b64.substring(off, minOf(b64.length, off + 18_000))
                 cmds.add("printf '%s' '$chunk' >> $tmp")
                 off += 18_000
             }
-            cmds.add("base64 -d $tmp > \"$target\" && rm -f $tmp")
+            cmds.add("base64 -d $tmp > $targetExpr && rm -f $tmp")
         }
     }
 
     var currentBatch = StringBuilder()
     var lastTb = toolboxBaseUrl
     for (cmd in cmds) {
+        coroutineContext.ensureActive()
         if (currentBatch.isNotEmpty() && currentBatch.length + cmd.length > 26_000) {
             val res = execCommand(sandboxId, lastTb, currentBatch.toString(), apiKey = apiKey, apiUrl = apiUrl)
             lastTb = res.toolboxBaseUrl
@@ -97,6 +108,7 @@ internal suspend fun DaytonaClient.syncFilesImpl(
         }
     }
     if (currentBatch.isNotEmpty()) {
+        coroutineContext.ensureActive()
         val res = execCommand(sandboxId, lastTb, currentBatch.toString(), apiKey = apiKey, apiUrl = apiUrl)
         lastTb = res.toolboxBaseUrl
         if (res.exitCode != 0) throw IllegalStateException("Gagal sync ke Daytona: ${res.output}")
@@ -132,7 +144,7 @@ internal suspend fun DaytonaClient.deployAndPreviewImpl(
     apiKey: String,
     apiUrl: String? = null,
 ): DaytonaDeployResult {
-    return runCatching {
+    return suspendRunCatching {
         val sbId = ensureSandbox(sandboxId, projectId, apiKey, apiUrl).getOrThrow()
         var tb = resolveToolboxBaseUrl(sbId, apiKey, apiUrl)
         if (files.isNotEmpty() || deletedPaths.isNotEmpty()) {
@@ -250,26 +262,101 @@ internal suspend fun DaytonaClient.readDevLogsImpl(
     return execCommand(sandboxId, null, cmd, apiKey = apiKey, apiUrl = apiUrl)
 }
 
+private suspend fun DaytonaClient.pullFilesBatchFromVm(
+    sandboxId: String,
+    toolboxBaseUrl: String?,
+    paths: List<String>,
+    apiKey: String,
+    apiUrl: String?,
+): Pair<List<Pair<String, String>>, String> {
+    if (paths.isEmpty()) return emptyList<Pair<String, String>>() to (toolboxBaseUrl ?: "")
+    var curTb = toolboxBaseUrl ?: resolveToolboxBaseUrl(sandboxId, apiKey, apiUrl)
+    val out = mutableListOf<Pair<String, String>>()
+
+    for (chunk in paths.chunked(40)) {
+        coroutineContext.ensureActive()
+        val pathsJson = org.json.JSONArray(chunk).toString()
+        val pathsB64 = toB64(pathsJson)
+        val pyScript = """
+import base64, json, os
+app_dir = os.path.expanduser('~/adam-app')
+paths = json.loads(base64.b64decode('$pathsB64').decode('utf-8'))
+print('__ADAM_BATCH_START__')
+for rel in paths:
+    clean = rel.replace('\\\\', '/').lstrip('/')
+    if not clean or '..' in clean.split('/'):
+        continue
+    full = os.path.join(app_dir, clean)
+    if not os.path.isfile(full):
+        continue
+    try:
+        size = os.path.getsize(full)
+        if size > 200000:
+            continue
+        with open(full, 'rb') as f:
+            raw = f.read()
+        if b'\x00' in raw[:2048]:
+            continue
+        print(json.dumps({'p': clean, 'b': base64.b64encode(raw).decode('ascii')}))
+    except Exception:
+        pass
+print('__ADAM_BATCH_END__')
+""".trimIndent()
+        val pyB64 = toB64(pyScript)
+        val cmd = "command -v python3 >/dev/null 2>&1 || exit 127; printf '%s' '$pyB64' | base64 -d | python3 -"
+        val res = runCatching {
+            execCommand(sandboxId, curTb, cmd, timeoutSec = 90, apiKey = apiKey, apiUrl = apiUrl)
+        }.getOrNull()
+
+        if (res != null && res.exitCode == 0 && res.output.contains("__ADAM_BATCH_START__")) {
+            curTb = res.toolboxBaseUrl
+            val body = res.output
+                .substringAfter("__ADAM_BATCH_START__")
+                .substringBefore("__ADAM_BATCH_END__")
+            for (line in body.lineSequence()) {
+                val trimmed = line.trim()
+                if (!trimmed.startsWith("{")) continue
+                runCatching {
+                    val obj = JSONObject(trimmed)
+                    val p = obj.optString("p")
+                    val b = obj.optString("b")
+                    if (p.isNotBlank()) {
+                        val decoded = String(Base64.decode(b, Base64.DEFAULT), StandardCharsets.UTF_8)
+                        out.add(p to decoded)
+                    }
+                }
+            }
+        } else {
+            for (p in chunk) {
+                coroutineContext.ensureActive()
+                val content = readFile(sandboxId, curTb, p, apiKey = apiKey, apiUrl = apiUrl).getOrNull()?.first ?: continue
+                if (content.length <= 200_000) out.add(p to content)
+            }
+        }
+    }
+    return out to curTb
+}
+
 internal suspend fun DaytonaClient.pullTreeAndFilesImpl(
     sandboxId: String,
     toolboxBaseUrl: String? = null,
-    maxFiles: Int = 45,
+    maxFiles: Int = 500,
     apiKey: String,
     apiUrl: String? = null,
-): Result<Pair<List<String>, List<Pair<String, String>>>> = runCatching {
+): Result<Pair<List<String>, List<Pair<String, String>>>> = suspendRunCatching {
     val tb = toolboxBaseUrl ?: resolveToolboxBaseUrl(sandboxId, apiKey, apiUrl)
     val (paths, nextTb) = listTree(sandboxId, tb, apiKey = apiKey, apiUrl = apiUrl)
-    val out = mutableListOf<Pair<String, String>>()
-    for (p in paths.filter(::isSyncableTextPath).take(maxFiles)) {
-        val content = readFile(sandboxId, nextTb, p, apiKey = apiKey, apiUrl = apiUrl).getOrNull()?.first ?: continue
-        if (content.length <= 150_000) out.add(p to content)
-    }
-    paths to out
+    val syncable = paths
+        .filter(::isSyncableTextPath)
+        .sortedWith(compareBy<String> { if (prioritySyncRegex.containsMatchIn(it)) 0 else 1 }.thenBy { it })
+    val targets = if (maxFiles > 0) syncable.take(maxFiles) else syncable
+    val (pulled, _) = pullFilesBatchFromVm(sandboxId, nextTb, targets, apiKey, apiUrl)
+    paths to pulled
 }
 
 internal suspend fun DaytonaClient.pullWorkspaceFilesImpl(
     sandboxId: String,
-    maxFiles: Int = 40,
+    maxFiles: Int = 500,
     apiKey: String,
     apiUrl: String? = null,
 ): Result<List<Pair<String, String>>> =
@@ -291,7 +378,7 @@ internal suspend fun DaytonaClient.initTemplateInSandboxImpl(
     apiKey: String,
     apiUrl: String? = null,
 ): DaytonaCloneResult {
-    return runCatching {
+    return suspendRunCatching {
         val sbId = ensureSandbox(sandboxId, projectId, apiKey, apiUrl).getOrThrow()
         var tb = resolveToolboxBaseUrl(sbId, apiKey, apiUrl)
         val safePort = port.coerceIn(1024, 65535)
@@ -466,7 +553,7 @@ if [ -f package.json ]; then sha256sum package.json | awk '{print ${'$'}1}' > .a
                 output = execRes.output,
             )
         }
-        val (allPaths, pulledFiles) = pullTreeAndFiles(sbId, tb, maxFiles = 45, apiKey = apiKey, apiUrl = apiUrl).getOrThrow()
+        val (allPaths, pulledFiles) = pullTreeAndFiles(sbId, tb, maxFiles = 500, apiKey = apiKey, apiUrl = apiUrl).getOrThrow()
         DaytonaCloneResult(
             ok = true,
             sandboxId = sbId,
@@ -488,11 +575,11 @@ internal suspend fun DaytonaClient.cloneGitHubIntoSandboxImpl(
     repo: String,
     branch: String = "main",
     githubToken: String = "",
-    maxWorkspaceFiles: Int = 40,
+    maxWorkspaceFiles: Int = 500,
     apiKey: String,
     apiUrl: String? = null,
 ): DaytonaCloneResult {
-    return runCatching {
+    return suspendRunCatching {
         val sbId = ensureSandbox(sandboxId, projectId, apiKey, apiUrl).getOrThrow()
         var tb = resolveToolboxBaseUrl(sbId, apiKey, apiUrl)
         val appDir = "\$HOME/adam-app"
@@ -501,9 +588,12 @@ internal suspend fun DaytonaClient.cloneGitHubIntoSandboxImpl(
         } else {
             "https://github.com/$owner/$repo.git"
         }
-        val cloneCmd = """
-rm -rf $appDir && mkdir -p $appDir && git clone --depth 1 --branch ${shellQuote(branch)} ${shellQuote(authUrl)} $appDir
-""".trimIndent()
+        val pidCmd = if (projectId.isNotBlank()) {
+            " && printf '%s' '${toB64(projectId)}' | base64 -d > \"$appDir/.adam-project-id\""
+        } else {
+            ""
+        }
+        val cloneCmd = "rm -rf $appDir && mkdir -p $appDir && git clone --depth 1 --branch ${shellQuote(branch)} ${shellQuote(authUrl)} $appDir$pidCmd"
         val cloneRes = execCommand(sbId, tb, cloneCmd, timeoutSec = 120, apiKey = apiKey, apiUrl = apiUrl)
         tb = cloneRes.toolboxBaseUrl
         if (cloneRes.exitCode != 0) {
@@ -511,21 +601,22 @@ rm -rf $appDir && mkdir -p $appDir && git clone --depth 1 --branch ${shellQuote(
         }
         val listRes = listTree(sandboxId = sbId, toolboxBaseUrl = tb, apiKey = apiKey, apiUrl = apiUrl)
         val allPaths = listRes.first
-        val pickedPaths = allPaths.take(maxWorkspaceFiles)
-        val loaded = mutableListOf<Pair<String, String>>()
-        for (p in pickedPaths) {
-            val content = readFile(sbId, tb, p, apiKey = apiKey, apiUrl = apiUrl).getOrNull()?.first ?: continue
-            if (content.length <= 120_000) loaded.add(p to content)
-        }
+        tb = listRes.second
+        val syncablePaths = allPaths
+            .filter(::isSyncableTextPath)
+            .sortedWith(compareBy<String> { if (prioritySyncRegex.containsMatchIn(it)) 0 else 1 }.thenBy { it })
+        val pickedPaths = if (maxWorkspaceFiles > 0) syncablePaths.take(maxWorkspaceFiles) else syncablePaths
+        val (loaded, nextTb) = pullFilesBatchFromVm(sbId, tb, pickedPaths, apiKey, apiUrl)
+        tb = nextTb
         // Build SQLite symbol index in VM immediately after clone so huge repos are instantly searchable
-        runCatching { indexWorkspaceCode(sbId, tb, apiKey = apiKey, apiUrl = apiUrl) }
+        suspendRunCatching { indexWorkspaceCode(sbId, tb, apiKey = apiKey, apiUrl = apiUrl) }
         DaytonaCloneResult(
             ok = true,
             sandboxId = sbId,
             files = loaded,
             allPaths = allPaths,
             totalFiles = allPaths.size,
-            message = "Cloned $owner/$repo (${allPaths.size} file)",
+            message = "Cloned $owner/$repo (${loaded.size}/${allPaths.size} file tersinkron)",
             output = cloneRes.output,
         )
     }.getOrElse { e ->
@@ -562,17 +653,18 @@ internal suspend fun DaytonaClient.readFileImpl(
     endLine: Int? = null,
     apiKey: String,
     apiUrl: String? = null,
-): Result<Pair<String, Int>> = runCatching {
+): Result<Pair<String, Int>> = suspendRunCatching {
     val clean = filePath.replace('\\', '/').trimStart('/')
-    val target = "\$HOME/adam-app/$clean"
+    val quotedRel = shellQuote(clean)
+    val targetExpr = "\"\$HOME/adam-app/\"$quotedRel"
     val sliceExpr = if (startLine != null || endLine != null) {
         val s = maxOf(1, startLine ?: 1)
         val e = endLine ?: 999999
-        "sed -n '${s},${e}p' \"$target\""
+        "sed -n '${s},${e}p' $targetExpr"
     } else {
-        "cat \"$target\""
+        "cat $targetExpr"
     }
-    val cmd = "if [ ! -f \"$target\" ]; then echo '__ADAM_NOT_FOUND__'; exit 1; fi; wc -l < \"$target\"; echo '__ADAM_SPLIT__'; $sliceExpr"
+    val cmd = "if [ ! -f $targetExpr ]; then echo '__ADAM_NOT_FOUND__'; exit 1; fi; wc -l < $targetExpr; echo '__ADAM_SPLIT__'; $sliceExpr"
     val res = execCommand(sandboxId, toolboxBaseUrl, cmd, apiKey = apiKey, apiUrl = apiUrl)
     if (res.exitCode != 0 || res.output.contains("__ADAM_NOT_FOUND__")) {
         error("File tidak ditemukan di Daytona VM: $clean")

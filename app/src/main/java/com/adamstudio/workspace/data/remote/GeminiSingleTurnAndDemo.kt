@@ -63,14 +63,17 @@ internal suspend fun GeminiEngine.countAttachmentTokensExactImpl(
             .addHeader("x-goog-api-key", key)
             .post(body.toRequestBody(mediaJson))
             .build()
-        runCatching {
-            quickClient.newCall(req).execute().use { resp ->
+        val hit = suspendRunCatching {
+            quickClient.newCall(req).executeCancellable(activeCalls) { resp ->
                 if (resp.isSuccessful) {
                     val obj = JSONObject(resp.body?.string().orEmpty())
-                    if (obj.has("totalTokens")) return@withContext obj.optInt("totalTokens")
+                    if (obj.has("totalTokens")) obj.optInt("totalTokens") else null
+                } else {
+                    null
                 }
             }
-        }
+        }.getOrNull()
+        if (hit != null) return@withContext hit
     }
     null
 }
@@ -100,8 +103,8 @@ internal suspend fun GeminiEngine.generateSingleTurnTextImpl(
                 .addHeader("x-goog-api-key", cand.key)
                 .post(payload.toString().toRequestBody(mediaJson))
                 .build()
-            runCatching {
-                quickClient.newCall(req).execute().use { resp ->
+            val foundText = suspendRunCatching {
+                quickClient.newCall(req).executeCancellable(activeCalls) { resp ->
                     val raw = resp.body?.string().orEmpty()
                     if (resp.isSuccessful) {
                         val parts = JSONObject(raw).optJSONArray("candidates")?.optJSONObject(0)
@@ -113,13 +116,14 @@ internal suspend fun GeminiEngine.generateSingleTurnTextImpl(
                                 if (!p.optBoolean("thought", false)) sb.append(p.optString("text"))
                             }
                         }
-                        val text = sb.toString().trim()
-                        if (text.isNotEmpty()) return@withContext Result.success(text)
+                        sb.toString().trim().takeIf { it.isNotEmpty() }
                     } else {
                         lastErr = extractGeminiErrorMessage(raw, resp.code)
+                        null
                     }
                 }
-            }.onFailure { lastErr = it.message ?: lastErr }
+            }.onFailure { lastErr = it.message ?: lastErr }.getOrNull()
+            if (foundText != null) return@withContext Result.success(foundText)
         }
     }
     Result.failure(IllegalStateException(lastErr))
@@ -208,8 +212,8 @@ internal suspend fun GeminiEngine.transcribeWavAudioImpl(
                     .addHeader("x-goog-api-key", cand.key)
                     .post(payload.toRequestBody(mediaJson))
                     .build()
-                runCatching {
-                    quickClient.newCall(req).execute().use { resp ->
+                val transcript = suspendRunCatching {
+                    quickClient.newCall(req).executeCancellable(activeCalls) { resp ->
                         if (resp.isSuccessful) {
                             val json = JSONObject(resp.body?.string().orEmpty())
                             val resParts = json.optJSONArray("candidates")?.optJSONObject(0)
@@ -222,10 +226,13 @@ internal suspend fun GeminiEngine.transcribeWavAudioImpl(
                                     }
                                 }
                             }
-                            if (raw.isNotBlank()) return@withContext Result.success(TranscriptNormalizer.normalize(raw))
+                            if (raw.isNotBlank()) TranscriptNormalizer.normalize(raw) else null
+                        } else {
+                            null
                         }
                     }
-                }
+                }.getOrNull()
+                if (transcript != null) return@withContext Result.success(transcript)
             }
         }
         Result.failure(IllegalStateException("Transkripsi AI Audio gagal. Pastikan API Key valid."))

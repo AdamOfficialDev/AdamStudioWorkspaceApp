@@ -176,7 +176,8 @@ object WorkspaceEngine {
 }
 """.trimIndent() + "\n"
             }
-            if (!resultMap.containsKey("vite.config.ts") && !resultMap.containsKey("vite.config.js")) {
+            val hasViteConfig = listOf("vite.config.ts", "vite.config.js", "vite.config.mts", "vite.config.mjs", "vite.config.cjs").any { resultMap.containsKey(it) }
+            if (!hasViteConfig) {
                 resultMap["vite.config.ts"] = """import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
@@ -225,7 +226,8 @@ export default defineConfig({
 }
 """
             }
-            if (!resultMap.containsKey("tailwind.config.js") && !resultMap.containsKey("tailwind.config.ts")) {
+            val hasTailwindConfig = listOf("tailwind.config.js", "tailwind.config.ts", "tailwind.config.mjs", "tailwind.config.cjs").any { resultMap.containsKey(it) }
+            if (!hasTailwindConfig) {
                 resultMap["tailwind.config.js"] = """/** @type {import('tailwindcss').Config} */
 export default {
   content: [
@@ -240,7 +242,8 @@ export default {
 };
 """
             }
-            if (!resultMap.containsKey("postcss.config.js") && !resultMap.containsKey("postcss.config.cjs")) {
+            val hasPostcssConfig = listOf("postcss.config.js", "postcss.config.cjs", "postcss.config.mjs").any { resultMap.containsKey(it) }
+            if (!hasPostcssConfig) {
                 resultMap["postcss.config.js"] = """export default {
   plugins: {
     tailwindcss: {},

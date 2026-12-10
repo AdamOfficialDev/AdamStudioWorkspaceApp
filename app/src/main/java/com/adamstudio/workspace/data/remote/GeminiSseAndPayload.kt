@@ -10,6 +10,7 @@ import com.adamstudio.workspace.data.model.TokenUsage
 import com.adamstudio.workspace.data.model.UrlContextItem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -20,6 +21,13 @@ import java.io.InputStreamReader
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import kotlin.coroutines.coroutineContext
+
+private sealed interface RoundOutcome {
+    data class Finished(val result: SingleRoundResult) : RoundOutcome
+    data object RetryNow : RoundOutcome
+    data class RetryAfter(val delayMs: Long) : RoundOutcome
+    data object StopModel : RoundOutcome
+}
 
 internal data class FunctionCallItem(val name: String, val args: JSONObject)
 
@@ -108,8 +116,7 @@ internal suspend fun GeminiEngine.streamSingleRound(
                 .build()
 
             try {
-                val call = streamClient.newCall(request)
-                call.execute().use { resp ->
+                val outcome: RoundOutcome = streamClient.newCall(request).executeCancellable(activeCalls) { resp ->
                     if (resp.isSuccessful) {
                         val body = resp.body ?: error("Response stream kosong")
                         val reader = BufferedReader(InputStreamReader(body.byteStream(), StandardCharsets.UTF_8))
@@ -185,14 +192,17 @@ internal suspend fun GeminiEngine.streamSingleRound(
                                 dataBuf.append(line.removePrefix("data:").trimStart()).append('\n')
                             }
                         }
+                        coroutineContext.ensureActive()
                         if (dataBuf.isNotEmpty()) flushBlock()
 
-                        return SingleRoundResult(
-                            ok = true,
-                            usedModel = currentModel,
-                            finishReason = finishReason,
-                            functionCalls = functionCalls,
-                            modelPartsJson = modelParts,
+                        return@executeCancellable RoundOutcome.Finished(
+                            SingleRoundResult(
+                                ok = true,
+                                usedModel = currentModel,
+                                finishReason = finishReason,
+                                functionCalls = functionCalls,
+                                modelPartsJson = modelParts,
+                            )
                         )
                     }
 
@@ -207,7 +217,7 @@ internal suspend fun GeminiEngine.streamSingleRound(
                                 ThinkingLevel.MINIMAL -> currentThinking = ThinkingLevel.LOW
                                 else -> wantsThinking = false
                             }
-                            continue
+                            return@executeCancellable RoundOutcome.RetryNow
                         }
                         if ((useSearch || useUrl) && Regex("url_?context|google_?search|tool|combination", RegexOption.IGNORE_CASE).containsMatchIn(errText)) {
                             if (useTools) {
@@ -218,15 +228,15 @@ internal suspend fun GeminiEngine.streamSingleRound(
                             } else {
                                 useSearch = false
                             }
-                            continue
+                            return@executeCancellable RoundOutcome.RetryNow
                         }
                         if (useTools && useToolConfig && Regex("toolConfig|functionCallingConfig", RegexOption.IGNORE_CASE).containsMatchIn(errText)) {
                             useToolConfig = false
-                            continue
+                            return@executeCancellable RoundOutcome.RetryNow
                         }
                         if (useTools && Regex("tool|function", RegexOption.IGNORE_CASE).containsMatchIn(errText)) {
                             useTools = false
-                            continue
+                            return@executeCancellable RoundOutcome.RetryNow
                         }
                     }
 
@@ -250,20 +260,29 @@ internal suspend fun GeminiEngine.streamSingleRound(
                         keyIndex += 1
                         if (usable.size > 1) {
                             callbacks.onStatus("${cand.label} (${resp.code}). Merotasi ke ${usable[keyIndex % usable.size].label}…")
-                            delay(220)
-                            continue
+                            return@executeCancellable RoundOutcome.RetryAfter(220L)
                         } else if (resp.code >= 500 || resp.code == 429) {
                             callbacks.onStatus("Server $currentModel sibuk (${resp.code}). Mencoba ulang…")
-                            delay(1200)
-                            continue
+                            return@executeCancellable RoundOutcome.RetryAfter(1200L)
                         }
                     }
                     lastRetryable = resp.code == 429 || resp.code >= 500
-                    break
+                    RoundOutcome.StopModel
+                }
+
+                when (outcome) {
+                    is RoundOutcome.Finished -> return outcome.result
+                    RoundOutcome.RetryNow -> continue
+                    is RoundOutcome.RetryAfter -> {
+                        delay(outcome.delayMs)
+                        continue
+                    }
+                    RoundOutcome.StopModel -> break
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (!coroutineContext.isActive) throw CancellationException("Stream cancelled", e)
                 lastError = e.message ?: "Koneksi terputus"
                 lastRetryable = true
                 keyPoolManager.recordCooldown(cand.key, 15_000L, "network", 502, currentModel, lastError, "global")

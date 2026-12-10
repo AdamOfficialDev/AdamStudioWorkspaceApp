@@ -11,6 +11,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -21,17 +22,21 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.zip.ZipInputStream
+import kotlin.coroutines.coroutineContext
 
 data class GitHubRepoSummary(
     val fullName: String,
@@ -77,13 +82,26 @@ class GitHubClient(
         .readTimeout(30, TimeUnit.SECONDS)
         .build(),
 ) {
+    private val activeCalls: MutableSet<Call> = ConcurrentHashMap.newKeySet()
+
+    fun cancelActiveRequests() {
+        activeCalls.toList().forEach { call ->
+            runCatching { call.cancel() }
+        }
+    }
+
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val ignoredRegex = Regex(
-        """(^|/)(node_modules|\.git|dist|build|\.next|\.vercel|coverage)/|(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb)$|\.(png|jpe?g|gif|webp|ico|woff2?|ttf|eot|pdf|zip|gz|tar|mp4|webm|mp3|wav|exe|dll|so|dylib)$""",
+        """(^|/)(node_modules|\.git|dist|build|\.next|\.vercel|coverage|\.gradle|__pycache__)/|(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb)$|\.(png|jpe?g|gif|webp|ico|woff2?|ttf|eot|pdf|zip|gz|tar|mp4|webm|mp3|wav|exe|dll|so|dylib)$""",
         RegexOption.IGNORE_CASE,
     )
+    private val zipHardSkipRegex = Regex(
+        """(^|/)(node_modules|\.git|dist|build|\.next|\.vercel|coverage|\.gradle|__pycache__)/|(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb)$|\.(ico|woff2?|ttf|eot|pdf|zip|gz|tar|7z|rar|mp4|webm|mp3|wav|ogg|exe|dll|so|dylib|wasm|bin)$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val imageAssetExtensions = setOf("png", "jpg", "jpeg", "webp", "gif")
     private val priorityCloneRegex = Regex(
-        """^(package\.json|tsconfig.*\.json|vite\.config\..*|next\.config\..*|tailwind\.config\..*|postcss\.config\..*|index\.html|src/|app/|pages/|components/|lib/|api/|server/)""",
+        """^(package\.json|tsconfig.*\.json|vite\.config\..*|next\.config\..*|tailwind\.config\..*|postcss\.config\..*|index\.html|src/|app/|pages/|components/|lib/|hooks/|api/|server/)""",
         RegexOption.IGNORE_CASE,
     )
     private val rawFileCache = ConcurrentHashMap<String, Pair<Long, String>>()
@@ -126,9 +144,9 @@ class GitHubClient(
 
     suspend fun listRepos(token: String): Result<List<GitHubRepoSummary>> = withContext(Dispatchers.IO) {
         if (token.isBlank()) return@withContext Result.failure(IllegalStateException("GitHub PAT wajib diisi untuk daftar repository pribadi."))
-        runCatching {
+        suspendRunCatching {
             val req = buildRequest("https://api.github.com/user/repos?sort=updated&per_page=40", token).get().build()
-            httpClient.newCall(req).execute().use { resp ->
+            httpClient.newCall(req).executeCancellable(activeCalls) { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("GitHub API ${resp.code}: $raw")
                 val arr = json.parseToJsonElement(raw).jsonArray
@@ -156,9 +174,9 @@ class GitHubClient(
         branch: String?,
         token: String,
     ): Result<GitHubProjectContext> = withContext(Dispatchers.IO) {
-        runCatching {
+        suspendRunCatching {
             val metaReq = buildRequest("https://api.github.com/repos/${enc(owner)}/${enc(repo)}", token).get().build()
-            val (defaultBranch, isPrivate) = httpClient.newCall(metaReq).execute().use { resp ->
+            val (defaultBranch, isPrivate) = httpClient.newCall(metaReq).executeCancellable(activeCalls) { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("Gagal mengakses $owner/$repo (${resp.code})")
                 val obj = json.parseToJsonElement(raw).jsonObject
@@ -170,7 +188,7 @@ class GitHubClient(
                 "https://api.github.com/repos/${enc(owner)}/${enc(repo)}/git/trees/${enc(targetBranch)}?recursive=1",
                 token,
             ).get().build()
-            val (treePaths, emptyRepo) = httpClient.newCall(treeReq).execute().use { resp ->
+            val (treePaths, emptyRepo) = httpClient.newCall(treeReq).executeCancellable(activeCalls) { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (resp.code == 409 || (resp.code == 404 && raw.contains("empty", ignoreCase = true))) {
                     emptyList<String>() to true
@@ -219,11 +237,11 @@ class GitHubClient(
         }
         val encodedPath = cleanPath.split('/').joinToString("/") { enc(it) }
         val url = "https://api.github.com/repos/${enc(owner)}/${enc(repo)}/contents/$encodedPath?ref=${enc(branch)}"
-        runCatching {
+        suspendRunCatching {
             val req = buildRequest(url, token, accept = "application/vnd.github.raw+json").get().build()
-            httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@runCatching null
-                val text = resp.body?.string() ?: return@runCatching null
+            httpClient.newCall(req).executeCancellable(activeCalls) { resp ->
+                if (!resp.isSuccessful) return@executeCancellable null
+                val text = resp.body?.string() ?: return@executeCancellable null
                 putRawCache(cacheKey, text)
                 if (maxChars > 0 && text.length > maxChars) text.take(maxChars) else text
             }
@@ -232,14 +250,14 @@ class GitHubClient(
 
     suspend fun fetchLatestCommitSha(owner: String, repo: String, branch: String, token: String): String? =
         withContext(Dispatchers.IO) {
-            runCatching {
+            suspendRunCatching {
                 val req = buildRequest(
                     "https://api.github.com/repos/${enc(owner)}/${enc(repo)}/commits/${enc(branch)}",
                     token,
                     accept = "application/vnd.github.sha",
                 ).get().build()
-                httpClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@runCatching null
+                httpClient.newCall(req).executeCancellable(activeCalls) { resp ->
+                    if (!resp.isSuccessful) return@executeCancellable null
                     val raw = resp.body?.string()?.trim().orEmpty()
                     if (Regex("^[0-9a-f]{40}$", RegexOption.IGNORE_CASE).matches(raw)) raw else null
                 }
@@ -259,17 +277,177 @@ class GitHubClient(
         }
     }
 
+    internal fun extractCloneableEntriesFromZipBytes(
+        zipBytes: ByteArray,
+        maxFiles: Int = 1500,
+        maxTotalBytes: Int = 25_000_000,
+    ): List<Pair<String, String>> {
+        val out = mutableListOf<Pair<String, String>>()
+        var totalBytes = 0
+        val buffer = ByteArray(8192)
+        ZipInputStream(zipBytes.inputStream()).use { zis ->
+            while (true) {
+                val entry = zis.nextEntry ?: break
+                if (entry.isDirectory) {
+                    zis.closeEntry()
+                    continue
+                }
+                val rawName = entry.name.replace('\\', '/')
+                val relPath = rawName.substringAfter('/', "").trimStart('/')
+                if (relPath.isBlank() || relPath.contains("..") || zipHardSkipRegex.containsMatchIn(relPath)) {
+                    zis.closeEntry()
+                    continue
+                }
+                val ext = relPath.substringAfterLast('.', "").lowercase()
+                val isImage = ext in imageAssetExtensions
+                val maxEntryBytes = if (isImage) 250_000 else 450_000
+                val baos = ByteArrayOutputStream()
+                var oversized = false
+                while (true) {
+                    val read = zis.read(buffer)
+                    if (read <= 0) break
+                    if (baos.size() + read > maxEntryBytes) {
+                        oversized = true
+                        break
+                    }
+                    baos.write(buffer, 0, read)
+                }
+                zis.closeEntry()
+                if (oversized) continue
+
+                val bytes = baos.toByteArray()
+                val content = if (isImage) {
+                    val mimeExt = if (ext == "jpg") "jpeg" else ext
+                    "data:image/$mimeExt;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
+                } else {
+                    val probeLen = minOf(bytes.size, 2048)
+                    var hasNullByte = false
+                    for (i in 0 until probeLen) {
+                        if (bytes[i] == 0.toByte()) {
+                            hasNullByte = true
+                            break
+                        }
+                    }
+                    if (hasNullByte) continue
+                    String(bytes, StandardCharsets.UTF_8)
+                }
+                val approx = bytes.size
+                if (out.isNotEmpty() && totalBytes + approx > maxTotalBytes) break
+                out.add(relPath to content)
+                totalBytes += approx
+                if (maxFiles > 0 && out.size >= maxFiles) break
+            }
+        }
+        return out.sortedWith(
+            compareBy<Pair<String, String>> { if (priorityCloneRegex.containsMatchIn(it.first)) 0 else 1 }
+                .thenBy { it.first }
+        )
+    }
+
+    private suspend fun cloneViaZipball(
+        owner: String,
+        repo: String,
+        branch: String,
+        token: String,
+        maxFiles: Int,
+        maxTotalBytes: Int,
+    ): List<Pair<String, String>>? = suspendRunCatching {
+        val url = "https://api.github.com/repos/${enc(owner)}/${enc(repo)}/zipball/${enc(branch)}"
+        val req = buildRequest(url, token).get().build()
+        httpClient.newCall(req).executeCancellable(activeCalls) { resp ->
+            if (!resp.isSuccessful) return@executeCancellable null
+            val bodyStream = resp.body?.byteStream() ?: return@executeCancellable null
+            val out = mutableListOf<Pair<String, String>>()
+            var totalBytes = 0
+            val buffer = ByteArray(8192)
+            ZipInputStream(bodyStream).use { zis ->
+                while (true) {
+                    coroutineContext.ensureActive()
+                    val entry = zis.nextEntry ?: break
+                    if (entry.isDirectory) {
+                        zis.closeEntry()
+                        continue
+                    }
+                    val rawName = entry.name.replace('\\', '/')
+                    val relPath = rawName.substringAfter('/', "").trimStart('/')
+                    if (relPath.isBlank() || relPath.contains("..") || zipHardSkipRegex.containsMatchIn(relPath)) {
+                        zis.closeEntry()
+                        continue
+                    }
+                    val ext = relPath.substringAfterLast('.', "").lowercase()
+                    val isImage = ext in imageAssetExtensions
+                    val maxEntryBytes = if (isImage) 250_000 else 450_000
+                    val baos = ByteArrayOutputStream()
+                    var oversized = false
+                    while (true) {
+                        coroutineContext.ensureActive()
+                        val read = zis.read(buffer)
+                        if (read <= 0) break
+                        if (baos.size() + read > maxEntryBytes) {
+                            oversized = true
+                            break
+                        }
+                        baos.write(buffer, 0, read)
+                    }
+                    zis.closeEntry()
+                    if (oversized) continue
+
+                    val bytes = baos.toByteArray()
+                    val content = if (isImage) {
+                        val mimeExt = if (ext == "jpg") "jpeg" else ext
+                        "data:image/$mimeExt;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
+                    } else {
+                        val probeLen = minOf(bytes.size, 2048)
+                        var hasNullByte = false
+                        for (i in 0 until probeLen) {
+                            if (bytes[i] == 0.toByte()) {
+                                hasNullByte = true
+                                break
+                            }
+                        }
+                        if (hasNullByte) continue
+                        String(bytes, StandardCharsets.UTF_8)
+                    }
+                    putRawCache("$owner/$repo/$branch/$relPath", content)
+                    val approx = bytes.size
+                    if (out.isNotEmpty() && totalBytes + approx > maxTotalBytes) break
+                    out.add(relPath to content)
+                    totalBytes += approx
+                    if (maxFiles > 0 && out.size >= maxFiles) break
+                }
+            }
+            out.sortedWith(
+                compareBy<Pair<String, String>> { if (priorityCloneRegex.containsMatchIn(it.first)) 0 else 1 }
+                    .thenBy { it.first }
+            )
+        }
+    }.getOrNull()
+
     suspend fun cloneRepoFiles(
         owner: String,
         repo: String,
         branch: String,
         token: String,
-        maxFiles: Int = 45,
+        maxFiles: Int = 1500,
         prefix: String = "",
     ): Result<List<Pair<String, String>>> = withContext(Dispatchers.IO) {
-        runCatching {
+        suspendRunCatching {
             val treeCtx = getRepoTree(owner, repo, branch, token).getOrThrow()
+            if (treeCtx.treePaths.isEmpty()) return@suspendRunCatching emptyList()
             val cleanPrefix = prefix.trim().trimStart('/').lowercase()
+            val maxTotalBytes = 25_000_000
+            if (cleanPrefix.isEmpty()) {
+                val zipped = cloneViaZipball(
+                    owner = owner,
+                    repo = repo,
+                    branch = treeCtx.branch,
+                    token = token,
+                    maxFiles = maxFiles,
+                    maxTotalBytes = maxTotalBytes,
+                )
+                if (!zipped.isNullOrEmpty()) return@suspendRunCatching zipped
+            }
+
             val filtered = treeCtx.treePaths.filter {
                 cleanPrefix.isEmpty() || it.lowercase().startsWith(cleanPrefix)
             }
@@ -279,12 +457,24 @@ class GitHubClient(
             val targets = if (maxFiles > 0) sorted.take(maxFiles) else sorted
             var totalBytes = 0
             val out = mutableListOf<Pair<String, String>>()
-            for (path in targets) {
-                val content = fetchRawFile(owner, repo, treeCtx.branch, path, token, maxChars = 300_000) ?: continue
-                val approx = content.toByteArray(StandardCharsets.UTF_8).size
-                if (out.isNotEmpty() && totalBytes + approx > 3_000_000) break
-                out.add(path to content)
-                totalBytes += approx
+            for (batch in targets.chunked(8)) {
+                coroutineContext.ensureActive()
+                val fetchedBatch = coroutineScope {
+                    batch.map { path ->
+                        async {
+                            val content = fetchRawFile(owner, repo, treeCtx.branch, path, token, maxChars = 450_000)
+                            if (content != null) path to content else null
+                        }
+                    }.awaitAll().filterNotNull()
+                }
+                for ((path, content) in fetchedBatch) {
+                    val approx = content.toByteArray(StandardCharsets.UTF_8).size
+                    if (out.isNotEmpty() && totalBytes + approx > maxTotalBytes) {
+                        return@suspendRunCatching out
+                    }
+                    out.add(path to content)
+                    totalBytes += approx
+                }
             }
             out
         }
@@ -303,9 +493,9 @@ class GitHubClient(
             token,
         ).get().build()
         val apiPaths = mutableListOf<String>()
-        runCatching {
-            httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@runCatching
+        suspendRunCatching {
+            httpClient.newCall(req).executeCancellable(activeCalls) { resp ->
+                if (!resp.isSuccessful) return@executeCancellable
                 val arr = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject["items"]?.jsonArray
                 arr?.forEach { item ->
                     val obj = item as? JsonObject ?: return@forEach
@@ -386,7 +576,7 @@ class GitHubClient(
         createBranch: Boolean = true,
     ): Result<GitHubDiffSummary> = withContext(Dispatchers.IO) {
         if (token.isBlank()) return@withContext Result.failure(IllegalStateException("GitHub PAT wajib diisi terlebih dahulu."))
-        runCatching {
+        suspendRunCatching {
             val validFiles = files.map { it.first.trimStart('/').trim() to it.second }.filter { (p, _) ->
                 p.isNotBlank() && !p.startsWith(".git/") && !p.startsWith("node_modules/") && !p.startsWith("dist/") &&
                     (includeWorkflows || !p.lowercase().startsWith(".github/workflows/"))
@@ -401,7 +591,7 @@ class GitHubClient(
 
             val repoReq = buildRequest("https://api.github.com/repos/${enc(owner)}/${enc(repo)}", token).get().build()
             var oauthScopes: List<String> = emptyList()
-            val defaultBranch = httpClient.newCall(repoReq).execute().use { resp ->
+            val defaultBranch = httpClient.newCall(repoReq).executeCancellable(activeCalls) { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("Repository $owner/$repo tidak dapat diakses (${resp.code})")
                 oauthScopes = resp.header("x-oauth-scopes")?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList()
@@ -418,62 +608,62 @@ class GitHubClient(
                 "https://api.github.com/repos/${enc(owner)}/${enc(repo)}/git/ref/heads/${enc(targetBranch)}",
                 token,
             ).get().build()
-            httpClient.newCall(refReq).execute().use { resp ->
-                val raw = resp.body?.string().orEmpty()
-                if (resp.isSuccessful) {
-                    branchExists = true
-                    baseCommitSha = (json.parseToJsonElement(raw).jsonObject["object"] as? JsonObject)?.get("sha")?.jsonPrimitive?.contentOrNull
-                } else if (resp.code == 409 || raw.contains("empty", ignoreCase = true)) {
+            val (refOk, refCode, refRaw) = httpClient.newCall(refReq).executeCancellable(activeCalls) { resp ->
+                Triple(resp.isSuccessful, resp.code, resp.body?.string().orEmpty())
+            }
+            if (refOk) {
+                branchExists = true
+                baseCommitSha = (json.parseToJsonElement(refRaw).jsonObject["object"] as? JsonObject)?.get("sha")?.jsonPrimitive?.contentOrNull
+            } else if (refCode == 409 || refRaw.contains("empty", ignoreCase = true)) {
+                isEmptyRepo = true
+            } else if (refCode == 404) {
+                val defRefReq = buildRequest(
+                    "https://api.github.com/repos/${enc(owner)}/${enc(repo)}/git/ref/heads/${enc(defaultBranch)}",
+                    token,
+                ).get().build()
+                val (dOk, dCode, dRaw) = httpClient.newCall(defRefReq).executeCancellable(activeCalls) { dResp ->
+                    Triple(dResp.isSuccessful, dResp.code, dResp.body?.string().orEmpty())
+                }
+                if (dOk) {
+                    if (!createBranch) error("Branch '$targetBranch' belum ada di repository.")
+                    baseCommitSha = (json.parseToJsonElement(dRaw).jsonObject["object"] as? JsonObject)?.get("sha")?.jsonPrimitive?.contentOrNull
+                } else if (dCode == 409 || dRaw.contains("empty", ignoreCase = true)) {
                     isEmptyRepo = true
-                } else if (resp.code == 404) {
-                    val defRefReq = buildRequest(
-                        "https://api.github.com/repos/${enc(owner)}/${enc(repo)}/git/ref/heads/${enc(defaultBranch)}",
+                } else {
+                    // Verify whether the repository genuinely has 0 commits
+                    val commitsReq = buildRequest(
+                        "https://api.github.com/repos/${enc(owner)}/${enc(repo)}/commits?per_page=1",
                         token,
                     ).get().build()
-                    httpClient.newCall(defRefReq).execute().use { dResp ->
-                        val dRaw = dResp.body?.string().orEmpty()
-                        if (dResp.isSuccessful) {
-                            if (!createBranch) error("Branch '$targetBranch' belum ada di repository.")
-                            baseCommitSha = (json.parseToJsonElement(dRaw).jsonObject["object"] as? JsonObject)?.get("sha")?.jsonPrimitive?.contentOrNull
-                        } else if (dResp.code == 409 || dRaw.contains("empty", ignoreCase = true)) {
-                            isEmptyRepo = true
+                    val (cOk, cCode, cRaw) = httpClient.newCall(commitsReq).executeCancellable(activeCalls) { cResp ->
+                        Triple(cResp.isSuccessful, cResp.code, cResp.body?.string().orEmpty())
+                    }
+                    val noCommits = cCode == 409 ||
+                        cRaw.contains("empty", ignoreCase = true) ||
+                        (cOk && runCatching { json.parseToJsonElement(cRaw).jsonArray.isEmpty() }.getOrDefault(false))
+                    if (noCommits) {
+                        isEmptyRepo = true
+                    } else {
+                        if (!createBranch) error("Branch '$targetBranch' belum ada di repository.")
+                        val fallbackSha = runCatching {
+                            (json.parseToJsonElement(cRaw).jsonArray.firstOrNull() as? JsonObject)
+                                ?.get("sha")?.jsonPrimitive?.contentOrNull
+                        }.getOrNull()
+                        if (fallbackSha != null) {
+                            baseCommitSha = fallbackSha
                         } else {
-                            // Verify whether the repository genuinely has 0 commits
-                            val commitsReq = buildRequest(
-                                "https://api.github.com/repos/${enc(owner)}/${enc(repo)}/commits?per_page=1",
-                                token,
-                            ).get().build()
-                            httpClient.newCall(commitsReq).execute().use { cResp ->
-                                val cRaw = cResp.body?.string().orEmpty()
-                                val noCommits = cResp.code == 409 ||
-                                    cRaw.contains("empty", ignoreCase = true) ||
-                                    (cResp.isSuccessful && runCatching { json.parseToJsonElement(cRaw).jsonArray.isEmpty() }.getOrDefault(false))
-                                if (noCommits) {
-                                    isEmptyRepo = true
-                                } else {
-                                    if (!createBranch) error("Branch '$targetBranch' belum ada di repository.")
-                                    val fallbackSha = runCatching {
-                                        (json.parseToJsonElement(cRaw).jsonArray.firstOrNull() as? JsonObject)
-                                            ?.get("sha")?.jsonPrimitive?.contentOrNull
-                                    }.getOrNull()
-                                    if (fallbackSha != null) {
-                                        baseCommitSha = fallbackSha
-                                    } else {
-                                        isEmptyRepo = true
-                                    }
-                                }
-                            }
+                            isEmptyRepo = true
                         }
                     }
-                } else {
-                    error("Gagal memeriksa branch $targetBranch (${resp.code})")
                 }
+            } else {
+                error("Gagal memeriksa branch $targetBranch ($refCode)")
             }
 
             val remoteBlobMap = HashMap<String, String>()
             baseCommitSha?.let { sha ->
                 val commitReq = buildRequest("https://api.github.com/repos/${enc(owner)}/${enc(repo)}/git/commits/$sha", token).get().build()
-                baseTreeSha = httpClient.newCall(commitReq).execute().use { cResp ->
+                baseTreeSha = httpClient.newCall(commitReq).executeCancellable(activeCalls) { cResp ->
                     val cRaw = cResp.body?.string().orEmpty()
                     if (!cResp.isSuccessful) error("Gagal membaca base commit tree.")
                     (json.parseToJsonElement(cRaw).jsonObject["tree"] as? JsonObject)?.get("sha")?.jsonPrimitive?.contentOrNull
@@ -483,7 +673,7 @@ class GitHubClient(
                         "https://api.github.com/repos/${enc(owner)}/${enc(repo)}/git/trees/$treeSha?recursive=1",
                         token,
                     ).get().build()
-                    httpClient.newCall(treeReq).execute().use { tResp ->
+                    httpClient.newCall(treeReq).executeCancellable(activeCalls) { tResp ->
                         if (tResp.isSuccessful) {
                             val arr = json.parseToJsonElement(tResp.body?.string().orEmpty()).jsonObject["tree"]?.jsonArray
                             arr?.forEach { el ->
@@ -608,7 +798,7 @@ class GitHubClient(
         }
 
         val mediaJson = "application/json".toMediaType()
-        return@withContext runCatching {
+        return@withContext suspendRunCatching {
             var effectiveBranchExists = diff.branchExists
             var effectiveBaseCommitSha = diff.baseCommitSha
             var effectiveBaseTreeSha = diff.baseTreeSha
@@ -640,7 +830,7 @@ class GitHubClient(
                     token,
                 ).put(seedBody).build()
 
-                val (initCommitSha, initTreeSha) = httpClient.newCall(seedReq).execute().use { r ->
+                val (initCommitSha, initTreeSha) = httpClient.newCall(seedReq).executeCancellable(activeCalls) { r ->
                     val raw = r.body?.string().orEmpty()
                     if (!r.isSuccessful) error("Gagal inisialisasi repository kosong (${seedFile.first}): $raw")
                     val rootObj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
@@ -651,7 +841,7 @@ class GitHubClient(
                 }
 
                 if (isSingleFile) {
-                    return@runCatching GitHubPushResult(
+                    return@suspendRunCatching GitHubPushResult(
                         ok = true,
                         message = "Repository kosong berhasil diinisialisasi & push 1 file ke ${diff.targetBranch}.",
                         commitSha = initCommitSha,
@@ -663,7 +853,7 @@ class GitHubClient(
                 var resolvedTreeSha = initTreeSha
                 if (resolvedTreeSha == null && !initCommitSha.isNullOrBlank()) {
                     val cReq = buildRequest("https://api.github.com/repos/${enc(owner)}/${enc(repo)}/git/commits/$initCommitSha", token).get().build()
-                    resolvedTreeSha = httpClient.newCall(cReq).execute().use { cr ->
+                    resolvedTreeSha = httpClient.newCall(cReq).executeCancellable(activeCalls) { cr ->
                         if (!cr.isSuccessful) null
                         else (json.parseToJsonElement(cr.body?.string().orEmpty()).jsonObject["tree"] as? JsonObject)
                             ?.get("sha")?.jsonPrimitive?.contentOrNull
@@ -678,10 +868,11 @@ class GitHubClient(
 
             val treeItems = JSONArray()
             for ((path, content) in filesToCommit) {
+                coroutineContext.ensureActive()
                 val b64 = Base64.encodeToString(content.toByteArray(StandardCharsets.UTF_8), Base64.NO_WRAP)
                 val blobBody = JSONObject().put("content", b64).put("encoding", "base64").toString().toRequestBody(mediaJson)
                 val blobReq = buildRequest("https://api.github.com/repos/${enc(owner)}/${enc(repo)}/git/blobs", token).post(blobBody).build()
-                val blobSha = httpClient.newCall(blobReq).execute().use { r ->
+                val blobSha = httpClient.newCall(blobReq).executeCancellable(activeCalls) { r ->
                     val raw = r.body?.string().orEmpty()
                     if (!r.isSuccessful) error("Gagal create blob $path: $raw")
                     json.parseToJsonElement(raw).jsonObject["sha"]?.jsonPrimitive?.contentOrNull ?: error("Blob SHA kosong")
@@ -696,7 +887,7 @@ class GitHubClient(
             if (effectiveBaseTreeSha != null) treeJson.put("base_tree", effectiveBaseTreeSha)
             val treeReq = buildRequest("https://api.github.com/repos/${enc(owner)}/${enc(repo)}/git/trees", token)
                 .post(treeJson.toString().toRequestBody(mediaJson)).build()
-            val newTreeSha = httpClient.newCall(treeReq).execute().use { r ->
+            val newTreeSha = httpClient.newCall(treeReq).executeCancellable(activeCalls) { r ->
                 val raw = r.body?.string().orEmpty()
                 if (!r.isSuccessful) error("Gagal membuat tree GitHub: $raw")
                 json.parseToJsonElement(raw).jsonObject["sha"]?.jsonPrimitive?.contentOrNull ?: error("Tree SHA kosong")
@@ -709,7 +900,7 @@ class GitHubClient(
 
             val commitReq = buildRequest("https://api.github.com/repos/${enc(owner)}/${enc(repo)}/git/commits", token)
                 .post(commitJson.toString().toRequestBody(mediaJson)).build()
-            val newCommitSha = httpClient.newCall(commitReq).execute().use { r ->
+            val newCommitSha = httpClient.newCall(commitReq).executeCancellable(activeCalls) { r ->
                 val raw = r.body?.string().orEmpty()
                 if (!r.isSuccessful) error("Gagal membuat commit GitHub: $raw")
                 json.parseToJsonElement(raw).jsonObject["sha"]?.jsonPrimitive?.contentOrNull ?: error("Commit SHA kosong")
@@ -721,7 +912,7 @@ class GitHubClient(
                     "https://api.github.com/repos/${enc(owner)}/${enc(repo)}/git/refs/heads/${enc(diff.targetBranch)}",
                     token,
                 ).patch(patchBody).build()
-                httpClient.newCall(refReq).execute().use { r ->
+                httpClient.newCall(refReq).executeCancellable(activeCalls) { r ->
                     if (!r.isSuccessful) error("Gagal update ref branch ${diff.targetBranch}: ${r.body?.string()}")
                 }
             } else {
@@ -730,7 +921,7 @@ class GitHubClient(
                     "https://api.github.com/repos/${enc(owner)}/${enc(repo)}/git/refs",
                     token,
                 ).post(createBody).build()
-                httpClient.newCall(refReq).execute().use { r ->
+                httpClient.newCall(refReq).executeCancellable(activeCalls) { r ->
                     if (!r.isSuccessful) error("Gagal membuat branch ${diff.targetBranch}: ${r.body?.string()}")
                 }
             }

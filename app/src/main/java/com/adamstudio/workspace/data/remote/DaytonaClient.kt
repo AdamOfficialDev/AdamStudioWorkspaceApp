@@ -12,6 +12,7 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -19,6 +20,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 class DaytonaClient(
@@ -28,6 +30,14 @@ class DaytonaClient(
         .writeTimeout(60, TimeUnit.SECONDS)
         .build(),
 ) {
+    private val activeCalls: MutableSet<Call> = ConcurrentHashMap.newKeySet()
+
+    fun cancelActiveRequests() {
+        activeCalls.toList().forEach { call ->
+            runCatching { call.cancel() }
+        }
+    }
+
     internal val json = Json { ignoreUnknownKeys = true; isLenient = true }
     internal val mediaJson = "application/json".toMediaType()
 
@@ -54,7 +64,7 @@ class DaytonaClient(
             "DELETE" -> reqBuilder.delete()
             else -> reqBuilder.get()
         }
-        httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+        httpClient.newCall(reqBuilder.build()).executeCancellable(activeCalls) { resp ->
             resp.code to resp.body?.string().orEmpty()
         }
     }
@@ -75,7 +85,7 @@ class DaytonaClient(
         projectId: String = "",
         apiKey: String,
         apiUrl: String? = null,
-    ): Result<String> = runCatching {
+    ): Result<String> = suspendRunCatching {
         val base = normalizeBaseUrl(apiUrl)
         var existingId: String? = null
         var existingState = ""
@@ -124,7 +134,7 @@ class DaytonaClient(
             val (code, raw) = daytonaRequest("$base/sandbox/${URLEncoder.encode(existingId, "UTF-8")}", apiKey)
             if (code in 200..299) {
                 val st = json.parseToJsonElement(raw).jsonObject["state"]?.jsonPrimitive?.contentOrNull.orEmpty().lowercase()
-                if (st == "started" || st == "running") return@runCatching existingId
+                if (st == "started" || st == "running") return@suspendRunCatching existingId
                 if (st == "error" || st == "destroyed" || st == "build_failed") error("Daytona sandbox state: $st")
             }
             delay(1400)
@@ -135,7 +145,7 @@ class DaytonaClient(
     suspend fun resolveToolboxBaseUrl(sandboxId: String, apiKey: String, apiUrl: String? = null): String {
         val base = normalizeBaseUrl(apiUrl)
         val encId = URLEncoder.encode(sandboxId, "UTF-8")
-        runCatching {
+        suspendRunCatching {
             val (code, raw) = daytonaRequest("$base/sandbox/$encId/toolbox-proxy-url", apiKey)
             if (code in 200..299) {
                 val obj = json.parseToJsonElement(raw).jsonObject
@@ -227,7 +237,7 @@ class DaytonaClient(
     suspend fun pullTreeAndFiles(
         sandboxId: String,
         toolboxBaseUrl: String? = null,
-        maxFiles: Int = 45,
+        maxFiles: Int = 500,
         apiKey: String,
         apiUrl: String? = null,
     ): Result<Pair<List<String>, List<Pair<String, String>>>> =
@@ -235,7 +245,7 @@ class DaytonaClient(
 
     suspend fun pullWorkspaceFiles(
         sandboxId: String,
-        maxFiles: Int = 40,
+        maxFiles: Int = 500,
         apiKey: String,
         apiUrl: String? = null,
     ): Result<List<Pair<String, String>>> =
@@ -262,7 +272,7 @@ class DaytonaClient(
         repo: String,
         branch: String = "main",
         githubToken: String = "",
-        maxWorkspaceFiles: Int = 40,
+        maxWorkspaceFiles: Int = 500,
         apiKey: String,
         apiUrl: String? = null,
     ): DaytonaCloneResult = cloneGitHubIntoSandboxImpl(

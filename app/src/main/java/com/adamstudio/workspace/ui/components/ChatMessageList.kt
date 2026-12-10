@@ -298,21 +298,22 @@ fun ChatMessageList(
                     )
                 } else {
                     val isActiveStreaming = activeStreamMsgId == msg.id
-                    val effectiveContent = if (isActiveStreaming) streamState.content else msg.content
-                    val effectiveThought = if (isActiveStreaming) streamState.thought else msg.thought.orEmpty()
-                    val effectiveTools = if (isActiveStreaming) streamState.toolEvents else msg.toolEvents.orEmpty()
-                    val effectiveAttachments = if (isActiveStreaming) {
+                    val hasLiveOverlay = isActiveStreaming || (streamState.messageId == msg.id && !msg.stopped)
+                    val effectiveContent = if (hasLiveOverlay) streamState.content else msg.content
+                    val effectiveThought = if (hasLiveOverlay) streamState.thought else msg.thought.orEmpty()
+                    val effectiveTools = if (hasLiveOverlay) streamState.toolEvents else msg.toolEvents.orEmpty()
+                    val effectiveAttachments = if (hasLiveOverlay) {
                         streamState.attachments.ifEmpty { msg.attachments.orEmpty() }
                     } else {
                         msg.attachments.orEmpty()
                     }
-                    val effectiveClarification = if (isActiveStreaming) streamState.clarification else msg.clarification
+                    val effectiveClarification = if (hasLiveOverlay) streamState.clarification else msg.clarification
                     val rawEffectivePlan = when {
-                        isActiveStreaming -> streamState.plan ?: msg.plan
+                        hasLiveOverlay -> streamState.plan ?: msg.plan
                         msg.id == latestPlanMsgId && workspacePlan != null -> workspacePlan
                         else -> msg.plan
                     }
-                    val isSupersededIncompletePlan = !isActiveStreaming &&
+                    val isSupersededIncompletePlan = !hasLiveOverlay &&
                         msg.id != latestPlanMsgId &&
                         rawEffectivePlan != null &&
                         rawEffectivePlan.status != "ready" &&
@@ -322,15 +323,15 @@ fun ChatMessageList(
                                 rawEffectivePlan.tasks.any { oldT -> latestPlanRef.tasks.any { it.id == oldT.id } }
                             )
                     val effectivePlan = if (isSupersededIncompletePlan) null else rawEffectivePlan
-                    val effectiveGrounding = if (isActiveStreaming) streamState.grounding else msg.grounding
-                    val effectiveUsage = if (isActiveStreaming) streamState.usage else msg.usage
-                    val effectiveMetrics = if (isActiveStreaming) streamState.metrics else msg.metrics
+                    val effectiveGrounding = if (hasLiveOverlay) streamState.grounding else msg.grounding
+                    val effectiveUsage = if (hasLiveOverlay) streamState.usage else msg.usage
+                    val effectiveMetrics = if (hasLiveOverlay) streamState.metrics else msg.metrics
 
                     AssistantMessageCard(
                         message = msg,
                         isStreaming = isActiveStreaming,
                         isHighlighted = isMsgHighlighted,
-                        statusText = if (isActiveStreaming) streamState.statusText else "",
+                        statusText = if (hasLiveOverlay) streamState.statusText else "",
                         content = effectiveContent,
                         thought = effectiveThought,
                         toolEvents = effectiveTools,

@@ -163,6 +163,7 @@ internal fun StudioViewModel.fixErrorWithAiImpl(errorMsg: String, contextTitle: 
 
 internal fun StudioViewModel.startAssistantGeneration(baseConv: Conversation, continueFromMsg: ChatMessage?) {
     streamJob?.cancel()
+    val myGen = streamGeneration.incrementAndGet()
     val currentCfg = settings.value
     val assistantMsgId = continueFromMsg?.id ?: StudioFormatUtils.generateId()
     val placeholderAssistant = continueFromMsg?.copy(isStreaming = true, stopped = false, error = null)
@@ -183,50 +184,6 @@ internal fun StudioViewModel.startAssistantGeneration(baseConv: Conversation, co
     val initialConv = baseConv.copy(messages = savedMessages, updatedAt = System.currentTimeMillis())
 
     streamJob = viewModelScope.launch {
-        settingsStore.saveActiveConversationId(initialConv.id)
-        repository.saveConversation(initialConv)
-
-        // Auto Smart-Rolling Compaction if needed
-        var workingConv = initialConv
-        val resolvedCtx = ContextManagerEngine.resolveEffectiveContextConfig(currentCfg, workingConv)
-        val assistantIndex = workingConv.messages.indexOfFirst { it.id == assistantMsgId }
-        val historyMsgs = if (assistantIndex >= 0) {
-            workingConv.messages.take(assistantIndex)
-        } else {
-            workingConv.messages.dropLast(1)
-        }
-        if (resolvedCtx.contextMode == ContextMode.SMART_ROLLING && resolvedCtx.autoSummarize) {
-            val windowStart = max(0, historyMsgs.size - resolvedCtx.recentMessages)
-            val archived = workingConv.compactedContext?.archivedCount ?: 0
-            if (windowStart - archived >= resolvedCtx.compactBatchSize) {
-                val sliceToArchive = historyMsgs.subList(archived, windowStart)
-                geminiEngine.compactContextIncremental(
-                    messagesToCompact = sliceToArchive,
-                    existingSummary = workingConv.compactedContext?.summaryPrefix,
-                    model = workingConv.model,
-                    rawApiKeys = currentCfg.apiKey,
-                    onProgress = { p ->
-                        _streamState.value = _streamState.value.copy(
-                            conversationId = workingConv.id,
-                            messageId = assistantMsgId,
-                            isStreaming = true,
-                            statusText = p,
-                        )
-                    },
-                ).onSuccess { mergedSummary ->
-                    val nextCompacted = CompactedContextState(
-                        mode = "ai-summary",
-                        summaryPrefix = mergedSummary,
-                        keepRecentCount = resolvedCtx.recentMessages,
-                        archivedCount = windowStart,
-                        estimatedTokens = StudioFormatUtils.estimateTokens(mergedSummary),
-                    )
-                    workingConv = workingConv.copy(compactedContext = nextCompacted)
-                    repository.saveConversation(workingConv)
-                }
-            }
-        }
-
         val startMs = System.currentTimeMillis()
         var firstTokenAt: Long? = null
         val streamLock = Any()
@@ -237,12 +194,12 @@ internal fun StudioViewModel.startAssistantGeneration(baseConv: Conversation, co
         var generatedAttachments = continueFromMsg?.attachments.orEmpty()
         var clarification: EmergentClarification? = continueFromMsg?.clarification
         var plan: EmergentPlan? = continueFromMsg?.plan
-            ?: workingConv.workspace?.plan?.takeIf { continueFromMsg != null }
+            ?: baseConv.workspace?.plan?.takeIf { continueFromMsg != null }
         var grounding: GroundingMetadataInfo? = continueFromMsg?.grounding
         var usage: TokenUsage? = continueFromMsg?.usage
-        var latestWs: VirtualWorkspace? = workingConv.workspace
+        var latestWs: VirtualWorkspace? = baseConv.workspace
         var latestStatusText = ""
-        var usedModel = workingConv.model
+        var usedModel = baseConv.model
         var finishedWithError: String? = null
         var incompleteReason: String? = null
         var lastEmitAtMs = 0L
@@ -251,6 +208,19 @@ internal fun StudioViewModel.startAssistantGeneration(baseConv: Conversation, co
         var pendingCheckpointJob: Job? = null
         var stateVersion = 1L
         var savedVersion = 0L
+        var lastNotifUpdateAt = 0L
+        var stopRequested = false
+        var workingConv = initialConv
+
+        activeStopImmediateHook = {
+            synchronized(streamLock) {
+                stopRequested = true
+                pendingEmitJob?.cancel()
+                pendingEmitJob = null
+                pendingCheckpointJob?.cancel()
+                pendingCheckpointJob = null
+            }
+        }
 
         _streamState.value = ActiveStreamState(
             conversationId = workingConv.id,
@@ -361,6 +331,7 @@ internal fun StudioViewModel.startAssistantGeneration(baseConv: Conversation, co
         }
 
         fun pushSnapshotLocked() {
+            if (stopRequested || streamGeneration.get() != myGen) return
             val nowMs = System.currentTimeMillis()
             val elapsed = max(1L, nowMs - startMs)
             val approxOutTokens = (contentBuf.length + thoughtBuf.length + 3) / 4
@@ -391,6 +362,7 @@ internal fun StudioViewModel.startAssistantGeneration(baseConv: Conversation, co
         fun requestSnapshotEmit(immediate: Boolean = false, status: String? = null) {
             val minIntervalMs = 55L
             synchronized(streamLock) {
+                if (stopRequested || streamGeneration.get() != myGen) return
                 if (status != null) {
                     latestStatusText = status
                 }
@@ -447,21 +419,8 @@ internal fun StudioViewModel.startAssistantGeneration(baseConv: Conversation, co
             }.trim()
         }
 
-        val latestPrompt = historyMsgs.lastOrNull()?.content.orEmpty()
-        val apiHistory = withContext(Dispatchers.Default) {
-            ContextManagerEngine.buildEffectiveApiHistory(
-                messages = historyMsgs,
-                compacted = workingConv.compactedContext,
-                cfg = resolvedCtx,
-                latestUserPrompt = latestPrompt,
-                maxHistoryMessages = currentCfg.maxHistoryMessages,
-            )
-        }
-
-        val maxAttemptRetries = if (currentCfg.autoContinueOnError) currentCfg.autoContinueMaxRetries else 1
-        var attempt = 0
-        var lastNotifUpdateAt = 0L
         fun updateAgentNotification(detail: String, forceNotif: Boolean = false) {
+            if (stopRequested || streamGeneration.get() != myGen) return
             val nowMs = System.currentTimeMillis()
             if (!forceNotif && nowMs - lastNotifUpdateAt < 1800L) return
             lastNotifUpdateAt = nowMs
@@ -473,9 +432,60 @@ internal fun StudioViewModel.startAssistantGeneration(baseConv: Conversation, co
             AgentForegroundService.startOrUpdate(getApplication(), modeTitle, detail)
         }
 
-        updateAgentNotification("Menghubungkan ke ${ModelCatalog.getModelInfo(workingConv.model).name}…", forceNotif = true)
-
         try {
+            settingsStore.saveActiveConversationId(initialConv.id)
+            repository.saveConversation(initialConv)
+
+            // Auto Smart-Rolling Compaction if needed
+            val resolvedCtx = ContextManagerEngine.resolveEffectiveContextConfig(currentCfg, workingConv)
+            val assistantIndex = workingConv.messages.indexOfFirst { it.id == assistantMsgId }
+            val historyMsgs = if (assistantIndex >= 0) {
+                workingConv.messages.take(assistantIndex)
+            } else {
+                workingConv.messages.dropLast(1)
+            }
+            if (resolvedCtx.contextMode == ContextMode.SMART_ROLLING && resolvedCtx.autoSummarize) {
+                val windowStart = max(0, historyMsgs.size - resolvedCtx.recentMessages)
+                val archived = workingConv.compactedContext?.archivedCount ?: 0
+                if (windowStart - archived >= resolvedCtx.compactBatchSize) {
+                    val sliceToArchive = historyMsgs.subList(archived, windowStart)
+                    geminiEngine.compactContextIncremental(
+                        messagesToCompact = sliceToArchive,
+                        existingSummary = workingConv.compactedContext?.summaryPrefix,
+                        model = workingConv.model,
+                        rawApiKeys = currentCfg.apiKey,
+                        onProgress = { p ->
+                            requestSnapshotEmit(immediate = true, status = p)
+                        },
+                    ).onSuccess { mergedSummary ->
+                        val nextCompacted = CompactedContextState(
+                            mode = "ai-summary",
+                            summaryPrefix = mergedSummary,
+                            keepRecentCount = resolvedCtx.recentMessages,
+                            archivedCount = windowStart,
+                            estimatedTokens = StudioFormatUtils.estimateTokens(mergedSummary),
+                        )
+                        workingConv = workingConv.copy(compactedContext = nextCompacted)
+                        repository.saveConversation(workingConv)
+                    }
+                }
+            }
+
+            val latestPrompt = historyMsgs.lastOrNull()?.content.orEmpty()
+            val apiHistory = withContext(Dispatchers.Default) {
+                ContextManagerEngine.buildEffectiveApiHistory(
+                    messages = historyMsgs,
+                    compacted = workingConv.compactedContext,
+                    cfg = resolvedCtx,
+                    latestUserPrompt = latestPrompt,
+                    maxHistoryMessages = currentCfg.maxHistoryMessages,
+                )
+            }
+
+            val maxAttemptRetries = if (currentCfg.autoContinueOnError) currentCfg.autoContinueMaxRetries else 1
+            var attempt = 0
+            updateAgentNotification("Menghubungkan ke ${ModelCatalog.getModelInfo(workingConv.model).name}…", forceNotif = true)
+
             while (attempt < maxAttemptRetries) {
                 attempt += 1
                 finishedWithError = null
@@ -705,11 +715,14 @@ internal fun StudioViewModel.startAssistantGeneration(baseConv: Conversation, co
                 )
             }
         } finally {
-            activeCheckpointFlusher = null
-            pendingEmitJob?.cancel()
-            pendingCheckpointJob?.cancel()
-            AgentForegroundService.stop(getApplication())
-            _streamState.value = ActiveStreamState()
+            if (streamGeneration.get() == myGen) {
+                activeCheckpointFlusher = null
+                activeStopImmediateHook = null
+                pendingEmitJob?.cancel()
+                pendingCheckpointJob?.cancel()
+                AgentForegroundService.stop(getApplication())
+                _streamState.value = ActiveStreamState()
+            }
         }
     }
 }

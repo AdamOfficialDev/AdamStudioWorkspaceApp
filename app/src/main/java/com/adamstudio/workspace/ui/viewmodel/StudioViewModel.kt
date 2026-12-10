@@ -61,6 +61,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
 import kotlin.math.min
 
@@ -399,6 +400,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     val highlightedMessageId: StateFlow<String?> = _highlightedMessageId.asStateFlow()
 
     internal var streamJob: Job? = null
+    internal val streamGeneration = AtomicLong(0L)
+    @Volatile
+    internal var activeStopImmediateHook: (() -> Unit)? = null
     internal var recordingTimerJob: Job? = null
     internal var usingAndroidRecognizer = false
     @Volatile
@@ -441,6 +445,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         flushActiveStreamCheckpoint()
         AgentForegroundService.stopStreamHandler = null
         AgentForegroundService.stop(getApplication())
+        geminiEngine.cancelActiveRequests()
+        daytonaClient.cancelActiveRequests()
+        gitHubClient.cancelActiveRequests()
         streamJob?.cancel()
         wavRecorder.cancel()
         speechHelper.stop()
@@ -707,7 +714,17 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun fixErrorWithAi(errorMsg: String, contextTitle: String) = fixErrorWithAiImpl(errorMsg, contextTitle)
 
     fun stopStreaming() {
+        streamGeneration.incrementAndGet()
+        val cur = _streamState.value
+        if (cur.isStreaming) {
+            _streamState.value = cur.copy(isStreaming = false, statusText = "Dihentikan")
+        }
+        activeStopImmediateHook?.invoke()
+        geminiEngine.cancelActiveRequests()
+        daytonaClient.cancelActiveRequests()
+        gitHubClient.cancelActiveRequests()
         streamJob?.cancel()
+        AgentForegroundService.stop(getApplication())
     }
 
     // Artifacts & Emergent Workspace IDE Actions

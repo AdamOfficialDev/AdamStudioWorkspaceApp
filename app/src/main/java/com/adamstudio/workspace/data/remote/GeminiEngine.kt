@@ -17,12 +17,15 @@ import com.adamstudio.workspace.domain.WorkspaceEngine
 import com.adamstudio.workspace.domain.WorkspaceGitEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.coroutineContext
 
@@ -57,6 +60,14 @@ class GeminiEngine(
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
         .build()
+
+    internal val activeCalls: MutableSet<Call> = ConcurrentHashMap.newKeySet()
+
+    fun cancelActiveRequests() {
+        activeCalls.toList().forEach { call ->
+            runCatching { call.cancel() }
+        }
+    }
 
     internal val mediaJson = "application/json; charset=utf-8".toMediaType()
 
@@ -254,6 +265,7 @@ class GeminiEngine(
 
             val responseParts = JSONArray()
             for (fc in result.functionCalls) {
+                coroutineContext.ensureActive()
                 val toolId = StudioFormatUtils.generateId()
                 val argsSummary = summarizeToolArgs(fc.name, fc.args)
                 var trace = ToolTraceItem(
@@ -305,6 +317,7 @@ class GeminiEngine(
                         onStatus = { msg -> callbacks.onStatus(msg) },
                     )
                 }
+                coroutineContext.ensureActive()
 
                 if (execOutput.first && (fc.name == "workspace_init_project" || fc.name == "workspace_write_file" || fc.name == "workspace_patch_file")) {
                     wroteFilesInRun = true

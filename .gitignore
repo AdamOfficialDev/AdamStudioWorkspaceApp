@@ -10,4 +10,5 @@ release.keystore
 .env
 *.local
 .DS_Store
+public/assets/aistudio/
 

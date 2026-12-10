@@ -55,7 +55,13 @@ internal fun StudioViewModel.cloneGitHubRepoIntoEmergentWorkspaceImpl() {
     val gh = conv.githubProject ?: return
     viewModelScope.launch {
         showToast("Mengklon ${gh.owner}/${gh.repo} ke Workspace…")
-        val res = gitHubClient.cloneRepoFiles(gh.owner, gh.repo, gh.branch, settings.value.githubToken)
+        val res = gitHubClient.cloneRepoFiles(
+            owner = gh.owner,
+            repo = gh.repo,
+            branch = gh.branch,
+            token = settings.value.githubToken,
+            maxFiles = 1500,
+        )
         res.onSuccess { files ->
             var ws = conv.workspace ?: WorkspaceEngine.createEmptyWorkspace()
             files.forEach { (p, c) ->
@@ -69,7 +75,12 @@ internal fun StudioViewModel.cloneGitHubRepoIntoEmergentWorkspaceImpl() {
                 )
             )
             _workspaceSheetOpen.value = true
-            showToast("${files.size} file siap di Emergent IDE")
+            val note = if (gh.totalFiles > files.size) {
+                "${files.size}/${gh.totalFiles} file siap di Emergent IDE"
+            } else {
+                "${files.size} file siap di Emergent IDE"
+            }
+            showToast(note)
         }.onFailure { err ->
             showToast(err.message ?: "Gagal klon repo")
         }

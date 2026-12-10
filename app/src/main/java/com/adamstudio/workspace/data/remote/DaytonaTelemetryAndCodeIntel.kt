@@ -1,6 +1,9 @@
 package com.adamstudio.workspace.data.remote
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
@@ -489,15 +492,17 @@ internal suspend fun DaytonaClient.execShellWithCwdStreamingImpl(
             toolboxBaseUrl = tb,
         ) to nextCwd
     } finally {
-        runCatching {
-            execCommand(
-                sandboxId = sandboxId,
-                toolboxBaseUrl = tb,
-                command = "rm -f \"$logFile\" \"$ecFile\" \"$pwdFile\" \"$pidFile\" \"/tmp/adam-cmd-$runId.sh\"",
-                timeoutSec = 15,
-                apiKey = apiKey,
-                apiUrl = apiUrl,
-            )
+        CoroutineScope(Dispatchers.IO).launch {
+            runCatching {
+                execCommand(
+                    sandboxId = sandboxId,
+                    toolboxBaseUrl = tb,
+                    command = "rm -f \"$logFile\" \"$ecFile\" \"$pwdFile\" \"$pidFile\" \"/tmp/adam-cmd-$runId.sh\"",
+                    timeoutSec = 15,
+                    apiKey = apiKey,
+                    apiUrl = apiUrl,
+                )
+            }
         }
     }
 }
@@ -509,11 +514,11 @@ internal suspend fun DaytonaClient.inspectVmTelemetryImpl(
     targetPort: Int = 5173,
     apiKey: String,
     apiUrl: String? = null,
-): Result<DaytonaVmTelemetry> = runCatching {
+): Result<DaytonaVmTelemetry> = suspendRunCatching {
     val base = normalizeBaseUrl(apiUrl)
     var sandboxState = "started"
     var metaMemGb: Int? = null
-    runCatching {
+    suspendRunCatching {
         val (code, raw) = daytonaRequest("$base/sandbox/${URLEncoder.encode(sandboxId, "UTF-8")}", apiKey)
         if (code in 200..299) {
             val obj = json.parseToJsonElement(raw).jsonObject
@@ -619,7 +624,7 @@ internal suspend fun DaytonaClient.readEnvFileImpl(
     sandboxId: String,
     apiKey: String,
     apiUrl: String? = null,
-): Result<String> = runCatching {
+): Result<String> = suspendRunCatching {
     val cmd = "if [ -f \"\$HOME/adam-app/.env\" ]; then cat \"\$HOME/adam-app/.env\"; else echo ''; fi"
     val res = execCommand(sandboxId, null, cmd, timeoutSec = 20, apiKey = apiKey, apiUrl = apiUrl)
     if (res.exitCode != 0) error(res.output.ifBlank { "Gagal membaca .env dari VM" })
@@ -631,7 +636,7 @@ internal suspend fun DaytonaClient.writeEnvFileImpl(
     envContent: String,
     apiKey: String,
     apiUrl: String? = null,
-): Result<Unit> = runCatching {
+): Result<Unit> = suspendRunCatching {
     val b64 = toB64(envContent)
     val cmd = "mkdir -p \"\$HOME/adam-app\" && printf '%s' '$b64' | base64 -d > \"\$HOME/adam-app/.env\""
     val res = execCommand(sandboxId, null, cmd, timeoutSec = 20, apiKey = apiKey, apiUrl = apiUrl)
@@ -662,7 +667,7 @@ internal suspend fun DaytonaClient.indexWorkspaceCodeImpl(
     toolboxBaseUrl: String? = null,
     apiKey: String,
     apiUrl: String? = null,
-): Result<String> = runCatching {
+): Result<String> = suspendRunCatching {
     val tb = ensureCodeIntelScript(sandboxId, toolboxBaseUrl, apiKey, apiUrl)
     val res = execCommand(sandboxId, tb, "python3 /tmp/.adam_code_intel.py index", timeoutSec = 30, apiKey = apiKey, apiUrl = apiUrl)
     if (res.exitCode != 0) error(res.output.ifBlank { "Gagal indexing Python di VM" })
@@ -679,7 +684,7 @@ internal suspend fun DaytonaClient.locateCodeInSandboxImpl(
     includeSnippet: Boolean = true,
     apiKey: String,
     apiUrl: String? = null,
-): Result<String> = runCatching {
+): Result<String> = suspendRunCatching {
     val tb = ensureCodeIntelScript(sandboxId, toolboxBaseUrl, apiKey, apiUrl)
     val payloadJson = JSONObject()
         .put("query", query)
@@ -708,7 +713,7 @@ internal suspend fun DaytonaClient.outlineFileInSandboxImpl(
     query: String = "",
     apiKey: String,
     apiUrl: String? = null,
-): Result<String> = runCatching {
+): Result<String> = suspendRunCatching {
     val tb = ensureCodeIntelScript(sandboxId, toolboxBaseUrl, apiKey, apiUrl)
     val payloadJson = JSONObject()
         .put("path", filePath)

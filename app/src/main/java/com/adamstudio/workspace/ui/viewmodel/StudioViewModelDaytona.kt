@@ -273,15 +273,16 @@ internal fun StudioViewModel.pullFilesFromDaytonaImpl() {
     _daytonaCommandLabel.value = "Mengambil file dari Daytona VM"
     viewModelScope.launch {
         val started = System.currentTimeMillis()
-        val res = daytonaClient.pullWorkspaceFiles(
+        val res = daytonaClient.pullTreeAndFiles(
             sandboxId = sbId,
+            maxFiles = 500,
             apiKey = cfg.daytonaApiKey,
             apiUrl = cfg.daytonaApiUrl,
         )
         _daytonaBusy.value = false
         _daytonaCommandLabel.value = ""
         val duration = System.currentTimeMillis() - started
-        res.onSuccess { pulled ->
+        res.onSuccess { (allPaths, pulled) ->
             val latestConv = activeConversation.value ?: conv
             var updatedWs = latestConv.workspace ?: ws
             pulled.forEach { (p, content) ->
@@ -289,8 +290,8 @@ internal fun StudioViewModel.pullFilesFromDaytonaImpl() {
             }
             updatedWs = updatedWs.copy(
                 vmBacked = true,
-                vmFileTree = pulled.map { it.first }.sorted(),
-                vmTotalFiles = pulled.size,
+                vmFileTree = allPaths.ifEmpty { pulled.map { it.first }.sorted() },
+                vmTotalFiles = if (allPaths.isNotEmpty()) allPaths.size else pulled.size,
             )
             repository.saveConversation(latestConv.copy(workspace = updatedWs, updatedAt = System.currentTimeMillis()))
             appendTerminalEntry(
@@ -298,7 +299,7 @@ internal fun StudioViewModel.pullFilesFromDaytonaImpl() {
                     id = StudioFormatUtils.generateId(),
                     kind = "success",
                     command = "pull-from-vm",
-                    output = "Berhasil menarik ${pulled.size} file dari Daytona VM ke IDE lokal.",
+                    output = "Berhasil menarik ${pulled.size} file (dari ${updatedWs.vmTotalFiles} total path VM) ke IDE lokal.",
                     durationMs = duration,
                     exitCode = 0,
                 )

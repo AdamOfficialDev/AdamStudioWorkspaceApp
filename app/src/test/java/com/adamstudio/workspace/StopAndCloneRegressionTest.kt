@@ -1,0 +1,150 @@
+package com.adamstudio.workspace
+
+import com.adamstudio.workspace.data.model.WorkspaceFile
+import com.adamstudio.workspace.data.remote.GitHubClient
+import com.adamstudio.workspace.data.remote.executeCancellable
+import com.adamstudio.workspace.data.remote.suspendRunCatching
+import com.adamstudio.workspace.domain.WorkspaceEngine
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import okhttp3.Call
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.net.ServerSocket
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+class StopAndCloneRegressionTest {
+
+    @Test
+    fun suspendRunCatching_rethrowsCancellationException() {
+        var caughtCancellation = false
+        try {
+            suspendRunCatching<String> {
+                throw CancellationException("stopped by user")
+            }
+        } catch (_: CancellationException) {
+            caughtCancellation = true
+        }
+        assertTrue("suspendRunCatching must rethrow CancellationException", caughtCancellation)
+    }
+
+    @Test
+    fun executeCancellable_abortsBlockedSocketImmediately() = runBlocking {
+        ServerSocket(0).use { server ->
+            val port = server.localPort
+            val acceptThread = Thread {
+                runCatching {
+                    server.accept().use { sock ->
+                        // Hold socket open without sending headers to simulate hung SSE/VM call
+                        Thread.sleep(5_000)
+                        sock.getOutputStream()
+                    }
+                }
+            }.apply { isDaemon = true; start() }
+
+            val client = OkHttpClient.Builder()
+                .connectTimeout(5, TimeUnit.SECONDS)
+                .readTimeout(30, TimeUnit.SECONDS)
+                .build()
+            val activeCalls = ConcurrentHashMap.newKeySet<Call>()
+            var cancelledImmediately = false
+
+            val job = launch(Dispatchers.IO) {
+                try {
+                    val req = Request.Builder().url("http://127.0.0.1:$port/stream").get().build()
+                    client.newCall(req).executeCancellable(activeCalls) { resp ->
+                        resp.body?.string()
+                    }
+                } catch (_: CancellationException) {
+                    cancelledImmediately = true
+                }
+            }
+
+            delay(150)
+            val stopAt = System.currentTimeMillis()
+            activeCalls.toList().forEach { runCatching { it.cancel() } }
+            job.cancel()
+            job.join()
+            val elapsedMs = System.currentTimeMillis() - stopAt
+
+            assertTrue("Cancelled call should propagate CancellationException", cancelledImmediately)
+            assertTrue("Stop cancellation should finish well under 1s, took ${elapsedMs}ms", elapsedMs < 1_000)
+            assertTrue("activeCalls set should be cleaned up", activeCalls.isEmpty())
+            acceptThread.interrupt()
+        }
+    }
+
+    @Test
+    fun extractCloneableEntriesFromZipBytes_keepsFullRepoBeyond45Files() {
+        val baos = ByteArrayOutputStream()
+        val expectedPaths = mutableListOf<String>()
+        ZipOutputStream(baos).use { zos ->
+            val rootPrefix = "adam-repo-deadbeef1234/"
+            fun putText(rel: String, text: String, track: Boolean = true) {
+                zos.putNextEntry(ZipEntry(rootPrefix + rel))
+                zos.write(text.toByteArray(StandardCharsets.UTF_8))
+                zos.closeEntry()
+                if (track) expectedPaths.add(rel)
+            }
+
+            putText("package.json", "{\"name\":\"demo\"}")
+            putText("vite.config.mts", "export default {}")
+            putText("src/App.tsx", "export default function App(){return null}")
+            for (i in 1..20) {
+                putText("src/components/ui/comp-$i.tsx", "export const Comp$i = () => null;")
+            }
+            for (i in 1..25) {
+                putText("src/lib/util-$i.ts", "export const util$i = $i;")
+            }
+            for (i in 1..10) {
+                putText("src/hooks/useHook$i.ts", "export function useHook$i(){return $i}")
+            }
+            // Should be skipped
+            putText("node_modules/react/index.js", "ignored", track = false)
+            putText("package-lock.json", "{}", track = false)
+            putText(".git/HEAD", "ref: refs/heads/main", track = false)
+        }
+
+        val client = GitHubClient()
+        val extracted = client.extractCloneableEntriesFromZipBytes(baos.toByteArray(), maxFiles = 1500)
+        val extractedPaths = extracted.map { it.first }.toSet()
+
+        assertEquals(expectedPaths.size, extracted.size)
+        assertTrue("Expected > 55 files, got ${extracted.size}", extracted.size >= 58)
+        assertTrue(extractedPaths.contains("src/components/ui/comp-20.tsx"))
+        assertTrue(extractedPaths.contains("src/lib/util-25.ts"))
+        assertTrue(extractedPaths.contains("src/hooks/useHook10.ts"))
+        assertFalse(extractedPaths.any { it.startsWith("node_modules/") || it.startsWith(".git/") || it == "package-lock.json" })
+    }
+
+    @Test
+    fun scaffoldRunnableProjectFiles_preservesMtsMjsCjsConfigsAndAllModules() {
+        val wsFiles = linkedMapOf(
+            "package.json" to WorkspaceFile("package.json", "{\"name\":\"demo\",\"dependencies\":{\"vite\":\"^5.0.0\"}}", "json"),
+            "vite.config.mts" to WorkspaceFile("vite.config.mts", "// custom mts config", "typescript"),
+            "tailwind.config.mjs" to WorkspaceFile("tailwind.config.mjs", "// custom mjs config", "javascript"),
+            "postcss.config.mjs" to WorkspaceFile("postcss.config.mjs", "// custom postcss mjs", "javascript"),
+            "src/components/ui/button.tsx" to WorkspaceFile("src/components/ui/button.tsx", "export const Button = () => null;", "tsx"),
+            "src/lib/utils.ts" to WorkspaceFile("src/lib/utils.ts", "export const cn = () => '';", "typescript"),
+        )
+        val scaffolded = WorkspaceEngine.scaffoldRunnableProjectFiles(wsFiles, "Demo").toMap()
+
+        assertFalse("Should not generate duplicate vite.config.ts when vite.config.mts exists", scaffolded.containsKey("vite.config.ts"))
+        assertFalse("Should not generate duplicate tailwind.config.js when tailwind.config.mjs exists", scaffolded.containsKey("tailwind.config.js"))
+        assertFalse("Should not generate duplicate postcss.config.js when postcss.config.mjs exists", scaffolded.containsKey("postcss.config.js"))
+        assertTrue(scaffolded.containsKey("src/components/ui/button.tsx"))
+        assertTrue(scaffolded.containsKey("src/lib/utils.ts"))
+    }
+}

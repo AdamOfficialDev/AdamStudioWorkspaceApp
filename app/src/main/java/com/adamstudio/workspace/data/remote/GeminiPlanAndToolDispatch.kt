@@ -670,7 +670,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
                 daytonaClient.pullTreeAndFiles(
                     sandboxId = sbId,
                     toolboxBaseUrl = exec.toolboxBaseUrl,
-                    maxFiles = 45,
+                    maxFiles = 500,
                     apiKey = settings.daytonaApiKey,
                     apiUrl = settings.daytonaApiUrl,
                 ).onSuccess { (allPaths, pulledFiles) ->
