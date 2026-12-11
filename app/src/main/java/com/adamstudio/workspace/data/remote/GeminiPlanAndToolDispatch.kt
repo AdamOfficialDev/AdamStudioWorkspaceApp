@@ -99,6 +99,12 @@ internal fun buildActivePlanSystemSection(
         plan.architectureNotes?.takeIf { it.isNotBlank() }?.let { notes ->
             appendLine("Kontrak Arsitektur: $notes")
         }
+        plan.designContract?.takeIf { it.isNotBlank() }?.let { design ->
+            appendLine("Kontrak Desain (WAJIB KONSISTEN): $design")
+        }
+        plan.apiContract?.takeIf { it.isNotBlank() }?.let { api ->
+            appendLine("Kontrak API & Data (WAJIB KONSISTEN): $api")
+        }
         appendLine("Daftar Task (pakai `taskId` persis di bawah saat memanggil `emergent_update_task`):")
         plan.tasks.forEachIndexed { idx, t ->
             val detailSuffix = t.detail?.takeIf { it.isNotBlank() }?.let { " — $it" }.orEmpty()
@@ -127,6 +133,8 @@ internal fun mergePlanPreservingProgress(
     incomingStack: List<String>,
     incomingFilesContract: List<String> = emptyList(),
     incomingArchitectureNotes: String? = null,
+    incomingDesignContract: String? = null,
+    incomingApiContract: String? = null,
     incomingTasks: List<EmergentPlanTask>,
     explicitPlanStatus: String,
     isResumeTurn: Boolean,
@@ -190,6 +198,8 @@ internal fun mergePlanPreservingProgress(
         stack = if (incomingStack.isNotEmpty()) incomingStack else prevPlan.stack,
         filesContract = (prevPlan.filesContract + incomingFilesContract).distinct(),
         architectureNotes = incomingArchitectureNotes?.takeIf { it.isNotBlank() } ?: prevPlan.architectureNotes,
+        designContract = incomingDesignContract?.takeIf { it.isNotBlank() } ?: prevPlan.designContract,
+        apiContract = incomingApiContract?.takeIf { it.isNotBlank() } ?: prevPlan.apiContract,
         tasks = finalTasks,
         status = computedStatus,
         updatedAt = System.currentTimeMillis(),
@@ -325,6 +335,8 @@ internal suspend fun GeminiEngine.executeAgentTool(
                 .mapNotNull { WorkspaceEngine.normalizeWorkspacePath(contractArr.optString(it)).takeIf { s -> s.isNotBlank() } }
                 .distinct()
             val archNotes = args.optString("architectureNotes").trim().ifBlank { null }
+            val designContract = args.optString("designContract").trim().ifBlank { null }
+            val apiContract = args.optString("apiContract").trim().ifBlank { null }
             val tArr = args.optJSONArray("tasks") ?: JSONArray()
             val tasks = (0 until tArr.length()).mapNotNull { i ->
                 val t = tArr.optJSONObject(i) ?: return@mapNotNull null
@@ -355,6 +367,8 @@ internal suspend fun GeminiEngine.executeAgentTool(
                     incomingStack = stack,
                     incomingFilesContract = filesContract,
                     incomingArchitectureNotes = archNotes,
+                    incomingDesignContract = designContract,
+                    incomingApiContract = apiContract,
                     incomingTasks = tasks,
                     explicitPlanStatus = explicitPlanStatus,
                     isResumeTurn = isResumeTurn,
@@ -367,6 +381,8 @@ internal suspend fun GeminiEngine.executeAgentTool(
                     stack = if (stack.isNotEmpty()) stack else listOf("React", "Tailwind CSS"),
                     filesContract = filesContract,
                     architectureNotes = archNotes,
+                    designContract = designContract,
+                    apiContract = apiContract,
                     tasks = tasks,
                     status = computedStatus,
                     updatedAt = System.currentTimeMillis(),
@@ -585,7 +601,10 @@ internal suspend fun GeminiEngine.executeAgentTool(
             if (p.isBlank()) return AgentToolResult(false, JSONObject().put("error", "Path file wajib diisi."))
             val nextWs = WorkspaceEngine.upsertWorkspaceFile(ws, p, content)
             onWorkspaceUpdate(nextWs)
-            okRes(JSONObject().put("ok", true).put("path", p).put("bytes", content.length).put("summary", "Write $p"))
+            val impacted = WorkspaceToolHelpers.findFileDependents(nextWs.files, listOf(p))[p].orEmpty()
+            val resp = JSONObject().put("ok", true).put("path", p).put("bytes", content.length).put("summary", "Write $p")
+            if (impacted.isNotEmpty()) resp.put("impactedFiles", JSONArray(impacted))
+            okRes(resp)
         }
 
         "workspace_write_files" -> {
@@ -620,6 +639,8 @@ internal suspend fun GeminiEngine.executeAgentTool(
                 return AgentToolResult(false, JSONObject().put("error", "Tidak ada path file yang valid di 'files'."))
             }
             onWorkspaceUpdate(nextWs)
+            val impactedMap = WorkspaceToolHelpers.findFileDependents(nextWs.files, writtenPaths)
+            val allImpacted = impactedMap.values.flatten().filterNot { it in writtenPaths }.distinct()
             val resp = JSONObject()
                 .put("ok", true)
                 .put("written", detailsArr)
@@ -632,6 +653,9 @@ internal suspend fun GeminiEngine.executeAgentTool(
                         "Batch write ${writtenPaths.size} file (${skippedPaths.size} file dilewati >$maxWriteBatch)"
                     },
                 )
+            if (allImpacted.isNotEmpty()) {
+                resp.put("impactedFiles", JSONArray(allImpacted))
+            }
             if (skippedPaths.isNotEmpty()) {
                 resp.put("truncated", true)
                 resp.put("skippedPaths", JSONArray(skippedPaths))
@@ -666,9 +690,13 @@ internal suspend fun GeminiEngine.executeAgentTool(
             }
             res.fold(
                 onSuccess = { nextContent ->
-                    onWorkspaceUpdate(WorkspaceEngine.upsertWorkspaceFile(ws, p, nextContent))
+                    val nextWs = WorkspaceEngine.upsertWorkspaceFile(ws, p, nextContent)
+                    onWorkspaceUpdate(nextWs)
+                    val impacted = WorkspaceToolHelpers.findFileDependents(nextWs.files, listOf(p))[p].orEmpty()
                     val hunkLabel = if (patchesArr != null && patchesArr.length() > 1) " (${patchesArr.length()} hunks)" else ""
-                    okRes(JSONObject().put("ok", true).put("path", p).put("summary", "Patched $p$hunkLabel"))
+                    val resp = JSONObject().put("ok", true).put("path", p).put("summary", "Patched $p$hunkLabel")
+                    if (impacted.isNotEmpty()) resp.put("impactedFiles", JSONArray(impacted))
+                    okRes(resp)
                 },
                 onFailure = { err ->
                     AgentToolResult(false, JSONObject().put("error", err.message ?: "Patch gagal"))
@@ -678,8 +706,11 @@ internal suspend fun GeminiEngine.executeAgentTool(
 
         "workspace_delete_file" -> {
             val p = WorkspaceEngine.normalizeWorkspacePath(args.optString("path"))
+            val impactedBeforeDelete = WorkspaceToolHelpers.findFileDependents(ws.files, listOf(p))[p].orEmpty()
             onWorkspaceUpdate(WorkspaceEngine.removeWorkspaceFile(ws, p))
-            okRes(JSONObject().put("ok", true).put("path", p).put("summary", "Deleted $p"))
+            val resp = JSONObject().put("ok", true).put("path", p).put("summary", "Deleted $p")
+            if (impactedBeforeDelete.isNotEmpty()) resp.put("impactedFiles", JSONArray(impactedBeforeDelete))
+            okRes(resp)
         }
 
         "workspace_verify_project" -> {
@@ -718,6 +749,9 @@ fi
 if [ -f tsconfig.json ] && [ -x ./node_modules/.bin/tsc ]; then
   ./node_modules/.bin/tsc --noEmit 2>&1 || exit 2
 fi
+if [ -x ./node_modules/.bin/eslint ] && ls eslint.config.* .eslintrc* >/dev/null 2>&1; then
+  ./node_modules/.bin/eslint . --quiet --format unix 2>&1 || exit 4
+fi
 if node -e "const p=JSON.parse(require('fs').readFileSync('package.json','utf8'));process.exit(p.scripts&&p.scripts.build?0:1)" 2>/dev/null; then
   npm run build 2>&1 || exit 3
 fi
@@ -739,9 +773,27 @@ echo "__ADAM_VERIFY_BUILD_OK__"
                 }
                 runBuildRes.onSuccess { exec ->
                     vmBuildOutput = exec.output.takeLast(3500)
+                    val diags = WorkspaceToolHelpers.parseProjectDiagnostics(exec.output)
+                    if (diags.isNotEmpty()) {
+                        val dArr = JSONArray().apply {
+                            diags.forEach { d ->
+                                put(
+                                    JSONObject()
+                                        .put("file", d.file)
+                                        .put("line", d.line)
+                                        .put("column", d.column)
+                                        .put("code", d.code ?: "")
+                                        .put("severity", d.severity)
+                                        .put("message", d.message)
+                                )
+                            }
+                        }
+                        reportJson.put("diagnostics", dArr)
+                    }
                     if (exec.exitCode != 0 || !exec.output.contains("__ADAM_VERIFY_BUILD_OK__")) {
                         buildCheckPassed = false
-                        combinedIssues.add("Daytona VM tsc/build gagal (exit ${exec.exitCode}): ${vmBuildOutput.takeLast(500)}")
+                        val label = if (exec.exitCode == 4) "ESLint" else "tsc/build"
+                        combinedIssues.add("Daytona VM $label gagal (exit ${exec.exitCode}): ${vmBuildOutput.takeLast(500)}")
                     }
                 }.onFailure { err ->
                     buildCheckPassed = false
@@ -984,6 +1036,7 @@ echo "__ADAM_VERIFY_BUILD_OK__"
                 "$pathBootstrap\ncd ${'$'}HOME/adam-app\n$customCmd 2>&1"
             } else {
                 val runTsc = checkType == "all" || checkType == "typecheck"
+                val runLint = checkType == "all" || checkType == "lint"
                 val runBuild = checkType == "all" || checkType == "build"
                 val runTest = checkType == "test"
                 buildString {
@@ -992,6 +1045,9 @@ echo "__ADAM_VERIFY_BUILD_OK__"
                     appendLine("if [ -f package.json ] && [ ! -d node_modules ]; then (npm install --no-audit --no-fund --prefer-offline >/dev/null 2>&1 || npm install --no-audit --no-fund --legacy-peer-deps 2>&1 || exit 1); fi")
                     if (runTsc) {
                         appendLine("if [ -f tsconfig.json ] && [ -x ./node_modules/.bin/tsc ]; then ./node_modules/.bin/tsc --noEmit 2>&1 || exit 2; fi")
+                    }
+                    if (runLint) {
+                        appendLine("if [ -x ./node_modules/.bin/eslint ] && ls eslint.config.* .eslintrc* >/dev/null 2>&1; then ./node_modules/.bin/eslint . --quiet --format unix 2>&1 || exit 5; elif node -e \"const p=JSON.parse(require('fs').readFileSync('package.json','utf8'));process.exit(p.scripts&&p.scripts.lint?0:1)\" 2>/dev/null; then npm run lint 2>&1 || exit 5; fi")
                     }
                     if (runBuild) {
                         appendLine("if node -e \"const p=JSON.parse(require('fs').readFileSync('package.json','utf8'));process.exit(p.scripts&&p.scripts.build?0:1)\" 2>/dev/null; then npm run build 2>&1 || exit 3; fi")

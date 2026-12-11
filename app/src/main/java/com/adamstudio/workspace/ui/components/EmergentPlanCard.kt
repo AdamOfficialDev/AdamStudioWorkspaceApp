@@ -407,7 +407,7 @@ fun EmergentPlanCard(
                     }
 
                     // 3b. Architecture Contract & Target Files
-                    if (plan.filesContract.isNotEmpty() || !plan.architectureNotes.isNullOrBlank()) {
+                    if (plan.filesContract.isNotEmpty() || !plan.architectureNotes.isNullOrBlank() || !plan.designContract.isNullOrBlank() || !plan.apiContract.isNullOrBlank()) {
                         Surface(
                             shape = RoundedCornerShape(11.dp),
                             color = colors.background.copy(alpha = 0.52f),
@@ -449,6 +449,26 @@ fun EmergentPlanCard(
                                             lineHeight = 15.sp,
                                         ),
                                         color = colors.mutedForeground,
+                                    )
+                                }
+                                plan.designContract?.takeIf { it.isNotBlank() }?.let { design ->
+                                    MarkdownInlineText(
+                                        text = "**Design:** $design",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 10.5.sp,
+                                            lineHeight = 14.5.sp,
+                                        ),
+                                        color = colors.violet.copy(alpha = 0.92f),
+                                    )
+                                }
+                                plan.apiContract?.takeIf { it.isNotBlank() }?.let { api ->
+                                    MarkdownInlineText(
+                                        text = "**API:** $api",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 10.5.sp,
+                                            lineHeight = 14.5.sp,
+                                        ),
+                                        color = colors.emerald.copy(alpha = 0.92f),
                                     )
                                 }
                                 if (plan.filesContract.isNotEmpty()) {

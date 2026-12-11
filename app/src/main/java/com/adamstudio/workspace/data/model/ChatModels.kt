@@ -188,6 +188,8 @@ data class EmergentPlan(
     val stack: List<String> = emptyList(),
     val filesContract: List<String> = emptyList(),
     val architectureNotes: String? = null,
+    val designContract: String? = null,
+    val apiContract: String? = null,
     val tasks: List<EmergentPlanTask> = emptyList(),
     val status: String = "planning", // planning | building | verifying | ready | error
     val updatedAt: Long = System.currentTimeMillis(),

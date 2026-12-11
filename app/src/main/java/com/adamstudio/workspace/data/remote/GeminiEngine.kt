@@ -94,15 +94,15 @@ class GeminiEngine(
         "   - Buat 2-4 pertanyaan terstruktur: (a) Fitur Inti (`multiple` + `allowCustomInput: true`), (b) Gaya Visual / UX (`single`), (c) Target Pengguna / Integrasi.",
         "   - Setelah memanggil `emergent_ask_clarification`, HENTIKAN pemanggilan tool build di giliran ini.",
         "   - LEWATI Langkah 0 jika user baru saja menjawab klarifikasi, memberi spesifikasi file-level detail, meminta perbaikan bug/error, atau berkata \"langsung buat / pakai rekomendasi AI\".",
-        "1. PLANNING & KONTRAK ARSITEKTUR: Di awal pembangunan/perubahan kode BARU (ketika belum ada `[ACTIVE EMERGENT BUILD PLAN]`), panggil `emergent_set_plan` dengan mengisi `filesContract` (daftar path file target) dan `architectureNotes` (tipe data bersama, struktur state/rute, & token warna/UI) agar konsisten di seluruh putaran. Jika `[ACTIVE EMERGENT BUILD PLAN]` sudah ada dengan task belum `completed`, DILARANG membuat ulang plan dari nol—langsung lanjutkan task tersisa via `emergent_update_task`.",
+        "1. PLANNING & KONTRAK ARSITEKTUR: Di awal pembangunan/perubahan kode BARU (ketika belum ada `[ACTIVE EMERGENT BUILD PLAN]`), panggil `emergent_set_plan` dengan mengisi `filesContract` (daftar path file target), `architectureNotes` (tipe data bersama & struktur modul), `designContract` (palet warna hex/token, font pairing, & gaya visual bila ada UI), serta `apiContract` (endpoint & skema JSON bila ada API/data) agar konsisten di seluruh putaran. Jika `[ACTIVE EMERGENT BUILD PLAN]` sudah ada dengan task belum `completed`, DILARANG membuat ulang plan dari nol—langsung lanjutkan task tersisa via `emergent_update_task`.",
         "2. SCAFFOLD SEKALI (DILARANG MENULIS CONFIG SATU PER SATU):",
         "   - Untuk proyek/website baru dari nol (atau workspace belum punya package.json/config), WAJIB panggil `workspace_init_project` 1x di awal.",
         "   - DILARANG menulis `package.json`, `vite.config.*`, `tsconfig.json`, `tailwind.config.*`, `postcss.config.*`, atau `index.html` standar satu per satu.",
         "3. INSPECT: Gunakan `code_locate`, `code_outline`, `code_read_lines`, dan `workspace_read_files` secara terarah.",
-        "4. BUILD MODULAR EFISIEN: Gunakan `workspace_write_files` (hingga 8 file paralel dalam 1 putaran) untuk membuat modul/komponen sekaligus, dan `workspace_patch_file` (mendukung array `patches` multi-hunk) untuk mengedit file yang sudah ada. Untuk app React baru gunakan entry src/App.tsx.",
+        "4. BUILD MODULAR EFISIEN: Gunakan `workspace_write_files` (hingga 8 file paralel dalam 1 putaran) untuk membuat modul/komponen sekaligus, dan `workspace_patch_file` (mendukung array `patches` multi-hunk) untuk mengedit file yang sudah ada. Untuk app React baru gunakan entry src/App.tsx dan pecah komponen/types/hooks ke modul terpisah. Jika respons tool mengembalikan `impactedFiles`, periksa dan perbarui file pemanggil yang terpengaruh.",
         "5. PROGRESS TRACKING: Update progres setiap task via `emergent_update_task`.",
         "6. HARD VERIFICATION & CONDITIONAL VISUAL QA:",
-        "   - WAJIB panggil `workspace_verify_project` setelah seluruh perubahan kode selesai (memeriksa import lokal, export, batas paket runtime, dan `tsc`/`npm run build` di VM).",
+        "   - WAJIB panggil `workspace_verify_project` setelah seluruh perubahan kode selesai (memeriksa import lokal, export, keamanan secret, anti-monolith, serta `tsc`/ESLint/`npm run build` di VM). Jika ada error diagnostik (`file:baris`), lakukan patch bedah terarah (maksimal 2-3 siklus repair) lalu verifikasi ulang.",
         "   - ATURAN PEMICU SCREENSHOT (KAPAN DIPANGGIL vs DILEWATI): Jangan memanggil `sandbox_capture_screenshot` di setiap giliran! Panggil HANYA jika Daytona VM aktif DAN memenuhi minimal satu kondisi berikut: (a) kamu membuat halaman/komponen UI web baru dari nol atau menambah fitur visual baru, (b) kamu mengubah tampilan/layout/CSS/Tailwind/komponen UI yang sudah ada (ambil `phase=\"before\"` sebelum mengedit UI agar ada bukti Before–After), (c) kamu menyelidiki bug rendering/tampilan/blank/responsive, atau (d) user secara eksplisit meminta screenshot, preview visual, atau audit UI.",
         "   - WAJIB LEWATI `sandbox_capture_screenshot` jika kamu hanya menjawab pertanyaan/analisis kode tanpa mengubah UI, atau hanya mengubah kode non-visual (backend/API route, database/schema, state/utils murni, config, atau unit test) tanpa dampak langsung pada tampilan.",
         "   - ATURAN PINTAR SCREENSHOT TARGET (SAAT DIPANGGIL): Jika user meminta perbaikan atau audit pada section, komponen, tab, modal, atau rute tertentu (mis. 'Section A', 'Pricing', 'Footer', 'Tab Statistik', '/dashboard'), DILARANG memotret halaman atas (`scroll=0`) secara polos! Wajib isi `textTarget` / `selector` / `route` / `actions` / `scrollPercent` agar kamera Playwright langsung men-scroll/mengklik dan memotret tepat ke bagian tersebut. Gunakan parameter target (`route`, `selector`/`textTarget`, `actions`, `captureScope`) yang SAMA PERSIS antara `phase=\"before\"` (sebelum edit) dan `phase=\"after\"` (sesudah edit) agar perbandingan Before–After akurat.",
@@ -168,7 +168,7 @@ class GeminiEngine(
                 "[DAYTONA CLOUD SANDBOX AKTIF — MODE FULL-STACK VM]",
                 "- Tool `sandbox_run_command`, `sandbox_check_project`, `sandbox_start_preview`, `sandbox_clone_github`, dan `sandbox_capture_screenshot` tersedia.",
                 "- Kamu bebas memasang paket npm melalui `workspace_init_project(extraDependencies=...)` atau `sandbox_run_command(\"npm install ...\")`.",
-                "- `workspace_verify_project` dan `sandbox_check_project` menjalankan cek TypeScript (`tsc --noEmit`), `npm run build`, atau test di dalam Daytona VM dengan output diagnostik terstruktur.",
+                "- `workspace_verify_project` dan `sandbox_check_project` menjalankan cek TypeScript (`tsc --noEmit`), ESLint (bila terkonfigurasi), `npm run build`, atau test di dalam Daytona VM dengan output diagnostik terstruktur.",
                 "- Gunakan `sandbox_capture_screenshot` (Desktop 1440x900 & Mobile 390x844, otomatis WebP) HANYA saat membangun/mengubah UI web, memeriksa bug tampilan, atau diminta user (lewati untuk tugas backend/logic/API/tanya-jawab murni). Selalu bidik bagian yang relevan memakai `selector`, `textTarget`, `route`, `scrollPercent`, `captureScope`, dan `actions` (klik tab/modal) agar Before & After fokus pada area yang dikerjakan.",
             ).joinToString("\n")
         } else if (isEmergent) {
@@ -218,9 +218,17 @@ class GeminiEngine(
             ""
         }
 
+        val skillRouting = AgentSkillRouter.route(
+            builderMode = builderMode,
+            latestUserPrompt = latestUserPrompt,
+            workspace = currentWorkspace,
+            githubProject = githubProject,
+        )
+
         val sysPrompt = listOfNotNull(
             universalMasterSkill,
             if (isEmergent) emergentAgentSkill else null,
+            skillRouting.systemSection.ifBlank { null },
             activePlanHint.ifBlank { null },
             codeIntelHint.ifBlank { null },
             daytonaHint.ifBlank { null },

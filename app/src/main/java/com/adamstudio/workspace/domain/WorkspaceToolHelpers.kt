@@ -659,12 +659,21 @@ object WorkspaceToolHelpers {
         val seen = HashSet<String>()
         val tscParenRegex = Regex("""^([^\s(:][^\n(:]*?\.(?:tsx?|jsx?|mts|cts|mjs|css))\((\d+),(\d+)\):\s*(error|warning)\s+(TS\d+):\s*(.+)$""")
         val tscColonRegex = Regex("""^([^\s:][^\n:]*?\.(?:tsx?|jsx?|mts|cts|mjs|css)):(\d+):(\d+)\s*-\s*(error|warning)\s+(TS\d+):\s*(.+)$""")
+        val eslintUnixExplicitRegex = Regex("""^([^\s:][^\n:]*?\.(?:tsx?|jsx?|mts|cts|mjs|cjs)):(\d+):(\d+):\s*(error|warning)\s+(.+)$""", RegexOption.IGNORE_CASE)
+        val eslintUnixStdRegex = Regex("""^([^\s:][^\n:]*?\.(?:tsx?|jsx?|mts|cts|mjs|cjs)):(\d+):(\d+):\s*(.+?)\s+\[(Error|Warning)/([^\]]+)\]$""", RegexOption.IGNORE_CASE)
+        val eslintTrailingRuleRegex = Regex("""^(.+?)\s+\[([^\]]+)\]$""")
+        val eslintStylishHeaderRegex = Regex("""^(?:/[^\s]+|(?:\./)?src/[^\s]+|[^\s/][^\s]*)\.(?:tsx?|jsx?|mts|cts|mjs|cjs)$""")
+        val eslintStylishRowRegex = Regex("""^(\d+):(\d+)\s+(error|warning)\s+(.+?)(?:\s{2,}([@a-zA-Z0-9_/-]+))?$""")
         val viteLocRegex = Regex("""^file:\s*([^\n:]+?):(\d+):(\d+)\s*$""")
 
         val lines = output.lineSequence().map { it.trimEnd() }.toList()
+        var currentEslintFile: String? = null
         for (idx in lines.indices) {
             val line = lines[idx].trim()
-            if (line.isEmpty()) continue
+            if (line.isEmpty()) {
+                currentEslintFile = null
+                continue
+            }
             val m1 = tscParenRegex.find(line) ?: tscColonRegex.find(line)
             if (m1 != null) {
                 val file = m1.groupValues[1].substringAfter("adam-app/")
@@ -679,6 +688,55 @@ object WorkspaceToolHelpers {
                 }
                 continue
             }
+            val meStd = eslintUnixStdRegex.find(line)
+            if (meStd != null) {
+                val file = meStd.groupValues[1].substringAfter("adam-app/").removePrefix("./")
+                val ln = meStd.groupValues[2].toIntOrNull() ?: 0
+                val col = meStd.groupValues[3].toIntOrNull() ?: 0
+                val msg = meStd.groupValues[4].trim()
+                val sev = meStd.groupValues[5].lowercase()
+                val rule = meStd.groupValues[6].trim().ifBlank { "ESLINT" }
+                val key = "$file:$ln:$col:$rule:$msg"
+                if (seen.add(key)) {
+                    results.add(CompilerDiagnostic(file, ln, col, rule, sev, msg))
+                }
+                continue
+            }
+            val meUnix = eslintUnixExplicitRegex.find(line)
+            if (meUnix != null) {
+                val file = meUnix.groupValues[1].substringAfter("adam-app/").removePrefix("./")
+                val ln = meUnix.groupValues[2].toIntOrNull() ?: 0
+                val col = meUnix.groupValues[3].toIntOrNull() ?: 0
+                val sev = meUnix.groupValues[4].lowercase()
+                val rawMsg = meUnix.groupValues[5].trim()
+                val trailingRule = eslintTrailingRuleRegex.find(rawMsg)
+                val msg = trailingRule?.groupValues?.get(1)?.trim() ?: rawMsg
+                val rule = trailingRule?.groupValues?.get(2)?.trim()?.ifBlank { "ESLINT" } ?: "ESLINT"
+                val key = "$file:$ln:$col:$rule:$msg"
+                if (seen.add(key)) {
+                    results.add(CompilerDiagnostic(file, ln, col, rule, sev, msg))
+                }
+                continue
+            }
+            if (eslintStylishHeaderRegex.matches(line) && !line.contains(" ")) {
+                currentEslintFile = line.substringAfter("adam-app/").removePrefix("./")
+                continue
+            }
+            if (currentEslintFile != null) {
+                val meRow = eslintStylishRowRegex.find(line)
+                if (meRow != null) {
+                    val ln = meRow.groupValues[1].toIntOrNull() ?: 0
+                    val col = meRow.groupValues[2].toIntOrNull() ?: 0
+                    val sev = meRow.groupValues[3].lowercase()
+                    val msg = meRow.groupValues[4].trim()
+                    val rule = meRow.groupValues[5].ifBlank { "ESLINT" }
+                    val key = "$currentEslintFile:$ln:$col:$rule:$msg"
+                    if (seen.add(key)) {
+                        results.add(CompilerDiagnostic(currentEslintFile, ln, col, rule, sev, msg))
+                    }
+                    continue
+                }
+            }
             val mv = viteLocRegex.find(line)
             if (mv != null) {
                 val file = mv.groupValues[1].substringAfter("adam-app/")
@@ -692,6 +750,36 @@ object WorkspaceToolHelpers {
             }
         }
         return results.take(40)
+    }
+
+    fun findFileDependents(
+        files: Map<String, WorkspaceFile>,
+        changedPaths: Collection<String>,
+    ): Map<String, List<String>> {
+        if (files.isEmpty() || changedPaths.isEmpty()) return emptyMap()
+        val changedSet = changedPaths
+            .map { WorkspaceEngine.normalizeWorkspacePath(it) }
+            .filter { it.isNotBlank() }
+            .toSet()
+        if (changedSet.isEmpty()) return emptyMap()
+
+        val allKeys = files.keys
+        val reverseEdges = linkedMapOf<String, MutableList<String>>()
+        for ((consumerPath, file) in files) {
+            if (!Regex("""\.(tsx?|jsx?|mts|cts|mjs|cjs)$""", RegexOption.IGNORE_CASE).containsMatchIn(consumerPath)) {
+                continue
+            }
+            importSpecifierRegex.findAll(file.content).forEach { m ->
+                val spec = m.groupValues[1].ifBlank { m.groupValues[2] }.trim()
+                if (spec.startsWith(".") || spec.startsWith("@/")) {
+                    val resolved = resolveWorkspaceImportPath(consumerPath, spec, allKeys)
+                    if (resolved != null && resolved in changedSet && resolved != consumerPath) {
+                        reverseEdges.getOrPut(resolved) { mutableListOf() }.add(consumerPath)
+                    }
+                }
+            }
+        }
+        return reverseEdges.mapValues { (_, list) -> list.distinct().sorted().take(12) }
     }
 
     fun verifyWorkspaceProject(
@@ -719,6 +807,9 @@ object WorkspaceToolHelpers {
         }
 
         val todoRegex = Regex("""(?:^|[\s;{])(?://|/\*)\s*(?:TODO|FIXME)\b|\.\.\.\s*rest of code""", RegexOption.IGNORE_CASE)
+        val secretLiteralRegex = Regex("""(["'`])(?:AIza[0-9A-Za-z_-]{30,}|ghp_[0-9A-Za-z]{24,}|sk-(?:proj-|live-)?[0-9A-Za-z_-]{20,})\1""")
+        val emptyOnClickRegex = Regex("""onClick\s*=\s*\{\s*\(\s*\)\s*=>\s*\{\s*\}\s*\}""")
+        val deadHrefRegex = Regex("""href\s*=\s*["']#["']""")
         val declaredPkgDeps = mutableSetOf<String>()
         files["package.json"]?.content?.let { pkgRaw ->
             runCatching {
@@ -733,9 +824,13 @@ object WorkspaceToolHelpers {
 
         val fileKeys = files.keys
         val codeExtRegex = Regex("""\.(tsx|ts|jsx|js)$""", RegexOption.IGNORE_CASE)
+        val uiCodeCount = paths.count { Regex("""^src/.*\.(tsx|jsx)$""", RegexOption.IGNORE_CASE).containsMatchIn(it) }
         for ((path, file) in files) {
             if (todoRegex.containsMatchIn(file.content)) {
                 issues.add("$path mengandung placeholder TODO/FIXME atau kode disingkat.")
+            }
+            if (secretLiteralRegex.containsMatchIn(file.content)) {
+                issues.add("$path mengandung literal API key/token sensitif yang ter-hardcode. Pindahkan ke environment variable (`process.env`).")
             }
             if (path.endsWith(".json", ignoreCase = true) && path != "package.json") {
                 runCatching {
@@ -750,6 +845,21 @@ object WorkspaceToolHelpers {
             if (codeExtRegex.containsMatchIn(path)) {
                 if (hasUnbalancedBraces(file.content)) {
                     issues.add("$path kemungkinan memiliki kurung kurawal `{ }` tidak seimbang / kode terpotong.")
+                }
+
+                if (Regex("""\.(tsx|jsx)$""", RegexOption.IGNORE_CASE).containsMatchIn(path)) {
+                    val lineCount = file.content.count { it == '\n' } + 1
+                    if (lineCount > 550 && uiCodeCount <= 2) {
+                        warnings.add("$path terlalu panjang ($lineCount baris) dan menumpuk dalam sedikit file — pertimbangkan memecahnya ke `src/components/` & `src/hooks/`.")
+                    }
+                    val emptyClickCount = emptyOnClickRegex.findAll(file.content).count()
+                    if (emptyClickCount >= 2) {
+                        warnings.add("$path memiliki $emptyClickCount handler `onClick={() => {}}` kosong — pastikan semua tombol interaktif berfungsi nyata.")
+                    }
+                    val deadHrefCount = deadHrefRegex.findAll(file.content).count()
+                    if (deadHrefCount >= 3) {
+                        warnings.add("$path memiliki $deadHrefCount tautan placeholder `href=\"#\"` — arahkan ke route/section nyata atau aksi state.")
+                    }
                 }
 
                 importSpecifierRegex.findAll(file.content).forEach { m ->
@@ -780,7 +890,7 @@ object WorkspaceToolHelpers {
         val reactEntry = listOf("src/App.tsx", "src/App.jsx", "App.tsx", "App.jsx")
             .firstOrNull { files.containsKey(it) }
         if (reactEntry != null) {
-            val content = files[reactEntry]!!.content
+            val content = files[reactEntry]?.content.orEmpty()
             val hasExport = Regex("""export\s+default\b|export\s+(?:function|const|class)\s+App\b""").containsMatchIn(content)
             if (!hasExport) {
                 issues.add("$reactEntry belum mengekspor komponen App (`export default` atau `export function App`).")

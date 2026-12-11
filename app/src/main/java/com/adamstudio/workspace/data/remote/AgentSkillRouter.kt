@@ -1,0 +1,156 @@
+package com.adamstudio.workspace.data.remote
+
+import com.adamstudio.workspace.data.model.BuilderMode
+import com.adamstudio.workspace.data.model.GitHubProjectContext
+import com.adamstudio.workspace.data.model.VirtualWorkspace
+
+internal enum class AgentSkillDomain(val label: String) {
+    UI_DESIGN("UI & Design Craftsmanship"),
+    FRONTEND_MODULAR("Frontend Modularity & A11y"),
+    BACKEND_SECURITY("Backend, API & Security"),
+    SURGICAL_DEBUG("Surgical Debug & Refactor"),
+}
+
+internal data class SkillRoutingResult(
+    val activeDomains: Set<AgentSkillDomain>,
+    val systemSection: String,
+)
+
+internal object AgentSkillRouter {
+
+    private val uiPromptRegex = Regex(
+        """\b(ui|ux|design|desain|tampilan|layout|halaman|page|landing|dashboard|komponen|component|section|card|modal|form|tabel|table|chart|grafik|css|tailwind|html|react|frontend|web|website|aplikasi|app|buatkan|bangun|rapikan|percantik|responsive|mobile|tema|warna|dark\s*mode)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val pureBackendOrLogicRegex = Regex(
+        """\b(endpoint|rest\s*api|express|server|backend|database|schema|migration|sql|sqlite|postgres|jwt|auth\s*middleware|webhook|cron|parser|algoritma|algorithm|unit\s*test)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val debugPromptRegex = Regex(
+        """\b(error|bug|fix|perbaiki|crash|gagal|broken|rusak|debug|audit|refactor|cek|kenapa|tidak\s*jalan|nggak\s*jalan|blank|overlap|kepotong|boc[ao]r|race\s*condition)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val pureQuestionOnlyRegex = Regex(
+        """^(apa\s+itu|jelaskan|bagaimana\s+cara|kenapa|mengapa|what\s+is|how\s+does|explain|audit\s+saja|review\s+saja)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val frontendPathRegex = Regex("""\.(tsx|jsx|css|scss|html)$""", RegexOption.IGNORE_CASE)
+    private val backendPathRegex = Regex("""(^|/)(server|api|routes|controllers|middleware|models|db|prisma|supabase|backend)/|server\.(ts|js|mjs)$""", RegexOption.IGNORE_CASE)
+
+    fun route(
+        builderMode: BuilderMode,
+        latestUserPrompt: String,
+        workspace: VirtualWorkspace?,
+        githubProject: GitHubProjectContext?,
+    ): SkillRoutingResult {
+        val prompt = latestUserPrompt.trim()
+        val allPaths = buildSet {
+            workspace?.files?.keys?.let(::addAll)
+            workspace?.vmFileTree?.let(::addAll)
+            githubProject?.treePaths?.let(::addAll)
+        }
+
+        val hasFrontendFiles = allPaths.any { frontendPathRegex.containsMatchIn(it) }
+        val hasBackendFiles = allPaths.any { backendPathRegex.containsMatchIn(it) } ||
+            workspace?.files?.get("package.json")?.content?.contains("\"express\"") == true
+
+        val asksUi = uiPromptRegex.containsMatchIn(prompt)
+        val asksBackend = pureBackendOrLogicRegex.containsMatchIn(prompt)
+        val asksDebug = debugPromptRegex.containsMatchIn(prompt)
+        val isPureQuestion = pureQuestionOnlyRegex.containsMatchIn(prompt) &&
+            !Regex("""\b(buat|buatkan|ubah|edit|perbaiki|fix|bangun|tambah|refactor)\b""", RegexOption.IGNORE_CASE).containsMatchIn(prompt)
+
+        val domains = linkedSetOf<AgentSkillDomain>()
+
+        if (builderMode == BuilderMode.EMERGENT) {
+            val isPureBackendOnlyTask = asksBackend && !asksUi && !hasFrontendFiles
+            if (!isPureQuestion && !isPureBackendOnlyTask && (asksUi || hasFrontendFiles || allPaths.isEmpty())) {
+                domains += AgentSkillDomain.UI_DESIGN
+                domains += AgentSkillDomain.FRONTEND_MODULAR
+            }
+            if (asksBackend || hasBackendFiles) {
+                domains += AgentSkillDomain.BACKEND_SECURITY
+            }
+            if (asksDebug && (allPaths.isNotEmpty() || workspace?.lastBuildError != null)) {
+                domains += AgentSkillDomain.SURGICAL_DEBUG
+            }
+            if (domains.isEmpty()) {
+                domains += if (asksDebug) AgentSkillDomain.SURGICAL_DEBUG else AgentSkillDomain.FRONTEND_MODULAR
+            }
+        } else {
+            // CHAT mode: inject concise specialized guidance only when clearly relevant
+            if (asksUi && !isPureQuestion) {
+                domains += AgentSkillDomain.UI_DESIGN
+            }
+            if (asksBackend) {
+                domains += AgentSkillDomain.BACKEND_SECURITY
+            }
+            if (asksDebug) {
+                domains += AgentSkillDomain.SURGICAL_DEBUG
+            }
+        }
+
+        if (domains.isEmpty()) {
+            return SkillRoutingResult(emptySet(), "")
+        }
+
+        val header = "[MODULAR ENGINEERING SKILLS AKTIF: ${domains.joinToString(" + ") { it.label }}]"
+        val sections = mutableListOf(header)
+
+        if (AgentSkillDomain.UI_DESIGN in domains) {
+            sections += buildUiDesignSkill(builderMode)
+        }
+        if (AgentSkillDomain.FRONTEND_MODULAR in domains) {
+            sections += buildFrontendModularitySkill()
+        }
+        if (AgentSkillDomain.BACKEND_SECURITY in domains) {
+            sections += buildBackendSecuritySkill()
+        }
+        if (AgentSkillDomain.SURGICAL_DEBUG in domains) {
+            sections += buildSurgicalDebugSkill()
+        }
+
+        return SkillRoutingResult(
+            activeDomains = domains,
+            systemSection = sections.joinToString("\n\n"),
+        )
+    }
+
+    private fun buildUiDesignSkill(builderMode: BuilderMode): String {
+        val chatArtifactNote = if (builderMode == BuilderMode.CHAT) {
+            "- Bila diminta membuat UI/prototype di Mode Chat, bungkus solusi lengkap siap jalan dalam satu blok ```html (HTML + CSS + JS) agar langsung hidup di Artifact Live Preview."
+        } else {
+            "- Tetapkan token warna, font, dan permukaan di file CSS/theme & catat di `designContract` pada `emergent_set_plan` agar seluruh halaman konsisten."
+        }
+        return listOf(
+            "## SKILL: UI & DESIGN CRAFTSMANSHIP",
+            "- Anti-AI-Slop: Hindari gradien ungu-biru klise yang seragam, hindari semua kartu berderet tanpa variasi bobot visual, dan DILARANG memakai teks dummy seperti 'Lorem ipsum', 'Card 1', atau tombol `#` mati.",
+            "- Hierarki & Domain Fit: Pilih karakter visual sesuai domain nyata (mis. UMKM kuliner/retail: hangat & ramah konversi; SaaS/Fintech: bersih, padat metrik, kontras tajam; Editorial/Portofolio: tipografi ekspresif & ruang napas lega). Gunakan ritme spacing kelipatan 4/8px.",
+            "- Kelengkapan 4 State UI: Setiap alur interaktif (data fetch, filter, pencarian, form, keranjang/CRUD) wajib memiliki state **Loading** (skeleton/indikator), **Empty** (pesan jelas + tombol aksi), **Error** (banner/retry), dan **Success**.",
+            "- Responsif Mobile-First: Tata layout tanpa overflow horizontal pada 360px–430px (navigasi adaptif, tabel dapat digulir atau berubah jadi kartu di mobile, target sentuh minimal 44px) sekaligus proporsional di 1440px.",
+            chatArtifactNote,
+        ).joinToString("\n")
+    }
+
+    private fun buildFrontendModularitySkill(): String = listOf(
+        "## SKILL: FRONTEND MODULARITY & ACCESSIBILITY",
+        "- Batas Ukuran Modul: Jangan menumpuk ratusan baris JSX/logic di `src/App.tsx`. Pecah secara bersih menjadi `src/types/`, `src/data/` atau `src/api/`, `src/hooks/`, dan `src/components/` (target ideal <300 baris per file).",
+        "- Aksesibilitas & Semantik: Gunakan landmark semantik (`header`, `nav`, `main`, `section`, `footer`), `<label>` terhubung pada input, `aria-label` untuk tombol ikon, serta `focus-visible` ring yang jelas.",
+        "- State & Performa: Hindari efek samping di body render, isi dependency array `useEffect` secara akurat, dan pisahkan mock/seed data ke modul terpisah agar UI tetap bersih.",
+    ).joinToString("\n")
+
+    private fun buildBackendSecuritySkill(): String = listOf(
+        "## SKILL: BACKEND, API & SECURITY",
+        "- Validasi Batas Input: Validasi seluruh `req.body`, `req.params`, dan `req.query` sebelum diproses; kembalikan status HTTP konsisten (`400`, `401`, `403`, `404`, `409`, `500`) dengan JSON error terstruktur.",
+        "- Keamanan & Rahasia: DILARANG hardcode API key, JWT secret, atau credential di kode frontend/backend. Gunakan `process.env.*` dengan fallback aman/pesan konfigurasi jelas, serta sanitasi path/query agar bebas SQL injection atau path traversal.",
+        "- Kontrak API Konsisten: Catat daftar endpoint + bentuk payload request/response pada `apiContract` di `emergent_set_plan` supaya frontend dan backend selalu sinkron.",
+    ).joinToString("\n")
+
+    private fun buildSurgicalDebugSkill(): String = listOf(
+        "## SKILL: SURGICAL DEBUG & REFACTOR",
+        "- Root Cause First: Lacak akar masalah lewat `code_locate`, `code_outline`, `code_read_lines`, atau log terminal/console sebelum menyentuh satu baris kode pun.",
+        "- Patch Bedah Minimal: Utamakan `workspace_patch_file` pada blok yang bermasalah rather than menulis ulang seluruh file agar tidak merusak fitur yang sudah jalan.",
+        "- Cek Dampak Pemanggil: Jika mengubah signature fungsi/props/tipe data, periksa daftar `impactedFiles` atau `code_locate` lalu perbarui semua file pemanggilnya.",
+    ).joinToString("\n")
+}
