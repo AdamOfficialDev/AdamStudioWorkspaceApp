@@ -102,7 +102,7 @@ class GeminiEngine(
         "4. BUILD MODULAR EFISIEN: Gunakan `workspace_write_files` (hingga 8 file paralel dalam 1 putaran) untuk membuat modul/komponen sekaligus, dan `workspace_patch_file` (mendukung array `patches` multi-hunk) untuk mengedit file yang sudah ada. Untuk app React baru gunakan entry src/App.tsx dan pecah komponen/types/hooks ke modul terpisah. Jika respons tool mengembalikan `impactedFiles`, periksa dan perbarui file pemanggil yang terpengaruh.",
         "5. PROGRESS TRACKING: Update progres setiap task via `emergent_update_task`.",
         "6. HARD VERIFICATION & CONDITIONAL VISUAL QA:",
-        "   - WAJIB panggil `workspace_verify_project` setelah seluruh perubahan kode selesai (memeriksa import lokal, export, keamanan secret, anti-monolith, serta `tsc`/ESLint/`npm run build` di VM). Jika ada error diagnostik (`file:baris`), lakukan patch bedah terarah (maksimal 2-3 siklus repair) lalu verifikasi ulang.",
+        "   - WAJIB panggil `workspace_verify_project` setelah seluruh perubahan kode selesai (memeriksa import lokal, export, keamanan secret, anti-monolith, serta `tsc`/ESLint/`npm run build` di VM). Perhatikan juga array `warnings` & jika proyek memiliki script test di `package.json`, jalankan `sandbox_check_project(checkType=\"test\")`. Jika ada error diagnostik (`file:baris`), lakukan patch bedah terarah (maksimal 2-3 siklus repair) lalu verifikasi ulang.",
         "   - ATURAN PEMICU SCREENSHOT (KAPAN DIPANGGIL vs DILEWATI): Jangan memanggil `sandbox_capture_screenshot` di setiap giliran! Panggil HANYA jika Daytona VM aktif DAN memenuhi minimal satu kondisi berikut: (a) kamu membuat halaman/komponen UI web baru dari nol atau menambah fitur visual baru, (b) kamu mengubah tampilan/layout/CSS/Tailwind/komponen UI yang sudah ada (ambil `phase=\"before\"` sebelum mengedit UI agar ada bukti Before–After), (c) kamu menyelidiki bug rendering/tampilan/blank/responsive, atau (d) user secara eksplisit meminta screenshot, preview visual, atau audit UI.",
         "   - WAJIB LEWATI `sandbox_capture_screenshot` jika kamu hanya menjawab pertanyaan/analisis kode tanpa mengubah UI, atau hanya mengubah kode non-visual (backend/API route, database/schema, state/utils murni, config, atau unit test) tanpa dampak langsung pada tampilan.",
         "   - ATURAN PINTAR SCREENSHOT TARGET (SAAT DIPANGGIL): Jika user meminta perbaikan atau audit pada section, komponen, tab, modal, atau rute tertentu (mis. 'Section A', 'Pricing', 'Footer', 'Tab Statistik', '/dashboard'), DILARANG memotret halaman atas (`scroll=0`) secara polos! Wajib isi `textTarget` / `selector` / `route` / `actions` / `scrollPercent` agar kamera Playwright langsung men-scroll/mengklik dan memotret tepat ke bagian tersebut. Gunakan parameter target (`route`, `selector`/`textTarget`, `actions`, `captureScope`) yang SAMA PERSIS antara `phase=\"before\"` (sebelum edit) dan `phase=\"after\"` (sesudah edit) agar perbandingan Before–After akurat.",
@@ -193,7 +193,12 @@ class GeminiEngine(
             ""
         }
 
-        val latestUserPrompt = messages.lastOrNull { it.role == "user" }?.content.orEmpty()
+        val latestUserMsg = messages.lastOrNull { it.role == "user" }
+        val latestUserPrompt = latestUserMsg?.content.orEmpty()
+        val hasVisualTarget = latestUserMsg?.visualTarget != null
+        val hasImageReference = latestUserMsg?.attachments?.any {
+            it.kind == "image" || it.mimeType.startsWith("image/", ignoreCase = true)
+        } == true
         val isResumeTurn = !continueFrom.isNullOrBlank() || isContinuationUserText(latestUserPrompt)
         val explicitResetRequested = isExplicitPlanResetText(latestUserPrompt)
         val activePlanHint = if (isEmergent) {
@@ -223,6 +228,8 @@ class GeminiEngine(
             latestUserPrompt = latestUserPrompt,
             workspace = currentWorkspace,
             githubProject = githubProject,
+            hasVisualTarget = hasVisualTarget,
+            hasImageReference = hasImageReference,
         )
 
         val sysPrompt = listOfNotNull(
@@ -407,15 +414,14 @@ class GeminiEngine(
 
                 if (execOutput.ok && fc.name in setOf("workspace_init_project", "workspace_write_file", "workspace_write_files", "workspace_patch_file")) {
                     wroteFilesInRun = true
-                    verifiedSuccessfullyInRun = false
-                } else if (execOutput.ok && fc.name in mutatingTools) {
-                    verifiedSuccessfullyInRun = false
                 }
-                if (fc.name == "workspace_verify_project") {
-                    verifiedSuccessfullyInRun = execOutput.ok
-                } else if (fc.name == "sandbox_check_project" && fc.args.optString("checkType", "all") in setOf("all", "build", "")) {
-                    if (execOutput.ok) verifiedSuccessfullyInRun = true
-                }
+                verifiedSuccessfullyInRun = updateVerifiedStateAfterTool(
+                    currentVerified = verifiedSuccessfullyInRun,
+                    toolName = fc.name,
+                    args = fc.args,
+                    ok = execOutput.ok,
+                    mutatingTools = mutatingTools,
+                )
 
                 if (readOnlyTools.contains(fc.name) && execOutput.ok) {
                     readCache[cacheKey] = execOutput.json
@@ -685,4 +691,32 @@ class GeminiEngine(
         geminiBaseUrl: String = AppSettings.DEFAULT_GEMINI_BASE_URL,
         onProgress: (String) -> Unit,
     ): Result<String> = compactContextIncrementalImpl(messagesToCompact, existingSummary, model, rawApiKeys, geminiBaseUrl, onProgress)
+}
+
+internal fun updateVerifiedStateAfterTool(
+    currentVerified: Boolean,
+    toolName: String,
+    args: JSONObject,
+    ok: Boolean,
+    mutatingTools: Set<String> = setOf(
+        "workspace_init_project", "workspace_write_file", "workspace_write_files",
+        "workspace_patch_file", "workspace_delete_file",
+        "sandbox_clone_github", "sandbox_run_command",
+    ),
+): Boolean {
+    if (ok && toolName in mutatingTools) {
+        return false
+    }
+    return when (toolName) {
+        "workspace_verify_project" -> ok
+        "sandbox_check_project" -> {
+            val checkType = args.optString("checkType", "all").trim().lowercase()
+            when {
+                !ok -> false
+                checkType in setOf("all", "build", "") -> true
+                else -> currentVerified
+            }
+        }
+        else -> currentVerified
+    }
 }

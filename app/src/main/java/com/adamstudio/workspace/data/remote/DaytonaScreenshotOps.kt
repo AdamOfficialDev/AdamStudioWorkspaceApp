@@ -411,14 +411,21 @@ async function resolveActionLocator(page, sel, txt) {
         const body = document.body;
         const docHeight = Math.max(docEl ? docEl.scrollHeight : 0, body ? body.scrollHeight : 0, window.innerHeight);
 
+        function cssEscape(s) {
+          const str = String(s || '');
+          if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') return CSS.escape(str);
+          return str.replace(/([^\w-])/g, '\\$1');
+        }
         function buildSel(el) {
           if (!el || el.nodeType !== 1) return '';
-          if (el.id) return '#' + el.id;
-          const ds = el.getAttribute('data-section') || el.getAttribute('data-testid');
-          if (ds) return el.tagName.toLowerCase() + (el.getAttribute('data-section') ? '[data-section="' + ds + '"]' : '[data-testid="' + ds + '"]');
+          if (el.id) return '#' + cssEscape(el.id);
+          const dsSection = el.getAttribute('data-section');
+          if (dsSection) return el.tagName.toLowerCase() + '[data-section=' + JSON.stringify(dsSection) + ']';
+          const dsTestId = el.getAttribute('data-testid');
+          if (dsTestId) return el.tagName.toLowerCase() + '[data-testid=' + JSON.stringify(dsTestId) + ']';
           const tag = el.tagName.toLowerCase();
           const cls = (typeof el.className === 'string' ? el.className : '').trim().split(/\s+/).filter((c) => c && !c.includes(':') && c.length < 32).slice(0, 2);
-          return cls.length ? tag + '.' + cls.join('.') : tag;
+          return cls.length ? tag + '.' + cls.map(cssEscape).join('.') : tag;
         }
 
         function pickSectionContainer(el) {
@@ -492,7 +499,9 @@ async function resolveActionLocator(page, sel, txt) {
           }
         }
 
+        document.querySelectorAll('[data-adam-qa-target]').forEach((n) => n.removeAttribute('data-adam-qa-target'));
         if (targetEl) {
+          targetEl.setAttribute('data-adam-qa-target', '1');
           const r = targetEl.getBoundingClientRect();
           const absTop = r.top + window.scrollY;
           const targetScroll = r.height <= window.innerHeight * 0.85
@@ -559,7 +568,7 @@ async function resolveActionLocator(page, sel, txt) {
       let captureMode = 'viewport';
       let buf;
       const box = targetResolution.targetBox;
-      const useElementClip = box && box.width >= 60 && box.height >= 40 && (
+      const useElementLocator = box && box.width >= 60 && box.height >= 40 && (
         captureScope === 'element' ||
         (captureScope === 'auto' && box.height > spec.height * 0.95 && box.height <= 2400)
       );
@@ -567,18 +576,11 @@ async function resolveActionLocator(page, sel, txt) {
       if (captureScope === 'fullpage') {
         captureMode = 'full_page';
         buf = await page.screenshot({ type: 'jpeg', quality: 88, fullPage: true });
-      } else if (useElementClip) {
-        const pad = 16;
-        const clipX = Math.max(0, box.x - pad);
-        const clipY = Math.max(0, box.y - pad);
-        const clipW = Math.max(60, Math.min(spec.width - clipX, box.width + pad * 2));
-        const clipH = Math.max(40, Math.min(2400, Math.min(metrics.docHeight - clipY, box.height + pad * 2)));
+      } else if (useElementLocator) {
         captureMode = 'element';
-        buf = await page.screenshot({
+        buf = await page.locator('[data-adam-qa-target="1"]').first().screenshot({
           type: 'jpeg',
           quality: 90,
-          fullPage: true,
-          clip: { x: clipX, y: clipY, width: clipW, height: clipH },
         }).catch(async () => {
           captureMode = 'scrolled_viewport';
           return await page.screenshot({ type: 'jpeg', quality: 88, fullPage: false });
@@ -589,6 +591,9 @@ async function resolveActionLocator(page, sel, txt) {
         }
         buf = await page.screenshot({ type: 'jpeg', quality: 88, fullPage: false });
       }
+      await page.evaluate(() => {
+        document.querySelectorAll('[data-adam-qa-target]').forEach((n) => n.removeAttribute('data-adam-qa-target'));
+      }).catch(() => {});
 
       captures.push({
         viewport: vpName,

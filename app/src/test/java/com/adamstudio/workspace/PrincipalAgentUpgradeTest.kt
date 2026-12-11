@@ -21,10 +21,18 @@ import com.adamstudio.workspace.data.remote.GitHubClient
 import com.adamstudio.workspace.data.remote.KeyPoolCooldownManager
 import com.adamstudio.workspace.data.remote.buildActivePlanSystemSection
 import com.adamstudio.workspace.data.remote.buildDaytonaDeclarations
+import com.adamstudio.workspace.data.remote.buildSmartScreenshotRunnerJs
 import com.adamstudio.workspace.data.remote.buildWorkspaceDeclarations
+import com.adamstudio.workspace.data.remote.executeAgentTool
 import com.adamstudio.workspace.data.remote.mergePlanPreservingProgress
+import com.adamstudio.workspace.data.remote.updateVerifiedStateAfterTool
+import com.adamstudio.workspace.domain.WorkspaceGitEngine
 import com.adamstudio.workspace.domain.WorkspaceToolHelpers
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
+import java.nio.file.Files
 import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -274,5 +282,255 @@ class PrincipalAgentUpgradeTest {
         assertTrue(sysText.contains("SKILL: UI & DESIGN CRAFTSMANSHIP"))
         assertTrue(sysText.contains("SKILL: FRONTEND MODULARITY"))
         assertTrue(sysText.contains("SKILL: BACKEND, API & SECURITY"))
+    }
+
+    @Test
+    fun skillRouter_honorsVisualTargetAndPlanContractsAcrossFollowUps() {
+        // 1. Terse prompt + visualTarget attachment -> forces UI_DESIGN + FRONTEND_MODULAR
+        val visualTargetRoute = AgentSkillRouter.route(
+            builderMode = BuilderMode.EMERGENT,
+            latestUserPrompt = "tolong perbaiki bagian ini biar lebih rapi",
+            workspace = null,
+            githubProject = null,
+            hasVisualTarget = true,
+        )
+        assertTrue(AgentSkillDomain.UI_DESIGN in visualTargetRoute.activeDomains)
+        assertTrue(AgentSkillDomain.FRONTEND_MODULAR in visualTargetRoute.activeDomains)
+
+        // 2. Follow-up prompt on workspace with existing designContract & apiContract preserves both domains
+        val wsWithContracts = VirtualWorkspace(
+            plan = EmergentPlan(
+                title = "Portal Invoice",
+                summary = "Fullstack",
+                designContract = "Obsidian #0F172A, Electric Amber #F59E0B, Plus Jakarta Sans",
+                apiContract = "POST /api/invoices, GET /api/invoices",
+            ),
+            files = mapOf("index.html" to WorkspaceFile("index.html", "<html></html>", "html")),
+        )
+        val followUpRoute = AgentSkillRouter.route(
+            builderMode = BuilderMode.EMERGENT,
+            latestUserPrompt = "lanjutkan step berikutnya",
+            workspace = wsWithContracts,
+            githubProject = null,
+        )
+        assertTrue(AgentSkillDomain.UI_DESIGN in followUpRoute.activeDomains)
+        assertTrue(AgentSkillDomain.FRONTEND_MODULAR in followUpRoute.activeDomains)
+        assertTrue(AgentSkillDomain.BACKEND_SECURITY in followUpRoute.activeDomains)
+    }
+
+    @Test
+    fun workspaceToolHelpers_detectsCommonJsRequireAndExpandedSecrets() {
+        val files = linkedMapOf(
+            "server/db.js" to WorkspaceFile("server/db.js", "module.exports = {};", "javascript"),
+            "server/routes.js" to WorkspaceFile(
+                "server/routes.js",
+                "const db = require('./db');\nconst aws = \"AKIAIOSFODNN7EXAMPLE\";",
+                "javascript",
+            ),
+            "server/billing.js" to WorkspaceFile(
+                "server/billing.js",
+                "const stripeKey = 'sk_live_51AbCdEfGhIjKlMnOpQrStUvWxYz';",
+                "javascript",
+            ),
+            "server/github.js" to WorkspaceFile(
+                "server/github.js",
+                "const ghPat = \"github_pat_11ABCDEFG0123456789_abcdefg\";",
+                "javascript",
+            ),
+        )
+        val dependents = WorkspaceToolHelpers.findFileDependents(files, listOf("server/db.js"))
+        assertEquals(listOf("server/routes.js"), dependents["server/db.js"])
+
+        val (ok, report) = WorkspaceToolHelpers.verifyWorkspaceProject(files, daytonaActive = true)
+        assertFalse(ok)
+        @Suppress("UNCHECKED_CAST")
+        val issues = report["issues"] as List<String>
+        assertTrue(issues.any { it.contains("server/routes.js") && it.contains("API key/token sensitif") })
+        assertTrue(issues.any { it.contains("server/billing.js") && it.contains("API key/token sensitif") })
+        assertTrue(issues.any { it.contains("server/github.js") && it.contains("API key/token sensitif") })
+    }
+
+    @Test
+    fun verifyProjectTool_updatesLastBuildErrorAndSurfacesQualityWarnings() = runBlocking {
+        val mockHttp = OkHttpClient()
+        val engine = GeminiEngine(
+            keyPoolManager = KeyPoolCooldownManager({ null }, { }, mockHttp),
+            gitHubClient = GitHubClient(mockHttp),
+            daytonaClient = DaytonaClient(mockHttp),
+            streamClient = mockHttp,
+        )
+
+        val brokenWs = VirtualWorkspace(
+            files = mapOf(
+                "src/App.tsx" to WorkspaceFile("src/App.tsx", "export default function App() { // TODO fix }", "tsx"),
+            ),
+            plan = EmergentPlan(
+                title = "Broken App",
+                summary = "Test",
+                tasks = listOf(EmergentPlanTask("t1", "Build", "in_progress")),
+                status = "building",
+            ),
+        )
+        var updatedWs: VirtualWorkspace? = null
+        val failRes = engine.executeAgentTool(
+            name = "workspace_verify_project",
+            args = JSONObject(),
+            workspace = brokenWs,
+            githubProject = null,
+            settings = AppSettings(),
+            latestUserPrompt = "verifikasi",
+            isResumeTurn = false,
+            explicitResetRequested = false,
+            onWorkspaceUpdate = { updatedWs = it },
+            onClarification = {},
+            onPlan = {},
+            onStatus = {},
+        )
+        assertFalse(failRes.ok)
+        assertTrue(!updatedWs?.lastBuildError.isNullOrBlank())
+
+        val warnWs = VirtualWorkspace(
+            files = mapOf(
+                "index.html" to WorkspaceFile("index.html", "<div id='root'></div>", "html"),
+                "src/App.tsx" to WorkspaceFile(
+                    "src/App.tsx",
+                    """
+                    export default function App() {
+                      return (
+                        <div>
+                          <button onClick={() => {}}>A</button>
+                          <button onClick={() => {}}>B</button>
+                        </div>
+                      );
+                    }
+                    """.trimIndent(),
+                    "tsx",
+                ),
+            ),
+            lastBuildError = "previous build error",
+            plan = EmergentPlan(
+                title = "Warn App",
+                summary = "Test",
+                tasks = listOf(EmergentPlanTask("t1", "Build", "in_progress")),
+                status = "building",
+            ),
+        )
+        var clearedWs: VirtualWorkspace? = null
+        val passRes = engine.executeAgentTool(
+            name = "workspace_verify_project",
+            args = JSONObject(),
+            workspace = warnWs,
+            githubProject = null,
+            settings = AppSettings(),
+            latestUserPrompt = "verifikasi",
+            isResumeTurn = false,
+            explicitResetRequested = false,
+            onWorkspaceUpdate = { clearedWs = it },
+            onClarification = {},
+            onPlan = {},
+            onStatus = {},
+        )
+        assertTrue(passRes.ok)
+        assertNull(clearedWs?.lastBuildError)
+        assertTrue(passRes.json.getString("summary").contains("catatan kualitas"))
+    }
+
+    @Test
+    fun secondAuditFixes_verifyStateGitConcurrencyExtensionsSkillRoutingAndScreenshotScript() = runBlocking {
+        // 1. updateVerifiedStateAfterTool must clear verification when test/lint check fails
+        var verified = updateVerifiedStateAfterTool(false, "workspace_verify_project", JSONObject(), ok = true)
+        assertTrue(verified)
+        verified = updateVerifiedStateAfterTool(verified, "sandbox_check_project", JSONObject().put("checkType", "test"), ok = false)
+        assertFalse(verified)
+        // Passing lint alone when unverified must stay false, while passing build sets true
+        assertFalse(updateVerifiedStateAfterTool(false, "sandbox_check_project", JSONObject().put("checkType", "lint"), ok = true))
+        assertTrue(updateVerifiedStateAfterTool(false, "sandbox_check_project", JSONObject().put("checkType", "build"), ok = true))
+        // Successful edit invalidates prior verification
+        assertFalse(updateVerifiedStateAfterTool(true, "workspace_patch_file", JSONObject(), ok = true))
+
+        // 2. .mjs/.cjs/.mts module verification checks imports, secrets, and braces
+        val mjsFiles = linkedMapOf(
+            "package.json" to WorkspaceFile("package.json", """{"name":"api","dependencies":{"fastify":"^5.0.0"}}""", "json"),
+            "server.mjs" to WorkspaceFile("server.mjs", "import { ok } from './missing-mod.mjs';\nconst s = 'ghp_12345678901234567890123456';", "javascript"),
+        )
+        val (mjsOk, mjsRep) = WorkspaceToolHelpers.verifyWorkspaceProject(mjsFiles, daytonaActive = true)
+        assertFalse(mjsOk)
+        @Suppress("UNCHECKED_CAST")
+        val mjsIssues = mjsRep["issues"] as List<String>
+        assertTrue(mjsIssues.any { it.contains("server.mjs") && it.contains("API key/token sensitif") })
+        assertTrue(mjsIssues.any { it.contains("server.mjs") && it.contains("./missing-mod.mjs") })
+
+        // 3. AgentSkillRouter detects fastify/prisma + image reference routing without falsely triggering UI on debug screenshots
+        val fastifyRoute = AgentSkillRouter.route(
+            builderMode = BuilderMode.EMERGENT,
+            latestUserPrompt = "Tambahkan endpoint health dan database schema",
+            workspace = VirtualWorkspace(files = mjsFiles),
+            githubProject = null,
+        )
+        assertTrue(AgentSkillDomain.BACKEND_SECURITY in fastifyRoute.activeDomains)
+        assertFalse(AgentSkillDomain.UI_DESIGN in fastifyRoute.activeDomains)
+
+        val imgUiRoute = AgentSkillRouter.route(
+            builderMode = BuilderMode.CHAT,
+            latestUserPrompt = "tirukan gaya ini",
+            workspace = null,
+            githubProject = null,
+            hasImageReference = true,
+        )
+        assertTrue(AgentSkillDomain.UI_DESIGN in imgUiRoute.activeDomains)
+
+        val imgDebugRoute = AgentSkillRouter.route(
+            builderMode = BuilderMode.CHAT,
+            latestUserPrompt = "kenapa error seperti di layar ini",
+            workspace = null,
+            githubProject = null,
+            hasImageReference = true,
+        )
+        assertTrue(AgentSkillDomain.SURGICAL_DEBUG in imgDebugRoute.activeDomains)
+        assertFalse(AgentSkillDomain.UI_DESIGN in imgDebugRoute.activeDomains)
+
+        // 4. Playwright screenshot script uses locator screenshot (no invalid fullPage + clip combo) & cssEscape
+        val runnerJs = buildSmartScreenshotRunnerJs(
+            targetUrl = "http://127.0.0.1:5173/",
+            vpJson = """{"desktop":{"width":1440,"height":900}}""",
+            captureScope = "element",
+            selector = "#pricing",
+            textTarget = null,
+            scrollPercent = null,
+            actionsJson = "[]",
+        )
+        assertTrue(runnerJs.contains("data-adam-qa-target"))
+        assertTrue(runnerJs.contains(".locator('[data-adam-qa-target=\"1\"]').first().screenshot("))
+        assertTrue(runnerJs.contains("function cssEscape"))
+        assertFalse(runnerJs.contains("clip: { x: clipX, y: clipY"))
+
+        // 5. Concurrent JGit snapshot commits on same conversationId serialize cleanly without index lock errors
+        val tmpDir = Files.createTempDirectory("adam-git-conc-test").toFile()
+        try {
+            val convId = "conv_concurrent_test"
+            val commitJobs = (1..5).map { idx ->
+                async(Dispatchers.IO) {
+                    WorkspaceGitEngine.commitWorkspaceSnapshot(
+                        filesDir = tmpDir,
+                        conversationId = convId,
+                        files = mapOf(
+                            "src/App.tsx" to WorkspaceFile("src/App.tsx", "export default function App() { return <div>v$idx</div>; }", "tsx"),
+                        ),
+                        commitMessage = "snap-$idx",
+                    )
+                }
+            }
+            val results = commitJobs.awaitAll()
+            assertTrue(results.all { it.isSuccess })
+            val history = WorkspaceGitEngine.getCommitHistory(tmpDir, convId, limit = 10)
+            assertEquals(5, history.size)
+            val oldest = history.last()
+            val restored = WorkspaceGitEngine.loadFilesAtCommit(tmpDir, convId, oldest.commitId).getOrThrow()
+            assertTrue(restored.containsKey("src/App.tsx"))
+            val diffs = WorkspaceGitEngine.getCommitUnifiedDiffs(tmpDir, convId, history.first().commitId)
+            assertTrue(diffs.any { it.path == "src/App.tsx" })
+        } finally {
+            tmpDir.deleteRecursively()
+        }
     }
 }

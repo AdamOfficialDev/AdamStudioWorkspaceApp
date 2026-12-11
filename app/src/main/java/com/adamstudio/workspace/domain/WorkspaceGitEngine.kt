@@ -4,6 +4,8 @@ import com.adamstudio.workspace.data.model.WorkspaceFile
 import com.github.difflib.DiffUtils
 import com.github.difflib.UnifiedDiffUtils
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.eclipse.jgit.api.Git
 import org.eclipse.jgit.diff.DiffEntry
@@ -18,6 +20,7 @@ import org.eclipse.jgit.treewalk.TreeWalk
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.ConcurrentHashMap
 
 data class UnifiedFileDiff(
     val path: String,
@@ -81,6 +84,26 @@ object WorkspaceGitEngine {
         )
     }
 
+    private val repoLocks = ConcurrentHashMap<String, Mutex>()
+
+    private fun lockKey(filesDir: File, conversationId: String): String {
+        val safeId = conversationId.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "default" }
+        return "${filesDir.absolutePath}::$safeId"
+    }
+
+    private suspend fun <T> withRepoLock(
+        filesDir: File,
+        conversationId: String,
+        block: () -> T,
+    ): T {
+        val mutex = repoLocks.computeIfAbsent(lockKey(filesDir, conversationId)) { Mutex() }
+        return mutex.withLock {
+            withContext(Dispatchers.IO) {
+                block()
+            }
+        }
+    }
+
     private fun repoDirFor(filesDir: File, conversationId: String): File {
         val safeId = conversationId.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "default" }
         return File(File(filesDir, "workspace_git"), safeId)
@@ -126,7 +149,7 @@ object WorkspaceGitEngine {
         conversationId: String,
         files: Map<String, WorkspaceFile>,
         commitMessage: String,
-    ): Result<LocalGitCommitInfo> = withContext(Dispatchers.IO) {
+    ): Result<LocalGitCommitInfo> = withRepoLock(filesDir, conversationId) {
         runCatching {
             val dir = repoDirFor(filesDir, conversationId)
             openOrInitGit(dir).use { git ->
@@ -156,7 +179,7 @@ object WorkspaceGitEngine {
         filesDir: File,
         conversationId: String,
         limit: Int = 25,
-    ): List<LocalGitCommitInfo> = withContext(Dispatchers.IO) {
+    ): List<LocalGitCommitInfo> = withRepoLock(filesDir, conversationId) {
         runCatching {
             val dir = repoDirFor(filesDir, conversationId)
             if (!File(dir, ".git").exists()) return@runCatching emptyList()
@@ -171,60 +194,58 @@ object WorkspaceGitEngine {
         filesDir: File,
         conversationId: String,
         commitId: String,
-    ): List<UnifiedFileDiff> = withContext(Dispatchers.IO) {
+    ): List<UnifiedFileDiff> = withRepoLock(filesDir, conversationId) {
         runCatching {
             val dir = repoDirFor(filesDir, conversationId)
             if (!File(dir, ".git").exists()) return@runCatching emptyList()
             Git.open(dir).use { git ->
                 val repo = git.repository
-                val revWalk = RevWalk(repo)
-                val targetCommit = revWalk.parseCommit(ObjectId.fromString(commitId))
-                val reader = repo.newObjectReader()
-                val newTreeIter = CanonicalTreeParser().apply {
-                    reset(reader, targetCommit.tree.id)
-                }
-                val oldTreeIter = if (targetCommit.parentCount > 0) {
-                    val parent = revWalk.parseCommit(targetCommit.getParent(0).id)
-                    CanonicalTreeParser().apply {
-                        reset(reader, parent.tree.id)
+                RevWalk(repo).use { revWalk ->
+                    val targetCommit = revWalk.parseCommit(ObjectId.fromString(commitId))
+                    val reader = repo.newObjectReader()
+                    val newTreeIter = CanonicalTreeParser().apply {
+                        reset(reader, targetCommit.tree.id)
                     }
-                } else {
-                    EmptyTreeIterator()
-                }
+                    val oldTreeIter = if (targetCommit.parentCount > 0) {
+                        val parent = revWalk.parseCommit(targetCommit.getParent(0).id)
+                        CanonicalTreeParser().apply {
+                            reset(reader, parent.tree.id)
+                        }
+                    } else {
+                        EmptyTreeIterator()
+                    }
 
-                val out = ByteArrayOutputStream()
-                val formatter = DiffFormatter(out).apply {
-                    setRepository(repo)
-                    setDetectRenames(true)
-                }
-                val entries = formatter.scan(oldTreeIter, newTreeIter)
-                val diffs = entries.take(25).map { entry ->
-                    out.reset()
-                    formatter.format(entry)
-                    val rawPatch = out.toString(StandardCharsets.UTF_8.name())
-                    val path = if (entry.changeType == DiffEntry.ChangeType.DELETE) entry.oldPath else entry.newPath
-                    val lines = rawPatch.lines()
-                        .filterNot { it.startsWith("diff --git ") || it.startsWith("index ") || it.startsWith("--- ") || it.startsWith("+++ ") || it.startsWith("new file mode") || it.startsWith("deleted file mode") }
-                        .take(160)
-                    val added = lines.count { it.startsWith("+") }
-                    val removed = lines.count { it.startsWith("-") }
-                    val statusStr = when (entry.changeType) {
-                        DiffEntry.ChangeType.ADD -> "added"
-                        DiffEntry.ChangeType.DELETE -> "deleted"
-                        DiffEntry.ChangeType.RENAME -> "renamed"
-                        else -> "modified"
+                    val out = ByteArrayOutputStream()
+                    DiffFormatter(out).use { formatter ->
+                        formatter.setRepository(repo)
+                        formatter.setDetectRenames(true)
+                        val entries = formatter.scan(oldTreeIter, newTreeIter)
+                        entries.take(25).map { entry ->
+                            out.reset()
+                            formatter.format(entry)
+                            val rawPatch = out.toString(StandardCharsets.UTF_8.name())
+                            val path = if (entry.changeType == DiffEntry.ChangeType.DELETE) entry.oldPath else entry.newPath
+                            val lines = rawPatch.lines()
+                                .filterNot { it.startsWith("diff --git ") || it.startsWith("index ") || it.startsWith("--- ") || it.startsWith("+++ ") || it.startsWith("new file mode") || it.startsWith("deleted file mode") }
+                                .take(160)
+                            val added = lines.count { it.startsWith("+") }
+                            val removed = lines.count { it.startsWith("-") }
+                            val statusStr = when (entry.changeType) {
+                                DiffEntry.ChangeType.ADD -> "added"
+                                DiffEntry.ChangeType.DELETE -> "deleted"
+                                DiffEntry.ChangeType.RENAME -> "renamed"
+                                else -> "modified"
+                            }
+                            UnifiedFileDiff(
+                                path = path,
+                                status = statusStr,
+                                addedLines = added,
+                                removedLines = removed,
+                                diffLines = lines,
+                            )
+                        }
                     }
-                    UnifiedFileDiff(
-                        path = path,
-                        status = statusStr,
-                        addedLines = added,
-                        removedLines = removed,
-                        diffLines = lines,
-                    )
                 }
-                formatter.close()
-                revWalk.dispose()
-                diffs
             }
         }.getOrDefault(emptyList())
     }
@@ -233,29 +254,29 @@ object WorkspaceGitEngine {
         filesDir: File,
         conversationId: String,
         commitId: String,
-    ): Result<Map<String, String>> = withContext(Dispatchers.IO) {
+    ): Result<Map<String, String>> = withRepoLock(filesDir, conversationId) {
         runCatching {
             val dir = repoDirFor(filesDir, conversationId)
             if (!File(dir, ".git").exists()) error("Repository Git lokal belum ada.")
             Git.open(dir).use { git ->
                 val repo = git.repository
-                val revWalk = RevWalk(repo)
-                val commit = revWalk.parseCommit(ObjectId.fromString(commitId))
-                val restored = LinkedHashMap<String, String>()
-                TreeWalk(repo).use { walk ->
-                    walk.addTree(commit.tree)
-                    walk.isRecursive = true
-                    while (walk.next()) {
-                        val path = walk.pathString
-                        val objId = walk.getObjectId(0)
-                        val loader = repo.open(objId)
-                        if (loader.size <= 512_000L) {
-                            restored[path] = String(loader.bytes, StandardCharsets.UTF_8)
+                RevWalk(repo).use { revWalk ->
+                    val commit = revWalk.parseCommit(ObjectId.fromString(commitId))
+                    val restored = LinkedHashMap<String, String>()
+                    TreeWalk(repo).use { walk ->
+                        walk.addTree(commit.tree)
+                        walk.isRecursive = true
+                        while (walk.next()) {
+                            val path = walk.pathString
+                            val objId = walk.getObjectId(0)
+                            val loader = repo.open(objId)
+                            if (loader.size <= 512_000L) {
+                                restored[path] = String(loader.bytes, StandardCharsets.UTF_8)
+                            }
                         }
                     }
+                    restored
                 }
-                revWalk.dispose()
-                restored
             }
         }
     }

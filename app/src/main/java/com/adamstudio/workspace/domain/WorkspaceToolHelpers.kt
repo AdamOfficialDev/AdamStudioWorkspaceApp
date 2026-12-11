@@ -497,7 +497,7 @@ object WorkspaceToolHelpers {
     )
 
     private val importSpecifierRegex = Regex(
-        """(?:^|\n)\s*(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"\n]+)['"]|import\(\s*['"]([^'"\n]+)['"]\s*\)""",
+        """(?:^|\n)\s*(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"\n]+)['"]|import\(\s*['"]([^'"\n]+)['"]\s*\)|require\(\s*['"]([^'"\n]+)['"]\s*\)""",
     )
 
     private fun resolveWorkspaceImportPath(fromPath: String, specifier: String, fileKeys: Set<String>): String? {
@@ -770,7 +770,7 @@ object WorkspaceToolHelpers {
                 continue
             }
             importSpecifierRegex.findAll(file.content).forEach { m ->
-                val spec = m.groupValues[1].ifBlank { m.groupValues[2] }.trim()
+                val spec = m.groupValues[1].ifBlank { m.groupValues[2] }.ifBlank { m.groupValues[3] }.trim()
                 if (spec.startsWith(".") || spec.startsWith("@/")) {
                     val resolved = resolveWorkspaceImportPath(consumerPath, spec, allKeys)
                     if (resolved != null && resolved in changedSet && resolved != consumerPath) {
@@ -807,7 +807,7 @@ object WorkspaceToolHelpers {
         }
 
         val todoRegex = Regex("""(?:^|[\s;{])(?://|/\*)\s*(?:TODO|FIXME)\b|\.\.\.\s*rest of code""", RegexOption.IGNORE_CASE)
-        val secretLiteralRegex = Regex("""(["'`])(?:AIza[0-9A-Za-z_-]{30,}|ghp_[0-9A-Za-z]{24,}|sk-(?:proj-|live-)?[0-9A-Za-z_-]{20,})\1""")
+        val secretLiteralRegex = Regex("""(["'`])(?:AIza[0-9A-Za-z_-]{30,}|ghp_[0-9A-Za-z]{24,}|github_pat_[0-9A-Za-z_]{20,}|AKIA[0-9A-Z]{16}|sk-(?:proj-|live-)?[0-9A-Za-z_-]{20,}|(?:sk|rk)_live_[0-9A-Za-z_-]{20,})\1""")
         val emptyOnClickRegex = Regex("""onClick\s*=\s*\{\s*\(\s*\)\s*=>\s*\{\s*\}\s*\}""")
         val deadHrefRegex = Regex("""href\s*=\s*["']#["']""")
         val declaredPkgDeps = mutableSetOf<String>()
@@ -823,7 +823,7 @@ object WorkspaceToolHelpers {
         }
 
         val fileKeys = files.keys
-        val codeExtRegex = Regex("""\.(tsx|ts|jsx|js)$""", RegexOption.IGNORE_CASE)
+        val codeExtRegex = Regex("""\.(tsx?|jsx?|mts|cts|mjs|cjs)$""", RegexOption.IGNORE_CASE)
         val uiCodeCount = paths.count { Regex("""^src/.*\.(tsx|jsx)$""", RegexOption.IGNORE_CASE).containsMatchIn(it) }
         for ((path, file) in files) {
             if (todoRegex.containsMatchIn(file.content)) {
@@ -863,7 +863,7 @@ object WorkspaceToolHelpers {
                 }
 
                 importSpecifierRegex.findAll(file.content).forEach { m ->
-                    val spec = m.groupValues[1].ifBlank { m.groupValues[2] }.trim()
+                    val spec = m.groupValues[1].ifBlank { m.groupValues[2] }.ifBlank { m.groupValues[3] }.trim()
                     if (spec.isBlank()) return@forEach
                     if (spec.startsWith(".") || spec.startsWith("@/")) {
                         val resolved = resolveWorkspaceImportPath(path, spec, fileKeys)

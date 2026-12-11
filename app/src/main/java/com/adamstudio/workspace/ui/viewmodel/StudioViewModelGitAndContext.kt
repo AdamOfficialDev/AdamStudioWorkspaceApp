@@ -355,18 +355,45 @@ internal suspend fun StudioViewModel.restoreLocalGitCommitImpl(commitId: String)
     return res.mapCatching { filesMap ->
         if (filesMap.isEmpty()) error("Snapshot commit kosong")
         updateConversationById(targetConvId, fallback = conv) { latest ->
-            var ws = WorkspaceEngine.createEmptyWorkspace()
-            ws = ws.copy(
-                projectId = latest.workspace?.projectId ?: conv.workspace?.projectId ?: ws.projectId,
-                plan = latest.workspace?.plan ?: conv.workspace?.plan,
-                daytonaSandboxId = latest.workspace?.daytonaSandboxId ?: conv.workspace?.daytonaSandboxId,
-                daytonaPreviewUrl = latest.workspace?.daytonaPreviewUrl ?: conv.workspace?.daytonaPreviewUrl,
-                daytonaPreviewToken = latest.workspace?.daytonaPreviewToken ?: conv.workspace?.daytonaPreviewToken,
-                vmBacked = latest.workspace?.vmBacked ?: conv.workspace?.vmBacked ?: false,
-                selectedPort = latest.workspace?.selectedPort ?: conv.workspace?.selectedPort ?: 5173,
+            val currentWs = latest.workspace ?: conv.workspace
+            val prevPaths = buildSet {
+                currentWs?.files?.keys?.forEach { add(WorkspaceEngine.normalizeWorkspacePath(it)) }
+                currentWs?.vmFileTree?.forEach { add(WorkspaceEngine.normalizeWorkspacePath(it)) }
+            }.filter { it.isNotBlank() }.toSet()
+            val normalizedEntries = filesMap.entries
+                .map { (p, content) -> WorkspaceEngine.normalizeWorkspacePath(p) to content }
+                .filter { (p, _) -> p.isNotBlank() }
+            val restoredPaths = normalizedEntries.map { it.first }.toSet()
+            val removedPaths = (prevPaths - restoredPaths).sorted()
+            val isVm = (currentWs?.vmBacked == true) ||
+                !currentWs?.daytonaSandboxId.isNullOrBlank() ||
+                !currentWs?.vmFileTree.isNullOrEmpty()
+            val mergedDeleted = if (isVm) {
+                (currentWs.deletedPaths
+                    .map { WorkspaceEngine.normalizeWorkspacePath(it) }
+                    .filter { it.isNotBlank() && it !in restoredPaths } + removedPaths)
+                    .distinct()
+            } else {
+                emptyList()
+            }
+
+            var ws = WorkspaceEngine.createEmptyWorkspace().copy(
+                projectId = currentWs?.projectId ?: WorkspaceEngine.generateWorkspaceProjectId(),
+                plan = currentWs?.plan,
+                lastBuildError = null,
+                daytonaSandboxId = currentWs?.daytonaSandboxId,
+                daytonaPreviewUrl = currentWs?.daytonaPreviewUrl,
+                daytonaPreviewToken = currentWs?.daytonaPreviewToken,
+                vmBacked = currentWs?.vmBacked ?: false,
+                vmFileTree = if (isVm) restoredPaths.sorted() else emptyList(),
+                vmTotalFiles = if (isVm) restoredPaths.size else 0,
+                deletedPaths = mergedDeleted,
+                selectedPort = currentWs?.selectedPort ?: 5173,
+                deployNonce = currentWs?.deployNonce ?: 0,
             )
-            filesMap.forEach { (p, content) ->
-                ws = WorkspaceEngine.upsertWorkspaceFile(ws, p, content)
+            ws = WorkspaceEngine.mergeWorkspaceFiles(ws, normalizedEntries)
+            if (isVm) {
+                ws = ws.copy(vmTotalFiles = ws.vmFileTree.size)
             }
             latest.copy(workspace = ws, updatedAt = System.currentTimeMillis())
         }

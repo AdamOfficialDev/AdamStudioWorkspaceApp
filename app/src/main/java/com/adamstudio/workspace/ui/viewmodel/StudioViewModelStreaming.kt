@@ -777,7 +777,7 @@ internal fun StudioViewModel.startAssistantGeneration(
                 } else {
                     "auto(emergent): ${planTitle?.take(40) ?: workingConv.title.take(40)}"
                 }
-                viewModelScope.launch(Dispatchers.IO) {
+                withContext(kotlinx.coroutines.NonCancellable) {
                     runCatching {
                         WorkspaceGitEngine.commitWorkspaceSnapshot(
                             filesDir = getApplication<android.app.Application>().filesDir,

@@ -27,6 +27,17 @@ internal data class AgentToolResult(
     val multimodalImages: List<AgentMultimodalImage> = emptyList(),
 )
 
+private fun buildVmNpmSyncSnippet(): String = """
+if [ -f package.json ]; then
+  NEW_HASH="$(sha256sum package.json 2>/dev/null | awk '{print $1}')"
+  OLD_HASH="$(cat .adam-pkg-hash 2>/dev/null || echo '')"
+  if [ ! -d node_modules ] || [ "${'$'}NEW_HASH" != "${'$'}OLD_HASH" ]; then
+    (npm install --no-audit --no-fund --prefer-offline >/dev/null 2>&1 || npm install --no-audit --no-fund --legacy-peer-deps 2>&1) || exit 1
+    printf '%s' "${'$'}NEW_HASH" > .adam-pkg-hash
+  fi
+fi
+""".trimIndent()
+
 internal fun normalizeTaskStatus(raw: String): String = when (raw.trim().lowercase()) {
     "completed", "complete", "done", "finished", "success", "passed", "selesai" -> "completed"
     "in_progress", "in-progress", "inprogress", "active", "running", "working", "doing", "started" -> "in_progress"
@@ -715,26 +726,28 @@ internal suspend fun GeminiEngine.executeAgentTool(
 
         "workspace_verify_project" -> {
             val daytonaActive = settings.daytonaApiKey.isNotBlank()
-            val (staticOk, reportMap) = WorkspaceToolHelpers.verifyWorkspaceProject(ws.files, daytonaActive = daytonaActive)
+            var workingWs = ws
+            val (staticOk, reportMap) = WorkspaceToolHelpers.verifyWorkspaceProject(workingWs.files, daytonaActive = daytonaActive)
             val reportJson = JSONObject(reportMap)
             val combinedIssues = mutableListOf<String>()
             reportJson.optJSONArray("issues")?.let { arr ->
                 for (i in 0 until arr.length()) arr.optString(i).takeIf { it.isNotBlank() }?.let { combinedIssues.add(it) }
             }
+            val warningCount = reportJson.optJSONArray("warnings")?.length() ?: 0
 
             var buildCheckPassed = true
             var vmBuildOutput = ""
-            if (staticOk && daytonaActive && ws.files.containsKey("package.json")) {
-                onStatus("Menjalankan verifikasi tsc & build di Daytona VM…")
+            if (staticOk && daytonaActive && workingWs.files.containsKey("package.json")) {
+                onStatus("Menjalankan verifikasi tsc, lint & build di Daytona VM…")
                 val runBuildRes = runCatching {
-                    val sbId = daytonaClient.ensureSandbox(ws.daytonaSandboxId, ws.projectId.orEmpty(), settings.daytonaApiKey, settings.daytonaApiUrl).getOrThrow()
-                    val filesToSync = WorkspaceEngine.scaffoldRunnableProjectFiles(ws.files, ws.plan?.title, port = ws.selectedPort)
+                    val sbId = daytonaClient.ensureSandbox(workingWs.daytonaSandboxId, workingWs.projectId.orEmpty(), settings.daytonaApiKey, settings.daytonaApiUrl).getOrThrow()
+                    val filesToSync = WorkspaceEngine.scaffoldRunnableProjectFiles(workingWs.files, workingWs.plan?.title, port = workingWs.selectedPort)
                     val tb = daytonaClient.syncFiles(
                         sandboxId = sbId,
                         files = filesToSync,
-                        deletedPaths = ws.deletedPaths,
-                        allowEmpty = ws.deletedPaths.isNotEmpty(),
-                        projectId = ws.projectId.orEmpty(),
+                        deletedPaths = workingWs.deletedPaths,
+                        allowEmpty = workingWs.deletedPaths.isNotEmpty(),
+                        projectId = workingWs.projectId.orEmpty(),
                         apiKey = settings.daytonaApiKey,
                         apiUrl = settings.daytonaApiUrl,
                     )
@@ -743,14 +756,14 @@ internal suspend fun GeminiEngine.executeAgentTool(
                     val verifyCmd = """
 $pathBootstrap
 cd ${'$'}HOME/adam-app
-if [ -f package.json ] && [ ! -d node_modules ]; then
-  npm install --no-audit --no-fund --prefer-offline >/dev/null 2>&1 || npm install --no-audit --no-fund --legacy-peer-deps 2>&1 || exit 1
-fi
+${buildVmNpmSyncSnippet()}
 if [ -f tsconfig.json ] && [ -x ./node_modules/.bin/tsc ]; then
   ./node_modules/.bin/tsc --noEmit 2>&1 || exit 2
 fi
 if [ -x ./node_modules/.bin/eslint ] && ls eslint.config.* .eslintrc* >/dev/null 2>&1; then
   ./node_modules/.bin/eslint . --quiet --format unix 2>&1 || exit 4
+elif node -e "const p=JSON.parse(require('fs').readFileSync('package.json','utf8'));process.exit(p.scripts&&p.scripts.lint?0:1)" 2>/dev/null; then
+  npm run lint 2>&1 || exit 4
 fi
 if node -e "const p=JSON.parse(require('fs').readFileSync('package.json','utf8'));process.exit(p.scripts&&p.scripts.build?0:1)" 2>/dev/null; then
   npm run build 2>&1 || exit 3
@@ -766,8 +779,8 @@ echo "__ADAM_VERIFY_BUILD_OK__"
                         apiKey = settings.daytonaApiKey,
                         apiUrl = settings.daytonaApiUrl,
                     )
-                    if (!ws.vmBacked || ws.daytonaSandboxId != sbId) {
-                        onWorkspaceUpdate(ws.copy(daytonaSandboxId = sbId, vmBacked = true))
+                    if (!workingWs.vmBacked || workingWs.daytonaSandboxId != sbId) {
+                        workingWs = workingWs.copy(daytonaSandboxId = sbId, vmBacked = true)
                     }
                     exec
                 }
@@ -808,7 +821,9 @@ echo "__ADAM_VERIFY_BUILD_OK__"
                 reportJson.put("vmBuildOutput", vmBuildOutput)
             }
 
-            ws.plan?.let { curPlan ->
+            val nextBuildError = if (finalOk) null else combinedIssues.firstOrNull()?.take(450)
+            workingWs = workingWs.copy(lastBuildError = nextBuildError)
+            workingWs.plan?.let { curPlan ->
                 val updatedTasks = if (finalOk) {
                     curPlan.tasks.map { t -> if (t.status == "in_progress") t.copy(status = "completed") else t }
                 } else {
@@ -816,7 +831,6 @@ echo "__ADAM_VERIFY_BUILD_OK__"
                 }
                 val nextStatus = when {
                     finalOk && updatedTasks.all { it.status == "completed" } -> "ready"
-                    finalOk -> "verifying"
                     else -> "verifying"
                 }
                 val nextPlan = curPlan.copy(
@@ -825,10 +839,18 @@ echo "__ADAM_VERIFY_BUILD_OK__"
                     updatedAt = System.currentTimeMillis(),
                 )
                 onPlan(nextPlan)
-                onWorkspaceUpdate(WorkspaceEngine.updateWorkspacePlan(ws, nextPlan))
+                workingWs = WorkspaceEngine.updateWorkspacePlan(workingWs, nextPlan)
             }
+            if (workingWs != ws) {
+                onWorkspaceUpdate(workingWs)
+            }
+            val warnSuffix = if (warningCount > 0) " ($warningCount catatan kualitas)" else ""
             val summary = if (finalOk) {
-                if (daytonaActive && ws.files.containsKey("package.json")) "Verifikasi statis & build VM lolos" else "Verifikasi statis lolos"
+                if (daytonaActive && workingWs.files.containsKey("package.json")) {
+                    "Verifikasi statis & build VM lolos$warnSuffix"
+                } else {
+                    "Verifikasi statis lolos$warnSuffix"
+                }
             } else {
                 "Verifikasi menemukan ${combinedIssues.size} masalah"
             }
@@ -1042,7 +1064,7 @@ echo "__ADAM_VERIFY_BUILD_OK__"
                 buildString {
                     appendLine(pathBootstrap)
                     appendLine("cd ${'$'}HOME/adam-app")
-                    appendLine("if [ -f package.json ] && [ ! -d node_modules ]; then (npm install --no-audit --no-fund --prefer-offline >/dev/null 2>&1 || npm install --no-audit --no-fund --legacy-peer-deps 2>&1 || exit 1); fi")
+                    appendLine(buildVmNpmSyncSnippet())
                     if (runTsc) {
                         appendLine("if [ -f tsconfig.json ] && [ -x ./node_modules/.bin/tsc ]; then ./node_modules/.bin/tsc --noEmit 2>&1 || exit 2; fi")
                     }
@@ -1067,10 +1089,17 @@ echo "__ADAM_VERIFY_BUILD_OK__"
                 apiKey = settings.daytonaApiKey,
                 apiUrl = settings.daytonaApiUrl,
             )
-            if (!ws.vmBacked || ws.daytonaSandboxId != sbId) {
-                onWorkspaceUpdate(ws.copy(daytonaSandboxId = sbId, vmBacked = true))
-            }
             val parsedDiagnostics = WorkspaceToolHelpers.parseProjectDiagnostics(exec.output)
+            val passed = exec.exitCode == 0 && (customCmd.isNotBlank() || exec.output.contains("__ADAM_CHECK_OK__"))
+            val nextBuildError = if (passed) {
+                null
+            } else {
+                parsedDiagnostics.firstOrNull()?.let { "${it.file}:${it.line}: ${it.message}" }
+                    ?: exec.output.takeLast(400).ifBlank { "Check $checkType gagal (exit ${exec.exitCode})" }
+            }
+            if (!ws.vmBacked || ws.daytonaSandboxId != sbId || ws.lastBuildError != nextBuildError) {
+                onWorkspaceUpdate(ws.copy(daytonaSandboxId = sbId, vmBacked = true, lastBuildError = nextBuildError))
+            }
             val diagArr = JSONArray().apply {
                 parsedDiagnostics.forEach { d ->
                     put(
@@ -1084,7 +1113,6 @@ echo "__ADAM_VERIFY_BUILD_OK__"
                     )
                 }
             }
-            val passed = exec.exitCode == 0 && (customCmd.isNotBlank() || exec.output.contains("__ADAM_CHECK_OK__"))
             val summary = if (passed) {
                 "Check $checkType lolos"
             } else if (parsedDiagnostics.isNotEmpty()) {

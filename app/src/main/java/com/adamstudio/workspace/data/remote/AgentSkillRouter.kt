@@ -19,7 +19,7 @@ internal data class SkillRoutingResult(
 internal object AgentSkillRouter {
 
     private val uiPromptRegex = Regex(
-        """\b(ui|ux|design|desain|tampilan|layout|halaman|page|landing|dashboard|komponen|component|section|card|modal|form|tabel|table|chart|grafik|css|tailwind|html|react|frontend|web|website|aplikasi|app|buatkan|bangun|rapikan|percantik|responsive|mobile|tema|warna|dark\s*mode)\b""",
+        """\b(ui|ux|design|desain|tampilan|layout|halaman|page|landing|dashboard|komponen|component|section|card|modal|drawer|tabs?|form|tabel|table|chart|grafik|css|tailwind|html|react|frontend|web|website|aplikasi|app|buatkan|bangun|rapikan|percantik|responsive|mobile|tema|warna|dark\s*mode|hero|header|footer|navbar|sidebar|tombol|button|ikon|icon|font|tipografi|typography|animasi|animation|grid|menu|pricing|checkout|login|register|profil|profile)\b""",
         RegexOption.IGNORE_CASE,
     )
     private val pureBackendOrLogicRegex = Regex(
@@ -36,13 +36,16 @@ internal object AgentSkillRouter {
     )
 
     private val frontendPathRegex = Regex("""\.(tsx|jsx|css|scss|html)$""", RegexOption.IGNORE_CASE)
-    private val backendPathRegex = Regex("""(^|/)(server|api|routes|controllers|middleware|models|db|prisma|supabase|backend)/|server\.(ts|js|mjs)$""", RegexOption.IGNORE_CASE)
+    private val backendPathRegex = Regex("""(^|/)(server|api|routes|controllers|middleware|models|db|prisma|supabase|backend)/|(server|index|app)\.(ts|js|mts|cts|mjs|cjs)$""", RegexOption.IGNORE_CASE)
+    private val backendPkgRegex = Regex("""\"(express|fastify|hono|@trpc/server|prisma|@prisma/client|drizzle-orm|mongoose|pg|mysql2|better-sqlite3|socket\.io)\"""")
 
     fun route(
         builderMode: BuilderMode,
         latestUserPrompt: String,
         workspace: VirtualWorkspace?,
         githubProject: GitHubProjectContext?,
+        hasVisualTarget: Boolean = false,
+        hasImageReference: Boolean = false,
     ): SkillRoutingResult {
         val prompt = latestUserPrompt.trim()
         val allPaths = buildSet {
@@ -51,14 +54,17 @@ internal object AgentSkillRouter {
             githubProject?.treePaths?.let(::addAll)
         }
 
-        val hasFrontendFiles = allPaths.any { frontendPathRegex.containsMatchIn(it) }
+        val pkgContent = workspace?.files?.get("package.json")?.content.orEmpty()
+        val hasFrontendFiles = allPaths.any { frontendPathRegex.containsMatchIn(it) } ||
+            !workspace?.plan?.designContract.isNullOrBlank()
         val hasBackendFiles = allPaths.any { backendPathRegex.containsMatchIn(it) } ||
-            workspace?.files?.get("package.json")?.content?.contains("\"express\"") == true
+            backendPkgRegex.containsMatchIn(pkgContent) ||
+            !workspace?.plan?.apiContract.isNullOrBlank()
 
-        val asksUi = uiPromptRegex.containsMatchIn(prompt)
         val asksBackend = pureBackendOrLogicRegex.containsMatchIn(prompt)
         val asksDebug = debugPromptRegex.containsMatchIn(prompt)
-        val isPureQuestion = pureQuestionOnlyRegex.containsMatchIn(prompt) &&
+        val asksUi = hasVisualTarget || uiPromptRegex.containsMatchIn(prompt) || (hasImageReference && !asksBackend && !asksDebug)
+        val isPureQuestion = !hasVisualTarget && pureQuestionOnlyRegex.containsMatchIn(prompt) &&
             !Regex("""\b(buat|buatkan|ubah|edit|perbaiki|fix|bangun|tambah|refactor)\b""", RegexOption.IGNORE_CASE).containsMatchIn(prompt)
 
         val domains = linkedSetOf<AgentSkillDomain>()
