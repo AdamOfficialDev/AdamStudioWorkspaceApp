@@ -1,6 +1,6 @@
 package com.adamstudio.workspace.data.remote
 
-import android.util.Base64
+import java.util.Base64
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -408,7 +408,7 @@ print('__ADAM_BATCH_END__')
                     val p = obj.optString("p")
                     val b = obj.optString("b")
                     if (p.isNotBlank()) {
-                        val decoded = String(Base64.decode(b, Base64.DEFAULT), StandardCharsets.UTF_8)
+                        val decoded = String(Base64.getMimeDecoder().decode(b), StandardCharsets.UTF_8)
                         out.add(p to decoded)
                     }
                 }
@@ -657,6 +657,23 @@ if [ -f package.json ]; then sha256sum package.json | awk '{print ${'$'}1}' > .a
     }
 }
 
+internal fun sanitizeSecretInOutput(text: String, secret: String): String {
+    var cleaned = text.replace(Regex("(x-access-token:)[^@\\s'\"]+", RegexOption.IGNORE_CASE), "$1***")
+    val trimmed = secret.trim()
+    if (trimmed.isNotEmpty()) {
+        cleaned = cleaned.replace(trimmed, "***")
+    }
+    return cleaned
+}
+
+internal fun buildVmTreeFindCommand(root: String, appDir: String): String {
+    val excludes = listOf(
+        ".git", "node_modules", "dist", ".next", ".turbo",
+        "coverage", "out", ".cache", "build", ".vite",
+    ).joinToString(" ") { "! -path '*/$it/*'" }
+    return "find $root -type f $excludes 2>/dev/null | sed 's|^'\"$appDir\"'/||' | sort | head -n 2000"
+}
+
 internal suspend fun DaytonaClient.cloneGitHubIntoSandboxImpl(
     sandboxId: String?,
     projectId: String = "",
@@ -673,21 +690,24 @@ internal suspend fun DaytonaClient.cloneGitHubIntoSandboxImpl(
         val sbId = ensureSandbox(sandboxId, projectId, apiKey, apiUrl).getOrThrow().also { ensuredSbId = it }
         var tb = resolveToolboxBaseUrl(sbId, apiKey, apiUrl)
         val appDir = "\$HOME/adam-app"
+        val cleanUrl = "https://github.com/$owner/$repo.git"
         val authUrl = if (githubToken.isNotBlank()) {
             "https://x-access-token:${githubToken.trim()}@github.com/$owner/$repo.git"
         } else {
-            "https://github.com/$owner/$repo.git"
+            cleanUrl
         }
         val pidCmd = if (projectId.isNotBlank()) {
             " && printf '%s' '${toB64(projectId)}' | base64 -d > \"$appDir/.adam-project-id\""
         } else {
             ""
         }
-        val cloneCmd = "rm -rf $appDir && mkdir -p $appDir && git clone --depth 1 --branch ${shellQuote(branch)} ${shellQuote(authUrl)} $appDir$pidCmd"
+        val scrubRemoteCmd = " && git -C $appDir remote set-url origin ${shellQuote(cleanUrl)}"
+        val cloneCmd = "rm -rf $appDir && mkdir -p $appDir && git clone --depth 1 --branch ${shellQuote(branch)} ${shellQuote(authUrl)} $appDir$scrubRemoteCmd$pidCmd"
         val cloneRes = execCommand(sbId, tb, cloneCmd, timeoutSec = 120, apiKey = apiKey, apiUrl = apiUrl)
         tb = cloneRes.toolboxBaseUrl
+        val safeOutput = sanitizeSecretInOutput(cloneRes.output, githubToken)
         if (cloneRes.exitCode != 0) {
-            return DaytonaCloneResult(false, sbId, message = "Git clone gagal.", output = cloneRes.output)
+            return DaytonaCloneResult(false, sbId, message = "Git clone gagal.", output = safeOutput)
         }
         val listRes = listTree(sandboxId = sbId, toolboxBaseUrl = tb, apiKey = apiKey, apiUrl = apiUrl)
         val allPaths = listRes.first
@@ -708,10 +728,11 @@ internal suspend fun DaytonaClient.cloneGitHubIntoSandboxImpl(
             allPaths = allPaths,
             totalFiles = allPaths.size,
             message = "Cloned $owner/$repo (${loaded.size}/${allPaths.size} file tersinkron)",
-            output = cloneRes.output,
+            output = safeOutput,
         )
     }.getOrElse { e ->
-        DaytonaCloneResult(false, ensuredSbId, message = e.message ?: "Gagal clone ke Daytona")
+        val safeMsg = sanitizeSecretInOutput(e.message ?: "Gagal clone ke Daytona", githubToken)
+        DaytonaCloneResult(false, ensuredSbId, message = safeMsg)
     }
 }
 
@@ -726,7 +747,7 @@ internal suspend fun DaytonaClient.listTreeImpl(
     val appDir = "\$HOME/adam-app"
     val cleanDir = dir.trim().trim('/')
     val root = if (cleanDir.isNotBlank()) "$appDir/$cleanDir" else appDir
-    val cmd = "find $root -type f ! -path '*/.git/*' ! -path '*/node_modules/*' ! -path '*/dist/*' 2>/dev/null | sed 's|^'\"$appDir\"'/||' | sort | head -n 2000"
+    val cmd = buildVmTreeFindCommand(root, appDir)
     val res = execCommand(sandboxId, toolboxBaseUrl, cmd, apiKey = apiKey, apiUrl = apiUrl)
     val qLower = query.trim().lowercase()
     val paths = res.output.lineSequence()

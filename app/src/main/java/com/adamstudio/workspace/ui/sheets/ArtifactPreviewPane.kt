@@ -2,6 +2,7 @@ package com.adamstudio.workspace.ui.sheets
 
 import android.annotation.SuppressLint
 import android.os.Handler
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -512,6 +513,25 @@ internal fun ArtifactPreviewPane(
                                         val host = reqUri.host?.lowercase().orEmpty()
                                         return !(scheme == "https" && host == "adamstudio.local")
                                     }
+
+                                    override fun onRenderProcessGone(
+                                        view: WebView?,
+                                        detail: RenderProcessGoneDetail?,
+                                    ): Boolean {
+                                        val crashed = detail?.didCrash() == true
+                                        val msg = if (crashed) {
+                                            "WebView render process crashed; preview safely isolated."
+                                        } else {
+                                            "WebView render process killed by system (memory); tap reload to restore."
+                                        }
+                                        mainHandler.post {
+                                            onRuntimeErrorChange(msg)
+                                            if (consoleLogs.size >= 200) consoleLogs.removeAt(0)
+                                            consoleLogs.add(ArtifactConsoleEntry(StudioFormatUtils.generateId(), "error", msg))
+                                        }
+                                        runCatching { view?.destroy() }
+                                        return true
+                                    }
                                 }
                                 if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
                                     WebViewCompat.addWebMessageListener(
@@ -525,10 +545,12 @@ internal fun ArtifactPreviewPane(
                                                 raw = raw,
                                                 mainHandler = mainHandler,
                                                 onConsole = { lvl, msg ->
+                                                    if (consoleLogs.size >= 200) consoleLogs.removeAt(0)
                                                     consoleLogs.add(ArtifactConsoleEntry(StudioFormatUtils.generateId(), lvl, msg))
                                                 },
                                                 onError = { err ->
                                                     onRuntimeErrorChange(err)
+                                                    if (consoleLogs.size >= 200) consoleLogs.removeAt(0)
                                                     consoleLogs.add(ArtifactConsoleEntry(StudioFormatUtils.generateId(), "error", err))
                                                 },
                                                 onElementSelected = { vt ->

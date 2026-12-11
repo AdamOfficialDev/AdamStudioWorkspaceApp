@@ -351,16 +351,23 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     internal val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
 
-    internal val _terminalEntries = MutableStateFlow(
-        listOf(
-            TerminalEntry(
-                id = "welcome",
-                kind = "system",
-                output = "Daytona Cloud Terminal siap. Ketik 'help' untuk daftar perintah lokal, gunakan ↑/↓ untuk riwayat, atau tekan Deploy untuk menjalankan preview.",
-                cwd = "~/adam-app",
-            )
+    internal fun defaultTerminalWelcomeEntries(cwd: String = "~/adam-app"): List<TerminalEntry> = listOf(
+        TerminalEntry(
+            id = "welcome",
+            kind = "system",
+            output = "Daytona Cloud Terminal siap. Ketik 'help' untuk daftar perintah lokal, gunakan ↑/↓ untuk riwayat, atau tekan Deploy untuk menjalankan preview.",
+            cwd = cwd,
         )
     )
+
+    internal val terminalEntriesByConv = ConcurrentHashMap<String, List<TerminalEntry>>()
+    internal val terminalCwdByConv = ConcurrentHashMap<String, String>()
+    internal val commandHistoryByConv = ConcurrentHashMap<String, List<String>>()
+    internal val vmTelemetryByConv = ConcurrentHashMap<String, DaytonaVmTelemetry?>()
+    internal val vmTelemetryHistoryByConv = ConcurrentHashMap<String, List<DaytonaVmTelemetry>>()
+    internal val vmTelemetryErrorByConv = ConcurrentHashMap<String, String?>()
+
+    internal val _terminalEntries = MutableStateFlow(defaultTerminalWelcomeEntries())
     val terminalEntries: StateFlow<List<TerminalEntry>> = _terminalEntries.asStateFlow()
 
     internal val _terminalCwd = MutableStateFlow("~/adam-app")
@@ -431,6 +438,22 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
         }
+        viewModelScope.launch {
+            activeConversationId.collect { convId ->
+                syncActiveConversationShellState(convId)
+            }
+        }
+    }
+
+    internal fun syncActiveConversationShellState(convId: String?) {
+        val key = convId ?: "__new__"
+        val cwd = terminalCwdByConv[key] ?: "~/adam-app"
+        _terminalCwd.value = cwd
+        _terminalEntries.value = terminalEntriesByConv[key] ?: defaultTerminalWelcomeEntries(cwd)
+        _commandHistory.value = commandHistoryByConv[key].orEmpty()
+        _vmTelemetry.value = vmTelemetryByConv[key]
+        _vmTelemetryHistory.value = vmTelemetryHistoryByConv[key].orEmpty()
+        _vmTelemetryError.value = vmTelemetryErrorByConv[key]
     }
 
     fun flushActiveStreamCheckpoint() {
@@ -489,6 +512,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun attachVisualTarget(target: VisualTarget) {
         _visualTarget.value = target
         _activeArtifact.value = null
+        _workspaceSheetOpen.value = false
         showToast("Elemen <${target.selector}> ditandai ke Composer")
     }
 
@@ -631,6 +655,12 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun deleteConversation(id: String) {
+        terminalEntriesByConv.remove(id)
+        terminalCwdByConv.remove(id)
+        commandHistoryByConv.remove(id)
+        vmTelemetryByConv.remove(id)
+        vmTelemetryHistoryByConv.remove(id)
+        vmTelemetryErrorByConv.remove(id)
         viewModelScope.launch {
             repository.deleteConversation(id)
             if (activeConversationId.value == id) {
@@ -640,6 +670,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun clearAllConversations() {
+        terminalEntriesByConv.clear()
+        terminalCwdByConv.clear()
+        commandHistoryByConv.clear()
+        vmTelemetryByConv.clear()
+        vmTelemetryHistoryByConv.clear()
+        vmTelemetryErrorByConv.clear()
+        syncActiveConversationShellState(null)
         viewModelScope.launch {
             repository.clearAllConversations()
             settingsStore.saveActiveConversationId(null)

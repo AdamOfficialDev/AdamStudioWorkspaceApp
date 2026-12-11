@@ -20,6 +20,7 @@ import com.adamstudio.workspace.domain.ArtifactEngine
 import com.adamstudio.workspace.domain.ContextManagerEngine
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.domain.WorkspaceEngine
+import com.adamstudio.workspace.domain.WorkspaceGitEngine
 import com.adamstudio.workspace.service.AgentForegroundService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -192,14 +193,14 @@ internal fun StudioViewModel.startAssistantGeneration(baseConv: Conversation, co
         val thoughtBuf = StringBuilder(continueFromMsg?.thought.orEmpty())
         var toolEvents = continueFromMsg?.toolEvents.orEmpty()
         var generatedAttachments = continueFromMsg?.attachments.orEmpty()
-        var clarification: EmergentClarification? = continueFromMsg?.clarification
-        var plan: EmergentPlan? = continueFromMsg?.plan
+        var latestClarification: EmergentClarification? = continueFromMsg?.clarification
+        var latestPlan: EmergentPlan? = continueFromMsg?.plan
             ?: baseConv.workspace?.plan?.takeIf { continueFromMsg != null }
-        var grounding: GroundingMetadataInfo? = continueFromMsg?.grounding
-        var usage: TokenUsage? = continueFromMsg?.usage
+        var latestGrounding: GroundingMetadataInfo? = continueFromMsg?.grounding
+        var latestUsage: TokenUsage? = continueFromMsg?.usage
         var latestWs: VirtualWorkspace? = baseConv.workspace
         var latestStatusText = ""
-        var usedModel = baseConv.model
+        var resolvedModel = baseConv.model
         var finishedWithError: String? = null
         var incompleteReason: String? = null
         var lastEmitAtMs = 0L
@@ -230,10 +231,10 @@ internal fun StudioViewModel.startAssistantGeneration(baseConv: Conversation, co
             thought = thoughtBuf.toString(),
             toolEvents = toolEvents,
             attachments = generatedAttachments,
-            clarification = clarification,
-            plan = plan,
-            grounding = grounding,
-            usage = usage,
+            clarification = latestClarification,
+            plan = latestPlan,
+            grounding = latestGrounding,
+            usage = latestUsage,
             workspace = latestWs,
         )
 
@@ -255,12 +256,12 @@ internal fun StudioViewModel.startAssistantGeneration(baseConv: Conversation, co
                 statusText = latestStatusText.ifBlank { null },
                 toolEvents = toolEvents.ifEmpty { null },
                 attachments = generatedAttachments.ifEmpty { null },
-                clarification = clarification,
-                plan = plan,
-                grounding = grounding,
+                clarification = latestClarification,
+                plan = latestPlan,
+                grounding = latestGrounding,
                 createdAt = placeholderAssistant.createdAt,
-                model = usedModel,
-                usage = usage,
+                model = resolvedModel,
+                usage = latestUsage,
                 metrics = com.adamstudio.workspace.data.model.StreamMetrics(
                     ttftMs = firstTokenAt?.let { it - startMs },
                     durationMs = elapsed,
@@ -276,6 +277,8 @@ internal fun StudioViewModel.startAssistantGeneration(baseConv: Conversation, co
                 title = liveMeta?.title ?: workingConv.title,
                 pinned = liveMeta?.pinned ?: workingConv.pinned,
                 githubProject = liveMeta?.githubProject ?: workingConv.githubProject,
+                contextConfig = liveMeta?.contextConfig ?: workingConv.contextConfig,
+                compactedContext = workingConv.compactedContext ?: liveMeta?.compactedContext,
                 workspace = latestWs,
                 messages = workingConv.messages.map { if (it.id == assistantMsgId) snapshotMsg else it },
                 updatedAt = nowMs,
@@ -346,10 +349,10 @@ internal fun StudioViewModel.startAssistantGeneration(baseConv: Conversation, co
                 statusText = latestStatusText,
                 toolEvents = toolEvents,
                 attachments = generatedAttachments,
-                clarification = clarification,
-                plan = plan,
-                grounding = grounding,
-                usage = usage,
+                clarification = latestClarification,
+                plan = latestPlan,
+                grounding = latestGrounding,
+                usage = latestUsage,
                 metrics = com.adamstudio.workspace.data.model.StreamMetrics(
                     ttftMs = firstTokenAt?.let { it - startMs },
                     durationMs = elapsed,
@@ -388,7 +391,7 @@ internal fun StudioViewModel.startAssistantGeneration(baseConv: Conversation, co
             val hasPrevProgress = currentAttempt > 1 || continueFromMsg != null
             if (!hasPrevProgress) return null
             val rawContent = contentBuf.toString()
-            val activePlan = plan ?: latestWs?.plan
+            val activePlan = latestPlan ?: latestWs?.plan
             if (toolEvents.isEmpty() && rawContent.isBlank() && activePlan == null) return null
 
             return buildString {
@@ -435,6 +438,20 @@ internal fun StudioViewModel.startAssistantGeneration(baseConv: Conversation, co
         try {
             settingsStore.saveActiveConversationId(initialConv.id)
             repository.saveConversation(initialConv)
+
+            val initialWsFiles = baseConv.workspace?.files.orEmpty()
+            if (workingConv.builderMode == BuilderMode.EMERGENT && initialWsFiles.isNotEmpty()) {
+                val promptPreview = workingConv.messages.lastOrNull { it.role == "user" }?.content.orEmpty()
+                    .replace('\n', ' ').trim().take(42)
+                runCatching {
+                    WorkspaceGitEngine.commitWorkspaceSnapshot(
+                        filesDir = getApplication<android.app.Application>().filesDir,
+                        conversationId = workingConv.id,
+                        files = initialWsFiles,
+                        commitMessage = "auto(pre-agent): sebelum ${promptPreview.ifBlank { "build" }}",
+                    )
+                }
+            }
 
             // Auto Smart-Rolling Compaction if needed
             val resolvedCtx = ContextManagerEngine.resolveEffectiveContextConfig(currentCfg, workingConv)
@@ -548,18 +565,18 @@ internal fun StudioViewModel.startAssistantGeneration(baseConv: Conversation, co
                             updateAgentNotification("$toolLabel (${event.argsSummary.take(40)})", forceNotif = true)
                         }
 
-                        override fun onClarification(c: EmergentClarification) {
+                        override fun onClarification(clarification: EmergentClarification) {
                             synchronized(streamLock) {
-                                clarification = c
+                                latestClarification = clarification
                                 stateVersion += 1
                             }
                             requestSnapshotEmit(immediate = true)
                             scheduleCheckpointSave(urgent = true)
                         }
 
-                        override fun onPlan(p: EmergentPlan) {
+                        override fun onPlan(plan: EmergentPlan) {
                             synchronized(streamLock) {
-                                plan = p
+                                latestPlan = plan
                                 stateVersion += 1
                             }
                             requestSnapshotEmit(immediate = true)
@@ -575,18 +592,18 @@ internal fun StudioViewModel.startAssistantGeneration(baseConv: Conversation, co
                             scheduleCheckpointSave(urgent = true)
                         }
 
-                        override fun onGrounding(g: GroundingMetadataInfo) {
+                        override fun onGrounding(grounding: GroundingMetadataInfo) {
                             synchronized(streamLock) {
-                                grounding = g
+                                latestGrounding = grounding
                                 stateVersion += 1
                             }
                             requestSnapshotEmit(immediate = true)
                             scheduleCheckpointSave(urgent = true)
                         }
 
-                        override fun onUsage(u: TokenUsage) {
+                        override fun onUsage(usage: TokenUsage) {
                             synchronized(streamLock) {
-                                usage = u
+                                latestUsage = usage
                                 stateVersion += 1
                             }
                             requestSnapshotEmit(immediate = false)
@@ -635,9 +652,9 @@ internal fun StudioViewModel.startAssistantGeneration(baseConv: Conversation, co
                             }
                         }
 
-                        override fun onFinish(m: String, finishReason: String?) {
+                        override fun onFinish(usedModel: String, finishReason: String?) {
                             synchronized(streamLock) {
-                                usedModel = m
+                                resolvedModel = usedModel
                                 stateVersion += 1
                             }
                         }
@@ -671,6 +688,28 @@ internal fun StudioViewModel.startAssistantGeneration(baseConv: Conversation, co
                 errorMsg = finishedWithError,
                 force = true,
             )
+            val postWsFiles = synchronized(streamLock) { latestWs?.files.orEmpty() }
+            if (workingConv.builderMode == BuilderMode.EMERGENT &&
+                postWsFiles.isNotEmpty() &&
+                postWsFiles != baseConv.workspace?.files
+            ) {
+                val planTitle = synchronized(streamLock) { (latestPlan ?: latestWs?.plan)?.title }
+                val snapLabel = if (isInterruptedIncomplete) {
+                    "auto(checkpoint): ${planTitle?.take(38) ?: "progress"}"
+                } else {
+                    "auto(emergent): ${planTitle?.take(40) ?: workingConv.title.take(40)}"
+                }
+                viewModelScope.launch(Dispatchers.IO) {
+                    runCatching {
+                        WorkspaceGitEngine.commitWorkspaceSnapshot(
+                            filesDir = getApplication<android.app.Application>().filesDir,
+                            conversationId = workingConv.id,
+                            files = postWsFiles,
+                            commitMessage = snapLabel,
+                        )
+                    }
+                }
+            }
             refreshKeyPoolStatus(probe = false)
 
             val finalSnapshotContent = synchronized(streamLock) { contentBuf.toString() }

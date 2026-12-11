@@ -52,10 +52,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.adamstudio.workspace.data.model.ArtifactItem
 import com.adamstudio.workspace.domain.ArtifactEngine
+import androidx.core.graphics.createBitmap
 import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
 import com.adamstudio.workspace.ui.theme.StudioColors
-import org.scilab.forge.jlatexmath.TeXConstants
 import ru.noties.jlatexmath.JLatexMathDrawable
 
 private data class RenderedLatexBitmap(
@@ -79,11 +79,11 @@ private fun renderLatexBitmap(
             .color(colorArgb)
             .padding(paddingPx)
             .background(android.graphics.Color.TRANSPARENT)
-            .align(if (centered) TeXConstants.ALIGN_CENTER else TeXConstants.ALIGN_LEFT)
+            .align(if (centered) JLatexMathDrawable.ALIGN_CENTER else JLatexMathDrawable.ALIGN_LEFT)
             .build()
         val w = drawable.intrinsicWidth.coerceIn(1, 3200)
         val h = drawable.intrinsicHeight.coerceIn(1, 1600)
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val bmp = createBitmap(w, h)
         val canvas = Canvas(bmp)
         drawable.setBounds(0, 0, w, h)
         drawable.draw(canvas)

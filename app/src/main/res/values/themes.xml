@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.AdamStudio" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#07080B</item>
+        <item name="android:windowBackground">#06080E</item>
     </style>
 
     <style name="Theme.AdamStudio.Splash" parent="Theme.SplashScreen">
-        <item name="windowSplashScreenBackground">#07080B</item>
+        <item name="windowSplashScreenBackground">#06080E</item>
         <item name="windowSplashScreenAnimatedIcon">@drawable/ic_splash_logo</item>
-        <item name="windowSplashScreenIconBackgroundColor">#0D111A</item>
+        <item name="windowSplashScreenIconBackgroundColor">#06080E</item>
         <item name="postSplashScreenTheme">@style/Theme.AdamStudio</item>
     </style>
 </resources>

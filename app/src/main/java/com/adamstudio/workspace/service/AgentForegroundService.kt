@@ -120,19 +120,17 @@ class AgentForegroundService : Service() {
         var stopStreamHandler: (() -> Unit)? = null
 
         fun ensureChannel(context: Context) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val nm = context.getSystemService(NotificationManager::class.java) ?: return
-                if (nm.getNotificationChannel(CHANNEL_ID) == null) {
-                    val ch = NotificationChannel(
-                        CHANNEL_ID,
-                        "Proses AI & Sinkronisasi Workspace",
-                        NotificationManager.IMPORTANCE_LOW,
-                    ).apply {
-                        description = "Menjaga proses AI dan checkpoint workspace tetap berjalan saat aplikasi di-minimize."
-                        setShowBadge(false)
-                    }
-                    nm.createNotificationChannel(ch)
+            val nm = context.getSystemService(NotificationManager::class.java) ?: return
+            if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+                val ch = NotificationChannel(
+                    CHANNEL_ID,
+                    "Proses AI & Sinkronisasi Workspace",
+                    NotificationManager.IMPORTANCE_LOW,
+                ).apply {
+                    description = "Menjaga proses AI dan checkpoint workspace tetap berjalan saat aplikasi di-minimize."
+                    setShowBadge(false)
                 }
+                nm.createNotificationChannel(ch)
             }
         }
 

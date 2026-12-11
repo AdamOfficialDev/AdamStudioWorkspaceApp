@@ -206,6 +206,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
     latestUserPrompt: String,
     isResumeTurn: Boolean,
     explicitResetRequested: Boolean,
+    qaComparisonGroupOverride: String? = null,
     onWorkspaceUpdate: (VirtualWorkspace) -> Unit,
     onClarification: (EmergentClarification) -> Unit,
     onPlan: (EmergentPlan) -> Unit,
@@ -346,7 +347,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
                 modeArg != "replace" &&
                 (modeArg == "merge" || (prevHasCompleted && (isResumeTurn || prevHasIncomplete)))
 
-            val plan = if (shouldMergePreserve && prevPlan != null) {
+            val plan = if (shouldMergePreserve) {
                 mergePlanPreservingProgress(
                     prevPlan = prevPlan,
                     incomingTitle = incomingTitle,
@@ -471,9 +472,15 @@ internal suspend fun GeminiEngine.executeAgentTool(
         "workspace_read_files" -> {
             val reqArr = args.optJSONArray("files") ?: JSONArray()
             val outArr = JSONArray()
-            for (i in 0 until minOf(reqArr.length(), 6)) {
+            val maxReadBatch = 6
+            val skippedPaths = mutableListOf<String>()
+            for (i in 0 until reqArr.length()) {
                 val item = reqArr.optJSONObject(i) ?: continue
                 val rawP = item.optString("path")
+                if (i >= maxReadBatch) {
+                    if (rawP.isNotBlank()) skippedPaths.add(WorkspaceEngine.normalizeWorkspacePath(rawP).ifBlank { rawP })
+                    continue
+                }
                 val startLine = if (item.has("startLine")) item.optInt("startLine") else null
                 val endLine = if (item.has("endLine")) item.optInt("endLine") else null
                 val (ok, obj) = readLinesUnified(
@@ -489,7 +496,15 @@ internal suspend fun GeminiEngine.executeAgentTool(
                 )
                 if (ok) outArr.put(obj)
             }
-            okRes(JSONObject().put("files", outArr).put("summary", "Dibaca ${outArr.length()} file"))
+            val resp = JSONObject()
+                .put("files", outArr)
+                .put("summary", if (skippedPaths.isEmpty()) "Dibaca ${outArr.length()} file" else "Dibaca ${outArr.length()} file (${skippedPaths.size} dilewati: batas maks $maxReadBatch)")
+            if (skippedPaths.isNotEmpty()) {
+                resp.put("truncated", true)
+                resp.put("skippedPaths", JSONArray(skippedPaths))
+                resp.put("warning", "Maksimal $maxReadBatch file per pemanggilan `workspace_read_files`. Panggil lagi untuk ${skippedPaths.size} file tersisa: ${skippedPaths.joinToString(", ")}")
+            }
+            okRes(resp)
         }
 
         "workspace_init_project" -> {
@@ -580,12 +595,18 @@ internal suspend fun GeminiEngine.executeAgentTool(
             }
             var nextWs = ws
             val writtenPaths = mutableListOf<String>()
+            val skippedPaths = mutableListOf<String>()
             val detailsArr = JSONArray()
-            for (i in 0 until minOf(arr.length(), 8)) {
+            val maxWriteBatch = 8
+            for (i in 0 until arr.length()) {
                 val item = arr.optJSONObject(i) ?: continue
                 val p = WorkspaceEngine.normalizeWorkspacePath(item.optString("path"))
-                val content = item.optString("content")
                 if (p.isBlank()) continue
+                if (writtenPaths.size >= maxWriteBatch) {
+                    skippedPaths.add(p)
+                    continue
+                }
+                val content = item.optString("content")
                 nextWs = WorkspaceEngine.upsertWorkspaceFile(nextWs, p, content)
                 writtenPaths.add(p)
                 detailsArr.put(
@@ -599,13 +620,24 @@ internal suspend fun GeminiEngine.executeAgentTool(
                 return AgentToolResult(false, JSONObject().put("error", "Tidak ada path file yang valid di 'files'."))
             }
             onWorkspaceUpdate(nextWs)
-            okRes(
-                JSONObject()
-                    .put("ok", true)
-                    .put("written", detailsArr)
-                    .put("count", writtenPaths.size)
-                    .put("summary", "Batch write ${writtenPaths.size} file (${writtenPaths.joinToString(", ").take(70)})"),
-            )
+            val resp = JSONObject()
+                .put("ok", true)
+                .put("written", detailsArr)
+                .put("count", writtenPaths.size)
+                .put(
+                    "summary",
+                    if (skippedPaths.isEmpty()) {
+                        "Batch write ${writtenPaths.size} file (${writtenPaths.joinToString(", ").take(70)})"
+                    } else {
+                        "Batch write ${writtenPaths.size} file (${skippedPaths.size} file dilewati >$maxWriteBatch)"
+                    },
+                )
+            if (skippedPaths.isNotEmpty()) {
+                resp.put("truncated", true)
+                resp.put("skippedPaths", JSONArray(skippedPaths))
+                resp.put("warning", "Hanya $maxWriteBatch file pertama yang ditulis. WAJIB panggil `workspace_write_files` lagi untuk file tersisa: ${skippedPaths.joinToString(", ")}")
+            }
+            okRes(resp)
         }
 
         "workspace_patch_file" -> {
@@ -924,6 +956,101 @@ echo "__ADAM_VERIFY_BUILD_OK__"
             )
         }
 
+        "sandbox_check_project" -> {
+            if (settings.daytonaApiKey.isBlank()) return AgentToolResult(false, JSONObject().put("error", "DAYTONA_API_KEY belum diisi."))
+            val checkType = args.optString("checkType", "all").trim().lowercase().ifBlank { "all" }
+            val customCmd = args.optString("command").trim()
+            onStatus("Menjalankan check ($checkType) di Daytona VM…")
+            val sbId = daytonaClient.ensureSandbox(ws.daytonaSandboxId, ws.projectId.orEmpty(), settings.daytonaApiKey, settings.daytonaApiUrl).getOrThrow()
+            val filesToSync = if (ws.files.isNotEmpty()) {
+                WorkspaceEngine.scaffoldRunnableProjectFiles(ws.files, ws.plan?.title, port = ws.selectedPort)
+            } else {
+                emptyList()
+            }
+            val tb = if (filesToSync.isNotEmpty() || ws.deletedPaths.isNotEmpty()) {
+                daytonaClient.syncFiles(
+                    sandboxId = sbId,
+                    files = filesToSync,
+                    deletedPaths = ws.deletedPaths,
+                    allowEmpty = ws.deletedPaths.isNotEmpty(),
+                    projectId = ws.projectId.orEmpty(),
+                    apiKey = settings.daytonaApiKey,
+                    apiUrl = settings.daytonaApiUrl,
+                )
+            } else {
+                daytonaClient.resolveToolboxBaseUrl(sbId, settings.daytonaApiKey, settings.daytonaApiUrl)
+            }
+            val pathBootstrap = "export PATH=\"/usr/local/bin:\${'$'}HOME/.local/bin:\${'$'}PATH\"; " +
+                "if ! command -v node >/dev/null 2>&1 && [ -s \"\${'$'}HOME/.nvm/nvm.sh\" ]; then . \"\${'$'}HOME/.nvm/nvm.sh\" >/dev/null 2>&1 || true; fi"
+            val checkCmd = if (customCmd.isNotBlank()) {
+                "$pathBootstrap\ncd ${'$'}HOME/adam-app\n$customCmd 2>&1"
+            } else {
+                val runTsc = checkType == "all" || checkType == "typecheck"
+                val runBuild = checkType == "all" || checkType == "build"
+                val runTest = checkType == "test"
+                buildString {
+                    appendLine(pathBootstrap)
+                    appendLine("cd ${'$'}HOME/adam-app")
+                    appendLine("if [ -f package.json ] && [ ! -d node_modules ]; then (npm install --no-audit --no-fund --prefer-offline >/dev/null 2>&1 || npm install --no-audit --no-fund --legacy-peer-deps 2>&1 || exit 1); fi")
+                    if (runTsc) {
+                        appendLine("if [ -f tsconfig.json ] && [ -x ./node_modules/.bin/tsc ]; then ./node_modules/.bin/tsc --noEmit 2>&1 || exit 2; fi")
+                    }
+                    if (runBuild) {
+                        appendLine("if node -e \"const p=JSON.parse(require('fs').readFileSync('package.json','utf8'));process.exit(p.scripts&&p.scripts.build?0:1)\" 2>/dev/null; then npm run build 2>&1 || exit 3; fi")
+                    }
+                    if (runTest) {
+                        appendLine("if node -e \"const p=JSON.parse(require('fs').readFileSync('package.json','utf8'));process.exit(p.scripts&&p.scripts.test?0:1)\" 2>/dev/null; then CI=true npm test -- --watchAll=false --run 2>&1 || CI=true npm test 2>&1 || exit 4; else echo 'NO_TEST_SCRIPT'; fi")
+                    }
+                    appendLine("echo \"__ADAM_CHECK_OK__\"")
+                }.trimIndent()
+            }
+            val exec = daytonaClient.execCommand(
+                sandboxId = sbId,
+                toolboxBaseUrl = tb,
+                command = checkCmd,
+                cwd = "\$HOME/adam-app",
+                timeoutSec = 180,
+                apiKey = settings.daytonaApiKey,
+                apiUrl = settings.daytonaApiUrl,
+            )
+            if (!ws.vmBacked || ws.daytonaSandboxId != sbId) {
+                onWorkspaceUpdate(ws.copy(daytonaSandboxId = sbId, vmBacked = true))
+            }
+            val parsedDiagnostics = WorkspaceToolHelpers.parseProjectDiagnostics(exec.output)
+            val diagArr = JSONArray().apply {
+                parsedDiagnostics.forEach { d ->
+                    put(
+                        JSONObject()
+                            .put("file", d.file)
+                            .put("line", d.line)
+                            .put("column", d.column)
+                            .put("code", d.code ?: "")
+                            .put("severity", d.severity)
+                            .put("message", d.message)
+                    )
+                }
+            }
+            val passed = exec.exitCode == 0 && (customCmd.isNotBlank() || exec.output.contains("__ADAM_CHECK_OK__"))
+            val summary = if (passed) {
+                "Check $checkType lolos"
+            } else if (parsedDiagnostics.isNotEmpty()) {
+                "Check $checkType gagal (${parsedDiagnostics.size} diagnostik)"
+            } else {
+                "Check $checkType gagal (exit ${exec.exitCode})"
+            }
+            AgentToolResult(
+                passed,
+                JSONObject()
+                    .put("ok", passed)
+                    .put("checkType", checkType)
+                    .put("exitCode", exec.exitCode)
+                    .put("diagnosticCount", parsedDiagnostics.size)
+                    .put("diagnostics", diagArr)
+                    .put("output", exec.output.takeLast(5000))
+                    .put("summary", summary),
+            )
+        }
+
         "sandbox_capture_screenshot" -> {
             if (settings.daytonaApiKey.isBlank()) {
                 return AgentToolResult(
@@ -935,7 +1062,7 @@ echo "__ADAM_VERIFY_BUILD_OK__"
             val route = args.optString("route", "/").ifBlank { "/" }
             val phase = args.optString("phase", "check").trim().lowercase().ifBlank { "check" }
             val compGroup = args.optString("comparisonGroup").trim().ifBlank {
-                "qa-${ws.projectId ?: "app"}"
+                qaComparisonGroupOverride?.takeIf { it.isNotBlank() } ?: "qa-${ws.projectId ?: "app"}"
             }
             val fullPage = args.optBoolean("fullPage", false)
             val vpArr = args.optJSONArray("viewports")
@@ -987,12 +1114,14 @@ echo "__ADAM_VERIFY_BUILD_OK__"
             var totalBytes = 0L
 
             for (cap in res.captures) {
-                val webp = StudioImageCompressor.compressBase64ImageToWebp(
-                    base64Data = cap.base64Data,
-                    sourceMime = cap.mimeType,
-                    maxLongestSidePx = 1600,
-                    maxTargetBytes = 750_000,
-                )
+                val webp = runCatching {
+                    StudioImageCompressor.compressBase64ImageToWebp(
+                        base64Data = cap.base64Data,
+                        sourceMime = cap.mimeType,
+                        maxLongestSidePx = 1600,
+                        maxTargetBytes = 750_000,
+                    )
+                }.getOrNull()
                 val finalMime = webp?.mimeType ?: cap.mimeType
                 val finalB64 = webp?.base64 ?: cap.base64Data
                 val finalSize = webp?.bytes?.size?.toLong() ?: ((cap.base64Data.length * 3L) / 4L)
@@ -1010,7 +1139,7 @@ echo "__ADAM_VERIFY_BUILD_OK__"
                     "$compGroup:${cap.viewport}",
                 )
 
-                val caption = "[Screenshot $phaseBadge • $vpLabel ($finalMime, ${finalSize / 1024} KB) | route=$route | overflowPx=${cap.horizontalOverflowPx} | consoleErrors=${cap.consoleErrors.size} | pageErrors=${cap.pageErrors.size}]"
+                val caption = "[Screenshot $phaseBadge • $vpLabel ($finalMime, ${finalSize / 1024} KB) | route=$route | overflowPx=${cap.horizontalOverflowPx} | consoleErrors=${cap.consoleErrors.size} | pageErrors=${cap.pageErrors.size} | httpErrors=${cap.httpErrors.size}]"
                 multimodalList.add(
                     AgentMultimodalImage(
                         mimeType = finalMime,
@@ -1030,17 +1159,19 @@ echo "__ADAM_VERIFY_BUILD_OK__"
                         .put("horizontalOverflowPx", cap.horizontalOverflowPx)
                         .put("rootTextLength", cap.rootTextLength)
                         .put("consoleErrors", JSONArray(cap.consoleErrors))
-                        .put("pageErrors", JSONArray(cap.pageErrors)),
+                        .put("pageErrors", JSONArray(cap.pageErrors))
+                        .put("httpErrors", JSONArray(cap.httpErrors)),
                 )
             }
 
             val hasIssues = res.captures.any {
-                it.horizontalOverflowPx > 0 || it.consoleErrors.isNotEmpty() || it.pageErrors.isNotEmpty() || it.rootTextLength == 0
+                it.horizontalOverflowPx > 0 || it.consoleErrors.isNotEmpty() || it.pageErrors.isNotEmpty() || it.httpErrors.isNotEmpty() || it.rootTextLength == 0
             }
             val resultJson = JSONObject()
                 .put("ok", true)
                 .put("phase", phase)
                 .put("route", route)
+                .put("comparisonGroup", compGroup)
                 .put("hasVisualOrRuntimeIssues", hasIssues)
                 .put("captures", metricsArr)
                 .put("summary", "$phaseBadge ${res.captures.size} viewport WebP (${totalBytes / 1024} KB)")

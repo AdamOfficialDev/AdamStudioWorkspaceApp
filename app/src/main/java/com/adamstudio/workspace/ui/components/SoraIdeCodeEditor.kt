@@ -52,6 +52,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.res.ResourcesCompat
+import com.adamstudio.workspace.R
 import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
 import com.adamstudio.workspace.ui.theme.StudioColors
@@ -376,13 +378,15 @@ fun SoraIdeCodeEditor(
                     .weight(1f),
                 factory = { ctx ->
                     StudioSoraTextMateManager.ensureInitialized(ctx)
+                    val monoTypeface = runCatching { ResourcesCompat.getFont(ctx, R.font.jetbrains_mono) }
+                        .getOrNull() ?: Typeface.MONOSPACE
                     CodeEditor(ctx).apply {
                         layoutParams = ViewGroup.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT,
                         )
-                        typefaceText = Typeface.MONOSPACE
-                        typefaceLineNumber = Typeface.MONOSPACE
+                        typefaceText = monoTypeface
+                        typefaceLineNumber = monoTypeface
                         setTextSize(12.5f)
                         isLineNumberEnabled = true
                         setPinLineNumber(true)
@@ -426,7 +430,7 @@ private fun SoraMiniActionButton(
         color = if (active) accent.copy(alpha = 0.16f) else colors.secondary,
         borderColor = if (active) accent.copy(alpha = 0.45f) else colors.border,
         pressedScale = 0.92f,
-        modifier = Modifier.size(28.dp),
+        modifier = Modifier.size(34.dp),
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(

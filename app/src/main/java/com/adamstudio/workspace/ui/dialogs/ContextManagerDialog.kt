@@ -31,6 +31,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -81,7 +82,7 @@ fun ContextManagerDialog(
         ContextManagerEngine.resolveEffectiveContextConfig(settings, conversation)
     }
     var mode by remember(resolved) { mutableStateOf(resolved.contextMode) }
-    var recentCount by remember(resolved) { mutableStateOf(resolved.recentMessages) }
+    var recentCount by remember(resolved) { mutableIntStateOf(resolved.recentMessages) }
     var autoSummarize by remember(resolved) { mutableStateOf(resolved.autoSummarize) }
     var dedupeCode by remember(resolved) { mutableStateOf(resolved.dedupeOldCode) }
     var smartRecall by remember(resolved) { mutableStateOf(resolved.smartRecall) }

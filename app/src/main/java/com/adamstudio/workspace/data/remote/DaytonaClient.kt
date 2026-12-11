@@ -1,6 +1,6 @@
 package com.adamstudio.workspace.data.remote
 
-import android.util.Base64
+import java.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -105,7 +105,7 @@ class DaytonaClient(
     internal fun shellQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
 
     internal fun toB64(text: String): String =
-        Base64.encodeToString(text.toByteArray(StandardCharsets.UTF_8), Base64.NO_WRAP)
+        Base64.getEncoder().encodeToString(text.toByteArray(StandardCharsets.UTF_8))
 
     internal suspend fun daytonaRequest(
         url: String,

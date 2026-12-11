@@ -1,8 +1,8 @@
 package com.adamstudio.workspace.domain
 
-import android.util.Base64
 import com.adamstudio.workspace.data.model.VirtualWorkspace
 import java.nio.charset.StandardCharsets
+import java.util.Base64
 
 internal fun compileWorkspaceHtmlImpl(workspace: VirtualWorkspace): Pair<String, String> {
     val files = workspace.files
@@ -38,6 +38,43 @@ function s(type, payload){try{var msg=JSON.stringify({type:type,payload:payload}
 window.addEventListener('error',function(ev){s('build-error',{error:String(ev.error&&ev.error.stack||ev.message||'Runtime error')});});
 window.addEventListener('unhandledrejection',function(ev){s('build-error',{error:String(ev.reason||'Unhandled rejection')});});
 window.addEventListener('DOMContentLoaded',function(){s('build-ok',{});});
+window.__adamInspectEnabled=false;
+var boxEl=null,labelEl=null;
+function ensureOverlay(){
+  if(boxEl) return;
+  boxEl=document.createElement('div');
+  boxEl.setAttribute('data-adam-inspector','true');
+  boxEl.style.cssText='position:fixed;pointer-events:none;z-index:2147483646;border:2px solid #3b82f6;background:rgba(59,130,246,0.14);border-radius:6px;display:none;';
+  labelEl=document.createElement('div');
+  labelEl.setAttribute('data-adam-inspector','true');
+  labelEl.style.cssText='position:fixed;pointer-events:none;z-index:2147483647;background:#3b82f6;color:#fff;font:600 10px/1.2 monospace;padding:3px 6px;border-radius:4px;display:none;';
+  document.documentElement.appendChild(boxEl);
+  document.documentElement.appendChild(labelEl);
+}
+function hideOverlay(){if(boxEl)boxEl.style.display='none';if(labelEl)labelEl.style.display='none';}
+function buildSel(el){
+  if(!el||!el.tagName) return 'element';
+  var sel=el.tagName.toLowerCase();
+  if(el.id) sel+='#'+el.id;
+  if(el.className&&typeof el.className==='string'){
+    var cls=el.className.trim().split(/\s+/).filter(Boolean).slice(0,2);
+    if(cls.length) sel+='.'+cls.join('.');
+  }
+  return sel;
+}
+window.__setAdamInspector=function(enabled){window.__adamInspectEnabled=Boolean(enabled);if(!enabled)hideOverlay();};
+document.addEventListener('click',function(e){
+  if(!window.__adamInspectEnabled) return;
+  var t=e.target;
+  if(!t||(t.getAttribute&&t.getAttribute('data-adam-inspector'))) return;
+  e.preventDefault();e.stopPropagation();
+  ensureOverlay();
+  var r=t.getBoundingClientRect();
+  boxEl.style.display='block';boxEl.style.left=r.left+'px';boxEl.style.top=r.top+'px';boxEl.style.width=r.width+'px';boxEl.style.height=r.height+'px';
+  labelEl.style.display='block';labelEl.textContent=buildSel(t);labelEl.style.left=Math.max(4,r.left)+'px';labelEl.style.top=(r.top>24?r.top-22:r.bottom+4)+'px';
+  setTimeout(function(){hideOverlay();window.__adamInspectEnabled=false;},350);
+  s('element-selected',{tagName:t.tagName?t.tagName.toLowerCase():'element',selector:buildSel(t),textSnippet:(t.innerText||t.textContent||'').trim().replace(/\s+/g,' ').slice(0,60),outerHtml:(t.outerHTML||'').slice(0,800)});
+},true);
 })();</script>"""
 
     if (!hasReactModules) {
@@ -91,7 +128,7 @@ $bridgeScript
 
     val moduleJson = org.json.JSONObject()
     for (p in filePaths) {
-        if (Regex("\\.(tsx|ts|jsx|js)$", RegexOption.IGNORE_CASE).containsMatchIn(p)) {
+        if (Regex("\\.(tsx|ts|jsx|js|json)$", RegexOption.IGNORE_CASE).containsMatchIn(p)) {
             moduleJson.put(p, files[p]!!.content)
         }
     }
@@ -102,7 +139,7 @@ $bridgeScript
         .put("modules", moduleJson)
         .put("entry", entryCandidate)
         .toString()
-    val payloadB64 = Base64.encodeToString(payloadJson.toByteArray(StandardCharsets.UTF_8), Base64.NO_WRAP)
+    val payloadB64 = Base64.getEncoder().encodeToString(payloadJson.toByteArray(StandardCharsets.UTF_8))
 
     val bootScript = """
 (function(payloadB64){
@@ -136,6 +173,48 @@ $bridgeScript
   }
   window.addEventListener('error', function(ev){ showBootError(ev.error || ev.message || 'Runtime error'); });
   window.addEventListener('unhandledrejection', function(ev){ showBootError(ev.reason || 'Unhandled rejection'); });
+  window.__adamInspectEnabled = false;
+  var _insBox = null, _insLabel = null;
+  function _ensureIns(){
+    if(_insBox) return;
+    _insBox = document.createElement('div');
+    _insBox.setAttribute('data-adam-inspector','true');
+    _insBox.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483646;border:2px solid #3b82f6;background:rgba(59,130,246,0.14);border-radius:6px;display:none;';
+    _insLabel = document.createElement('div');
+    _insLabel.setAttribute('data-adam-inspector','true');
+    _insLabel.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483647;background:#3b82f6;color:#fff;font:600 10px/1.2 monospace;padding:3px 6px;border-radius:4px;display:none;';
+    document.documentElement.appendChild(_insBox);
+    document.documentElement.appendChild(_insLabel);
+  }
+  function _hideIns(){ if(_insBox)_insBox.style.display='none'; if(_insLabel)_insLabel.style.display='none'; }
+  function _buildSel(el){
+    if(!el||!el.tagName) return 'element';
+    var sel = el.tagName.toLowerCase();
+    if(el.id) sel += '#' + el.id;
+    if(el.className && typeof el.className === 'string'){
+      var cls = el.className.trim().split(/\s+/).filter(Boolean).slice(0,2);
+      if(cls.length) sel += '.' + cls.join('.');
+    }
+    return sel;
+  }
+  window.__setAdamInspector = function(enabled){ window.__adamInspectEnabled = Boolean(enabled); if(!enabled) _hideIns(); };
+  document.addEventListener('click', function(e){
+    if(!window.__adamInspectEnabled) return;
+    var t = e.target;
+    if(!t || (t.getAttribute && t.getAttribute('data-adam-inspector'))) return;
+    e.preventDefault(); e.stopPropagation();
+    _ensureIns();
+    var r = t.getBoundingClientRect();
+    _insBox.style.display='block'; _insBox.style.left=r.left+'px'; _insBox.style.top=r.top+'px'; _insBox.style.width=r.width+'px'; _insBox.style.height=r.height+'px';
+    _insLabel.style.display='block'; _insLabel.textContent=_buildSel(t); _insLabel.style.left=Math.max(4,r.left)+'px'; _insLabel.style.top=(r.top>24?r.top-22:r.bottom+4)+'px';
+    setTimeout(function(){ _hideIns(); window.__adamInspectEnabled = false; }, 350);
+    postBridge('element-selected', {
+      tagName: t.tagName ? t.tagName.toLowerCase() : 'element',
+      selector: _buildSel(t),
+      textSnippet: (t.innerText || t.textContent || '').trim().replace(/\s+/g,' ').slice(0,60),
+      outerHtml: (t.outerHTML || '').slice(0,800)
+    });
+  }, true);
   try {
     if (!window.React || !window.ReactDOM) throw new Error('React CDN gagal dimuat. Cek koneksi internet.');
     if (!window.Babel) throw new Error('Babel compiler CDN gagal dimuat.');
@@ -202,7 +281,7 @@ $bridgeScript
         }
         resolved = baseParts.join('/');
       }
-      var cands = [resolved, resolved+'.tsx', resolved+'.ts', resolved+'.jsx', resolved+'.js', resolved+'/index.tsx', resolved+'/index.ts', resolved+'/index.jsx', resolved+'/index.js'];
+      var cands = [resolved, resolved+'.tsx', resolved+'.ts', resolved+'.jsx', resolved+'.js', resolved+'.json', resolved+'/index.tsx', resolved+'/index.ts', resolved+'/index.jsx', resolved+'/index.js'];
       for (var j=0;j<cands.length;j++) {
         if (Object.prototype.hasOwnProperty.call(RAW_MODULES, cands[j])) return cands[j];
       }
@@ -214,6 +293,10 @@ $bridgeScript
       if (typeof code !== 'string') throw new Error('Module tidak ditemukan: ' + modPath);
       var mod = { exports: {} };
       CACHE[modPath] = mod;
+      if (/\.json$/i.test(modPath)) {
+        mod.exports = JSON.parse(code);
+        return mod.exports;
+      }
       var transformed = window.Babel.transform(code, {
         filename: modPath,
         presets: [['env', { modules: 'commonjs' }], ['react', { runtime: 'classic' }], ['typescript', { isTSX: true, allExtensions: true }]]

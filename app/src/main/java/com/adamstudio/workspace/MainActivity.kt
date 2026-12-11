@@ -165,7 +165,7 @@ class MainActivity : FragmentActivity() {
 
         splashScreen.setOnExitAnimationListener { splashViewProvider ->
             val fadeOut = ObjectAnimator.ofFloat(splashViewProvider.view, View.ALPHA, 1f, 0f).apply {
-                duration = 200L
+                duration = 120L
                 interpolator = AccelerateDecelerateInterpolator()
                 doOnEnd { runCatching { splashViewProvider.remove() } }
             }
@@ -249,7 +249,7 @@ private fun AdamStudioRootScreen(
 
     LaunchedEffect(showLaunchSplash) {
         if (showLaunchSplash) {
-            delay(960)
+            delay(1450)
             showLaunchSplash = false
         }
     }
@@ -639,6 +639,7 @@ private fun AdamStudioRootScreen(
                 onDeleteSandbox = viewModel::deleteDaytonaSandbox,
                 onReadVmEnv = viewModel::readDaytonaEnv,
                 onSaveVmEnv = viewModel::saveDaytonaEnv,
+                onAttachVisualTarget = viewModel::attachVisualTarget,
             )
         }
 
@@ -766,6 +767,9 @@ private fun AdamStudioRootScreen(
         }
         }
 
-        StudioPremiumLaunchSplash(visible = showLaunchSplash)
+        StudioPremiumLaunchSplash(
+            visible = showLaunchSplash,
+            onSkip = { showLaunchSplash = false },
+        )
     }
 }

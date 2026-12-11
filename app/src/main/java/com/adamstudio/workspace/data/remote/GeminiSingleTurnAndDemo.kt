@@ -669,7 +669,7 @@ body {
             append("**Topik yang Anda kirim:** `$shortTopic`\n\n")
             if (hasAttachments) {
                 append("**Lampiran yang diterima:**\n")
-                lastUserMsg?.attachments.orEmpty().forEach { att ->
+                lastUserMsg.attachments.forEach { att ->
                     append("- **${att.name}** (`${att.mimeType}`, `${StudioFormatUtils.formatBytes(att.size)}`)\n")
                 }
                 append("\n")

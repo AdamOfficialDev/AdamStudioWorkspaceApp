@@ -818,9 +818,12 @@ fun EmergentPlanCard(
                                         fontSize = 10.sp,
                                         color = colors.mutedForeground.copy(alpha = 0.8f),
                                     )
-                                    val pct = ((tasksScrollState.value.toFloat() / tasksScrollState.maxValue.toFloat()) * 100f)
-                                        .toInt()
-                                        .coerceIn(0, 100)
+                                    val pct by remember(tasksScrollState) {
+                                        derivedStateOf {
+                                            val max = tasksScrollState.maxValue
+                                            if (max <= 0) 0 else ((tasksScrollState.value.toFloat() / max.toFloat()) * 100f).toInt().coerceIn(0, 100)
+                                        }
+                                    }
                                     Text(
                                         text = "$pct%",
                                         style = MaterialTheme.typography.labelSmall,

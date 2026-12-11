@@ -207,13 +207,14 @@ object ContextManagerEngine {
                 ""
             }
 
-            val hasSummary = cfg.contextMode == ContextMode.SMART_ROLLING && !compacted?.summaryPrefix.isNullOrBlank()
-            if (!hasSummary && recallText.isBlank()) return applyHardCap(recentClean)
+            val summaryPrefix = compacted?.summaryPrefix?.trim()?.takeIf { it.isNotEmpty() }
+            val effectiveSummary = if (cfg.contextMode == ContextMode.SMART_ROLLING) summaryPrefix else null
+            if (effectiveSummary == null && recallText.isBlank()) return applyHardCap(recentClean)
 
             val memorySections = mutableListOf<String>()
-            if (hasSummary && !compacted?.summaryPrefix.isNullOrBlank()) {
+            if (effectiveSummary != null) {
                 val rangeLabel = if (archivedCount > 0) "Pesan #1–#$archivedCount" else "Percakapan Terdahulu"
-                memorySections.add("[Memori Inti Rolling ($rangeLabel — Tersimpan Otomatis di Lokal)]\n\n${compacted!!.summaryPrefix!!.trim()}")
+                memorySections.add("[Memori Inti Rolling ($rangeLabel — Tersimpan Otomatis di Lokal)]\n\n$effectiveSummary")
             }
             if (recallText.isNotBlank()) {
                 memorySections.add("[Smart Recall — Cuplikan Relevan dari Riwayat Lama]\n\n$recallText")

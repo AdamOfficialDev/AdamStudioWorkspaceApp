@@ -538,18 +538,26 @@ object WorkspaceToolHelpers {
         }
     }
 
-    private fun hasUnbalancedBraces(code: String): Boolean {
+    internal fun hasUnbalancedBraces(code: String): Boolean {
         var braces = 0
         var inStr: Char? = null
         var esc = false
         var inLineComment = false
         var inBlockComment = false
+        var inRegex = false
+        var inRegexClass = false
+        var regexAllowed = true
+        var wordBuf = StringBuilder()
+        val regexPrefixWords = setOf("return", "throw", "case", "yield", "typeof", "delete", "void", "await", "in", "instanceof", "new", "else")
         var i = 0
         while (i < code.length) {
             val ch = code[i]
             val next = code.getOrNull(i + 1)
             if (inLineComment) {
-                if (ch == '\n') inLineComment = false
+                if (ch == '\n') {
+                    inLineComment = false
+                    regexAllowed = true
+                }
                 i += 1
                 continue
             }
@@ -562,6 +570,25 @@ object WorkspaceToolHelpers {
                 i += 1
                 continue
             }
+            if (inRegex) {
+                if (esc) {
+                    esc = false
+                } else if (ch == '\\') {
+                    esc = true
+                } else if (ch == '[' && !inRegexClass) {
+                    inRegexClass = true
+                } else if (ch == ']' && inRegexClass) {
+                    inRegexClass = false
+                } else if (ch == '/' && !inRegexClass) {
+                    inRegex = false
+                    regexAllowed = false
+                } else if (ch == '\n') {
+                    inRegex = false
+                    regexAllowed = true
+                }
+                i += 1
+                continue
+            }
             if (inStr != null) {
                 if (esc) {
                     esc = false
@@ -569,9 +596,20 @@ object WorkspaceToolHelpers {
                     esc = true
                 } else if (ch == inStr) {
                     inStr = null
+                    regexAllowed = false
                 }
                 i += 1
                 continue
+            }
+            if (ch.isLetterOrDigit() || ch == '_' || ch == '$') {
+                wordBuf.append(ch)
+                i += 1
+                continue
+            }
+            if (wordBuf.isNotEmpty()) {
+                val w = wordBuf.toString()
+                wordBuf.clear()
+                regexAllowed = w in regexPrefixWords
             }
             if (ch == '/' && next == '/') {
                 inLineComment = true
@@ -583,17 +621,77 @@ object WorkspaceToolHelpers {
                 i += 2
                 continue
             }
+            if (ch == '/' && regexAllowed && next != '/' && next != '*') {
+                inRegex = true
+                inRegexClass = false
+                i += 1
+                continue
+            }
             if (ch == '"' || ch == '\'' || ch == '`') {
                 inStr = ch
             } else if (ch == '{') {
                 braces += 1
+                regexAllowed = true
             } else if (ch == '}') {
                 braces -= 1
                 if (braces < -2) return true
+                regexAllowed = false
+            } else if (!ch.isWhitespace()) {
+                regexAllowed = ch in setOf('(', '[', '=', ',', ':', ';', '!', '&', '|', '?', '+', '-', '*', '%', '<', '>', '~', '^')
             }
             i += 1
         }
         return kotlin.math.abs(braces) > 1
+    }
+
+    data class CompilerDiagnostic(
+        val file: String,
+        val line: Int,
+        val column: Int,
+        val code: String?,
+        val severity: String,
+        val message: String,
+    )
+
+    fun parseProjectDiagnostics(output: String): List<CompilerDiagnostic> {
+        if (output.isBlank()) return emptyList()
+        val results = mutableListOf<CompilerDiagnostic>()
+        val seen = HashSet<String>()
+        val tscParenRegex = Regex("""^([^\s(:][^\n(:]*?\.(?:tsx?|jsx?|mts|cts|mjs|css))\((\d+),(\d+)\):\s*(error|warning)\s+(TS\d+):\s*(.+)$""")
+        val tscColonRegex = Regex("""^([^\s:][^\n:]*?\.(?:tsx?|jsx?|mts|cts|mjs|css)):(\d+):(\d+)\s*-\s*(error|warning)\s+(TS\d+):\s*(.+)$""")
+        val viteLocRegex = Regex("""^file:\s*([^\n:]+?):(\d+):(\d+)\s*$""")
+
+        val lines = output.lineSequence().map { it.trimEnd() }.toList()
+        for (idx in lines.indices) {
+            val line = lines[idx].trim()
+            if (line.isEmpty()) continue
+            val m1 = tscParenRegex.find(line) ?: tscColonRegex.find(line)
+            if (m1 != null) {
+                val file = m1.groupValues[1].substringAfter("adam-app/")
+                val ln = m1.groupValues[2].toIntOrNull() ?: 0
+                val col = m1.groupValues[3].toIntOrNull() ?: 0
+                val sev = m1.groupValues[4].lowercase()
+                val code = m1.groupValues[5]
+                val msg = m1.groupValues[6].trim()
+                val key = "$file:$ln:$col:$code:$msg"
+                if (seen.add(key)) {
+                    results.add(CompilerDiagnostic(file, ln, col, code, sev, msg))
+                }
+                continue
+            }
+            val mv = viteLocRegex.find(line)
+            if (mv != null) {
+                val file = mv.groupValues[1].substringAfter("adam-app/")
+                val ln = mv.groupValues[2].toIntOrNull() ?: 0
+                val col = mv.groupValues[3].toIntOrNull() ?: 0
+                val prevMsg = lines.getOrNull(idx - 1)?.trim()?.takeIf { it.isNotBlank() } ?: "Build syntax error"
+                val key = "$file:$ln:$col:VITE:$prevMsg"
+                if (seen.add(key)) {
+                    results.add(CompilerDiagnostic(file, ln, col, "BUILD", "error", prevMsg))
+                }
+            }
+        }
+        return results.take(40)
     }
 
     fun verifyWorkspaceProject(
@@ -620,7 +718,7 @@ object WorkspaceToolHelpers {
             issues.add("Entry file tidak ditemukan.")
         }
 
-        val todoRegex = Regex("""//\s*(?:TODO|FIXME)\b|\.\.\.\s*rest of code""", RegexOption.IGNORE_CASE)
+        val todoRegex = Regex("""(?:^|[\s;{])(?://|/\*)\s*(?:TODO|FIXME)\b|\.\.\.\s*rest of code""", RegexOption.IGNORE_CASE)
         val declaredPkgDeps = mutableSetOf<String>()
         files["package.json"]?.content?.let { pkgRaw ->
             runCatching {

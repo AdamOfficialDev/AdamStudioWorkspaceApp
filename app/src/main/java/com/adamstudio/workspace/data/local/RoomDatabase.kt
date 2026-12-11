@@ -127,6 +127,10 @@ class StudioRepository(
             File(base, "conversations_data").apply { if (!exists()) mkdirs() }
         }
 
+    private fun workspaceGitDirFor(conversationId: String): File? = filesDir?.let { base ->
+        File(File(base, "workspace_git"), safeStorageId(conversationId))
+    }
+
     val conversationsFlow: Flow<List<Conversation>> = dao.observeAll().map { entities ->
         val activeIds = HashSet<String>(entities.size * 2)
         val result = entities.mapNotNull { entity ->
@@ -242,6 +246,9 @@ class StudioRepository(
                     }
                 }
                 deleteExternalPayloadFiles(id)
+                workspaceGitDirFor(id)?.let { dir ->
+                    if (dir.exists()) runCatching { dir.deleteRecursively() }
+                }
                 decodeCache.remove(id)
                 dao.deleteById(id)
             }
@@ -255,6 +262,10 @@ class StudioRepository(
             convWriteLocks.clear()
             attachmentsDir?.listFiles()?.forEach { runCatching { it.delete() } }
             conversationsDataDir?.listFiles()?.forEach { runCatching { it.delete() } }
+            filesDir?.let { base ->
+                val gitRoot = File(base, "workspace_git")
+                if (gitRoot.exists()) runCatching { gitRoot.deleteRecursively() }
+            }
             dao.deleteAll()
         }
     }

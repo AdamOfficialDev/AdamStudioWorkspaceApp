@@ -574,13 +574,16 @@ fun StudioHorizontalScrollRow(
                 val minThumbPx = with(LocalDensity.current) { 30.dp.toPx() }.coerceAtMost(trackPx)
                 val thumbPx = ((viewportWidthPx.toFloat() / totalContentPx) * trackPx)
                     .coerceIn(minThumbPx, trackPx)
-                val scrollFraction = (scrollState.value.toFloat() / scrollState.maxValue.toFloat()).coerceIn(0f, 1f)
-                val thumbOffsetPx = (scrollFraction * (trackPx - thumbPx)).roundToInt()
                 val thumbWidthDp = with(LocalDensity.current) { thumbPx.toDp() }
 
                 Box(
                     modifier = Modifier
-                        .offset { IntOffset(thumbOffsetPx, 0) }
+                        .offset {
+                            val maxVal = scrollState.maxValue.coerceAtLeast(1)
+                            val scrollFraction = (scrollState.value.toFloat() / maxVal.toFloat()).coerceIn(0f, 1f)
+                            val thumbOffsetPx = (scrollFraction * (trackPx - thumbPx)).roundToInt()
+                            IntOffset(thumbOffsetPx, 0)
+                        }
                         .width(thumbWidthDp)
                         .height(4.dp)
                         .clip(CircleShape)

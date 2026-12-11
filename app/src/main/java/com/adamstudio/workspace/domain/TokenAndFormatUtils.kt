@@ -155,7 +155,7 @@ object StudioFormatUtils {
         if (diffHr < 24) return "${diffHr}j"
         val diffDay = diffHr / 24
         if (diffDay < 7) return "${diffDay}h"
-        return SimpleDateFormat("d MMM", Locale("id", "ID")).format(Date(ts))
+        return SimpleDateFormat("d MMM", Locale.forLanguageTag("id-ID")).format(Date(ts))
     }
 
     fun shortModelTag(modelId: String): String = when (modelId) {

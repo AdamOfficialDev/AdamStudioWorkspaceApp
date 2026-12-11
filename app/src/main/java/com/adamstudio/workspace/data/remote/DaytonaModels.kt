@@ -71,6 +71,7 @@ data class DaytonaScreenshotCapture(
     val documentTitle: String = "",
     val consoleErrors: List<String> = emptyList(),
     val pageErrors: List<String> = emptyList(),
+    val httpErrors: List<String> = emptyList(),
     val horizontalOverflowPx: Int = 0,
     val rootTextLength: Int = 0,
 )

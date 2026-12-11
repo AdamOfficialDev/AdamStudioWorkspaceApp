@@ -87,7 +87,7 @@ internal suspend fun GeminiEngine.buildPreFlightCodeHints(
         val sbId = workspace?.daytonaSandboxId
         val vmHasMore = !sbId.isNullOrBlank() && settings.daytonaApiKey.isNotBlank() &&
             (workspace.vmFileTree.size > workspace.files.size || symbolLines.isEmpty())
-        if (vmHasMore && sbId != null) {
+        if (vmHasMore) {
             for (cand in candidates.take(2)) {
                 daytonaClient.locateCodeInSandbox(
                     sandboxId = sbId,

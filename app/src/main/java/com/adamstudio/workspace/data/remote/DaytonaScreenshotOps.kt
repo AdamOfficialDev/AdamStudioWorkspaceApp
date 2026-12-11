@@ -157,6 +157,7 @@ function findExistingChrome() {
       const page = await context.newPage();
       const consoleErrors = [];
       const pageErrors = [];
+      const httpErrors = [];
 
       page.on('console', (msg) => {
         if (msg.type() === 'error' && consoleErrors.length < 15) {
@@ -167,6 +168,15 @@ function findExistingChrome() {
         if (pageErrors.length < 15) {
           pageErrors.push(String(err && err.message ? err.message : err).slice(0, 260));
         }
+      });
+      page.on('response', (resp) => {
+        try {
+          const st = resp.status();
+          const u = resp.url();
+          if (st >= 400 && !u.endsWith('/favicon.ico') && httpErrors.length < 15) {
+            httpErrors.push(st + ' ' + u.slice(0, 180));
+          }
+        } catch {}
       });
 
       await page.goto(${JSONObject.quote(targetUrl)}, { waitUntil: 'networkidle', timeout: 25000 }).catch(async () => {
@@ -202,6 +212,7 @@ function findExistingChrome() {
         documentTitle: metrics.title,
         consoleErrors,
         pageErrors,
+        httpErrors,
         horizontalOverflowPx: metrics.overflowPx,
         rootTextLength: metrics.rootTextLength,
       });
@@ -288,6 +299,9 @@ NODE_PATH="${'$'}PW_DIR/node_modules:${'$'}NODE_PATH" node /tmp/adam-ss-runner.c
             val pErrs = obj.optJSONArray("pageErrors")?.let { arr ->
                 (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
             }.orEmpty()
+            val hErrs = obj.optJSONArray("httpErrors")?.let { arr ->
+                (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
+            }.orEmpty()
             DaytonaScreenshotCapture(
                 viewport = obj.optString("viewport", "desktop"),
                 width = obj.optInt("width", 1440),
@@ -297,6 +311,7 @@ NODE_PATH="${'$'}PW_DIR/node_modules:${'$'}NODE_PATH" node /tmp/adam-ss-runner.c
                 documentTitle = obj.optString("documentTitle", ""),
                 consoleErrors = cErrs,
                 pageErrors = pErrs,
+                httpErrors = hErrs,
                 horizontalOverflowPx = obj.optInt("horizontalOverflowPx", 0),
                 rootTextLength = obj.optInt("rootTextLength", 0),
             )

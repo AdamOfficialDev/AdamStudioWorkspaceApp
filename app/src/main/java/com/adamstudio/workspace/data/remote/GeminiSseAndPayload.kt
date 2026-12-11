@@ -164,7 +164,10 @@ internal suspend fun GeminiEngine.streamSingleRound(
                                         .orEmpty()
                                     val inlineB64 = inlineData?.optString("data").orEmpty()
                                     when {
-                                        isThought && text.isNotEmpty() -> callbacks.onThought(text)
+                                        isThought && text.isNotEmpty() -> {
+                                            modelParts.put(part)
+                                            callbacks.onThought(text)
+                                        }
                                         fc != null -> {
                                             modelParts.put(part)
                                             functionCalls.add(
@@ -181,6 +184,9 @@ internal suspend fun GeminiEngine.streamSingleRound(
                                         text.isNotEmpty() -> {
                                             modelParts.put(part)
                                             callbacks.onDelta(text)
+                                        }
+                                        part.has("thoughtSignature") || part.has("thought_signature") -> {
+                                            modelParts.put(part)
                                         }
                                     }
                                 }

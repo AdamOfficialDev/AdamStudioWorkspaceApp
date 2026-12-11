@@ -722,9 +722,12 @@ fun ToolTraceCard(events: List<ToolTraceItem>) {
                                 fontSize = 10.sp,
                                 color = colors.mutedForeground.copy(alpha = 0.8f),
                             )
-                            val pct = ((traceScrollState.value.toFloat() / traceScrollState.maxValue.toFloat()) * 100f)
-                                .toInt()
-                                .coerceIn(0, 100)
+                            val pct by remember(traceScrollState) {
+                                derivedStateOf {
+                                    val max = traceScrollState.maxValue
+                                    if (max <= 0) 0 else ((traceScrollState.value.toFloat() / max.toFloat()) * 100f).toInt().coerceIn(0, 100)
+                                }
+                            }
                             Text(
                                 text = "$pct%",
                                 style = MaterialTheme.typography.labelSmall,

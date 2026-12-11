@@ -347,9 +347,12 @@ fun ThinkingCard(
                                 fontSize = 10.sp,
                                 color = colors.mutedForeground.copy(alpha = 0.78f),
                             )
-                            val pct = ((thoughtScrollState.value.toFloat() / thoughtScrollState.maxValue.toFloat()) * 100f)
-                                .toInt()
-                                .coerceIn(0, 100)
+                            val pct by remember(thoughtScrollState) {
+                                derivedStateOf {
+                                    val max = thoughtScrollState.maxValue
+                                    if (max <= 0) 0 else ((thoughtScrollState.value.toFloat() / max.toFloat()) * 100f).toInt().coerceIn(0, 100)
+                                }
+                            }
                             Text(
                                 text = "$pct%",
                                 style = MaterialTheme.typography.labelSmall,

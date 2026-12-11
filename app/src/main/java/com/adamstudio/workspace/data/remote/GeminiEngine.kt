@@ -56,13 +56,12 @@ class GeminiEngine(
     internal val keyPoolManager: KeyPoolCooldownManager,
     internal val gitHubClient: GitHubClient,
     internal val daytonaClient: DaytonaClient,
-) {
-    internal val streamClient = OkHttpClient.Builder()
+    internal val streamClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(25, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
-        .build()
-
+        .build(),
+) {
     internal val quickClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
@@ -164,9 +163,9 @@ class GeminiEngine(
         val daytonaHint = if (isEmergent && daytonaActive) {
             listOf(
                 "[DAYTONA CLOUD SANDBOX AKTIF — MODE FULL-STACK VM]",
-                "- Tool `sandbox_run_command`, `sandbox_start_preview`, `sandbox_clone_github`, dan `sandbox_capture_screenshot` tersedia.",
+                "- Tool `sandbox_run_command`, `sandbox_check_project`, `sandbox_start_preview`, `sandbox_clone_github`, dan `sandbox_capture_screenshot` tersedia.",
                 "- Kamu bebas memasang paket npm melalui `workspace_init_project(extraDependencies=...)` atau `sandbox_run_command(\"npm install ...\")`.",
-                "- `workspace_verify_project` otomatis menjalankan cek TypeScript (`tsc --noEmit`) & `npm run build` di dalam Daytona VM.",
+                "- `workspace_verify_project` dan `sandbox_check_project` menjalankan cek TypeScript (`tsc --noEmit`), `npm run build`, atau test di dalam Daytona VM dengan output diagnostik terstruktur.",
                 "- Gunakan `sandbox_capture_screenshot` (Desktop 1440x900 & Mobile 390x844, otomatis WebP) untuk inspeksi UI/UX Before–After.",
             ).joinToString("\n")
         } else if (isEmergent) {
@@ -249,6 +248,9 @@ class GeminiEngine(
         val maxRounds = if (isEmergent) 28 else if (declarationsEnabled) 14 else 8
         var finalFinishReason: String? = null
         var hitMaxRounds = false
+        var qaPairSeq = 0
+        var qaCheckSeq = 0
+        val runTag = (System.currentTimeMillis() % 100_000L).toString()
         val toolTurnIndexPairs = mutableListOf<Pair<Int, Int>>() // (modelTurnIdx, userToolRespTurnIdx)
 
         for (round in 0 until maxRounds) {
@@ -332,6 +334,26 @@ class GeminiEngine(
 
                 val cacheKey = "${fc.name}::${fc.args}"
                 val startedAt = System.currentTimeMillis()
+                val qaGroupOverride = if (fc.name == "sandbox_capture_screenshot" && fc.args.optString("comparisonGroup").isBlank()) {
+                    val phase = fc.args.optString("phase", "check").trim().lowercase().ifBlank { "check" }
+                    val proj = currentWorkspace?.projectId?.takeIf { it.isNotBlank() } ?: "app"
+                    when (phase) {
+                        "before" -> {
+                            qaPairSeq += 1
+                            "qa-$proj-$runTag-r$qaPairSeq"
+                        }
+                        "after" -> {
+                            val roundNo = qaPairSeq.coerceAtLeast(1)
+                            "qa-$proj-$runTag-r$roundNo"
+                        }
+                        else -> {
+                            qaCheckSeq += 1
+                            "qa-$proj-$runTag-chk$qaCheckSeq"
+                        }
+                    }
+                } else {
+                    null
+                }
                 val execOutput: AgentToolResult = if (readOnlyTools.contains(fc.name) && readCache.containsKey(cacheKey)) {
                     AgentToolResult(true, readCache[cacheKey]!!)
                 } else {
@@ -345,6 +367,7 @@ class GeminiEngine(
                         latestUserPrompt = latestUserPrompt,
                         isResumeTurn = isResumeTurn,
                         explicitResetRequested = explicitResetRequested,
+                        qaComparisonGroupOverride = qaGroupOverride,
                         onWorkspaceUpdate = { nextWs ->
                             currentWorkspace = nextWs
                             callbacks.onWorkspaceChanged(nextWs)
@@ -379,6 +402,8 @@ class GeminiEngine(
                 }
                 if (fc.name == "workspace_verify_project") {
                     verifiedSuccessfullyInRun = execOutput.ok
+                } else if (fc.name == "sandbox_check_project" && fc.args.optString("checkType", "all") in setOf("all", "build", "")) {
+                    if (execOutput.ok) verifiedSuccessfullyInRun = true
                 }
 
                 if (readOnlyTools.contains(fc.name) && execOutput.ok) {

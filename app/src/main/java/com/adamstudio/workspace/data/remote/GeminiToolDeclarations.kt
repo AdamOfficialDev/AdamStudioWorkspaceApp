@@ -11,6 +11,7 @@ internal fun summarizeToolArgs(name: String, a: JSONObject): String = when {
         }.orEmpty().ifBlank { "desktop+mobile" }
         "$phase ($vps)"
     }
+    name == "sandbox_check_project" -> a.optString("checkType", "all").ifBlank { "all" }
     name.startsWith("sandbox_") -> a.optString("command").ifBlank { if (name == "sandbox_start_preview") "port ${a.optInt("port", 5173)}" else name }
     name == "workspace_init_project" -> a.optString("template", "vite-react-ts").ifBlank { "vite-react-ts" }
     name == "code_locate" || name == "workspace_search" -> {
@@ -95,10 +96,15 @@ internal fun buildGitHubDeclarations(): List<JSONObject> = listOf(
 internal fun buildDaytonaDeclarations(): List<JSONObject> = listOf(
     toolDecl("sandbox_clone_github", "Clone repository GitHub ke Daytona VM + otomatis membangun indeks simbol & baris.", """{"type":"OBJECT","properties":{"owner":{"type":"STRING"},"repo":{"type":"STRING"},"branch":{"type":"STRING"}}}"""),
     toolDecl("sandbox_run_command", "Jalankan command bash di Daytona Cloud VM.", """{"type":"OBJECT","properties":{"command":{"type":"STRING"}},"required":["command"]}"""),
+    toolDecl(
+        "sandbox_check_project",
+        "Jalankan typecheck (tsc --noEmit), production build (npm run build), atau test suite di Daytona VM lalu kembalikan daftar diagnostik terstruktur (file, line, column, code, message).",
+        """{"type":"OBJECT","properties":{"checkType":{"type":"STRING","enum":["all","typecheck","build","test"],"description":"Default 'all' (typecheck + build). Gunakan 'test' untuk menjalankan npm test."},"command":{"type":"STRING","description":"Opsional: command custom pengganti."}},"required":[]}""",
+    ),
     toolDecl("sandbox_start_preview", "Start dev server & preview URL di Daytona VM.", """{"type":"OBJECT","properties":{"port":{"type":"INTEGER"}}}"""),
     toolDecl(
         "sandbox_capture_screenshot",
-        "Tangkap screenshot visual asli di Daytona VM (Desktop 1440x900 & Mobile 390x844), konversi ke WebP ringan untuk user & inspeksi AI, plus cek console/pageerror dan horizontal overflow.",
+        "Tangkap screenshot visual asli di Daytona VM (Desktop 1440x900 & Mobile 390x844), konversi ke WebP ringan untuk user & inspeksi AI, plus cek console/pageerror/httpErrors dan horizontal overflow.",
         """{"type":"OBJECT","properties":{"port":{"type":"INTEGER","description":"Port server preview di VM (default 5173)."},"route":{"type":"STRING","description":"Path halaman yang akan difoto (default '/')."},"viewports":{"type":"ARRAY","items":{"type":"STRING","enum":["desktop","mobile","tablet"]},"description":"Default ['desktop','mobile'] untuk memeriksa responsivitas penuh."},"phase":{"type":"STRING","enum":["before","after","check"],"description":"Gunakan 'before' sebelum perbaikan UI, 'after' sesudah perbaikan UI agar user mendapat perbandingan Before-After, atau 'check' untuk audit."},"comparisonGroup":{"type":"STRING","description":"ID grup opsional agar foto before & after berpasangan di UI."},"fullPage":{"type":"BOOLEAN","description":"Default false (area layar penuh) agar teks tetap tajam."},"reason":{"type":"STRING"}},"required":[]}""",
     ),
 )

@@ -670,7 +670,7 @@ fun StudioPremiumSwitchRow(
         ) {
             Box(
                 modifier = Modifier
-                    .offset(x = thumbOffset)
+                    .offset { IntOffset(thumbOffset.roundToPx(), 0) }
                     .size(19.dp)
                     .background(Color.White, CircleShape),
             )

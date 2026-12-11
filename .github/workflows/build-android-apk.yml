@@ -83,6 +83,9 @@ jobs:
             echo "Generated fallback release.keystore (note: ephemeral per run unless RELEASE_KEYSTORE_BASE64 is set)"
           fi
 
+      - name: Run Unit Tests
+        run: gradle testDebugUnitTest --no-daemon
+
       - name: Build Signed Release APK
         run: gradle assembleRelease --no-daemon
 

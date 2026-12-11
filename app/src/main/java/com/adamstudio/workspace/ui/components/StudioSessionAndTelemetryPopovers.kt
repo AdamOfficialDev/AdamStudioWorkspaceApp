@@ -71,6 +71,7 @@ import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
 import com.adamstudio.workspace.ui.viewmodel.ContextTelemetry
+import java.util.Locale
 
 @Composable
 internal fun ActiveSessionPopoverDialog(
@@ -302,7 +303,7 @@ internal fun ActiveSessionPopoverDialog(
                                     value = if (totalCost <= 0.0) {
                                         if (filesCount > 0) "${filesCount}f" else "$0.00"
                                     } else {
-                                        "$${"%.4f".format(totalCost)}"
+                                        "$${String.format(Locale.US, "%.4f", totalCost)}"
                                     },
                                     accent = colors.emerald,
                                     modifier = Modifier.weight(1f),

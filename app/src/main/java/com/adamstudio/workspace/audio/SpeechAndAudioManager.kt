@@ -282,7 +282,7 @@ class StudioTtsController(context: Context) {
         val sample = text.take(400).lowercase()
         val idHints = Regex("\\b(yang|dan|untuk|dengan|dari|pada|tidak|ini|itu|adalah|bisa|akan|sudah)\\b").findAll(sample).count()
         val enHints = Regex("\\b(the|and|for|with|from|this|that|is|are|can|will|have|you)\\b").findAll(sample).count()
-        return if (enHints > idHints + 2) Locale.US else Locale("id", "ID")
+        return if (enHints > idHints + 2) Locale.US else Locale.forLanguageTag("id-ID")
     }
 
     private fun splitChunks(text: String, maxLen: Int): List<String> {

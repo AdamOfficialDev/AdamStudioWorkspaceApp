@@ -6,33 +6,57 @@ import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.domain.WorkspaceEngine
 import kotlinx.coroutines.launch
 
-internal fun StudioViewModel.clearTerminalImpl() {
-    _terminalEntries.value = listOf(
+private fun StudioViewModel.currentShellKey(): String = activeConversationId.value ?: "__new__"
+
+internal fun StudioViewModel.clearTerminalImpl(convId: String? = null) {
+    val key = convId ?: currentShellKey()
+    val cwd = terminalCwdByConv[key] ?: "~/adam-app"
+    val next = listOf(
         TerminalEntry(
             id = StudioFormatUtils.generateId(),
             kind = "system",
-            output = "Terminal dibersihkan. Direktori kerja aktif: ${_terminalCwd.value}",
-            cwd = _terminalCwd.value,
+            output = "Terminal dibersihkan. Direktori kerja aktif: $cwd",
+            cwd = cwd,
         )
     )
+    terminalEntriesByConv[key] = next
+    if (key == currentShellKey()) {
+        _terminalEntries.value = next
+    }
 }
 
-internal fun StudioViewModel.appendTerminalEntry(entry: TerminalEntry) {
-    _terminalEntries.value = (_terminalEntries.value + entry).takeLast(150)
+internal fun StudioViewModel.appendTerminalEntry(entry: TerminalEntry, convId: String? = null) {
+    val key = convId ?: currentShellKey()
+    val prev = terminalEntriesByConv[key] ?: defaultTerminalWelcomeEntries(terminalCwdByConv[key] ?: "~/adam-app")
+    val next = (prev + entry).takeLast(150)
+    terminalEntriesByConv[key] = next
+    if (key == currentShellKey()) {
+        _terminalEntries.value = next
+    }
+}
+
+private fun StudioViewModel.updateTerminalCwdFor(key: String, nextCwd: String) {
+    terminalCwdByConv[key] = nextCwd
+    if (key == currentShellKey()) {
+        _terminalCwd.value = nextCwd
+    }
 }
 
 internal fun StudioViewModel.runDaytonaCommandImpl(command: String) {
     val clean = command.trim()
     if (clean.isEmpty() || _daytonaBusy.value) return
-    val activeCwd = _terminalCwd.value
+    val shellKey = currentShellKey()
+    val activeCwd = terminalCwdByConv[shellKey] ?: "~/adam-app"
 
     if (clean == "clear" || clean == "cls") {
-        clearTerminal()
+        clearTerminalImpl(shellKey)
         return
     }
 
-    // Record command history
-    _commandHistory.value = (_commandHistory.value.filterNot { it == clean } + clean).takeLast(50)
+    // Record command history per conversation
+    val nextHist = ((commandHistoryByConv[shellKey].orEmpty()).filterNot { it == clean } + clean).takeLast(50)
+    commandHistoryByConv[shellKey] = nextHist
+    if (shellKey == currentShellKey()) _commandHistory.value = nextHist
 
     if (clean == "help" || clean == ":help") {
         appendTerminalEntry(
@@ -52,13 +76,14 @@ Adam Studio Cloud Shell — Perintah Lokal & VM:
   git status          Status repositori di workspace VM
 """.trimIndent(),
                 exitCode = 0,
-            )
+            ),
+            convId = shellKey,
         )
         return
     }
 
     if (clean == "history") {
-        val histOut = _commandHistory.value
+        val histOut = nextHist
             .mapIndexed { idx, cmd -> "${(idx + 1).toString().padStart(3, ' ')}  $cmd" }
             .joinToString("\n")
             .ifBlank { "(riwayat masih kosong)" }
@@ -70,7 +95,8 @@ Adam Studio Cloud Shell — Perintah Lokal & VM:
                 cwd = activeCwd,
                 output = histOut,
                 exitCode = 0,
-            )
+            ),
+            convId = shellKey,
         )
         return
     }
@@ -81,6 +107,7 @@ Adam Studio Cloud Shell — Perintah Lokal & VM:
         return
     }
     val conv = activeConversation.value ?: return
+    val targetConvId = conv.id
     val ws = conv.workspace ?: WorkspaceEngine.createEmptyWorkspace()
 
     _daytonaBusy.value = true
@@ -93,11 +120,16 @@ Adam Studio Cloud Shell — Perintah Lokal & VM:
             command = clean,
             output = "Menghubungkan ke Daytona VM…",
             cwd = activeCwd,
-        )
+        ),
+        convId = targetConvId,
     )
     fun updateEntry(transform: (TerminalEntry) -> TerminalEntry) {
-        _terminalEntries.value = _terminalEntries.value.map { entry ->
+        val updated = (terminalEntriesByConv[targetConvId] ?: defaultTerminalWelcomeEntries(activeCwd)).map { entry ->
             if (entry.id == entryId) transform(entry) else entry
+        }
+        terminalEntriesByConv[targetConvId] = updated
+        if (targetConvId == currentShellKey()) {
+            _terminalEntries.value = updated
         }
     }
     viewModelScope.launch {
@@ -157,8 +189,8 @@ Adam Studio Cloud Shell — Perintah Lokal & VM:
                     }
                 },
             )
-            _terminalCwd.value = nextCwd
-            val latestConv = activeConversation.value ?: conv
+            updateTerminalCwdFor(targetConvId, nextCwd)
+            val latestConv = conversations.value.find { it.id == targetConvId } ?: conv
             val latestWs = latestConv.workspace ?: ws
             repository.saveConversation(
                 latestConv.copy(
@@ -240,7 +272,7 @@ internal fun StudioViewModel.syncFilesToDaytonaImpl() {
                 apiKey = cfg.daytonaApiKey,
                 apiUrl = cfg.daytonaApiUrl,
             )
-            val latestConv = activeConversation.value ?: conv
+            val latestConv = conversations.value.find { it.id == conv.id } ?: conv
             val latestWs = latestConv.workspace ?: ws
             repository.saveConversation(
                 latestConv.copy(
@@ -265,7 +297,8 @@ internal fun StudioViewModel.syncFilesToDaytonaImpl() {
                     output = "Berhasil sinkronisasi $count file (+ konfigurasi runnable) ke Daytona VM.",
                     durationMs = duration,
                     exitCode = 0,
-                )
+                ),
+                convId = conv.id,
             )
             showToast("$count file disinkronkan ke Daytona VM")
         }.onFailure { err ->
@@ -277,7 +310,8 @@ internal fun StudioViewModel.syncFilesToDaytonaImpl() {
                     output = err.message ?: "Gagal sinkronisasi file",
                     durationMs = duration,
                     exitCode = 1,
-                )
+                ),
+                convId = conv.id,
             )
             showToast(err.message ?: "Gagal sinkronisasi ke Daytona")
         }
@@ -308,7 +342,7 @@ internal fun StudioViewModel.pullFilesFromDaytonaImpl() {
         _daytonaCommandLabel.value = ""
         val duration = System.currentTimeMillis() - started
         res.onSuccess { (allPaths, pulled) ->
-            val latestConv = activeConversation.value ?: conv
+            val latestConv = conversations.value.find { it.id == conv.id } ?: conv
             var updatedWs = latestConv.workspace ?: ws
             pulled.forEach { (p, content) ->
                 updatedWs = WorkspaceEngine.upsertWorkspaceFile(updatedWs, p, content)
@@ -336,7 +370,8 @@ internal fun StudioViewModel.pullFilesFromDaytonaImpl() {
                     output = "Berhasil menarik ${pulled.size} file (dari ${updatedWs.vmTotalFiles} total path VM) ke IDE lokal.",
                     durationMs = duration,
                     exitCode = 0,
-                )
+                ),
+                convId = conv.id,
             )
             showToast("${pulled.size} file ditarik dari Daytona VM")
         }.onFailure { err ->
@@ -348,7 +383,8 @@ internal fun StudioViewModel.pullFilesFromDaytonaImpl() {
                     output = err.message ?: "Gagal mengambil file dari VM",
                     durationMs = duration,
                     exitCode = 1,
-                )
+                ),
+                convId = conv.id,
             )
             showToast(err.message ?: "Gagal pull dari VM")
         }
@@ -381,7 +417,8 @@ internal fun StudioViewModel.fetchDaytonaDevLogsImpl() {
                     output = exec.output.ifBlank { "(log kosong)" },
                     durationMs = duration,
                     exitCode = exec.exitCode,
-                )
+                ),
+                convId = conv.id,
             )
         }.onFailure { err ->
             appendTerminalEntry(
@@ -392,7 +429,8 @@ internal fun StudioViewModel.fetchDaytonaDevLogsImpl() {
                     output = err.message ?: "Gagal membaca log dev server",
                     durationMs = duration,
                     exitCode = 1,
-                )
+                ),
+                convId = conv.id,
             )
         }
     }
@@ -440,10 +478,11 @@ internal fun StudioViewModel.deployDaytonaPreviewImpl(port: Int = 5173, preferBu
                 output = res.output?.ifBlank { res.message } ?: res.message.orEmpty(),
                 durationMs = duration,
                 exitCode = if (res.ok) 0 else 1,
-            )
+            ),
+            convId = conv.id,
         )
 
-        val latestConv = activeConversation.value ?: conv
+        val latestConv = conversations.value.find { it.id == conv.id } ?: conv
         val latestWs = latestConv.workspace ?: ws
         if (res.ok) {
             repository.saveConversation(
@@ -490,7 +529,7 @@ internal fun StudioViewModel.stopDaytonaSandboxImpl() {
         _daytonaBusy.value = false
         _daytonaCommandLabel.value = ""
         if (ok) {
-            val latestConv = activeConversation.value ?: conv
+            val latestConv = conversations.value.find { it.id == conv.id } ?: conv
             val latestWs = latestConv.workspace ?: return@launch
             repository.saveConversation(
                 latestConv.copy(
@@ -505,11 +544,16 @@ internal fun StudioViewModel.stopDaytonaSandboxImpl() {
                     output = "Sandbox VM dihentikan untuk menghemat kredit.",
                     durationMs = duration,
                     exitCode = 0,
-                )
+                ),
+                convId = conv.id,
             )
             showToast("Daytona VM dihentikan (hemat kredit)")
-            _vmTelemetry.value = null
-            _vmTelemetryError.value = null
+            vmTelemetryByConv[conv.id] = null
+            vmTelemetryErrorByConv[conv.id] = null
+            if (conv.id == currentShellKey()) {
+                _vmTelemetry.value = null
+                _vmTelemetryError.value = null
+            }
         } else {
             showToast("Gagal menghentikan Daytona VM")
         }
@@ -583,20 +627,24 @@ internal suspend fun StudioViewModel.listDaytonaSandboxesImpl(): List<DaytonaSan
 
 internal fun StudioViewModel.inspectDaytonaVmImpl(silent: Boolean = false) {
     val cfg = settings.value
-    val ws = activeConversation.value?.workspace
+    val conv = activeConversation.value ?: return
+    val ws = conv.workspace
     val sbId = ws?.daytonaSandboxId
     if (cfg.daytonaApiKey.isBlank() || sbId.isNullOrBlank()) {
         if (!silent) showToast("Daytona VM belum terhubung")
         return
     }
     if (_vmTelemetryLoading.value) return
+    val targetConvId = conv.id
+    val cwdForConv = terminalCwdByConv[targetConvId] ?: "~/adam-app"
     _vmTelemetryLoading.value = true
-    _vmTelemetryError.value = null
+    vmTelemetryErrorByConv[targetConvId] = null
+    if (targetConvId == currentShellKey()) _vmTelemetryError.value = null
     viewModelScope.launch {
         val started = System.currentTimeMillis()
         val res = daytonaClient.inspectVmTelemetry(
             sandboxId = sbId,
-            currentCwd = _terminalCwd.value,
+            currentCwd = cwdForConv,
             targetPort = ws.selectedPort,
             apiKey = cfg.daytonaApiKey,
             apiUrl = cfg.daytonaApiUrl,
@@ -604,10 +652,16 @@ internal fun StudioViewModel.inspectDaytonaVmImpl(silent: Boolean = false) {
         _vmTelemetryLoading.value = false
         val duration = System.currentTimeMillis() - started
         res.onSuccess { tele ->
-            _vmTelemetry.value = tele
-            val sameSandboxHistory = _vmTelemetryHistory.value.filter { it.sandboxId == tele.sandboxId }
-            _vmTelemetryHistory.value = (sameSandboxHistory + tele).takeLast(18)
-            _vmTelemetryError.value = null
+            val prevHist = vmTelemetryHistoryByConv[targetConvId].orEmpty().filter { it.sandboxId == tele.sandboxId }
+            val nextHist = (prevHist + tele).takeLast(18)
+            vmTelemetryByConv[targetConvId] = tele
+            vmTelemetryHistoryByConv[targetConvId] = nextHist
+            vmTelemetryErrorByConv[targetConvId] = null
+            if (targetConvId == currentShellKey()) {
+                _vmTelemetry.value = tele
+                _vmTelemetryHistory.value = nextHist
+                _vmTelemetryError.value = null
+            }
             if (!silent) {
                 val portsLabel = if (tele.listeningPorts.isEmpty()) "tidak ada" else tele.listeningPorts.joinToString(", ") { ":$it" }
                 appendTerminalEntry(
@@ -615,7 +669,7 @@ internal fun StudioViewModel.inspectDaytonaVmImpl(silent: Boolean = false) {
                         id = StudioFormatUtils.generateId(),
                         kind = "info",
                         command = "daytona inspect $sbId",
-                        cwd = _terminalCwd.value,
+                        cwd = cwdForConv,
                         durationMs = duration,
                         exitCode = 0,
                         output = buildString {
@@ -625,12 +679,14 @@ internal fun StudioViewModel.inspectDaytonaVmImpl(silent: Boolean = false) {
                             appendLine("Server  : ${if (tele.devServerRunning) (tele.devServerPid?.let { "RUNNING PID $it" } ?: "RUNNING :${ws.selectedPort}") else "STOPPED"} • Ports: $portsLabel")
                             append("Files   : ${tele.workspaceFileCount} file di ~/adam-app")
                         },
-                    )
+                    ),
+                    convId = targetConvId,
                 )
             }
         }.onFailure { err ->
             val msg = err.message ?: "Gagal memeriksa telemetri VM"
-            _vmTelemetryError.value = msg
+            vmTelemetryErrorByConv[targetConvId] = msg
+            if (targetConvId == currentShellKey()) _vmTelemetryError.value = msg
             if (!silent) showToast(msg)
         }
     }
@@ -654,7 +710,9 @@ internal suspend fun StudioViewModel.readDaytonaEnvImpl(): Result<String> {
 
 internal suspend fun StudioViewModel.saveDaytonaEnvImpl(content: String): Result<Unit> {
     val cfg = settings.value
-    val sbId = activeConversation.value?.workspace?.daytonaSandboxId
+    val conv = activeConversation.value
+        ?: return Result.failure(IllegalStateException("Percakapan belum aktif"))
+    val sbId = conv.workspace?.daytonaSandboxId
         ?: return Result.failure(IllegalStateException("Daytona VM belum terhubung"))
     if (cfg.daytonaApiKey.isBlank()) return Result.failure(IllegalStateException("DAYTONA_API_KEY belum diisi"))
     val res = daytonaClient.writeEnvFile(sbId, content, cfg.daytonaApiKey, cfg.daytonaApiUrl)
@@ -667,7 +725,8 @@ internal suspend fun StudioViewModel.saveDaytonaEnvImpl(content: String): Result
                 cwd = "~/adam-app",
                 output = "Environment variables (.env) disimpan ke Daytona VM (${content.lines().count { it.contains('=') && !it.trimStart().startsWith('#') }} key).",
                 exitCode = 0,
-            )
+            ),
+            convId = conv.id,
         )
         showToast(".env disimpan ke Daytona VM")
     }

@@ -6,6 +6,7 @@ import android.os.Handler
 import android.os.Looper
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -47,6 +48,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -61,12 +63,15 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.adamstudio.workspace.data.model.VirtualWorkspace
+import com.adamstudio.workspace.data.model.VisualTarget
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.domain.WorkspaceEngine
 import com.adamstudio.workspace.ui.components.StudioInteractiveSurface
 import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import android.content.Context
 import okhttp3.Cache
 import okhttp3.Dispatcher
@@ -95,6 +100,7 @@ fun WorkspacePreviewTab(
     onOpenVmTab: () -> Unit,
     onCloseSheet: () -> Unit,
     onFixWithAi: (String, String) -> Unit,
+    onAttachVisualTarget: (VisualTarget) -> Unit = {},
 ) {
     val colors = LocalStudioColors.current
     val context = LocalContext.current
@@ -110,6 +116,8 @@ fun WorkspacePreviewTab(
     var preferBundlePreview by remember(workspace.projectId) { mutableStateOf(true) }
     var showPortMenu by remember { mutableStateOf(false) }
     var viewport by remember { mutableStateOf(IdeViewport.FULL) }
+    var inspectorEnabled by remember(workspace.projectId) { mutableStateOf(false) }
+    var previewWebView by remember { mutableStateOf<WebView?>(null) }
     var buildError by remember(workspace.updatedAt) { mutableStateOf(workspace.lastBuildError) }
     var reloadNonce by remember { mutableIntStateOf(0) }
     var showSandboxConsole by remember { mutableStateOf(false) }
@@ -118,6 +126,21 @@ fun WorkspacePreviewTab(
     val consoleListState = rememberLazyListState()
     var copiedPreviewUrl by remember { mutableStateOf(false) }
 
+    LaunchedEffect(useCloudVmPreview) {
+        if (useCloudVmPreview && inspectorEnabled) {
+            inspectorEnabled = false
+        }
+    }
+
+    LaunchedEffect(inspectorEnabled, previewWebView, useCloudVmPreview) {
+        if (!useCloudVmPreview) {
+            previewWebView?.evaluateJavascript(
+                "window.__setAdamInspector && window.__setAdamInspector($inspectorEnabled);",
+                null,
+            )
+        }
+    }
+
     LaunchedEffect(copiedPreviewUrl) {
         if (copiedPreviewUrl) {
             delay(1800)
@@ -125,8 +148,15 @@ fun WorkspacePreviewTab(
         }
     }
 
-    val compiledHtml = remember(workspace.files, workspace.updatedAt, reloadNonce) {
-        WorkspaceEngine.compileWorkspaceToHtml(workspace).first
+    val compiledHtml by produceState(
+        initialValue = "<html><body style=\"background:#09090b;color:#a1a1aa;font-family:sans-serif;padding:24px;\">Menyusun preview sandbox…</body></html>",
+        key1 = workspace.files,
+        key2 = workspace.updatedAt,
+        key3 = reloadNonce,
+    ) {
+        value = withContext(Dispatchers.Default) {
+            WorkspaceEngine.compileWorkspaceToHtml(workspace).first
+        }
     }
     val cloudUrlWithToken = remember(workspace.daytonaPreviewUrl, workspace.daytonaPreviewToken, workspace.deployNonce, reloadNonce) {
         val base = workspace.daytonaPreviewUrl ?: return@remember null
@@ -168,6 +198,15 @@ fun WorkspacePreviewTab(
             onDeployPreview = onDeployPreview,
             onDeployPreviewWithMode = onDeployPreviewMode,
             onSelectViewport = { viewport = it },
+            inspectorEnabled = inspectorEnabled,
+            onToggleInspector = {
+                val next = !inspectorEnabled
+                inspectorEnabled = next
+                previewWebView?.evaluateJavascript(
+                    "window.__setAdamInspector && window.__setAdamInspector($next);",
+                    null,
+                )
+            },
             onToggleSandboxConsole = { showSandboxConsole = !showSandboxConsole },
             onReload = {
                 buildError = null
@@ -366,13 +405,13 @@ fun WorkspacePreviewTab(
                                 }
                                 settings.javaScriptEnabled = true
                                 settings.domStorageEnabled = true
-                                settings.databaseEnabled = true
                                 settings.javaScriptCanOpenWindowsAutomatically = true
                                 settings.cacheMode = WebSettings.LOAD_DEFAULT
                                 settings.allowFileAccess = false
                                 settings.allowContentAccess = false
                                 @Suppress("DEPRECATION")
                                 run {
+                                    settings.databaseEnabled = true
                                     settings.allowFileAccessFromFileURLs = false
                                     settings.allowUniversalAccessFromFileURLs = false
                                 }
@@ -418,6 +457,12 @@ fun WorkspacePreviewTab(
                                         mainHandler.post {
                                             isWebViewLoading = false
                                             webViewProgress = 100
+                                            if (!latestUseCloudVm && inspectorEnabled) {
+                                                view?.evaluateJavascript(
+                                                    "window.__setAdamInspector && window.__setAdamInspector(true);",
+                                                    null,
+                                                )
+                                            }
                                         }
                                     }
 
@@ -437,6 +482,25 @@ fun WorkspacePreviewTab(
                                         val isLocalHttp = scheme == "http" && (host == "localhost" || host == "127.0.0.1" || (allowedHost != null && host == allowedHost))
                                         val isAllowedDaytona = scheme == "https" && ((allowedHost != null && host == allowedHost) || isDaytonaPreviewHost(host))
                                         return !(isLocalHttp || isAllowedDaytona)
+                                    }
+
+                                    override fun onRenderProcessGone(
+                                        view: WebView?,
+                                        detail: RenderProcessGoneDetail?,
+                                    ): Boolean {
+                                        val crashed = detail?.didCrash() == true
+                                        val msg = if (crashed) {
+                                            "WebView render process crashed; preview dihentikan dengan aman."
+                                        } else {
+                                            "WebView render process dihentikan sistem (hemat memori); tekan Reload."
+                                        }
+                                        mainHandler.post {
+                                            isWebViewLoading = false
+                                            if (sandboxLogs.size >= 200) sandboxLogs.removeAt(0)
+                                            sandboxLogs.add(WorkspaceConsoleEntry(StudioFormatUtils.generateId(), "error", msg))
+                                        }
+                                        runCatching { view?.destroy() }
+                                        return true
                                     }
 
                                     override fun shouldInterceptRequest(
@@ -568,16 +632,23 @@ fun WorkspacePreviewTab(
                                                 mainHandler = mainHandler,
                                                 onBuildError = { err ->
                                                     buildError = err
+                                                    if (sandboxLogs.size >= 200) sandboxLogs.removeAt(0)
                                                     sandboxLogs.add(WorkspaceConsoleEntry(StudioFormatUtils.generateId(), "error", err))
                                                 },
                                                 onBuildOk = { buildError = null },
                                                 onConsole = { lvl, msg ->
+                                                    if (sandboxLogs.size >= 200) sandboxLogs.removeAt(0)
                                                     sandboxLogs.add(WorkspaceConsoleEntry(StudioFormatUtils.generateId(), lvl, msg))
+                                                },
+                                                onElementSelected = { vt ->
+                                                    inspectorEnabled = false
+                                                    onAttachVisualTarget(vt)
                                                 },
                                             )
                                         }
                                     }
                                 }
+                                previewWebView = this
                                 tag = targetTag
                                 if (useCloudVmPreview && cloudUrlWithToken != null) {
                                     loadUrl(cloudUrlWithToken, previewHeaders)
@@ -587,6 +658,7 @@ fun WorkspacePreviewTab(
                             }
                         },
                         update = { wv ->
+                            previewWebView = wv
                             val nextVisibility = if (isTabVisible) android.view.View.VISIBLE else android.view.View.INVISIBLE
                             if (wv.visibility != nextVisibility) {
                                 wv.visibility = nextVisibility

@@ -235,7 +235,7 @@ class GitHubClient(
             rawFileCache[cacheKey] = System.currentTimeMillis() to cachedText
             return@withContext if (maxChars > 0 && cachedText.length > maxChars) cachedText.take(maxChars) else cachedText
         }
-        val encodedPath = cleanPath.split('/').joinToString("/") { enc(it) }
+        val encodedPath = encPath(cleanPath)
         val url = "https://api.github.com/repos/${enc(owner)}/${enc(repo)}/contents/$encodedPath?ref=${enc(branch)}"
         suspendRunCatching {
             val req = buildRequest(url, token, accept = "application/vnd.github.raw+json").get().build()

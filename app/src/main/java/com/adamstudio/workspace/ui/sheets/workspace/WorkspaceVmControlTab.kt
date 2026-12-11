@@ -61,14 +61,14 @@ fun WorkspaceVmControlTab(
 
     var sandboxes by remember { mutableStateOf<List<DaytonaSandboxSummary>>(emptyList()) }
     var loadingSandboxes by remember { mutableStateOf(false) }
-    var sandboxesLoadedOnce by remember { mutableStateOf(false) }
+    var sandboxesLoadedOnce by remember(hasDaytonaKey) { mutableStateOf(false) }
     var confirmDeleteSandbox by remember { mutableStateOf<String?>(null) }
 
-    var showEnvEditor by remember { mutableStateOf(false) }
-    var envText by remember { mutableStateOf("") }
-    var envLoading by remember { mutableStateOf(false) }
-    var envSaving by remember { mutableStateOf(false) }
-    var envError by remember { mutableStateOf<String?>(null) }
+    var showEnvEditor by remember(workspace.daytonaSandboxId) { mutableStateOf(false) }
+    var envText by remember(workspace.daytonaSandboxId) { mutableStateOf("") }
+    var envLoading by remember(workspace.daytonaSandboxId) { mutableStateOf(false) }
+    var envSaving by remember(workspace.daytonaSandboxId) { mutableStateOf(false) }
+    var envError by remember(workspace.daytonaSandboxId) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(hasDaytonaKey, workspace.daytonaSandboxId) {
         if (hasDaytonaKey && !sandboxesLoadedOnce && !loadingSandboxes) {

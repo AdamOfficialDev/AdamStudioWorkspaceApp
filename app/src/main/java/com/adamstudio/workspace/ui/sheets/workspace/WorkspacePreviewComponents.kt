@@ -27,6 +27,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.AdsClick
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Description
@@ -56,6 +57,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.adamstudio.workspace.data.model.VirtualWorkspace
+import com.adamstudio.workspace.data.model.VisualTarget
+import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.ui.components.PulsingStatusDot
 import com.adamstudio.workspace.ui.components.StudioAnimatedCopyPill
 import com.adamstudio.workspace.ui.components.StudioGradientHairline
@@ -77,6 +80,7 @@ internal fun dispatchWorkspaceBridgeMessage(
     onBuildError: (String) -> Unit,
     onBuildOk: () -> Unit,
     onConsole: (String, String) -> Unit,
+    onElementSelected: (VisualTarget) -> Unit = {},
 ) {
     runCatching {
         val obj = JSONObject(raw)
@@ -90,6 +94,17 @@ internal fun dispatchWorkspaceBridgeMessage(
                     val level = payload.optString("level", "log")
                     val msg = payload.optString("message", "")
                     if (msg.isNotBlank()) onConsole(level, msg)
+                }
+                "element-selected" -> {
+                    onElementSelected(
+                        VisualTarget(
+                            id = StudioFormatUtils.generateId(),
+                            tagName = payload.optString("tagName", "element"),
+                            selector = payload.optString("selector", "element"),
+                            textSnippet = payload.optString("textSnippet", ""),
+                            outerHtml = payload.optString("outerHtml", ""),
+                        ),
+                    )
                 }
             }
         }
@@ -122,6 +137,8 @@ internal fun WorkspacePreviewControlsBar(
     onDeployPreview: (Int) -> Unit,
     onDeployPreviewWithMode: (Int, Boolean) -> Unit = { port, _ -> onDeployPreview(port) },
     onSelectViewport: (IdeViewport) -> Unit,
+    inspectorEnabled: Boolean = false,
+    onToggleInspector: () -> Unit = {},
     onToggleSandboxConsole: () -> Unit,
     onReload: () -> Unit,
 ) {
@@ -321,6 +338,49 @@ internal fun WorkspacePreviewControlsBar(
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                         color = if (active) colors.primary else colors.foreground,
+                    )
+                }
+            }
+        }
+
+        if (!useCloudVmPreview) {
+            val inspectBg by animateColorAsState(
+                targetValue = if (inspectorEnabled) colors.emerald else colors.secondary,
+                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                label = "ws_inspect_bg",
+            )
+            val inspectBorder by animateColorAsState(
+                targetValue = if (inspectorEnabled) colors.emerald else colors.border,
+                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                label = "ws_inspect_border",
+            )
+            StudioInteractiveSurface(
+                onClick = onToggleInspector,
+                shape = RoundedCornerShape(9.dp),
+                color = inspectBg,
+                borderColor = inspectBorder,
+                pressedScale = 0.94f,
+                modifier = Modifier.testTag("workspace_inspector_toggle"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (inspectorEnabled) {
+                        PulsingStatusDot(color = colors.primaryForeground, size = 6.dp)
+                    }
+                    Icon(
+                        Icons.Filled.AdsClick,
+                        contentDescription = "Inspeksi elemen visual",
+                        modifier = Modifier.size(13.dp),
+                        tint = if (inspectorEnabled) colors.primaryForeground else colors.foreground,
+                    )
+                    Text(
+                        text = if (inspectorEnabled) "Inspect ON" else "Inspect",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (inspectorEnabled) colors.primaryForeground else colors.foreground,
                     )
                 }
             }

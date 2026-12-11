@@ -43,13 +43,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.CompareArrows
+import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.CompareArrows
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.FormatQuote
@@ -396,8 +397,9 @@ internal fun AssistantMessageCard(
                                         .groupBy { it.comparisonGroup.orEmpty() }
                                         .filterValues { it.size >= 2 }
                                 }
-                                val renderedGroupKeys = remember(attachments) { mutableSetOf<String>() }
-                                renderedGroupKeys.clear()
+                                val firstAttachmentIdByGroup = remember(pairedComparisonGroups) {
+                                    pairedComparisonGroups.mapValues { (_, list) -> list.first().id }
+                                }
 
                                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     attachments.forEach { att ->
@@ -408,7 +410,7 @@ internal fun AssistantMessageCard(
                                         val pairedItems = if (isImg && groupKey != null) pairedComparisonGroups[groupKey] else null
 
                                         if (isImg && pairedItems != null && groupKey != null) {
-                                            if (renderedGroupKeys.add(groupKey)) {
+                                            if (att.id == firstAttachmentIdByGroup[groupKey]) {
                                                 VisualQaComparisonCard(
                                                     items = pairedItems,
                                                     onOpenPreview = { target ->
@@ -842,7 +844,7 @@ internal fun AssistantMessageCard(
 
                             if (tps != null && tps > 0.0) {
                                 TelemetryBadgePill(
-                                    icon = Icons.Filled.ShowChart,
+                                    icon = Icons.AutoMirrored.Filled.ShowChart,
                                     iconTint = colors.emerald,
                                     text = String.format(Locale.US, "%.1f tok/s", tps),
                                     textColor = colors.emerald,
@@ -1101,7 +1103,7 @@ private fun VisualQaComparisonCard(
                     modifier = Modifier.weight(1f),
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.CompareArrows,
+                        imageVector = Icons.AutoMirrored.Filled.CompareArrows,
                         contentDescription = null,
                         tint = colors.violet,
                         modifier = Modifier.size(16.dp),

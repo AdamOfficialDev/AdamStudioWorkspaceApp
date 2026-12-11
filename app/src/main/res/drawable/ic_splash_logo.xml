@@ -6,49 +6,49 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Outer obsidian circular shield inside Android 12+ 72dp safe zone -->
+    <!-- Precision dark obsidian crest inside Android 12+ safe zone -->
     <path
-        android:pathData="M54,22 A32,32 0 1,1 53.99,22 Z"
-        android:fillColor="#0E131F"
-        android:strokeWidth="1.4"
-        android:strokeColor="#2A3854" />
+        android:pathData="M54,23 A31,31 0 1,1 53.99,23 Z"
+        android:fillColor="#0C111C"
+        android:strokeWidth="1.1"
+        android:strokeColor="#2A3856" />
 
-    <!-- Subtle inner precision ring -->
+    <!-- Subtle inner hairline dial -->
     <path
-        android:pathData="M54,26 A28,28 0 1,1 53.99,26 Z"
+        android:pathData="M54,27.5 A26.5,26.5 0 1,1 53.99,27.5 Z"
         android:fillColor="#00000000"
-        android:strokeWidth="0.7"
-        android:strokeColor="#38BDF844" />
+        android:strokeWidth="0.6"
+        android:strokeColor="#4C8DF638" />
 
-    <!-- Bold architectural 'A' prism monogram -->
+    <!-- Crisp geometric 'A' monogram matching Compose crest -->
     <path
-        android:pathData="M52.5,36 L38.5,71 L45.6,71 L48.6,62.8 L60.2,62.8 L63.2,71 L70.5,71 L56.5,36 Z M50.6,57.2 L54.4,46.4 L58.2,57.2 Z">
+        android:pathData="M51.5,38.5 L39,69.5 L44.6,69.5 L47.4,62.2 L57.4,62.2 L60.2,69.5 L65.8,69.5 L53.4,38.5 Z M49.1,57.4 L52.4,47.8 L55.7,57.4 Z">
         <aapt:attr name="android:fillColor">
             <gradient
-                android:startX="38"
-                android:startY="36"
-                android:endX="71"
-                android:endY="71"
+                android:startX="39"
+                android:startY="38"
+                android:endX="66"
+                android:endY="70"
                 android:type="linear">
-                <item android:color="#38BDF8" android:offset="0.0" />
-                <item android:color="#22D3EE" android:offset="0.52" />
+                <item android:color="#F8FAFC" android:offset="0.0" />
+                <item android:color="#60A5FA" android:offset="0.55" />
                 <item android:color="#34D399" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>
 
-    <!-- Neural 4-point Gemini spark at top-right apex -->
+    <!-- 4-point neural sparkle -->
     <path
-        android:pathData="M69,33 L70.7,37.8 L75.5,39.5 L70.7,41.2 L69,46 L67.3,41.2 L62.5,39.5 L67.3,37.8 Z">
+        android:pathData="M67.5,34.5 L69.1,39.0 L73.6,40.6 L69.1,42.2 L67.5,46.7 L65.9,42.2 L61.4,40.6 L65.9,39.0 Z">
         <aapt:attr name="android:fillColor">
             <gradient
-                android:startX="63"
-                android:startY="33"
-                android:endX="75"
-                android:endY="46"
+                android:startX="62"
+                android:startY="34"
+                android:endX="73"
+                android:endY="47"
                 android:type="linear">
-                <item android:color="#F8FAFC" android:offset="0.0" />
-                <item android:color="#38BDF8" android:offset="1.0" />
+                <item android:color="#FFFFFF" android:offset="0.0" />
+                <item android:color="#34D399" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>

@@ -24,6 +24,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -36,7 +37,9 @@ import com.adamstudio.workspace.ui.components.IdeCodeEditor
 import com.adamstudio.workspace.ui.components.SoraIdeCodeEditor
 import com.adamstudio.workspace.ui.components.StudioInteractiveSurface
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 @Composable
 fun WorkspaceFilesTab(
@@ -103,19 +106,26 @@ fun WorkspaceFilesTab(
         if (q.isEmpty()) sortedPaths else sortedPaths.filter { it.contains(q, ignoreCase = true) }
     }
 
-    val contentSearchHits = remember(workspace.files, fileSearchQuery, searchModeContent) {
+    val contentSearchHits by produceState(
+        initialValue = emptyList<WorkspaceSearchHit>(),
+        key1 = workspace.files,
+        key2 = fileSearchQuery,
+        key3 = searchModeContent,
+    ) {
         val q = fileSearchQuery.trim()
-        if (!searchModeContent || q.length < 2) {
+        value = if (!searchModeContent || q.length < 2) {
             emptyList()
         } else {
-            buildList {
-                for (path in sortedPaths) {
-                    val file = workspace.files[path] ?: continue
-                    val lines = file.content.lines()
-                    for (idx in lines.indices) {
-                        if (lines[idx].contains(q, ignoreCase = true)) {
-                            add(WorkspaceSearchHit(path = path, lineNum = idx + 1, preview = lines[idx].trim()))
-                            if (size >= 60) return@buildList
+            withContext(Dispatchers.Default) {
+                buildList {
+                    for (path in sortedPaths) {
+                        val file = workspace.files[path] ?: continue
+                        val lines = file.content.lines()
+                        for (idx in lines.indices) {
+                            if (lines[idx].contains(q, ignoreCase = true)) {
+                                add(WorkspaceSearchHit(path = path, lineNum = idx + 1, preview = lines[idx].trim()))
+                                if (size >= 60) return@buildList
+                            }
                         }
                     }
                 }
