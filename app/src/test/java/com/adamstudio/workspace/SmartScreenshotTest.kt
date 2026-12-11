@@ -1,7 +1,20 @@
 package com.adamstudio.workspace
 
+import com.adamstudio.workspace.data.model.AppSettings
+import com.adamstudio.workspace.data.model.BuilderMode
+import com.adamstudio.workspace.data.model.ChatMessage
+import com.adamstudio.workspace.data.model.EmergentClarification
+import com.adamstudio.workspace.data.model.EmergentPlan
+import com.adamstudio.workspace.data.model.GroundingMetadataInfo
+import com.adamstudio.workspace.data.model.TokenUsage
+import com.adamstudio.workspace.data.model.ToolTraceItem
+import com.adamstudio.workspace.data.model.VirtualWorkspace
 import com.adamstudio.workspace.data.remote.DaytonaClient
 import com.adamstudio.workspace.data.remote.DaytonaScreenshotAction
+import com.adamstudio.workspace.data.remote.GeminiEngine
+import com.adamstudio.workspace.data.remote.GeminiStreamCallbacks
+import com.adamstudio.workspace.data.remote.GitHubClient
+import com.adamstudio.workspace.data.remote.KeyPoolCooldownManager
 import com.adamstudio.workspace.data.remote.buildDaytonaDeclarations
 import com.adamstudio.workspace.data.remote.buildSmartScreenshotRunnerJs
 import kotlinx.coroutines.runBlocking
@@ -14,6 +27,7 @@ import okio.Buffer
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Base64
@@ -21,14 +35,131 @@ import java.util.Base64
 class SmartScreenshotTest {
 
     @Test
-    fun buildDaytonaDeclarations_exposesSmartScreenshotTargetingProperties() {
+    fun buildDaytonaDeclarations_exposesSmartScreenshotTargetingPropertiesAndConditionalRule() {
         val decl = buildDaytonaDeclarations().first { it.getString("name") == "sandbox_capture_screenshot" }
+        val desc = decl.getString("description")
+        assertTrue(desc.contains("Panggil HANYA jika"))
+        assertTrue(desc.contains("lewati untuk tugas backend/logika/tanya-jawab non-UI"))
+
         val props = decl.getJSONObject("parameters").getJSONObject("properties")
         assertTrue(props.has("selector"))
         assertTrue(props.has("textTarget"))
         assertTrue(props.has("scrollPercent"))
         assertTrue(props.has("captureScope"))
         assertTrue(props.has("actions"))
+    }
+
+    @Test
+    fun geminiEngine_gatesScreenshotToolToEmergentWithDaytonaAndEnforcesConditionalPrompt() = runBlocking {
+        val capturedPayloads = mutableListOf<JSONObject>()
+        val sseSuccess = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"OK\"}]},\"finishReason\":\"STOP\"}]}\n\n"
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val buf = Buffer()
+                req.body?.writeTo(buf)
+                capturedPayloads.add(JSONObject(buf.readUtf8()))
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(sseSuccess.toResponseBody("text/event-stream".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val engine = GeminiEngine(
+            keyPoolManager = KeyPoolCooldownManager(
+                loadCooldownJson = { null },
+                saveCooldownJson = { },
+                httpClient = mockHttp,
+            ),
+            gitHubClient = GitHubClient(mockHttp),
+            daytonaClient = DaytonaClient(mockHttp),
+            streamClient = mockHttp,
+        )
+
+        val noopCallbacks = object : GeminiStreamCallbacks {
+            override fun onDelta(text: String) {}
+            override fun onThought(text: String) {}
+            override fun onStatus(message: String) {}
+            override fun onToolEvent(event: ToolTraceItem) {}
+            override fun onClarification(clarification: EmergentClarification) {}
+            override fun onPlan(plan: EmergentPlan) {}
+            override fun onWorkspaceChanged(workspace: VirtualWorkspace) {}
+            override fun onGrounding(grounding: GroundingMetadataInfo) {}
+            override fun onUsage(usage: TokenUsage) {}
+            override fun onFinish(usedModel: String, finishReason: String?) {}
+            override fun onError(message: String, retryable: Boolean) {}
+        }
+
+        val msgs = listOf(ChatMessage(id = "u1", role = "user", content = "Cek fungsi parser JSON", createdAt = 1L))
+        val activeDaytonaSettings = AppSettings(
+            apiKey = "AIzaMockKey1234567890",
+            daytonaApiKey = "dt-key-123",
+            demoMode = false,
+            autoFallbackOnOverload = false,
+        )
+
+        // 1. Emergent + Daytona active -> screenshot tool exposed WITH strict conditional skip rules
+        engine.runChatStream(
+            model = "gemini-2.5-flash",
+            messages = msgs,
+            settings = activeDaytonaSettings,
+            builderMode = BuilderMode.EMERGENT,
+            workspaceInitial = null,
+            githubProject = null,
+            sessionSystemInstruction = null,
+            continueFrom = null,
+            callbacks = noopCallbacks,
+        )
+        val emergentPayload = capturedPayloads.last()
+        val emergentSys = emergentPayload.getJSONObject("systemInstruction").toString()
+        val emergentDecls = emergentPayload.optJSONArray("tools")
+            ?.optJSONObject(0)
+            ?.optJSONArray("functionDeclarations")
+            ?.let { arr -> (0 until arr.length()).map { arr.getJSONObject(it).getString("name") } }
+            .orEmpty()
+        assertTrue(emergentDecls.contains("sandbox_capture_screenshot"))
+        assertTrue(emergentSys.contains("ATURAN PEMICU SCREENSHOT (KAPAN DIPANGGIL vs DILEWATI)"))
+        assertTrue(emergentSys.contains("WAJIB LEWATI `sandbox_capture_screenshot`"))
+
+        // 2. Chat mode (even with Daytona key set) -> screenshot tool NOT exposed
+        engine.runChatStream(
+            model = "gemini-2.5-flash",
+            messages = msgs,
+            settings = activeDaytonaSettings,
+            builderMode = BuilderMode.CHAT,
+            workspaceInitial = null,
+            githubProject = null,
+            sessionSystemInstruction = null,
+            continueFrom = null,
+            callbacks = noopCallbacks,
+        )
+        val chatPayload = capturedPayloads.last()
+        val chatPayloadText = chatPayload.toString()
+        assertFalse(chatPayloadText.contains("sandbox_capture_screenshot"))
+
+        // 3. Emergent without Daytona key -> screenshot tool NOT exposed
+        engine.runChatStream(
+            model = "gemini-2.5-flash",
+            messages = msgs,
+            settings = activeDaytonaSettings.copy(daytonaApiKey = ""),
+            builderMode = BuilderMode.EMERGENT,
+            workspaceInitial = null,
+            githubProject = null,
+            sessionSystemInstruction = null,
+            continueFrom = null,
+            callbacks = noopCallbacks,
+        )
+        val noDaytonaPayload = capturedPayloads.last()
+        val noDaytonaDecls = noDaytonaPayload.optJSONArray("tools")
+            ?.optJSONObject(0)
+            ?.optJSONArray("functionDeclarations")
+            ?.let { arr -> (0 until arr.length()).map { arr.getJSONObject(it).getString("name") } }
+            .orEmpty()
+        assertFalse(noDaytonaDecls.contains("sandbox_capture_screenshot"))
     }
 
     @Test

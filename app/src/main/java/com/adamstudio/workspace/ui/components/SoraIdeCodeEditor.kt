@@ -86,7 +86,9 @@ private object StudioSoraTextMateManager {
                 )
                 val themeRegistry = ThemeRegistry.getInstance()
                 val themePath = "textmate/adam_obsidian.json"
-                FileProviderRegistry.getInstance().tryGetInputStream(themePath)?.use { stream ->
+                val themeStream: java.io.InputStream? =
+                    FileProviderRegistry.getInstance().tryGetInputStream(themePath)
+                themeStream?.use { stream ->
                     val model = ThemeModel(
                         IThemeSource.fromInputStream(stream, themePath, null),
                         "adam_obsidian",
