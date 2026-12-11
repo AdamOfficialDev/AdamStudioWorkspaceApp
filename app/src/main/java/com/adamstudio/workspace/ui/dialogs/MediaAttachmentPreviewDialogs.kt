@@ -4,12 +4,19 @@ import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import android.util.Base64
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,6 +24,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
@@ -24,6 +34,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -50,13 +61,16 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.adamstudio.workspace.data.model.Attachment
 import com.adamstudio.workspace.ui.components.StudioAnimatedDialogShell
 import com.adamstudio.workspace.ui.components.StudioCoilPreviewImage
 import com.adamstudio.workspace.ui.components.StudioDialogHeader
 import com.adamstudio.workspace.ui.components.StudioInteractiveSurface
 import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
+import com.adamstudio.workspace.ui.viewmodel.GalleryImageItem
 import java.io.File
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -69,23 +83,60 @@ fun ImagePreviewDialog(
     dataBase64: String,
     title: String,
     filePath: String? = null,
+    galleryItems: List<GalleryImageItem> = emptyList(),
+    initialIndex: Int = 0,
+    canSaveToWorkspace: Boolean = false,
+    fallbackAttachment: Attachment? = null,
+    onSaveAttachmentToWorkspace: ((Attachment) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val colors = LocalStudioColors.current
     val scope = rememberCoroutineScope()
     val zoomState = rememberZoomState(maxScale = 6f)
-    val hasSource = dataBase64.isNotBlank() || !filePath.isNullOrBlank()
+
+    val effectiveItems = remember(galleryItems, dataBase64, title, filePath, fallbackAttachment) {
+        if (galleryItems.isNotEmpty()) {
+            galleryItems
+        } else {
+            listOf(
+                GalleryImageItem(
+                    id = fallbackAttachment?.id ?: "single_preview",
+                    dataBase64 = dataBase64,
+                    mimeType = fallbackAttachment?.mimeType ?: "image/png",
+                    title = title,
+                    subtitle = "Pratinjau gambar • Cubit atau ketuk 2x untuk zoom",
+                    filePath = filePath,
+                    attachment = fallbackAttachment,
+                ),
+            )
+        }
+    }
+
+    var activeIndex by remember(effectiveItems.size, initialIndex) {
+        mutableIntStateOf(initialIndex.coerceIn(0, (effectiveItems.size - 1).coerceAtLeast(0)))
+    }
+    val safeIndex = activeIndex.coerceIn(0, (effectiveItems.size - 1).coerceAtLeast(0))
+    val activeItem = effectiveItems[safeIndex]
+    val hasSource = activeItem.dataBase64.isNotBlank() || !activeItem.filePath.isNullOrBlank()
+    val thumbListState = rememberLazyListState()
+
+    LaunchedEffect(safeIndex) {
+        zoomState.reset()
+        if (effectiveItems.size > 1) {
+            runCatching { thumbListState.animateScrollToItem(safeIndex) }
+        }
+    }
 
     StudioAnimatedDialogShell(
         onDismiss = onDismiss,
-        maxWidth = 580.dp,
-        maxHeight = 680.dp,
+        maxWidth = 600.dp,
+        maxHeight = 760.dp,
         accentColor = colors.primary,
     ) {
         StudioDialogHeader(
             icon = Icons.Filled.Fullscreen,
-            title = title,
-            subtitle = "Pratinjau gambar • Cubit atau ketuk 2x untuk zoom",
+            title = activeItem.title,
+            subtitle = activeItem.subtitle ?: "Pratinjau gambar • Cubit atau ketuk 2x untuk zoom",
             accent = colors.primary,
             onDismiss = onDismiss,
         )
@@ -95,7 +146,7 @@ fun ImagePreviewDialog(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 240.dp, max = 490.dp)
+                    .heightIn(min = 240.dp, max = if (effectiveItems.size > 1) 420.dp else 490.dp)
                     .padding(14.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .background(colors.background)
@@ -103,16 +154,121 @@ fun ImagePreviewDialog(
                     .zoomable(zoomState),
                 contentAlignment = Alignment.Center,
             ) {
-                StudioCoilPreviewImage(
-                    dataBase64 = dataBase64,
-                    filePath = filePath,
-                    contentDescription = title,
-                    contentScale = ContentScale.Fit,
+                AnimatedContent(
+                    targetState = activeItem,
+                    transitionSpec = { fadeIn() togetherWith fadeOut() },
+                    label = "galleryPreviewStage",
+                ) { item ->
+                    StudioCoilPreviewImage(
+                        dataBase64 = item.dataBase64,
+                        filePath = item.filePath,
+                        contentDescription = item.title,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 240.dp, max = if (effectiveItems.size > 1) 410.dp else 480.dp)
+                            .padding(6.dp),
+                    )
+                }
+
+                if (!activeItem.badgeLabel.isNullOrBlank() || !activeItem.viewportLabel.isNullOrBlank()) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        activeItem.badgeLabel?.takeIf { it.isNotBlank() }?.let { badge ->
+                            val badgeColor = when {
+                                badge.equals("Before", ignoreCase = true) -> colors.amber
+                                badge.equals("After", ignoreCase = true) -> colors.emerald
+                                else -> colors.violet
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(7.dp),
+                                color = badgeColor.copy(alpha = 0.92f),
+                            ) {
+                                Text(
+                                    text = badge.uppercase(Locale.US),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                )
+                            }
+                        }
+                        activeItem.viewportLabel?.takeIf { it.isNotBlank() }?.let { vp ->
+                            Surface(
+                                shape = RoundedCornerShape(7.dp),
+                                color = Color.Black.copy(alpha = 0.72f),
+                            ) {
+                                Text(
+                                    text = vp,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 9.5.sp,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (effectiveItems.size > 1) {
+                LazyRow(
+                    state = thumbListState,
+                    contentPadding = PaddingValues(horizontal = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 240.dp, max = 480.dp)
-                        .padding(6.dp),
-                )
+                        .padding(bottom = 10.dp),
+                ) {
+                    itemsIndexed(
+                        items = effectiveItems,
+                        key = { idx, item -> "${item.id}_$idx" },
+                    ) { idx, item ->
+                        val isCurrent = idx == safeIndex
+                        val barColor = when {
+                            item.badgeLabel.equals("Before", ignoreCase = true) -> colors.amber
+                            item.badgeLabel.equals("After", ignoreCase = true) -> colors.emerald
+                            item.badgeLabel != null -> colors.violet
+                            else -> colors.primary
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(52.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(colors.background)
+                                .border(
+                                    width = if (isCurrent) 2.dp else 1.dp,
+                                    color = if (isCurrent) colors.primary else colors.border,
+                                    shape = RoundedCornerShape(10.dp),
+                                )
+                                .clickable { activeIndex = idx }
+                                .testTag("gallery_thumb_$idx"),
+                        ) {
+                            StudioCoilPreviewImage(
+                                dataBase64 = item.dataBase64,
+                                filePath = item.filePath,
+                                contentDescription = item.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .height(4.dp)
+                                    .background(barColor),
+                            )
+                        }
+                    }
+                }
             }
 
             Row(
@@ -122,40 +278,132 @@ fun ImagePreviewDialog(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = colors.secondary,
-                    border = BorderStroke(1.dp, colors.border),
-                ) {
-                    Text(
-                        text = "Cubit untuk zoom • Ketuk 2x",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontFamily = JetBrainsMonoFontFamily,
-                        fontSize = 10.5.sp,
-                        color = colors.mutedForeground,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                    )
+                if (effectiveItems.size > 1) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        val canPrev = safeIndex > 0
+                        val canNext = safeIndex < effectiveItems.lastIndex
+                        StudioInteractiveSurface(
+                            onClick = { if (canPrev) activeIndex -= 1 },
+                            enabled = canPrev,
+                            shape = RoundedCornerShape(10.dp),
+                            color = colors.secondary,
+                            borderColor = colors.border,
+                            modifier = Modifier
+                                .size(44.dp)
+                                .testTag("gallery_prev_button"),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                    contentDescription = "Gambar sebelumnya",
+                                    tint = if (canPrev) colors.foreground else colors.mutedForeground.copy(alpha = 0.38f),
+                                )
+                            }
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = colors.cardElevated,
+                            border = BorderStroke(1.dp, colors.border),
+                        ) {
+                            Text(
+                                text = "${safeIndex + 1} / ${effectiveItems.size}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.foreground,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
+                            )
+                        }
+
+                        StudioInteractiveSurface(
+                            onClick = { if (canNext) activeIndex += 1 },
+                            enabled = canNext,
+                            shape = RoundedCornerShape(10.dp),
+                            color = colors.secondary,
+                            borderColor = colors.border,
+                            modifier = Modifier
+                                .size(44.dp)
+                                .testTag("gallery_next_button"),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                    contentDescription = "Gambar berikutnya",
+                                    tint = if (canNext) colors.foreground else colors.mutedForeground.copy(alpha = 0.38f),
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = colors.secondary,
+                        border = BorderStroke(1.dp, colors.border),
+                    ) {
+                        Text(
+                            text = "Cubit untuk zoom • Ketuk 2x",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 10.5.sp,
+                            color = colors.mutedForeground,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                    }
                 }
 
-                StudioInteractiveSurface(
-                    onClick = { scope.launch { zoomState.reset() } },
-                    shape = RoundedCornerShape(50),
-                    color = colors.primary.copy(alpha = 0.13f),
-                    borderColor = colors.primary.copy(alpha = 0.38f),
-                    modifier = Modifier.testTag("image_preview_reset_zoom"),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    val saveAtt = activeItem.attachment
+                    if (canSaveToWorkspace && saveAtt != null && onSaveAttachmentToWorkspace != null) {
+                        StudioInteractiveSurface(
+                            onClick = { onSaveAttachmentToWorkspace(saveAtt) },
+                            shape = RoundedCornerShape(50),
+                            color = colors.emerald.copy(alpha = 0.13f),
+                            borderColor = colors.emerald.copy(alpha = 0.38f),
+                            modifier = Modifier.testTag("image_preview_save_workspace"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(Icons.Filled.Save, "Simpan ke Workspace", tint = colors.emerald, modifier = Modifier.size(13.dp))
+                                Text(
+                                    text = "Simpan",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.emerald,
+                                )
+                            }
+                        }
+                    }
+
+                    StudioInteractiveSurface(
+                        onClick = { scope.launch { zoomState.reset() } },
+                        shape = RoundedCornerShape(50),
+                        color = colors.primary.copy(alpha = 0.13f),
+                        borderColor = colors.primary.copy(alpha = 0.38f),
+                        modifier = Modifier.testTag("image_preview_reset_zoom"),
                     ) {
-                        Icon(Icons.Filled.Refresh, null, tint = colors.primary, modifier = Modifier.size(13.dp))
-                        Text(
-                            text = "Reset Zoom",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.primary,
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(Icons.Filled.Refresh, null, tint = colors.primary, modifier = Modifier.size(13.dp))
+                            Text(
+                                text = "Reset",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.primary,
+                            )
+                        }
                     }
                 }
             }

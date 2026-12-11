@@ -46,6 +46,9 @@ interface GeminiStreamCallbacks {
         badgeLabel: String? = null,
         viewport: String? = null,
         comparisonGroup: String? = null,
+        qaRoute: String? = null,
+        qaTarget: String? = null,
+        qaRoundLabel: String? = null,
     ) {}
     fun onIncomplete(reason: String, retryable: Boolean) {}
     fun onFinish(usedModel: String, finishReason: String?)
@@ -105,6 +108,7 @@ class GeminiEngine(
         "   - WAJIB panggil `workspace_verify_project` setelah seluruh perubahan kode selesai (memeriksa import lokal, export, keamanan secret, anti-monolith, serta `tsc`/ESLint/`npm run build` di VM). Perhatikan juga array `warnings` & jika proyek memiliki script test di `package.json`, jalankan `sandbox_check_project(checkType=\"test\")`. Jika ada error diagnostik (`file:baris`), lakukan patch bedah terarah (maksimal 2-3 siklus repair) lalu verifikasi ulang.",
         "   - ATURAN PEMICU SCREENSHOT (KAPAN DIPANGGIL vs DILEWATI): Jangan memanggil `sandbox_capture_screenshot` di setiap giliran! Panggil HANYA jika Daytona VM aktif DAN memenuhi minimal satu kondisi berikut: (a) kamu membuat halaman/komponen UI web baru dari nol atau menambah fitur visual baru, (b) kamu mengubah tampilan/layout/CSS/Tailwind/komponen UI yang sudah ada (ambil `phase=\"before\"` sebelum mengedit UI agar ada bukti Before–After), (c) kamu menyelidiki bug rendering/tampilan/blank/responsive, atau (d) user secara eksplisit meminta screenshot, preview visual, atau audit UI.",
         "   - WAJIB LEWATI `sandbox_capture_screenshot` jika kamu hanya menjawab pertanyaan/analisis kode tanpa mengubah UI, atau hanya mengubah kode non-visual (backend/API route, database/schema, state/utils murni, config, atau unit test) tanpa dampak langsung pada tampilan.",
+        "   - DISIPLIN VIEWPORT & PUTARAN CAPTURE: Secara default gunakan `viewports: [\"desktop\", \"mobile\"]` saja (hemat & fokus; tambahkan `\"tablet\"` HANYA jika sedang mengaudit layout tablet atau diminta user). Jangan memanggil `sandbox_capture_screenshot` berulang kali di sela-sela pengeditan kecil—cukup 1 pass `before` (jika mengedit UI yang sudah ada), selesaikan semua perbaikan visual terlebih dahulu, verifikasi build, lalu 1 pass `after` dengan target yang sama!",
         "   - ATURAN PINTAR SCREENSHOT TARGET (SAAT DIPANGGIL): Jika user meminta perbaikan atau audit pada section, komponen, tab, modal, atau rute tertentu (mis. 'Section A', 'Pricing', 'Footer', 'Tab Statistik', '/dashboard'), DILARANG memotret halaman atas (`scroll=0`) secara polos! Wajib isi `textTarget` / `selector` / `route` / `actions` / `scrollPercent` agar kamera Playwright langsung men-scroll/mengklik dan memotret tepat ke bagian tersebut. Gunakan parameter target (`route`, `selector`/`textTarget`, `actions`, `captureScope`) yang SAMA PERSIS antara `phase=\"before\"` (sebelum edit) dan `phase=\"after\"` (sesudah edit) agar perbandingan Before–After akurat.",
         "   - Jika belum tahu selector pastinya, baca array `discoveredSections` dari hasil `sandbox_capture_screenshot` lalu bidik targetnya dengan `selector`/`textTarget`.",
         "   - Jika hasil screenshot menunjukkan masalah nyata (`horizontalOverflowPx > 0`, `consoleErrors`/`pageErrors`, halaman blank, elemen terpotong/bertumpuk, atau tidak responsif): langsung perbaiki (maksimal 2 iterasi auto-fix visual), jalankan `workspace_verify_project`, lalu ambil `sandbox_capture_screenshot(..., phase=\"after\")` dengan target yang sama agar user melihat bukti Before–After dalam format WebP.",
@@ -169,7 +173,7 @@ class GeminiEngine(
                 "- Tool `sandbox_run_command`, `sandbox_check_project`, `sandbox_start_preview`, `sandbox_clone_github`, dan `sandbox_capture_screenshot` tersedia.",
                 "- Kamu bebas memasang paket npm melalui `workspace_init_project(extraDependencies=...)` atau `sandbox_run_command(\"npm install ...\")`.",
                 "- `workspace_verify_project` dan `sandbox_check_project` menjalankan cek TypeScript (`tsc --noEmit`), ESLint (bila terkonfigurasi), `npm run build`, atau test di dalam Daytona VM dengan output diagnostik terstruktur.",
-                "- Gunakan `sandbox_capture_screenshot` (Desktop 1440x900 & Mobile 390x844, otomatis WebP) HANYA saat membangun/mengubah UI web, memeriksa bug tampilan, atau diminta user (lewati untuk tugas backend/logic/API/tanya-jawab murni). Selalu bidik bagian yang relevan memakai `selector`, `textTarget`, `route`, `scrollPercent`, `captureScope`, dan `actions` (klik tab/modal) agar Before & After fokus pada area yang dikerjakan.",
+                "- Gunakan `sandbox_capture_screenshot` (default Desktop 1440x900 & Mobile 390x844, otomatis WebP; Tablet hanya bila perlu) HANYA saat membangun/mengubah UI web, memeriksa bug tampilan, atau diminta user (lewati untuk tugas backend/logic/API/tanya-jawab murni). Hindari pemanggilan berulang sebelum selesai mengedit; fokus pada pass Before/After yang ringkas dan selalu bidik bagian relevan memakai `selector`, `textTarget`, `route`, `scrollPercent`, `captureScope`, dan `actions`.",
             ).joinToString("\n")
         } else if (isEmergent) {
             listOf(
@@ -405,6 +409,19 @@ class GeminiEngine(
                                 badgeLabel = badge,
                                 viewport = viewport,
                                 comparisonGroup = group,
+                            )
+                        },
+                        onScreenshotCapturedWithMeta = { mime, b64, fileName, badge, viewport, group, qaRoute, qaTarget, qaRoundLabel ->
+                            callbacks.onGeneratedImage(
+                                mimeType = mime,
+                                base64Data = b64,
+                                fileName = fileName,
+                                badgeLabel = badge,
+                                viewport = viewport,
+                                comparisonGroup = group,
+                                qaRoute = qaRoute,
+                                qaTarget = qaTarget,
+                                qaRoundLabel = qaRoundLabel,
                             )
                         },
                         onStatus = { msg -> callbacks.onStatus(msg) },

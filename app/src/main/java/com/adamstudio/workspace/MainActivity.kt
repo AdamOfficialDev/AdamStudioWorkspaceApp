@@ -769,6 +769,13 @@ private fun AdamStudioRootScreen(
                 dataBase64 = dlg.dataBase64,
                 title = dlg.title,
                 filePath = dlg.filePath,
+                galleryItems = dlg.galleryItems,
+                initialIndex = dlg.initialIndex,
+                canSaveToWorkspace = dlg.canSaveToWorkspace,
+                fallbackAttachment = dlg.attachment,
+                onSaveAttachmentToWorkspace = activeConversation?.id?.let { convId ->
+                    { att -> viewModel.saveImageAttachmentToWorkspaceAssets(att, convId) }
+                },
                 onDismiss = { viewModel.openDialog(null) },
             )
 

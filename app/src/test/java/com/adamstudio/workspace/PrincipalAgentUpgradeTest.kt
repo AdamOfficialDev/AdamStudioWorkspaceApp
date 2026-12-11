@@ -1,6 +1,7 @@
 package com.adamstudio.workspace
 
 import com.adamstudio.workspace.data.model.AppSettings
+import com.adamstudio.workspace.data.model.Attachment
 import com.adamstudio.workspace.data.model.BuilderMode
 import com.adamstudio.workspace.data.model.ChatMessage
 import com.adamstudio.workspace.data.model.EmergentClarification
@@ -28,6 +29,7 @@ import com.adamstudio.workspace.data.remote.mergePlanPreservingProgress
 import com.adamstudio.workspace.data.remote.updateVerifiedStateAfterTool
 import com.adamstudio.workspace.domain.WorkspaceGitEngine
 import com.adamstudio.workspace.domain.WorkspaceToolHelpers
+import com.adamstudio.workspace.ui.components.VisualQaOrganizer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -532,5 +534,125 @@ class PrincipalAgentUpgradeTest {
         } finally {
             tmpDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun visualQaStudioOrganizer_consolidatesRoundsViewportsPairsAndPreservesLegacyJson() {
+        val sampleB64 = "aGVsbG8="
+        val qaCaptures = buildList {
+            // 3 consecutive check rounds x 3 viewports = 9 captures (simulating video clutter)
+            for (chk in 1..3) {
+                add(
+                    Attachment(
+                        id = "chk_${chk}_d",
+                        kind = "image",
+                        name = "vs_desktop_check_${chk}_1440x900.webp",
+                        mimeType = "image/webp",
+                        size = 66_000L,
+                        data = sampleB64,
+                        badgeLabel = "Preview",
+                        viewport = "Desktop 1440x900",
+                        comparisonGroup = "qa-app-run1-chk$chk:desktop",
+                        qaRoute = "/dashboard",
+                        qaTarget = "section#stats (\"Statistik Kehadiran\")",
+                    ),
+                )
+                add(
+                    Attachment(
+                        id = "chk_${chk}_t",
+                        kind = "image",
+                        name = "vs_tablet_check_${chk}_768x1024.webp",
+                        mimeType = "image/webp",
+                        size = 54_000L,
+                        data = sampleB64,
+                        badgeLabel = "Preview",
+                        viewport = "Tablet 768x1024",
+                        comparisonGroup = "qa-app-run1-chk$chk:tablet",
+                        qaRoute = "/dashboard",
+                        qaTarget = "section#stats (\"Statistik Kehadiran\")",
+                    ),
+                )
+                add(
+                    Attachment(
+                        id = "chk_${chk}_m",
+                        kind = "image",
+                        name = "vs_mobile_check_${chk}_390x844.webp",
+                        mimeType = "image/webp",
+                        size = 46_000L,
+                        data = sampleB64,
+                        badgeLabel = "Preview",
+                        viewport = "Mobile 390x844",
+                        comparisonGroup = "qa-app-run1-chk$chk:mobile",
+                        qaRoute = "/dashboard",
+                        qaTarget = "section#stats (\"Statistik Kehadiran\")",
+                    ),
+                )
+            }
+            // 1 Before-After paired round across Desktop, Tablet, Mobile = 6 more captures (15 total)
+            listOf(
+                Triple("desktop", "Desktop 1440x900", "Before"),
+                Triple("tablet", "Tablet 768x1024", "Before"),
+                Triple("mobile", "Mobile 390x844", "Before"),
+                Triple("desktop", "Desktop 1440x900", "After"),
+                Triple("tablet", "Tablet 768x1024", "After"),
+                Triple("mobile", "Mobile 390x844", "After"),
+            ).forEachIndexed { idx, (vpKey, vpLabel, phase) ->
+                add(
+                    Attachment(
+                        id = "pair_$idx",
+                        kind = "image",
+                        name = "vm_${vpKey}_${phase.lowercase()}_shot.webp",
+                        mimeType = "image/webp",
+                        size = 52_000L,
+                        data = sampleB64,
+                        badgeLabel = phase,
+                        viewport = vpLabel,
+                        comparisonGroup = "qa-app-run1-r1:$vpKey",
+                        qaRoute = "/analytics",
+                        qaTarget = "#chart-panel",
+                    ),
+                )
+            }
+        }
+
+        val regularAsset = Attachment(
+            id = "gen_1",
+            kind = "image",
+            name = "gemini_asset_hero_banner.png",
+            mimeType = "image/png",
+            size = 128_000L,
+            data = sampleB64,
+        )
+
+        assertTrue(qaCaptures.all { VisualQaOrganizer.isVisualQaScreenshot(it) })
+        assertFalse(VisualQaOrganizer.isVisualQaScreenshot(regularAsset))
+
+        val organized = VisualQaOrganizer.organize(qaCaptures)
+        assertEquals(4, organized.rounds.size)
+        assertEquals(15, organized.totalCaptures)
+        assertEquals(listOf("desktop", "tablet", "mobile"), organized.availableViewports)
+        assertTrue(organized.allWebp)
+
+        val pairedRound = organized.rounds.last()
+        assertTrue(pairedRound.hasAnyPair)
+        assertEquals(listOf("desktop", "tablet", "mobile"), pairedRound.viewportOrder)
+        assertTrue(pairedRound.slotsByViewport.getValue("desktop").hasPair)
+        assertTrue(pairedRound.slotsByViewport.getValue("mobile").hasPair)
+        assertFalse(pairedRound.title.contains("vm_"))
+        assertFalse(pairedRound.title.contains("vs_"))
+        assertTrue(pairedRound.title.contains("Before–After"))
+
+        val gallery = VisualQaOrganizer.toGalleryItems(organized.orderedGallery, includeSaveAttachment = true)
+        assertEquals(15, gallery.size)
+        assertFalse(gallery.first().title.contains("vs_desktop_check"))
+        assertTrue(gallery.first().title.contains("Desktop (1440×900)"))
+
+        // Legacy Attachment JSON without qaRoute/qaTarget/qaRoundLabel deserializes safely
+        val legacyJson = """{"id":"old_1","kind":"image","name":"vm_desktop_before.webp","mimeType":"image/webp","size":1234,"badgeLabel":"Before","viewport":"Desktop 1440x900","comparisonGroup":"qa-1:desktop"}"""
+        val decoded = Json { ignoreUnknownKeys = true }.decodeFromString(Attachment.serializer(), legacyJson)
+        assertEquals("old_1", decoded.id)
+        assertNull(decoded.qaRoute)
+        assertNull(decoded.qaTarget)
+        assertNull(decoded.qaRoundLabel)
     }
 }

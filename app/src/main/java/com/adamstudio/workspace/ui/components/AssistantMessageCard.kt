@@ -43,7 +43,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.CompareArrows
 import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Audiotrack
@@ -387,258 +386,228 @@ internal fun AssistantMessageCard(
                             }
 
                             if (attachments.isNotEmpty()) {
-                                val pairedComparisonGroups = remember(attachments) {
-                                    attachments
-                                        .filter {
-                                            it.kind == "image" &&
-                                                !it.comparisonGroup.isNullOrBlank() &&
-                                                (!it.data.isNullOrBlank() || !it.previewUri.isNullOrBlank())
-                                        }
-                                        .groupBy { it.comparisonGroup.orEmpty() }
-                                        .filterValues { it.size >= 2 }
+                                val qaImages = remember(attachments) {
+                                    attachments.filter { VisualQaOrganizer.isVisualQaScreenshot(it) }
                                 }
-                                val firstAttachmentIdByGroup = remember(pairedComparisonGroups) {
-                                    pairedComparisonGroups.mapValues { (_, list) -> list.first().id }
+                                val regularImages = remember(attachments) {
+                                    attachments.filter {
+                                        it.kind == "image" &&
+                                            (!it.data.isNullOrBlank() || !it.previewUri.isNullOrBlank()) &&
+                                            !VisualQaOrganizer.isVisualQaScreenshot(it)
+                                    }
+                                }
+                                val otherMedia = remember(attachments) {
+                                    attachments.filter { att ->
+                                        val isImg = att.kind == "image" && (!att.data.isNullOrBlank() || !att.previewUri.isNullOrBlank())
+                                        !isImg && (
+                                            att.kind.equals("audio", ignoreCase = true) ||
+                                                att.mimeType.startsWith("audio/", ignoreCase = true) ||
+                                                att.kind.equals("video", ignoreCase = true) ||
+                                                att.mimeType.startsWith("video/", ignoreCase = true)
+                                            )
+                                    }
+                                }
+                                val regularGallery = remember(regularImages) {
+                                    VisualQaOrganizer.toGalleryItems(regularImages, includeSaveAttachment = true)
                                 }
 
                                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    attachments.forEach { att ->
-                                        val isImg = att.kind == "image" && (!att.data.isNullOrBlank() || !att.previewUri.isNullOrBlank())
-                                        val isAudio = att.kind.equals("audio", ignoreCase = true) || att.mimeType.startsWith("audio/", ignoreCase = true)
-                                        val isVideo = att.kind.equals("video", ignoreCase = true) || att.mimeType.startsWith("video/", ignoreCase = true)
-                                        val groupKey = att.comparisonGroup?.takeIf { it.isNotBlank() }
-                                        val pairedItems = if (isImg && groupKey != null) pairedComparisonGroups[groupKey] else null
-
-                                        if (isImg && pairedItems != null && groupKey != null) {
-                                            if (att.id == firstAttachmentIdByGroup[groupKey]) {
-                                                VisualQaComparisonCard(
-                                                    items = pairedItems,
-                                                    onOpenPreview = { target ->
-                                                        onOpenDialog(
-                                                            StudioDialog.ImagePreview(
-                                                                dataBase64 = target.data.orEmpty(),
-                                                                mimeType = target.mimeType,
-                                                                title = "${target.badgeLabel ?: "Preview"} • ${target.viewport ?: target.name}",
-                                                                filePath = target.previewUri,
-                                                            ),
-                                                        )
-                                                    },
-                                                    onSaveImageToWorkspace = onSaveImageToWorkspace,
-                                                )
-                                            }
-                                        } else if (isImg) {
-                                            val badgeAccent = when {
-                                                att.badgeLabel.equals("Before", ignoreCase = true) -> colors.amber
-                                                att.badgeLabel.equals("After", ignoreCase = true) -> colors.emerald
-                                                else -> colors.violet
-                                            }
-                                            val isWebp = att.mimeType.equals("image/webp", ignoreCase = true)
-                                            Surface(
-                                                shape = RoundedCornerShape(14.dp),
-                                                color = colors.secondary.copy(alpha = 0.55f),
-                                                border = BorderStroke(1.dp, colors.border),
-                                                modifier = Modifier.fillMaxWidth(),
-                                            ) {
-                                                Column(modifier = Modifier.fillMaxWidth()) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .fillMaxWidth()
-                                                            .heightIn(min = 140.dp, max = 280.dp)
-                                                            .clickable {
-                                                                onOpenDialog(
-                                                                    StudioDialog.ImagePreview(
-                                                                        dataBase64 = att.data.orEmpty(),
-                                                                        mimeType = att.mimeType,
-                                                                        title = att.badgeLabel?.let { b -> "$b • ${att.viewport ?: att.name}" } ?: att.name,
-                                                                        filePath = att.previewUri,
-                                                                    ),
-                                                                )
-                                                            },
-                                                    ) {
-                                                        StudioCoilAttachmentImage(
-                                                            attachment = att,
-                                                            contentDescription = att.badgeLabel?.let { b -> "Screenshot $b ${att.viewport.orEmpty()}" } ?: att.name,
-                                                            contentScale = ContentScale.Fit,
-                                                            modifier = Modifier.fillMaxSize(),
-                                                        )
-                                                        if (!att.badgeLabel.isNullOrBlank() || !att.viewport.isNullOrBlank()) {
-                                                            Row(
-                                                                modifier = Modifier
-                                                                    .align(Alignment.TopStart)
-                                                                    .padding(8.dp),
-                                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                                                verticalAlignment = Alignment.CenterVertically,
-                                                            ) {
-                                                                att.badgeLabel?.takeIf { it.isNotBlank() }?.let { badge ->
-                                                                    Surface(
-                                                                        shape = RoundedCornerShape(8.dp),
-                                                                        color = badgeAccent.copy(alpha = 0.88f),
-                                                                    ) {
-                                                                        Text(
-                                                                            text = badge.uppercase(Locale.US),
-                                                                            style = MaterialTheme.typography.labelSmall,
-                                                                            fontFamily = JetBrainsMonoFontFamily,
-                                                                            fontSize = 9.5.sp,
-                                                                            fontWeight = FontWeight.Bold,
-                                                                            color = Color.White,
-                                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                                                                        )
-                                                                    }
-                                                                }
-                                                                att.viewport?.takeIf { it.isNotBlank() }?.let { vp ->
-                                                                    Surface(
-                                                                        shape = RoundedCornerShape(8.dp),
-                                                                        color = Color.Black.copy(alpha = 0.68f),
-                                                                    ) {
-                                                                        Text(
-                                                                            text = vp,
-                                                                            style = MaterialTheme.typography.labelSmall,
-                                                                            fontFamily = JetBrainsMonoFontFamily,
-                                                                            fontSize = 9.5.sp,
-                                                                            color = Color.White,
-                                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                                                                        )
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-                                                        Surface(
-                                                            shape = RoundedCornerShape(8.dp),
-                                                            color = Color.Black.copy(alpha = 0.62f),
-                                                            modifier = Modifier
-                                                                .align(Alignment.TopEnd)
-                                                                .padding(8.dp),
-                                                        ) {
-                                                            Row(
-                                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
-                                                                verticalAlignment = Alignment.CenterVertically,
-                                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                                            ) {
-                                                                Icon(
-                                                                    imageVector = Icons.Filled.ZoomIn,
-                                                                    contentDescription = "Perbesar gambar",
-                                                                    tint = Color.White,
-                                                                    modifier = Modifier.size(13.dp),
-                                                                )
-                                                                Text(
-                                                                    text = "Zoom",
-                                                                    style = MaterialTheme.typography.labelSmall,
-                                                                    fontSize = 10.sp,
-                                                                    color = Color.White,
-                                                                )
-                                                            }
-                                                        }
-                                                    }
-                                                    Row(
-                                                        modifier = Modifier
-                                                            .fillMaxWidth()
-                                                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                                    ) {
-                                                        Column(modifier = Modifier.weight(1f)) {
-                                                            Text(
-                                                                text = att.name,
-                                                                style = MaterialTheme.typography.labelSmall,
-                                                                fontFamily = JetBrainsMonoFontFamily,
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis,
-                                                            )
-                                                            Row(
-                                                                verticalAlignment = Alignment.CenterVertically,
-                                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                            ) {
-                                                                Text(
-                                                                    text = StudioFormatUtils.formatBytes(att.size),
-                                                                    style = MaterialTheme.typography.labelSmall,
-                                                                    fontSize = 10.sp,
-                                                                    color = colors.mutedForeground,
-                                                                )
-                                                                if (isWebp) {
-                                                                    Surface(
-                                                                        shape = RoundedCornerShape(4.dp),
-                                                                        color = colors.emerald.copy(alpha = 0.14f),
-                                                                        border = BorderStroke(0.8.dp, colors.emerald.copy(alpha = 0.35f)),
-                                                                    ) {
-                                                                        Text(
-                                                                            text = "WEBP",
-                                                                            style = MaterialTheme.typography.labelSmall,
-                                                                            fontFamily = JetBrainsMonoFontFamily,
-                                                                            fontSize = 8.5.sp,
-                                                                            fontWeight = FontWeight.Bold,
-                                                                            color = colors.emerald,
-                                                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
-                                                                        )
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-                                                        Spacer(Modifier.width(8.dp))
-                                                        StudioInteractiveSurface(
-                                                            onClick = { onSaveImageToWorkspace(att) },
-                                                            shape = RoundedCornerShape(10.dp),
-                                                            color = colors.primary.copy(alpha = 0.14f),
-                                                            borderColor = colors.primary.copy(alpha = 0.42f),
-                                                            pressedScale = 0.96f,
-                                                            modifier = Modifier.testTag("save_generated_image_${att.id}"),
-                                                        ) {
-                                                            Row(
-                                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                                                verticalAlignment = Alignment.CenterVertically,
-                                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                                            ) {
-                                                                Icon(
-                                                                    imageVector = Icons.Filled.Save,
-                                                                    contentDescription = "Simpan ke public/assets/",
-                                                                    tint = colors.primary,
-                                                                    modifier = Modifier.size(14.dp),
-                                                                )
-                                                                Text(
-                                                                    text = "Simpan ke public/assets/",
-                                                                    style = MaterialTheme.typography.labelSmall,
-                                                                    fontWeight = FontWeight.SemiBold,
-                                                                    color = colors.primary,
-                                                                )
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        } else if (isAudio || isVideo) {
-                                            StudioInteractiveSurface(
-                                                onClick = {
+                                    if (qaImages.isNotEmpty()) {
+                                        VisualQaStudioCard(
+                                            attachments = qaImages,
+                                            onOpenGallery = { gallery, initialIdx ->
+                                                val active = gallery.getOrNull(initialIdx) ?: gallery.firstOrNull()
+                                                if (active != null) {
                                                     onOpenDialog(
-                                                        StudioDialog.MediaPreview(
-                                                            dataBase64 = att.data.orEmpty(),
-                                                            mimeType = att.mimeType,
-                                                            title = att.name,
-                                                            filePath = att.previewUri,
-                                                            isVideo = isVideo,
+                                                        StudioDialog.ImagePreview(
+                                                            dataBase64 = active.dataBase64,
+                                                            mimeType = active.mimeType,
+                                                            title = active.title,
+                                                            filePath = active.filePath,
+                                                            galleryItems = gallery,
+                                                            initialIndex = initialIdx,
+                                                            canSaveToWorkspace = true,
+                                                            attachment = active.attachment,
                                                         ),
                                                     )
-                                                },
-                                                shape = RoundedCornerShape(12.dp),
-                                                color = colors.primary.copy(alpha = 0.1f),
-                                                borderColor = colors.primary.copy(alpha = 0.35f),
-                                                pressedScale = 0.97f,
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                ) {
-                                                    Icon(
-                                                        imageVector = if (isVideo) Icons.Filled.Videocam else Icons.Filled.Audiotrack,
-                                                        contentDescription = "Putar media",
-                                                        tint = colors.primary,
-                                                        modifier = Modifier.size(16.dp),
-                                                    )
-                                                    Text(
-                                                        text = "${att.name} • Putar",
-                                                        style = MaterialTheme.typography.labelMedium,
-                                                        color = colors.foreground,
-                                                    )
                                                 }
+                                            },
+                                        )
+                                    }
+
+                                    regularImages.forEachIndexed { idx, att ->
+                                        val isWebp = att.mimeType.equals("image/webp", ignoreCase = true)
+                                        Surface(
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = colors.secondary.copy(alpha = 0.55f),
+                                            border = BorderStroke(1.dp, colors.border),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Column(modifier = Modifier.fillMaxWidth()) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .heightIn(min = 140.dp, max = 280.dp)
+                                                        .clickable {
+                                                            onOpenDialog(
+                                                                StudioDialog.ImagePreview(
+                                                                    dataBase64 = att.data.orEmpty(),
+                                                                    mimeType = att.mimeType,
+                                                                    title = att.name,
+                                                                    filePath = att.previewUri,
+                                                                    galleryItems = regularGallery,
+                                                                    initialIndex = idx,
+                                                                    canSaveToWorkspace = true,
+                                                                    attachment = att,
+                                                                ),
+                                                            )
+                                                        },
+                                                ) {
+                                                    StudioCoilAttachmentImage(
+                                                        attachment = att,
+                                                        contentDescription = att.name,
+                                                        contentScale = ContentScale.Fit,
+                                                        modifier = Modifier.fillMaxSize(),
+                                                    )
+                                                    Surface(
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        color = Color.Black.copy(alpha = 0.62f),
+                                                        modifier = Modifier
+                                                            .align(Alignment.TopEnd)
+                                                            .padding(8.dp),
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Filled.ZoomIn,
+                                                                contentDescription = "Perbesar gambar",
+                                                                tint = Color.White,
+                                                                modifier = Modifier.size(13.dp),
+                                                            )
+                                                            Text(
+                                                                text = "Zoom",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                fontSize = 10.sp,
+                                                                color = Color.White,
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                ) {
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = att.name,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontFamily = JetBrainsMonoFontFamily,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                        ) {
+                                                            Text(
+                                                                text = StudioFormatUtils.formatBytes(att.size),
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                fontSize = 10.sp,
+                                                                color = colors.mutedForeground,
+                                                            )
+                                                            if (isWebp) {
+                                                                Surface(
+                                                                    shape = RoundedCornerShape(4.dp),
+                                                                    color = colors.emerald.copy(alpha = 0.14f),
+                                                                    border = BorderStroke(0.8.dp, colors.emerald.copy(alpha = 0.35f)),
+                                                                ) {
+                                                                    Text(
+                                                                        text = "WEBP",
+                                                                        style = MaterialTheme.typography.labelSmall,
+                                                                        fontFamily = JetBrainsMonoFontFamily,
+                                                                        fontSize = 8.5.sp,
+                                                                        fontWeight = FontWeight.Bold,
+                                                                        color = colors.emerald,
+                                                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    Spacer(Modifier.width(8.dp))
+                                                    StudioInteractiveSurface(
+                                                        onClick = { onSaveImageToWorkspace(att) },
+                                                        shape = RoundedCornerShape(10.dp),
+                                                        color = colors.primary.copy(alpha = 0.14f),
+                                                        borderColor = colors.primary.copy(alpha = 0.42f),
+                                                        pressedScale = 0.96f,
+                                                        modifier = Modifier.testTag("save_generated_image_${att.id}"),
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Filled.Save,
+                                                                contentDescription = "Simpan ke public/assets/",
+                                                                tint = colors.primary,
+                                                                modifier = Modifier.size(14.dp),
+                                                            )
+                                                            Text(
+                                                                text = "Simpan ke public/assets/",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                color = colors.primary,
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    otherMedia.forEach { att ->
+                                        val isVideo = att.kind.equals("video", ignoreCase = true) || att.mimeType.startsWith("video/", ignoreCase = true)
+                                        StudioInteractiveSurface(
+                                            onClick = {
+                                                onOpenDialog(
+                                                    StudioDialog.MediaPreview(
+                                                        dataBase64 = att.data.orEmpty(),
+                                                        mimeType = att.mimeType,
+                                                        title = att.name,
+                                                        filePath = att.previewUri,
+                                                        isVideo = isVideo,
+                                                    ),
+                                                )
+                                            },
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = colors.primary.copy(alpha = 0.1f),
+                                            borderColor = colors.primary.copy(alpha = 0.35f),
+                                            pressedScale = 0.97f,
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (isVideo) Icons.Filled.Videocam else Icons.Filled.Audiotrack,
+                                                    contentDescription = "Putar media",
+                                                    tint = colors.primary,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                                Text(
+                                                    text = "${att.name} • Putar",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = colors.foreground,
+                                                )
                                             }
                                         }
                                     }
@@ -1061,192 +1030,3 @@ private fun GroundingSourcesBlock(grounding: GroundingMetadataInfo) {
     }
 }
 
-@Composable
-private fun VisualQaComparisonCard(
-    items: List<Attachment>,
-    onOpenPreview: (Attachment) -> Unit,
-    onSaveImageToWorkspace: (Attachment) -> Unit,
-) {
-    val colors = LocalStudioColors.current
-    val sorted = remember(items) {
-        items.sortedBy {
-            when {
-                it.badgeLabel.equals("Before", ignoreCase = true) -> 0
-                it.badgeLabel.equals("After", ignoreCase = true) -> 1
-                else -> 2
-            }
-        }
-    }
-    val viewportTitle = sorted.firstNotNullOfOrNull { it.viewport?.takeIf { v -> v.isNotBlank() } } ?: "Viewport"
-    val allWebp = sorted.all { it.mimeType.equals("image/webp", ignoreCase = true) }
-
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = colors.secondary.copy(alpha = 0.55f),
-        border = BorderStroke(1.dp, colors.border),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.CompareArrows,
-                        contentDescription = null,
-                        tint = colors.violet,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        text = "Visual QA • $viewportTitle",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.foreground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (allWebp) {
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = colors.emerald.copy(alpha = 0.14f),
-                        border = BorderStroke(0.8.dp, colors.emerald.copy(alpha = 0.35f)),
-                    ) {
-                        Text(
-                            text = "WEBP",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontFamily = JetBrainsMonoFontFamily,
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = colors.emerald,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                sorted.take(2).forEach { item ->
-                    val badgeText = item.badgeLabel?.takeIf { it.isNotBlank() } ?: "Preview"
-                    val isBefore = badgeText.equals("Before", ignoreCase = true)
-                    val badgeAccent = if (isBefore) colors.amber else colors.emerald
-
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = colors.card,
-                        border = BorderStroke(1.dp, badgeAccent.copy(alpha = 0.42f)),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(148.dp)
-                                    .clickable { onOpenPreview(item) }
-                                    .testTag("visual_qa_preview_${item.id}"),
-                            ) {
-                                StudioCoilAttachmentImage(
-                                    attachment = item,
-                                    contentDescription = "Screenshot $badgeText $viewportTitle",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize(),
-                                )
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = badgeAccent.copy(alpha = 0.9f),
-                                    modifier = Modifier
-                                        .align(Alignment.TopStart)
-                                        .padding(6.dp),
-                                ) {
-                                    Text(
-                                        text = badgeText.uppercase(Locale.US),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontFamily = JetBrainsMonoFontFamily,
-                                        fontSize = 8.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.White,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                    )
-                                }
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = Color.Black.copy(alpha = 0.62f),
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .padding(6.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.ZoomIn,
-                                        contentDescription = "Zoom $badgeText",
-                                        tint = Color.White,
-                                        modifier = Modifier
-                                            .padding(4.dp)
-                                            .size(12.dp),
-                                    )
-                                }
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 8.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    text = StudioFormatUtils.formatBytes(item.size),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    fontSize = 9.5.sp,
-                                    color = colors.mutedForeground,
-                                    maxLines = 1,
-                                )
-                                StudioInteractiveSurface(
-                                    onClick = { onSaveImageToWorkspace(item) },
-                                    shape = RoundedCornerShape(7.dp),
-                                    color = colors.primary.copy(alpha = 0.12f),
-                                    borderColor = colors.primary.copy(alpha = 0.35f),
-                                    pressedScale = 0.94f,
-                                    modifier = Modifier.testTag("save_generated_image_${item.id}"),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Save,
-                                            contentDescription = "Simpan $badgeText ke workspace",
-                                            tint = colors.primary,
-                                            modifier = Modifier.size(12.dp),
-                                        )
-                                        Text(
-                                            text = "Simpan",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontSize = 9.5.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = colors.primary,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}

@@ -312,6 +312,9 @@ class StudioRepository(
         badgeLabel: String? = null,
         viewport: String? = null,
         comparisonGroup: String? = null,
+        qaRoute: String? = null,
+        qaTarget: String? = null,
+        qaRoundLabel: String? = null,
     ): Attachment? {
         val cleanB64 = base64Data.trim()
         if (cleanB64.isEmpty()) return null
@@ -345,6 +348,9 @@ class StudioRepository(
             badgeLabel = badgeLabel,
             viewport = viewport,
             comparisonGroup = comparisonGroup,
+            qaRoute = qaRoute,
+            qaTarget = qaTarget,
+            qaRoundLabel = qaRoundLabel,
         )
     }
 

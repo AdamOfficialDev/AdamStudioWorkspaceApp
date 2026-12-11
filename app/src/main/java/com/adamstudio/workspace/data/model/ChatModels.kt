@@ -92,6 +92,9 @@ data class Attachment(
     val badgeLabel: String? = null,
     val viewport: String? = null,
     val comparisonGroup: String? = null,
+    val qaRoute: String? = null,
+    val qaTarget: String? = null,
+    val qaRoundLabel: String? = null,
 )
 
 @Serializable

@@ -239,6 +239,17 @@ internal suspend fun GeminiEngine.executeAgentTool(
         viewport: String,
         comparisonGroup: String,
     ) -> Unit = { _, _, _, _, _, _ -> },
+    onScreenshotCapturedWithMeta: ((
+        mimeType: String,
+        base64Data: String,
+        fileName: String,
+        badgeLabel: String,
+        viewport: String,
+        comparisonGroup: String,
+        qaRoute: String?,
+        qaTarget: String?,
+        qaRoundLabel: String?,
+    ) -> Unit)? = null,
     onStatus: (String) -> Unit,
 ): AgentToolResult {
     val ws = workspace ?: WorkspaceEngine.createEmptyWorkspace()
@@ -1242,15 +1253,43 @@ echo "__ADAM_VERIFY_BUILD_OK__"
                 val ext = if (finalMime.equals("image/webp", ignoreCase = true)) "webp" else "jpg"
                 val vpLabel = "${cap.viewport.replaceFirstChar { it.uppercase() }} ${cap.width}x${cap.height}"
                 val fileName = "vm_${cap.viewport}_${phase}_${cap.width}x${cap.height}.$ext"
+                val qaTargetLabel = cap.matchedTarget
+                    ?.trim()
+                    ?.takeIf { it.isNotBlank() }
+                    ?.replace(Regex("""\s+"""), " ")
+                    ?.take(56)
+                    ?: selector?.take(48)
+                    ?: textTarget?.take(48)
+                    ?: scrollPercent?.let { "Scroll $it%" }
+                    ?: actionsList.lastOrNull()?.let { act -> act.text ?: act.selector }?.take(48)
+                val qaRoundLabel = when (phase) {
+                    "before" -> "Before Edit"
+                    "after" -> "After Fix"
+                    else -> if (qaTargetLabel != null) "Audit UI" else "Preview UI"
+                }
 
-                onScreenshotCaptured(
-                    finalMime,
-                    finalB64,
-                    fileName,
-                    phaseBadge,
-                    vpLabel,
-                    "$compGroup:${cap.viewport}",
-                )
+                if (onScreenshotCapturedWithMeta != null) {
+                    onScreenshotCapturedWithMeta.invoke(
+                        finalMime,
+                        finalB64,
+                        fileName,
+                        phaseBadge,
+                        vpLabel,
+                        "$compGroup:${cap.viewport}",
+                        route,
+                        qaTargetLabel,
+                        qaRoundLabel,
+                    )
+                } else {
+                    onScreenshotCaptured(
+                        finalMime,
+                        finalB64,
+                        fileName,
+                        phaseBadge,
+                        vpLabel,
+                        "$compGroup:${cap.viewport}",
+                    )
+                }
 
                 val targetDesc = cap.matchedTarget?.let { " | target=$it" }.orEmpty()
                 val caption = "[Screenshot $phaseBadge • $vpLabel ($finalMime, ${finalSize / 1024} KB) | route=$route | mode=${cap.captureMode}$targetDesc | scrollY=${cap.scrollY}/${cap.documentHeight} | overflowPx=${cap.horizontalOverflowPx} | consoleErrors=${cap.consoleErrors.size} | pageErrors=${cap.pageErrors.size} | httpErrors=${cap.httpErrors.size}]"

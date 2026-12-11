@@ -18,6 +18,19 @@ data class SessionComposerState(
     val builderMode: BuilderMode = BuilderMode.CHAT,
 )
 
+data class GalleryImageItem(
+    val id: String,
+    val dataBase64: String,
+    val mimeType: String,
+    val title: String,
+    val subtitle: String? = null,
+    val badgeLabel: String? = null,
+    val viewportLabel: String? = null,
+    val filePath: String? = null,
+    val sizeBytes: Long? = null,
+    val attachment: Attachment? = null,
+)
+
 sealed interface StudioDialog {
     data object ModelSelector : StudioDialog
     data class Settings(val initialTab: Int = 0) : StudioDialog
@@ -33,6 +46,10 @@ sealed interface StudioDialog {
         val mimeType: String,
         val title: String,
         val filePath: String? = null,
+        val galleryItems: List<GalleryImageItem> = emptyList(),
+        val initialIndex: Int = 0,
+        val canSaveToWorkspace: Boolean = false,
+        val attachment: Attachment? = null,
     ) : StudioDialog
     data class PdfPreview(
         val dataBase64: String,
