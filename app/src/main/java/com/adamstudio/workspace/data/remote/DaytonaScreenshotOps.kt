@@ -12,6 +12,11 @@ internal suspend fun DaytonaClient.capturePreviewScreenshotsImpl(
     route: String = "/",
     viewports: List<String> = listOf("desktop", "mobile"),
     fullPage: Boolean = false,
+    selector: String? = null,
+    textTarget: String? = null,
+    scrollPercent: Int? = null,
+    captureScope: String = "auto",
+    actions: List<DaytonaScreenshotAction> = emptyList(),
     apiKey: String,
     apiUrl: String? = null,
 ): DaytonaScreenshotResult {
@@ -78,160 +83,41 @@ fi
             .distinct()
             .ifEmpty { listOf("desktop", "mobile") }
 
+        val effectiveScope = when {
+            fullPage -> "fullpage"
+            captureScope.trim().lowercase() in setOf("auto", "viewport", "element", "fullpage") ->
+                captureScope.trim().lowercase()
+            else -> "auto"
+        }
+        val cleanSelector = selector?.trim()?.takeIf { it.isNotBlank() }
+        val cleanTextTarget = textTarget?.trim()?.takeIf { it.isNotBlank() }
+        val cleanScrollPct = scrollPercent?.coerceIn(0, 100)
+        val actionsJson = JSONArray().apply {
+            actions.take(10).forEach { act ->
+                put(
+                    JSONObject().apply {
+                        put("type", act.type.trim().lowercase())
+                        act.selector?.takeIf { it.isNotBlank() }?.let { put("selector", it) }
+                        act.text?.takeIf { it.isNotBlank() }?.let { put("text", it) }
+                        act.value?.let { put("value", it) }
+                        act.ms?.let { put("ms", it.coerceIn(50, 5000)) }
+                    },
+                )
+            }
+        }.toString()
+
         val vpJson = JSONArray(requestedViewports).toString()
-        val fullPageFlag = if (fullPage) "true" else "false"
         val targetUrl = "http://127.0.0.1:$safePort$cleanRoute"
 
-        val runnerJs = """
-const fs = require('fs');
-const path = require('path');
-
-function findExistingChrome() {
-  const candidates = [
-    process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
-    '/usr/bin/chromium',
-    '/usr/bin/chromium-browser',
-    '/usr/bin/google-chrome',
-    '/usr/bin/google-chrome-stable',
-  ].filter(Boolean);
-  for (const c of candidates) {
-    try { if (fs.existsSync(c)) return c; } catch {}
-  }
-  const cacheDirs = [
-    path.join(process.env.HOME || '/root', '.cache', 'ms-playwright'),
-    '/ms-playwright',
-    '/root/.cache/ms-playwright',
-  ];
-  for (const base of cacheDirs) {
-    try {
-      if (!fs.existsSync(base)) continue;
-      for (const entry of fs.readdirSync(base)) {
-        if (!entry.startsWith('chromium')) continue;
-        const p1 = path.join(base, entry, 'chrome-linux', 'chrome');
-        const p2 = path.join(base, entry, 'chrome-linux64', 'chrome');
-        if (fs.existsSync(p1)) return p1;
-        if (fs.existsSync(p2)) return p2;
-      }
-    } catch {}
-  }
-  return null;
-}
-
-(async () => {
-  let pw;
-  try {
-    pw = require('/tmp/adam-pw/node_modules/playwright');
-  } catch {
-    try {
-      pw = require('playwright');
-    } catch {
-      pw = require('/tmp/adam-pw/node_modules/playwright-core');
-    }
-  }
-
-  const exePath = findExistingChrome();
-  const launchOpts = {
-    headless: true,
-    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu'],
-  };
-  if (exePath) launchOpts.executablePath = exePath;
-
-  const browser = await pw.chromium.launch(launchOpts);
-  const viewports = $vpJson;
-  const specMap = {
-    desktop: { width: 1440, height: 900, isMobile: false, hasTouch: false, deviceScaleFactor: 1 },
-    tablet: { width: 768, height: 1024, isMobile: true, hasTouch: true, deviceScaleFactor: 1 },
-    mobile: { width: 390, height: 844, isMobile: true, hasTouch: true, deviceScaleFactor: 2 },
-  };
-  const captures = [];
-
-  try {
-    for (const vpName of viewports) {
-      const spec = specMap[vpName] || specMap.desktop;
-      const context = await browser.newContext({
-        viewport: { width: spec.width, height: spec.height },
-        isMobile: spec.isMobile,
-        hasTouch: spec.hasTouch,
-        deviceScaleFactor: spec.deviceScaleFactor,
-      });
-      const page = await context.newPage();
-      const consoleErrors = [];
-      const pageErrors = [];
-      const httpErrors = [];
-
-      page.on('console', (msg) => {
-        if (msg.type() === 'error' && consoleErrors.length < 15) {
-          consoleErrors.push(msg.text().slice(0, 260));
-        }
-      });
-      page.on('pageerror', (err) => {
-        if (pageErrors.length < 15) {
-          pageErrors.push(String(err && err.message ? err.message : err).slice(0, 260));
-        }
-      });
-      page.on('response', (resp) => {
-        try {
-          const st = resp.status();
-          const u = resp.url();
-          if (st >= 400 && !u.endsWith('/favicon.ico') && httpErrors.length < 15) {
-            httpErrors.push(st + ' ' + u.slice(0, 180));
-          }
-        } catch {}
-      });
-
-      await page.goto(${JSONObject.quote(targetUrl)}, { waitUntil: 'networkidle', timeout: 25000 }).catch(async () => {
-        await page.goto(${JSONObject.quote(targetUrl)}, { waitUntil: 'domcontentloaded', timeout: 20000 });
-      });
-      await page.waitForTimeout(1100);
-
-      const metrics = await page.evaluate(() => {
-        const docEl = document.documentElement;
-        const body = document.body;
-        const root = document.getElementById('root') || document.getElementById('app') || body;
-        const overflowPx = Math.max(0, Math.round((docEl ? docEl.scrollWidth : 0) - window.innerWidth));
-        const textLen = ((root && root.innerText) || '').trim().length;
-        return {
-          title: document.title || '',
-          overflowPx,
-          rootTextLength: textLen,
-        };
-      });
-
-      const buf = await page.screenshot({
-        type: 'jpeg',
-        quality: 88,
-        fullPage: $fullPageFlag,
-      });
-
-      captures.push({
-        viewport: vpName,
-        width: spec.width,
-        height: spec.height,
-        mimeType: 'image/jpeg',
-        base64Data: buf.toString('base64'),
-        documentTitle: metrics.title,
-        consoleErrors,
-        pageErrors,
-        httpErrors,
-        horizontalOverflowPx: metrics.overflowPx,
-        rootTextLength: metrics.rootTextLength,
-      });
-      await context.close();
-    }
-  } finally {
-    await browser.close();
-  }
-
-  console.log('__ADAM_SS_START__');
-  console.log(JSON.stringify({ ok: true, captures }));
-  console.log('__ADAM_SS_END__');
-})().catch((err) => {
-  console.log('__ADAM_SS_START__');
-  console.log(JSON.stringify({ ok: false, error: String(err && err.stack ? err.stack : err).slice(0, 1200) }));
-  console.log('__ADAM_SS_END__');
-  process.exit(1);
-});
-""".trimIndent()
+        val runnerJs = buildSmartScreenshotRunnerJs(
+            targetUrl = targetUrl,
+            vpJson = vpJson,
+            captureScope = effectiveScope,
+            selector = cleanSelector,
+            textTarget = cleanTextTarget,
+            scrollPercent = cleanScrollPct,
+            actionsJson = actionsJson,
+        )
 
         val runnerB64 = toB64(runnerJs)
         val cmd = """
@@ -302,6 +188,12 @@ NODE_PATH="${'$'}PW_DIR/node_modules:${'$'}NODE_PATH" node /tmp/adam-ss-runner.c
             val hErrs = obj.optJSONArray("httpErrors")?.let { arr ->
                 (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
             }.orEmpty()
+            val sections = obj.optJSONArray("discoveredSections")?.let { arr ->
+                (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
+            }.orEmpty()
+            val actErrors = obj.optJSONArray("actionErrors")?.let { arr ->
+                (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
+            }.orEmpty()
             DaytonaScreenshotCapture(
                 viewport = obj.optString("viewport", "desktop"),
                 width = obj.optInt("width", 1440),
@@ -314,6 +206,12 @@ NODE_PATH="${'$'}PW_DIR/node_modules:${'$'}NODE_PATH" node /tmp/adam-ss-runner.c
                 httpErrors = hErrs,
                 horizontalOverflowPx = obj.optInt("horizontalOverflowPx", 0),
                 rootTextLength = obj.optInt("rootTextLength", 0),
+                captureMode = obj.optString("captureMode", "viewport"),
+                matchedTarget = obj.optString("matchedTarget", "").takeIf { it.isNotBlank() },
+                scrollY = obj.optInt("scrollY", 0),
+                documentHeight = obj.optInt("documentHeight", 0),
+                discoveredSections = sections,
+                actionErrors = actErrors,
             )
         }
 
@@ -339,4 +237,392 @@ NODE_PATH="${'$'}PW_DIR/node_modules:${'$'}NODE_PATH" node /tmp/adam-ss-runner.c
             message = e.message ?: "Gagal mengambil screenshot di Daytona VM.",
         )
     }
+}
+
+internal fun buildSmartScreenshotRunnerJs(
+    targetUrl: String,
+    vpJson: String,
+    captureScope: String,
+    selector: String?,
+    textTarget: String?,
+    scrollPercent: Int?,
+    actionsJson: String,
+): String {
+    val selectorLiteral = if (selector != null) JSONObject.quote(selector) else "null"
+    val textTargetLiteral = if (textTarget != null) JSONObject.quote(textTarget) else "null"
+    val scrollPctLiteral = scrollPercent?.toString() ?: "null"
+    return """
+const fs = require('fs');
+const path = require('path');
+
+function findExistingChrome() {
+  const candidates = [
+    process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+    '/usr/bin/google-chrome',
+    '/usr/bin/google-chrome-stable',
+  ].filter(Boolean);
+  for (const c of candidates) {
+    try { if (fs.existsSync(c)) return c; } catch {}
+  }
+  const cacheDirs = [
+    path.join(process.env.HOME || '/root', '.cache', 'ms-playwright'),
+    '/ms-playwright',
+    '/root/.cache/ms-playwright',
+  ];
+  for (const base of cacheDirs) {
+    try {
+      if (!fs.existsSync(base)) continue;
+      for (const entry of fs.readdirSync(base)) {
+        if (!entry.startsWith('chromium')) continue;
+        const p1 = path.join(base, entry, 'chrome-linux', 'chrome');
+        const p2 = path.join(base, entry, 'chrome-linux64', 'chrome');
+        if (fs.existsSync(p1)) return p1;
+        if (fs.existsSync(p2)) return p2;
+      }
+    } catch {}
+  }
+  return null;
+}
+
+async function resolveActionLocator(page, sel, txt) {
+  if (sel) {
+    const loc = page.locator(sel).first();
+    if (await loc.count().catch(() => 0) > 0) return loc;
+  }
+  if (txt) {
+    const byRole = page.getByRole('button', { name: txt }).or(page.getByRole('tab', { name: txt })).or(page.getByRole('link', { name: txt })).first();
+    if (await byRole.count().catch(() => 0) > 0) return byRole;
+    const byText = page.getByText(txt, { exact: false }).first();
+    if (await byText.count().catch(() => 0) > 0) return byText;
+  }
+  return null;
+}
+
+(async () => {
+  let pw;
+  try {
+    pw = require('/tmp/adam-pw/node_modules/playwright');
+  } catch {
+    try {
+      pw = require('playwright');
+    } catch {
+      pw = require('/tmp/adam-pw/node_modules/playwright-core');
+    }
+  }
+
+  const exePath = findExistingChrome();
+  const launchOpts = {
+    headless: true,
+    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu'],
+  };
+  if (exePath) launchOpts.executablePath = exePath;
+
+  const browser = await pw.chromium.launch(launchOpts);
+  const viewports = $vpJson;
+  const captureScope = ${JSONObject.quote(captureScope)};
+  const targetSelector = $selectorLiteral;
+  const targetText = $textTargetLiteral;
+  const targetScrollPct = $scrollPctLiteral;
+  const actions = $actionsJson;
+  const specMap = {
+    desktop: { width: 1440, height: 900, isMobile: false, hasTouch: false, deviceScaleFactor: 1 },
+    tablet: { width: 768, height: 1024, isMobile: true, hasTouch: true, deviceScaleFactor: 1 },
+    mobile: { width: 390, height: 844, isMobile: true, hasTouch: true, deviceScaleFactor: 2 },
+  };
+  const captures = [];
+
+  try {
+    for (const vpName of viewports) {
+      const spec = specMap[vpName] || specMap.desktop;
+      const context = await browser.newContext({
+        viewport: { width: spec.width, height: spec.height },
+        isMobile: spec.isMobile,
+        hasTouch: spec.hasTouch,
+        deviceScaleFactor: spec.deviceScaleFactor,
+      });
+      const page = await context.newPage();
+      const consoleErrors = [];
+      const pageErrors = [];
+      const httpErrors = [];
+      const actionErrors = [];
+
+      page.on('console', (msg) => {
+        if (msg.type() === 'error' && consoleErrors.length < 15) {
+          consoleErrors.push(msg.text().slice(0, 260));
+        }
+      });
+      page.on('pageerror', (err) => {
+        if (pageErrors.length < 15) {
+          pageErrors.push(String(err && err.message ? err.message : err).slice(0, 260));
+        }
+      });
+      page.on('response', (resp) => {
+        try {
+          const st = resp.status();
+          const u = resp.url();
+          if (st >= 400 && !u.endsWith('/favicon.ico') && httpErrors.length < 15) {
+            httpErrors.push(st + ' ' + u.slice(0, 180));
+          }
+        } catch {}
+      });
+
+      await page.goto(${JSONObject.quote(targetUrl)}, { waitUntil: 'networkidle', timeout: 25000 }).catch(async () => {
+        await page.goto(${JSONObject.quote(targetUrl)}, { waitUntil: 'domcontentloaded', timeout: 20000 });
+      });
+      await page.waitForTimeout(900);
+
+      for (const act of actions) {
+        try {
+          const t = String(act.type || '').toLowerCase();
+          if (t === 'wait') {
+            await page.waitForTimeout(Math.min(5000, Math.max(50, Number(act.ms) || 500)));
+          } else if (t === 'click') {
+            const loc = await resolveActionLocator(page, act.selector, act.text);
+            if (!loc) throw new Error('Target click tidak ditemukan: ' + (act.selector || act.text || ''));
+            await loc.scrollIntoViewIfNeeded().catch(() => {});
+            await loc.click({ timeout: 5000 });
+            await page.waitForTimeout(450);
+          } else if (t === 'hover') {
+            const loc = await resolveActionLocator(page, act.selector, act.text);
+            if (!loc) throw new Error('Target hover tidak ditemukan: ' + (act.selector || act.text || ''));
+            await loc.scrollIntoViewIfNeeded().catch(() => {});
+            await loc.hover({ timeout: 5000 });
+            await page.waitForTimeout(300);
+          } else if (t === 'fill') {
+            const loc = await resolveActionLocator(page, act.selector, act.text);
+            if (!loc) throw new Error('Target fill tidak ditemukan: ' + (act.selector || act.text || ''));
+            await loc.fill(String(act.value || ''), { timeout: 5000 });
+            await page.waitForTimeout(250);
+          } else if (t === 'scroll_to') {
+            const loc = await resolveActionLocator(page, act.selector, act.text);
+            if (!loc) throw new Error('Target scroll_to tidak ditemukan: ' + (act.selector || act.text || ''));
+            await loc.scrollIntoViewIfNeeded().catch(() => {});
+            await page.waitForTimeout(400);
+          }
+        } catch (actErr) {
+          actionErrors.push(String(actErr && actErr.message ? actErr.message : actErr).slice(0, 180));
+        }
+      }
+
+      const targetResolution = await page.evaluate(({ sel, txt, scrollPct }) => {
+        const docEl = document.documentElement;
+        const body = document.body;
+        const docHeight = Math.max(docEl ? docEl.scrollHeight : 0, body ? body.scrollHeight : 0, window.innerHeight);
+
+        function buildSel(el) {
+          if (!el || el.nodeType !== 1) return '';
+          if (el.id) return '#' + el.id;
+          const ds = el.getAttribute('data-section') || el.getAttribute('data-testid');
+          if (ds) return el.tagName.toLowerCase() + (el.getAttribute('data-section') ? '[data-section="' + ds + '"]' : '[data-testid="' + ds + '"]');
+          const tag = el.tagName.toLowerCase();
+          const cls = (typeof el.className === 'string' ? el.className : '').trim().split(/\s+/).filter((c) => c && !c.includes(':') && c.length < 32).slice(0, 2);
+          return cls.length ? tag + '.' + cls.join('.') : tag;
+        }
+
+        function pickSectionContainer(el) {
+          if (!el) return null;
+          const isHeadingOrInline = /^(H1|H2|H3|H4|H5|H6|P|SPAN|A|STRONG|EM|LABEL|BUTTON|LI)$/i.test(el.tagName);
+          if (!isHeadingOrInline) {
+            const r0 = el.getBoundingClientRect();
+            if (r0.height >= 60) return el;
+          }
+          let cur = el.parentElement;
+          let fallback = el;
+          while (cur && cur !== document.body && cur !== document.documentElement) {
+            const r = cur.getBoundingClientRect();
+            if (r.height > docHeight * 0.78) break;
+            if (/^(SECTION|ARTICLE|MAIN|HEADER|FOOTER|FORM|ASIDE|DIALOG)$/i.test(cur.tagName) || cur.getAttribute('role') === 'dialog' || cur.getAttribute('role') === 'region' || cur.hasAttribute('data-section')) {
+              return cur;
+            }
+            if (r.height >= 120 && r.width >= window.innerWidth * 0.45) {
+              fallback = cur;
+            }
+            cur = cur.parentElement;
+          }
+          return fallback;
+        }
+
+        function isVisible(el) {
+          const st = window.getComputedStyle(el);
+          if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return false;
+          const r = el.getBoundingClientRect();
+          return r.width > 12 && r.height > 12;
+        }
+
+        let targetEl = null;
+        let matchedLabel = '';
+
+        if (sel) {
+          try {
+            const found = document.querySelector(sel);
+            if (found && isVisible(found)) {
+              targetEl = found;
+              matchedLabel = sel;
+            }
+          } catch {}
+        }
+
+        if (!targetEl && txt) {
+          const q = txt.trim().toLowerCase();
+          const priorityNodes = Array.from(document.querySelectorAll('section, article, [data-section], [role="dialog"], [role="region"], h1, h2, h3, h4, main > div, [id]'));
+          for (const node of priorityNodes) {
+            if (!isVisible(node)) continue;
+            const rawText = (node.innerText || node.textContent || '').trim().replace(/\s+/g, ' ');
+            const aria = (node.getAttribute('aria-label') || node.id || '').toLowerCase();
+            if ((rawText && rawText.toLowerCase().includes(q)) || (aria && aria.includes(q))) {
+              targetEl = pickSectionContainer(node);
+              matchedLabel = buildSel(targetEl) + ' ("' + txt + '")';
+              break;
+            }
+          }
+          if (!targetEl) {
+            const walker = document.createTreeWalker(document.body || docEl, NodeFilter.SHOW_ELEMENT);
+            let node;
+            while ((node = walker.nextNode())) {
+              if (!isVisible(node)) continue;
+              const rawText = (node.innerText || '').trim().replace(/\s+/g, ' ');
+              if (rawText.length > 0 && rawText.length < 320 && rawText.toLowerCase().includes(q)) {
+                targetEl = pickSectionContainer(node);
+                matchedLabel = buildSel(targetEl) + ' ("' + txt + '")';
+                break;
+              }
+            }
+          }
+        }
+
+        if (targetEl) {
+          const r = targetEl.getBoundingClientRect();
+          const absTop = r.top + window.scrollY;
+          const targetScroll = r.height <= window.innerHeight * 0.85
+            ? Math.max(0, Math.round(absTop - (window.innerHeight - r.height) / 2))
+            : Math.max(0, Math.round(absTop - 72));
+          window.scrollTo({ top: targetScroll, behavior: 'instant' });
+        } else if (typeof scrollPct === 'number' && scrollPct >= 0) {
+          const maxScroll = Math.max(0, docHeight - window.innerHeight);
+          window.scrollTo({ top: Math.round((maxScroll * scrollPct) / 100), behavior: 'instant' });
+          matchedLabel = 'scroll=' + scrollPct + '%';
+        }
+
+        const sections = [];
+        const candEls = Array.from(document.querySelectorAll('header, nav, section, article, footer, [data-section], [role="dialog"], main > section, main > div[id], body > section, body > div[id]'));
+        const seen = new Set();
+        for (const el of candEls) {
+          if (sections.length >= 16) break;
+          if (!isVisible(el)) continue;
+          const s = buildSel(el);
+          const rect = el.getBoundingClientRect();
+          if (rect.height < 48 || rect.width < 120) continue;
+          const y = Math.round(rect.top + window.scrollY);
+          const h = Math.round(rect.height);
+          const hText = ((el.querySelector('h1,h2,h3,h4')?.innerText) || el.getAttribute('aria-label') || el.innerText || '').trim().replace(/\s+/g, ' ').slice(0, 44);
+          const key = s + '@' + y;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          sections.push(s + (hText ? ' ("' + hText + '")' : '') + ' @y=' + y + 'px h=' + h + 'px');
+        }
+
+        const rectAfter = targetEl ? targetEl.getBoundingClientRect() : null;
+        return {
+          matchedLabel: matchedLabel || null,
+          targetBox: rectAfter ? {
+            x: Math.max(0, Math.floor(rectAfter.left)),
+            y: Math.max(0, Math.floor(rectAfter.top + window.scrollY)),
+            width: Math.min(window.innerWidth, Math.ceil(rectAfter.width)),
+            height: Math.ceil(rectAfter.height),
+          } : null,
+          scrollY: Math.round(window.scrollY),
+          docHeight,
+          sections,
+        };
+      }, { sel: targetSelector, txt: targetText, scrollPct: targetScrollPct });
+
+      // Wait for intersection observers / lazy reveals / CSS scroll transitions after scroll
+      await page.waitForTimeout(550);
+
+      const metrics = await page.evaluate(() => {
+        const docEl = document.documentElement;
+        const body = document.body;
+        const root = document.getElementById('root') || document.getElementById('app') || body;
+        const overflowPx = Math.max(0, Math.round((docEl ? docEl.scrollWidth : 0) - window.innerWidth));
+        const textLen = ((root && root.innerText) || '').trim().length;
+        return {
+          title: document.title || '',
+          overflowPx,
+          rootTextLength: textLen,
+          scrollY: Math.round(window.scrollY),
+          docHeight: Math.max(docEl ? docEl.scrollHeight : 0, body ? body.scrollHeight : 0, window.innerHeight),
+        };
+      });
+
+      let captureMode = 'viewport';
+      let buf;
+      const box = targetResolution.targetBox;
+      const useElementClip = box && box.width >= 60 && box.height >= 40 && (
+        captureScope === 'element' ||
+        (captureScope === 'auto' && box.height > spec.height * 0.95 && box.height <= 2400)
+      );
+
+      if (captureScope === 'fullpage') {
+        captureMode = 'full_page';
+        buf = await page.screenshot({ type: 'jpeg', quality: 88, fullPage: true });
+      } else if (useElementClip) {
+        const pad = 16;
+        const clipX = Math.max(0, box.x - pad);
+        const clipY = Math.max(0, box.y - pad);
+        const clipW = Math.max(60, Math.min(spec.width - clipX, box.width + pad * 2));
+        const clipH = Math.max(40, Math.min(2400, Math.min(metrics.docHeight - clipY, box.height + pad * 2)));
+        captureMode = 'element';
+        buf = await page.screenshot({
+          type: 'jpeg',
+          quality: 90,
+          fullPage: true,
+          clip: { x: clipX, y: clipY, width: clipW, height: clipH },
+        }).catch(async () => {
+          captureMode = 'scrolled_viewport';
+          return await page.screenshot({ type: 'jpeg', quality: 88, fullPage: false });
+        });
+      } else {
+        if (targetResolution.matchedLabel || metrics.scrollY > 0) {
+          captureMode = 'scrolled_viewport';
+        }
+        buf = await page.screenshot({ type: 'jpeg', quality: 88, fullPage: false });
+      }
+
+      captures.push({
+        viewport: vpName,
+        width: spec.width,
+        height: spec.height,
+        mimeType: 'image/jpeg',
+        base64Data: buf.toString('base64'),
+        documentTitle: metrics.title,
+        consoleErrors,
+        pageErrors,
+        httpErrors,
+        horizontalOverflowPx: metrics.overflowPx,
+        rootTextLength: metrics.rootTextLength,
+        captureMode,
+        matchedTarget: targetResolution.matchedLabel,
+        scrollY: metrics.scrollY,
+        documentHeight: metrics.docHeight,
+        discoveredSections: targetResolution.sections,
+        actionErrors,
+      });
+      await context.close();
+    }
+  } finally {
+    await browser.close();
+  }
+
+  console.log('__ADAM_SS_START__');
+  console.log(JSON.stringify({ ok: true, captures }));
+  console.log('__ADAM_SS_END__');
+})().catch((err) => {
+  console.log('__ADAM_SS_START__');
+  console.log(JSON.stringify({ ok: false, error: String(err && err.stack ? err.stack : err).slice(0, 1200) }));
+  console.log('__ADAM_SS_END__');
+  process.exit(1);
+});
+""".trimIndent()
 }

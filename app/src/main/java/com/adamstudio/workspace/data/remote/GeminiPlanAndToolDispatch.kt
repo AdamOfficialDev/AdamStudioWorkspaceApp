@@ -1063,6 +1063,25 @@ echo "__ADAM_VERIFY_BUILD_OK__"
                 qaComparisonGroupOverride?.takeIf { it.isNotBlank() } ?: "qa-${ws.projectId ?: "app"}"
             }
             val fullPage = args.optBoolean("fullPage", false)
+            val selector = args.optString("selector", "").trim().takeIf { it.isNotBlank() }
+            val textTarget = args.optString("textTarget", "").trim().takeIf { it.isNotBlank() }
+            val scrollPercent = if (args.has("scrollPercent")) args.optInt("scrollPercent", -1).takeIf { it in 0..100 } else null
+            val captureScope = args.optString("captureScope", "auto").trim().lowercase().ifBlank { "auto" }
+            val actionsList = args.optJSONArray("actions")?.let { arr ->
+                (0 until arr.length()).mapNotNull { idx ->
+                    val obj = arr.optJSONObject(idx) ?: return@mapNotNull null
+                    val type = obj.optString("type", "").trim().lowercase()
+                    if (type.isBlank()) return@mapNotNull null
+                    DaytonaScreenshotAction(
+                        type = type,
+                        selector = obj.optString("selector", "").trim().takeIf { it.isNotBlank() },
+                        text = obj.optString("text", "").trim().takeIf { it.isNotBlank() },
+                        value = if (obj.has("value")) obj.optString("value", "") else null,
+                        ms = if (obj.has("ms")) obj.optInt("ms", 500) else null,
+                    )
+                }
+            }.orEmpty()
+
             val vpArr = args.optJSONArray("viewports")
             val viewports = if (vpArr != null && vpArr.length() > 0) {
                 (0 until vpArr.length()).mapNotNull { vpArr.optString(it).takeIf { s -> s.isNotBlank() } }
@@ -1070,7 +1089,14 @@ echo "__ADAM_VERIFY_BUILD_OK__"
                 listOf("desktop", "mobile")
             }
 
-            onStatus("Mengambil screenshot ${viewports.joinToString("+")} ($phase) di Daytona VM…")
+            val targetHint = selector ?: textTarget ?: scrollPercent?.let { "scroll $it%" }
+            onStatus(
+                buildString {
+                    append("Mengambil screenshot ${viewports.joinToString("+")} ($phase)")
+                    if (targetHint != null) append(" • target: $targetHint")
+                    append(" di Daytona VM…")
+                },
+            )
             val filesToSync = if (ws.files.isNotEmpty()) {
                 WorkspaceEngine.scaffoldRunnableProjectFiles(ws.files, ws.plan?.title, port = port)
             } else {
@@ -1085,6 +1111,11 @@ echo "__ADAM_VERIFY_BUILD_OK__"
                 route = route,
                 viewports = viewports,
                 fullPage = fullPage,
+                selector = selector,
+                textTarget = textTarget,
+                scrollPercent = scrollPercent,
+                captureScope = captureScope,
+                actions = actionsList,
                 apiKey = settings.daytonaApiKey,
                 apiUrl = settings.daytonaApiUrl,
             )
@@ -1137,7 +1168,8 @@ echo "__ADAM_VERIFY_BUILD_OK__"
                     "$compGroup:${cap.viewport}",
                 )
 
-                val caption = "[Screenshot $phaseBadge • $vpLabel ($finalMime, ${finalSize / 1024} KB) | route=$route | overflowPx=${cap.horizontalOverflowPx} | consoleErrors=${cap.consoleErrors.size} | pageErrors=${cap.pageErrors.size} | httpErrors=${cap.httpErrors.size}]"
+                val targetDesc = cap.matchedTarget?.let { " | target=$it" }.orEmpty()
+                val caption = "[Screenshot $phaseBadge • $vpLabel ($finalMime, ${finalSize / 1024} KB) | route=$route | mode=${cap.captureMode}$targetDesc | scrollY=${cap.scrollY}/${cap.documentHeight} | overflowPx=${cap.horizontalOverflowPx} | consoleErrors=${cap.consoleErrors.size} | pageErrors=${cap.pageErrors.size} | httpErrors=${cap.httpErrors.size}]"
                 multimodalList.add(
                     AgentMultimodalImage(
                         mimeType = finalMime,
@@ -1154,25 +1186,40 @@ echo "__ADAM_VERIFY_BUILD_OK__"
                         .put("mimeType", finalMime)
                         .put("sizeBytes", finalSize)
                         .put("documentTitle", cap.documentTitle)
+                        .put("captureMode", cap.captureMode)
+                        .put("matchedTarget", cap.matchedTarget ?: "")
+                        .put("scrollY", cap.scrollY)
+                        .put("documentHeight", cap.documentHeight)
                         .put("horizontalOverflowPx", cap.horizontalOverflowPx)
                         .put("rootTextLength", cap.rootTextLength)
                         .put("consoleErrors", JSONArray(cap.consoleErrors))
                         .put("pageErrors", JSONArray(cap.pageErrors))
-                        .put("httpErrors", JSONArray(cap.httpErrors)),
+                        .put("httpErrors", JSONArray(cap.httpErrors))
+                        .put("actionErrors", JSONArray(cap.actionErrors))
+                        .put("discoveredSections", JSONArray(cap.discoveredSections)),
                 )
             }
 
             val hasIssues = res.captures.any {
-                it.horizontalOverflowPx > 0 || it.consoleErrors.isNotEmpty() || it.pageErrors.isNotEmpty() || it.httpErrors.isNotEmpty() || it.rootTextLength == 0
+                it.horizontalOverflowPx > 0 ||
+                    it.consoleErrors.isNotEmpty() ||
+                    it.pageErrors.isNotEmpty() ||
+                    it.httpErrors.isNotEmpty() ||
+                    it.actionErrors.isNotEmpty() ||
+                    it.rootTextLength == 0
             }
+            val firstSections = res.captures.firstOrNull { it.discoveredSections.isNotEmpty() }?.discoveredSections.orEmpty()
+            val matchedSummary = res.captures.firstOrNull { !it.matchedTarget.isNullOrBlank() }?.matchedTarget
             val resultJson = JSONObject()
                 .put("ok", true)
                 .put("phase", phase)
                 .put("route", route)
                 .put("comparisonGroup", compGroup)
+                .put("matchedTarget", matchedSummary ?: "")
+                .put("discoveredSections", JSONArray(firstSections))
                 .put("hasVisualOrRuntimeIssues", hasIssues)
                 .put("captures", metricsArr)
-                .put("summary", "$phaseBadge ${res.captures.size} viewport WebP (${totalBytes / 1024} KB)")
+                .put("summary", "$phaseBadge ${res.captures.size} viewport WebP (${totalBytes / 1024} KB)${matchedSummary?.let { " • $it" }.orEmpty()}")
             AgentToolResult(true, resultJson, multimodalList)
         }
 

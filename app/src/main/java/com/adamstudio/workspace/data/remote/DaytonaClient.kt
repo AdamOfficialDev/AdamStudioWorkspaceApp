@@ -562,6 +562,11 @@ class DaytonaClient(
         route: String = "/",
         viewports: List<String> = listOf("desktop", "mobile"),
         fullPage: Boolean = false,
+        selector: String? = null,
+        textTarget: String? = null,
+        scrollPercent: Int? = null,
+        captureScope: String = "auto",
+        actions: List<DaytonaScreenshotAction> = emptyList(),
         apiKey: String,
         apiUrl: String? = null,
     ): DaytonaScreenshotResult = capturePreviewScreenshotsImpl(
@@ -573,6 +578,11 @@ class DaytonaClient(
         route = route,
         viewports = viewports,
         fullPage = fullPage,
+        selector = selector,
+        textTarget = textTarget,
+        scrollPercent = scrollPercent,
+        captureScope = captureScope,
+        actions = actions,
         apiKey = apiKey,
         apiUrl = apiUrl,
     )

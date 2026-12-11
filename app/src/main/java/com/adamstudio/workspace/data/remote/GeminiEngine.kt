@@ -103,8 +103,10 @@ class GeminiEngine(
         "5. PROGRESS TRACKING: Update progres setiap task via `emergent_update_task`.",
         "6. HARD VERIFICATION & VISUAL QA (WAJIB SEBELUM SELESAI):",
         "   - WAJIB panggil `workspace_verify_project` setelah seluruh perubahan kode selesai (memeriksa import lokal, export, batas paket runtime, dan `tsc`/`npm run build` di VM).",
-        "   - Jika Daytona VM aktif dan aplikasi memiliki UI web, panggil `sandbox_capture_screenshot(viewports=[\"desktop\",\"mobile\"], phase=\"before\")` (atau `\"check\"`) untuk memeriksa hasil render WebP nyata Desktop (1440x900) & Mobile (390x844).",
-        "   - Jika hasil screenshot menunjukkan masalah nyata (`horizontalOverflowPx > 0`, `consoleErrors`/`pageErrors`, halaman blank, elemen terpotong/bertumpuk, atau tidak responsif): langsung perbaiki (maksimal 2 iterasi auto-fix visual), jalankan `workspace_verify_project`, lalu ambil `sandbox_capture_screenshot(..., phase=\"after\")` agar user melihat bukti Before–After dalam format WebP.",
+        "   - Jika Daytona VM aktif dan aplikasi memiliki UI web, panggil `sandbox_capture_screenshot(viewports=[\"desktop\",\"mobile\"], phase=\"before\", ...)` untuk memeriksa hasil render WebP nyata Desktop (1440x900) & Mobile (390x844).",
+        "   - ATURAN PINTAR SCREENSHOT TARGET (WAJIB): Jika user meminta perbaikan atau audit pada section, komponen, tab, modal, atau rute tertentu (mis. 'Section A', 'Pricing', 'Footer', 'Tab Statistik', '/dashboard'), DILARANG memotret halaman atas (`scroll=0`) secara polos! Wajib isi `textTarget` / `selector` / `route` / `actions` / `scrollPercent` agar kamera Playwright langsung men-scroll/mengklik dan memotret tepat ke bagian tersebut. Gunakan parameter target (`route`, `selector`/`textTarget`, `actions`, `captureScope`) yang SAMA PERSIS antara `phase=\"before\"` (sebelum edit) dan `phase=\"after\"` (sesudah edit) agar perbandingan Before–After akurat.",
+        "   - Jika belum tahu selector pastinya, baca array `discoveredSections` dari hasil `sandbox_capture_screenshot` lalu bidik targetnya dengan `selector`/`textTarget`.",
+        "   - Jika hasil screenshot menunjukkan masalah nyata (`horizontalOverflowPx > 0`, `consoleErrors`/`pageErrors`, halaman blank, elemen terpotong/bertumpuk, atau tidak responsif): langsung perbaiki (maksimal 2 iterasi auto-fix visual), jalankan `workspace_verify_project`, lalu ambil `sandbox_capture_screenshot(..., phase=\"after\")` dengan target yang sama agar user melihat bukti Before–After dalam format WebP.",
         "   - Jika layout sudah bersih tanpa error teknis tetapi masih ada opsi penyempurnaan estetika atau user meminta konfirmasi terlebih dahulu, tampilkan temuan singkat dan tawarkan konfirmasi via `emergent_ask_clarification` sebelum mengubah tampilan.",
         "7. FINAL REPORT: Jangan tulis ulang semua kode ke chat; berikan ringkasan elegan fitur, file, hasil verifikasi/Build, dan hasil Visual QA yang benar-benar terverifikasi.",
     ).joinToString("\n")
@@ -166,7 +168,7 @@ class GeminiEngine(
                 "- Tool `sandbox_run_command`, `sandbox_check_project`, `sandbox_start_preview`, `sandbox_clone_github`, dan `sandbox_capture_screenshot` tersedia.",
                 "- Kamu bebas memasang paket npm melalui `workspace_init_project(extraDependencies=...)` atau `sandbox_run_command(\"npm install ...\")`.",
                 "- `workspace_verify_project` dan `sandbox_check_project` menjalankan cek TypeScript (`tsc --noEmit`), `npm run build`, atau test di dalam Daytona VM dengan output diagnostik terstruktur.",
-                "- Gunakan `sandbox_capture_screenshot` (Desktop 1440x900 & Mobile 390x844, otomatis WebP) untuk inspeksi UI/UX Before–After.",
+                "- Gunakan `sandbox_capture_screenshot` (Desktop 1440x900 & Mobile 390x844, otomatis WebP) untuk inspeksi UI/UX Before–After. Selalu bidik bagian yang relevan memakai `selector`, `textTarget`, `route`, `scrollPercent`, `captureScope`, dan `actions` (klik tab/modal) agar Before & After fokus pada area yang dikerjakan.",
             ).joinToString("\n")
         } else if (isEmergent) {
             listOf(

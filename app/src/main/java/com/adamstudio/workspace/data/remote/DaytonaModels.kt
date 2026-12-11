@@ -62,6 +62,14 @@ data class DaytonaVmTelemetry(
     val probedAt: Long = System.currentTimeMillis(),
 )
 
+data class DaytonaScreenshotAction(
+    val type: String, // click | hover | fill | scroll_to | wait
+    val selector: String? = null,
+    val text: String? = null,
+    val value: String? = null,
+    val ms: Int? = null,
+)
+
 data class DaytonaScreenshotCapture(
     val viewport: String,
     val width: Int,
@@ -74,6 +82,12 @@ data class DaytonaScreenshotCapture(
     val httpErrors: List<String> = emptyList(),
     val horizontalOverflowPx: Int = 0,
     val rootTextLength: Int = 0,
+    val captureMode: String = "viewport",
+    val matchedTarget: String? = null,
+    val scrollY: Int = 0,
+    val documentHeight: Int = 0,
+    val discoveredSections: List<String> = emptyList(),
+    val actionErrors: List<String> = emptyList(),
 )
 
 data class DaytonaScreenshotResult(
