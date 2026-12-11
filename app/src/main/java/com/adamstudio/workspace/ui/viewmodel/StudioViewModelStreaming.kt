@@ -43,21 +43,36 @@ private fun isContinuationPromptText(raw: String): Boolean {
     ) || Regex("^(continue|lanjut|lanjutkan|resume)(\\s+(tahap|step|task|bagian|fase)\\s*\\d+.*)?$").matches(cleaned)
 }
 
-internal fun StudioViewModel.sendMessageImpl(overrideText: String? = null) {
-    if (_streamState.value.isStreaming) return
-    val text = (overrideText ?: _composerDraft.value).trim()
-    val atts = if (overrideText == null) _composerAttachments.value else emptyList()
-    val vTarget = if (overrideText == null) _visualTarget.value else null
+internal fun StudioViewModel.sendMessageImpl(
+    overrideText: String? = null,
+    targetConversationId: String? = null,
+) {
+    val originSessionKey = targetConversationId ?: currentSessionKey()
+    val existingConv = targetConversationId?.let { tid ->
+        conversations.value.find { it.id == tid }
+    } ?: activeConversation.value?.takeIf { it.id == originSessionKey }
+
+    if (existingConv != null && (sessionRegistry.isStreaming(existingConv.id) || streamHandles.containsKey(existingConv.id))) {
+        return
+    }
+
+    val originComposer = sessionRegistry.getComposerState(originSessionKey)
+    val text = (overrideText ?: originComposer.draft).trim()
+    val atts = if (overrideText == null) originComposer.attachments else emptyList()
+    val vTarget = if (overrideText == null) originComposer.visualTarget else null
     if (text.isBlank() && atts.isEmpty()) return
 
     if (overrideText == null) {
-        _composerDraft.value = ""
-        _previousDraftBeforeEnhance.value = null
-        _composerAttachments.value = emptyList()
-        _visualTarget.value = null
+        mutateComposerStateFor(originSessionKey) { cur ->
+            cur.copy(
+                draft = "",
+                previousDraftBeforeEnhance = null,
+                attachments = emptyList(),
+                visualTarget = null,
+            )
+        }
     }
 
-    val existingConv = activeConversation.value
     if (existingConv != null && atts.isEmpty() && vTarget == null && isContinuationPromptText(text)) {
         val lastAssistant = existingConv.messages.lastOrNull { it.role == "assistant" }
         val activePlan = lastAssistant?.plan ?: existingConv.workspace?.plan
@@ -76,7 +91,7 @@ internal fun StudioViewModel.sendMessageImpl(overrideText: String? = null) {
             } else {
                 existingConv
             }
-            startAssistantGeneration(syncedConv, continueFromMsg = syncedTarget)
+            startAssistantGeneration(syncedConv, continueFromMsg = syncedTarget, isNewConversation = false)
             return
         }
     }
@@ -92,79 +107,136 @@ internal fun StudioViewModel.sendMessageImpl(overrideText: String? = null) {
         createdAt = now,
     )
 
+    val isNewConv = existingConv == null
     val targetConv = existingConv ?: Conversation(
         id = StudioFormatUtils.generateId(),
         title = text.take(44).ifBlank { "Percakapan Baru" },
         model = activeModelId.value,
         personaId = currentCfg.activePersonaId,
-        builderMode = _builderModeDraft.value,
-        workspace = if (_builderModeDraft.value == BuilderMode.EMERGENT) WorkspaceEngine.createEmptyWorkspace() else null,
+        builderMode = originComposer.builderMode,
+        workspace = if (originComposer.builderMode == BuilderMode.EMERGENT) WorkspaceEngine.createEmptyWorkspace() else null,
         createdAt = now,
         updatedAt = now,
     )
+
+    if (isNewConv) {
+        sessionRegistry.migrateSession(originSessionKey, targetConv.id)
+        if (currentSessionKey() == originSessionKey) {
+            userChangedSessionSinceInit = true
+            sessionRegistry.selectConversation(targetConv.id)
+            syncActiveSessionUiState()
+        }
+    }
 
     val withUser = targetConv.copy(
         messages = targetConv.messages + userMsg,
         updatedAt = now,
     )
-    startAssistantGeneration(withUser, continueFromMsg = null)
+    startAssistantGeneration(withUser, continueFromMsg = null, isNewConversation = isNewConv)
 }
 
-internal fun StudioViewModel.submitEmergentClarificationImpl(messageId: String, summaryText: String) {
-    val conv = activeConversation.value ?: return
-    val updatedMsgs = conv.messages.map { msg ->
-        if (msg.id == messageId && msg.clarification != null) {
-            msg.copy(
-                clarification = msg.clarification.copy(
-                    submitted = true,
-                    submittedSummary = summaryText,
-                )
-            )
-        } else {
-            msg
-        }
-    }
+internal fun StudioViewModel.submitEmergentClarificationImpl(
+    messageId: String,
+    summaryText: String,
+    targetConversationId: String? = activeConversationId.value,
+) {
+    val targetId = targetConversationId ?: activeConversationId.value ?: return
+    val conv = conversations.value.find { it.id == targetId } ?: return
     viewModelScope.launch {
-        repository.saveConversation(conv.copy(messages = updatedMsgs))
-        sendMessage(overrideText = summaryText)
+        updateConversationById(targetId, fallback = conv) { latest ->
+            val updatedMsgs = latest.messages.map { msg ->
+                if (msg.id == messageId && msg.clarification != null) {
+                    msg.copy(
+                        clarification = msg.clarification.copy(
+                            submitted = true,
+                            submittedSummary = summaryText,
+                        )
+                    )
+                } else {
+                    msg
+                }
+            }
+            latest.copy(messages = updatedMsgs)
+        }
+        sendMessageImpl(overrideText = summaryText, targetConversationId = targetId)
     }
 }
 
-internal fun StudioViewModel.continueFromMessageImpl(messageId: String) {
-    if (_streamState.value.isStreaming) return
-    val conv = activeConversation.value ?: return
+internal fun StudioViewModel.continueFromMessageImpl(
+    messageId: String,
+    targetConversationId: String? = activeConversationId.value,
+) {
+    val targetId = targetConversationId ?: activeConversationId.value ?: return
+    if (sessionRegistry.isStreaming(targetId) || streamHandles.containsKey(targetId)) return
+    val conv = conversations.value.find { it.id == targetId } ?: return
     val target = conv.messages.find { it.id == messageId && it.role == "assistant" } ?: return
-    startAssistantGeneration(conv, continueFromMsg = target)
+    startAssistantGeneration(conv, continueFromMsg = target, isNewConversation = false)
 }
 
-internal fun StudioViewModel.editAndResendMessageImpl(messageId: String, editedText: String) {
-    if (_streamState.value.isStreaming) return
-    val conv = activeConversation.value ?: return
+internal fun StudioViewModel.editAndResendMessageImpl(
+    messageId: String,
+    editedText: String,
+    targetConversationId: String? = activeConversationId.value,
+) {
+    val targetId = targetConversationId ?: activeConversationId.value ?: return
+    if (sessionRegistry.isStreaming(targetId) || streamHandles.containsKey(targetId)) return
+    val conv = conversations.value.find { it.id == targetId } ?: return
     val idx = conv.messages.indexOfFirst { it.id == messageId }
     if (idx < 0) return
     val oldMsg = conv.messages[idx]
     val nextMsgs = conv.messages.take(idx) + oldMsg.copy(content = editedText.trim(), createdAt = System.currentTimeMillis())
-    startAssistantGeneration(conv.copy(messages = nextMsgs, updatedAt = System.currentTimeMillis()), continueFromMsg = null)
+    startAssistantGeneration(
+        conv.copy(messages = nextMsgs, updatedAt = System.currentTimeMillis()),
+        continueFromMsg = null,
+        isNewConversation = false,
+    )
 }
 
-internal fun StudioViewModel.regenerateFromAssistantImpl(assistantMsgId: String) {
-    if (_streamState.value.isStreaming) return
-    val conv = activeConversation.value ?: return
+internal fun StudioViewModel.regenerateFromAssistantImpl(
+    assistantMsgId: String,
+    targetConversationId: String? = activeConversationId.value,
+) {
+    val targetId = targetConversationId ?: activeConversationId.value ?: return
+    if (sessionRegistry.isStreaming(targetId) || streamHandles.containsKey(targetId)) return
+    val conv = conversations.value.find { it.id == targetId } ?: return
     val idx = conv.messages.indexOfFirst { it.id == assistantMsgId }
     if (idx <= 0) return
     val trimmed = conv.messages.take(idx)
-    startAssistantGeneration(conv.copy(messages = trimmed, updatedAt = System.currentTimeMillis()), continueFromMsg = null)
+    startAssistantGeneration(
+        conv.copy(messages = trimmed, updatedAt = System.currentTimeMillis()),
+        continueFromMsg = null,
+        isNewConversation = false,
+    )
 }
 
-internal fun StudioViewModel.fixErrorWithAiImpl(errorMsg: String, contextTitle: String) {
-    _activeArtifact.value = null
+internal fun StudioViewModel.fixErrorWithAiImpl(
+    errorMsg: String,
+    contextTitle: String,
+    targetConversationId: String? = activeConversationId.value,
+) {
+    val targetKey = targetConversationId ?: currentSessionKey()
+    setActiveArtifactFor(targetKey, null)
     val prompt = "Terjadi runtime/build error pada `$contextTitle`:\n```\n${errorMsg.take(2500)}\n```\nTolong analisis penyebabnya dan berikan perbaikan lengkap."
-    sendMessage(overrideText = prompt)
+    sendMessageImpl(overrideText = prompt, targetConversationId = targetConversationId)
 }
 
-internal fun StudioViewModel.startAssistantGeneration(baseConv: Conversation, continueFromMsg: ChatMessage?) {
-    streamJob?.cancel()
+internal fun StudioViewModel.startAssistantGeneration(
+    baseConv: Conversation,
+    continueFromMsg: ChatMessage?,
+    isNewConversation: Boolean = false,
+) {
+    val targetConvId = baseConv.id
+    streamHandles.remove(targetConvId)?.let { prevHandle ->
+        prevHandle.stopImmediateHook?.invoke()
+        prevHandle.job?.cancel()
+    }
     val myGen = streamGeneration.incrementAndGet()
+    val handle = StudioViewModel.StreamSessionHandle(
+        conversationId = targetConvId,
+        generation = myGen,
+    )
+    streamHandles[targetConvId] = handle
+
     val currentCfg = settings.value
     val assistantMsgId = continueFromMsg?.id ?: StudioFormatUtils.generateId()
     val placeholderAssistant = continueFromMsg?.copy(isStreaming = true, stopped = false, error = null)
@@ -184,7 +256,9 @@ internal fun StudioViewModel.startAssistantGeneration(baseConv: Conversation, co
     }
     val initialConv = baseConv.copy(messages = savedMessages, updatedAt = System.currentTimeMillis())
 
-    streamJob = viewModelScope.launch {
+    fun isStillCurrentHandle(): Boolean = streamHandles[targetConvId]?.generation == myGen
+
+    handle.job = viewModelScope.launch {
         val startMs = System.currentTimeMillis()
         var firstTokenAt: Long? = null
         val streamLock = Any()
@@ -209,11 +283,10 @@ internal fun StudioViewModel.startAssistantGeneration(baseConv: Conversation, co
         var pendingCheckpointJob: Job? = null
         var stateVersion = 1L
         var savedVersion = 0L
-        var lastNotifUpdateAt = 0L
         var stopRequested = false
         var workingConv = initialConv
 
-        activeStopImmediateHook = {
+        handle.stopImmediateHook = {
             synchronized(streamLock) {
                 stopRequested = true
                 pendingEmitJob?.cancel()
@@ -223,19 +296,22 @@ internal fun StudioViewModel.startAssistantGeneration(baseConv: Conversation, co
             }
         }
 
-        _streamState.value = ActiveStreamState(
-            conversationId = workingConv.id,
-            messageId = assistantMsgId,
-            isStreaming = true,
-            content = contentBuf.toString(),
-            thought = thoughtBuf.toString(),
-            toolEvents = toolEvents,
-            attachments = generatedAttachments,
-            clarification = latestClarification,
-            plan = latestPlan,
-            grounding = latestGrounding,
-            usage = latestUsage,
-            workspace = latestWs,
+        sessionRegistry.updateStreamState(
+            targetConvId,
+            ActiveStreamState(
+                conversationId = targetConvId,
+                messageId = assistantMsgId,
+                isStreaming = true,
+                content = contentBuf.toString(),
+                thought = thoughtBuf.toString(),
+                toolEvents = toolEvents,
+                attachments = generatedAttachments,
+                clarification = latestClarification,
+                plan = latestPlan,
+                grounding = latestGrounding,
+                usage = latestUsage,
+                workspace = latestWs,
+            ),
         )
 
         fun buildConvSnapshotLocked(
@@ -293,16 +369,19 @@ internal fun StudioViewModel.startAssistantGeneration(baseConv: Conversation, co
         ) {
             withContext(NonCancellable) {
                 checkpointMutex.withLock {
-                    val (ver, convToSave) = synchronized(streamLock) {
-                        if (!force && stateVersion == savedVersion) {
-                            return@withLock
+                    val convLock = convMutationLocks.computeIfAbsent(targetConvId) { Mutex() }
+                    convLock.withLock {
+                        val (ver, convToSave) = synchronized(streamLock) {
+                            if (!force && stateVersion == savedVersion) {
+                                return@withLock
+                            }
+                            lastCheckpointAtMs = System.currentTimeMillis()
+                            stateVersion to buildConvSnapshotLocked(isStreamingFlag, stoppedFlag, errorMsg)
                         }
-                        lastCheckpointAtMs = System.currentTimeMillis()
-                        stateVersion to buildConvSnapshotLocked(isStreamingFlag, stoppedFlag, errorMsg)
-                    }
-                    repository.saveConversation(convToSave)
-                    synchronized(streamLock) {
-                        if (ver > savedVersion) savedVersion = ver
+                        repository.saveConversation(convToSave)
+                        synchronized(streamLock) {
+                            if (ver > savedVersion) savedVersion = ver
+                        }
                     }
                 }
             }
@@ -329,43 +408,46 @@ internal fun StudioViewModel.startAssistantGeneration(baseConv: Conversation, co
             }
         }
 
-        activeCheckpointFlusher = {
+        handle.checkpointFlusher = {
             persistCheckpointNow(isStreamingFlag = true, force = true)
         }
 
         fun pushSnapshotLocked() {
-            if (stopRequested || streamGeneration.get() != myGen) return
+            if (stopRequested || !isStillCurrentHandle()) return
             val nowMs = System.currentTimeMillis()
             val elapsed = max(1L, nowMs - startMs)
             val approxOutTokens = (contentBuf.length + thoughtBuf.length + 3) / 4
             val tps = (approxOutTokens * 1000.0) / elapsed
             lastEmitAtMs = nowMs
-            _streamState.value = ActiveStreamState(
-                conversationId = workingConv.id,
-                messageId = assistantMsgId,
-                isStreaming = true,
-                content = contentBuf.toString(),
-                thought = thoughtBuf.toString(),
-                statusText = latestStatusText,
-                toolEvents = toolEvents,
-                attachments = generatedAttachments,
-                clarification = latestClarification,
-                plan = latestPlan,
-                grounding = latestGrounding,
-                usage = latestUsage,
-                metrics = com.adamstudio.workspace.data.model.StreamMetrics(
-                    ttftMs = firstTokenAt?.let { it - startMs },
-                    durationMs = elapsed,
-                    tokensPerSec = tps,
+            sessionRegistry.updateStreamState(
+                targetConvId,
+                ActiveStreamState(
+                    conversationId = targetConvId,
+                    messageId = assistantMsgId,
+                    isStreaming = true,
+                    content = contentBuf.toString(),
+                    thought = thoughtBuf.toString(),
+                    statusText = latestStatusText,
+                    toolEvents = toolEvents,
+                    attachments = generatedAttachments,
+                    clarification = latestClarification,
+                    plan = latestPlan,
+                    grounding = latestGrounding,
+                    usage = latestUsage,
+                    metrics = com.adamstudio.workspace.data.model.StreamMetrics(
+                        ttftMs = firstTokenAt?.let { it - startMs },
+                        durationMs = elapsed,
+                        tokensPerSec = tps,
+                    ),
+                    workspace = latestWs,
                 ),
-                workspace = latestWs,
             )
         }
 
         fun requestSnapshotEmit(immediate: Boolean = false, status: String? = null) {
             val minIntervalMs = 55L
             synchronized(streamLock) {
-                if (stopRequested || streamGeneration.get() != myGen) return
+                if (stopRequested || !isStillCurrentHandle()) return
                 if (status != null) {
                     latestStatusText = status
                 }
@@ -423,21 +505,17 @@ internal fun StudioViewModel.startAssistantGeneration(baseConv: Conversation, co
         }
 
         fun updateAgentNotification(detail: String, forceNotif: Boolean = false) {
-            if (stopRequested || streamGeneration.get() != myGen) return
-            val nowMs = System.currentTimeMillis()
-            if (!forceNotif && nowMs - lastNotifUpdateAt < 1800L) return
-            lastNotifUpdateAt = nowMs
-            val modeTitle = if (workingConv.builderMode == BuilderMode.EMERGENT) {
-                "Emergent Agent • ${workingConv.title.take(28)}"
-            } else {
-                "Adam Studio AI • ${workingConv.title.take(28)}"
-            }
-            AgentForegroundService.startOrUpdate(getApplication(), modeTitle, detail)
+            if (stopRequested || !isStillCurrentHandle()) return
+            refreshForegroundServiceNotification(detailHint = detail, force = forceNotif)
         }
 
         try {
-            settingsStore.saveActiveConversationId(initialConv.id)
-            repository.saveConversation(initialConv)
+            if (isNewConversation && activeConversationId.value == targetConvId) {
+                settingsStore.saveActiveConversationId(targetConvId)
+            }
+            convMutationLocks.computeIfAbsent(targetConvId) { Mutex() }.withLock {
+                repository.saveConversation(initialConv)
+            }
 
             val initialWsFiles = baseConv.workspace?.files.orEmpty()
             if (workingConv.builderMode == BuilderMode.EMERGENT && initialWsFiles.isNotEmpty()) {
@@ -718,11 +796,11 @@ internal fun StudioViewModel.startAssistantGeneration(baseConv: Conversation, co
                     SoundChimePlayer.playCompletionChime()
                 }
             }
-            if (finishedWithError == null && settings.value.autoOpenArtifacts) {
+            if (finishedWithError == null && settings.value.autoOpenArtifacts && activeConversationId.value == targetConvId) {
                 val arts = withContext(Dispatchers.Default) {
                     ArtifactEngine.extractArtifactsFromMarkdown(assistantMsgId, finalSnapshotContent)
                 }
-                if (arts.isNotEmpty()) _activeArtifact.value = arts.first()
+                if (arts.isNotEmpty()) setActiveArtifactFor(targetConvId, arts.first())
             }
         } catch (_: CancellationException) {
             synchronized(streamLock) {
@@ -773,14 +851,15 @@ internal fun StudioViewModel.startAssistantGeneration(baseConv: Conversation, co
                 )
             }
         } finally {
-            if (streamGeneration.get() == myGen) {
-                activeCheckpointFlusher = null
-                activeStopImmediateHook = null
-                pendingEmitJob?.cancel()
-                pendingCheckpointJob?.cancel()
-                AgentForegroundService.stop(getApplication())
-                _streamState.value = ActiveStreamState()
+            pendingEmitJob?.cancel()
+            pendingCheckpointJob?.cancel()
+            handle.checkpointFlusher = null
+            handle.stopImmediateHook = null
+            val removedThis = streamHandles.remove(targetConvId, handle)
+            if (removedThis) {
+                sessionRegistry.clearStreamStateIfMatches(targetConvId, assistantMsgId)
             }
+            refreshForegroundServiceNotification(force = true)
         }
     }
 }

@@ -76,6 +76,7 @@ import com.adamstudio.workspace.ui.theme.LocalStudioDensity
 internal fun SidebarConversationRow(
     conv: Conversation,
     isActive: Boolean,
+    isStreaming: Boolean = false,
     searchQuery: String,
     onClick: () -> Unit,
     onTogglePin: () -> Unit,
@@ -230,6 +231,35 @@ internal fun SidebarConversationRow(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
+
+                        if (isStreaming) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = rowAccent.copy(alpha = 0.16f),
+                                border = BorderStroke(1.dp, rowAccent.copy(alpha = 0.45f)),
+                                modifier = Modifier.testTag("sidebar_conv_streaming_${conv.id}"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .background(rowAccent, CircleShape),
+                                    )
+                                    Text(
+                                        text = "LIVE",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontSize = 8.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = rowAccent,
+                                    )
+                                }
+                            }
+                        }
 
                         Text(
                             text = StudioFormatUtils.formatRelativeShort(conv.updatedAt),

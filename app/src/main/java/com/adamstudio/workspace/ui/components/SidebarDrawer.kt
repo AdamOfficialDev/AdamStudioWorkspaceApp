@@ -116,6 +116,7 @@ import java.util.Locale
 fun SidebarContent(
     groups: List<SidebarGroup>,
     activeConversationId: String?,
+    activeStreamingConvIds: Set<String> = emptySet(),
     searchQuery: String,
     activeFilter: SidebarFilter,
     skin: ThemeSkin,
@@ -607,6 +608,7 @@ fun SidebarContent(
                             SidebarConversationRow(
                                 conv = conv,
                                 isActive = conv.id == activeConversationId,
+                                isStreaming = activeStreamingConvIds.contains(conv.id),
                                 searchQuery = searchQuery,
                                 onClick = { onSelectConversation(conv.id) },
                                 onTogglePin = { onTogglePin(conv.id) },

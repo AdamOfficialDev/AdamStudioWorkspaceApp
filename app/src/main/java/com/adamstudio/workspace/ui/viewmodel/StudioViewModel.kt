@@ -56,10 +56,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
@@ -80,14 +83,22 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     internal val speechHelper = AndroidSpeechHelper(application)
     internal val ttsController = StudioTtsController(application)
 
+    internal val sessionRegistry = StudioSessionRegistry()
+
     val settings: StateFlow<AppSettings> = settingsStore.settingsFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings())
 
     val conversations: StateFlow<List<Conversation>> = repository.conversationsFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    val activeConversationId: StateFlow<String?> = settingsStore.activeConversationIdFlow
-        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    val activeConversationId: StateFlow<String?> = sessionRegistry.activeConversationId.asStateFlow()
+
+    val activeSessionKey: StateFlow<String> = combine(
+        activeConversationId,
+        sessionRegistry.activeNewSessionKey,
+    ) { id, newKey ->
+        id ?: newKey
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, sessionRegistry.currentSessionKey())
 
     val activeModelId: StateFlow<String> = settingsStore.activeModelIdFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, ModelCatalog.DEFAULT_MODEL_ID)
@@ -99,8 +110,19 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         if (activeId == null) null else list.find { it.id == activeId }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
-    internal val _streamState = MutableStateFlow(ActiveStreamState())
-    val streamState: StateFlow<ActiveStreamState> = _streamState.asStateFlow()
+    val streamStatesByConv: StateFlow<Map<String, ActiveStreamState>> =
+        sessionRegistry.streamStatesByConv.asStateFlow()
+
+    val activeStreamingConvIds: StateFlow<Set<String>> = streamStatesByConv
+        .map { map -> map.filterValues { it.isStreaming }.keys }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+
+    val streamState: StateFlow<ActiveStreamState> = combine(
+        streamStatesByConv,
+        activeConversationId,
+    ) { map, activeId ->
+        if (activeId == null) ActiveStreamState() else map[activeId] ?: ActiveStreamState()
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, ActiveStreamState())
 
     internal val _keyPoolSummary = MutableStateFlow<KeyPoolStatusSummary?>(null)
     val keyPoolSummary: StateFlow<KeyPoolStatusSummary?> = _keyPoolSummary.asStateFlow()
@@ -360,12 +382,18 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         )
     )
 
-    internal val terminalEntriesByConv = ConcurrentHashMap<String, List<TerminalEntry>>()
-    internal val terminalCwdByConv = ConcurrentHashMap<String, String>()
-    internal val commandHistoryByConv = ConcurrentHashMap<String, List<String>>()
-    internal val vmTelemetryByConv = ConcurrentHashMap<String, DaytonaVmTelemetry>()
-    internal val vmTelemetryHistoryByConv = ConcurrentHashMap<String, List<DaytonaVmTelemetry>>()
-    internal val vmTelemetryErrorByConv = ConcurrentHashMap<String, String>()
+    internal val terminalEntriesByConv: ConcurrentHashMap<String, List<TerminalEntry>>
+        get() = sessionRegistry.terminalEntriesByConv
+    internal val terminalCwdByConv: ConcurrentHashMap<String, String>
+        get() = sessionRegistry.terminalCwdByConv
+    internal val commandHistoryByConv: ConcurrentHashMap<String, List<String>>
+        get() = sessionRegistry.commandHistoryByConv
+    internal val vmTelemetryByConv: ConcurrentHashMap<String, DaytonaVmTelemetry>
+        get() = sessionRegistry.vmTelemetryByConv
+    internal val vmTelemetryHistoryByConv: ConcurrentHashMap<String, List<DaytonaVmTelemetry>>
+        get() = sessionRegistry.vmTelemetryHistoryByConv
+    internal val vmTelemetryErrorByConv: ConcurrentHashMap<String, String>
+        get() = sessionRegistry.vmTelemetryErrorByConv
 
     internal val _terminalEntries = MutableStateFlow(defaultTerminalWelcomeEntries())
     val terminalEntries: StateFlow<List<TerminalEntry>> = _terminalEntries.asStateFlow()
@@ -406,22 +434,42 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     internal val _highlightedMessageId = MutableStateFlow<String?>(null)
     val highlightedMessageId: StateFlow<String?> = _highlightedMessageId.asStateFlow()
 
-    internal var streamJob: Job? = null
+    internal class StreamSessionHandle(
+        val conversationId: String,
+        val generation: Long,
+        @Volatile var job: Job? = null,
+        @Volatile var stopImmediateHook: (() -> Unit)? = null,
+        @Volatile var checkpointFlusher: (suspend () -> Unit)? = null,
+    )
+
+    internal val streamHandles = ConcurrentHashMap<String, StreamSessionHandle>()
     internal val streamGeneration = AtomicLong(0L)
+    internal val convMutationLocks = ConcurrentHashMap<String, Mutex>()
     @Volatile
-    internal var activeStopImmediateHook: (() -> Unit)? = null
+    internal var userChangedSessionSinceInit = false
+
     internal var recordingTimerJob: Job? = null
     internal var usingAndroidRecognizer = false
     @Volatile
-    internal var activeCheckpointFlusher: (suspend () -> Unit)? = null
+    internal var recordingOriginSessionKey: String? = null
+    internal val sttGeneration = AtomicLong(0L)
     internal val persistenceFallbackScope = CoroutineScope(Dispatchers.IO + NonCancellable)
+    @Volatile
+    internal var lastGlobalNotifUpdateAt = 0L
 
     init {
         ttsController.setStateListener { playingId ->
             _playingTtsMessageId.value = playingId
         }
-        AgentForegroundService.stopStreamHandler = { stopStreaming() }
+        AgentForegroundService.stopStreamHandler = { stopAllStreaming() }
         runCatching { WorkspaceSyncWorker.schedulePeriodicSync(getApplication()) }
+        viewModelScope.launch {
+            val savedId = runCatching { settingsStore.activeConversationIdFlow.first() }.getOrNull()
+            if (!userChangedSessionSinceInit && savedId != null) {
+                sessionRegistry.selectConversation(savedId)
+                syncActiveSessionUiState()
+            }
+        }
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { settingsStore.migratePlaintextSecretsIfNeeded() }
             val recovered = runCatching { repository.recoverInterruptedStreams() }.getOrDefault(0)
@@ -439,14 +487,36 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
         viewModelScope.launch {
-            activeConversationId.collect { convId ->
-                syncActiveConversationShellState(convId)
+            activeSessionKey.collect {
+                syncActiveSessionUiState()
             }
         }
     }
 
-    internal fun syncActiveConversationShellState(convId: String?) {
-        val key = convId ?: "__new__"
+    internal fun currentSessionKey(): String = sessionRegistry.currentSessionKey()
+
+    internal fun syncActiveSessionUiState() {
+        val key = currentSessionKey()
+        val composer = sessionRegistry.getComposerState(key)
+        val convBuilderMode = if (key == activeConversationId.value) {
+            conversations.value.find { it.id == key }?.builderMode
+        } else {
+            null
+        }
+        _builderModeDraft.value = convBuilderMode ?: composer.builderMode
+        _composerDraft.value = composer.draft
+        _previousDraftBeforeEnhance.value = composer.previousDraftBeforeEnhance
+        _isEnhancingPrompt.value = composer.isEnhancingPrompt
+        _composerAttachments.value = composer.attachments
+        _visualTarget.value = composer.visualTarget
+
+        val transcribingStatus = sessionRegistry.transcribingStatusBySession[key]
+        _isTranscribing.value = transcribingStatus != null
+        _transcribeStatus.value = transcribingStatus.orEmpty()
+
+        _activeArtifact.value = sessionRegistry.getActiveArtifact(key)
+        _workspaceSheetOpen.value = sessionRegistry.isWorkspaceSheetOpen(key)
+
         val cwd = terminalCwdByConv[key] ?: "~/adam-app"
         _terminalCwd.value = cwd
         _terminalEntries.value = terminalEntriesByConv[key] ?: defaultTerminalWelcomeEntries(cwd)
@@ -454,12 +524,137 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         _vmTelemetry.value = vmTelemetryByConv[key]
         _vmTelemetryHistory.value = vmTelemetryHistoryByConv[key].orEmpty()
         _vmTelemetryError.value = vmTelemetryErrorByConv[key]
+        _vmTelemetryLoading.value = sessionRegistry.isVmTelemetryLoading(key)
+
+        val daytonaLabel = sessionRegistry.daytonaBusyLabelByConv[key]
+        _daytonaBusy.value = daytonaLabel != null
+        _daytonaCommandLabel.value = daytonaLabel.orEmpty()
+
+        val compactProgress = sessionRegistry.contextCompactProgressByConv[key]
+        _contextCompacting.value = compactProgress != null
+        _contextCompactProgress.value = compactProgress.orEmpty()
+    }
+
+    internal fun mutateComposerStateFor(
+        sessionKey: String,
+        transform: (SessionComposerState) -> SessionComposerState,
+    ): SessionComposerState {
+        val updated = sessionRegistry.mutateComposerState(sessionKey, transform)
+        if (sessionKey == currentSessionKey()) {
+            _builderModeDraft.value = updated.builderMode
+            _composerDraft.value = updated.draft
+            _previousDraftBeforeEnhance.value = updated.previousDraftBeforeEnhance
+            _isEnhancingPrompt.value = updated.isEnhancingPrompt
+            _composerAttachments.value = updated.attachments
+            _visualTarget.value = updated.visualTarget
+        }
+        return updated
+    }
+
+    internal fun setTranscribingFor(sessionKey: String, active: Boolean, status: String = "") {
+        if (active) {
+            sessionRegistry.transcribingStatusBySession[sessionKey] = status
+        } else {
+            sessionRegistry.transcribingStatusBySession.remove(sessionKey)
+        }
+        if (sessionKey == currentSessionKey()) {
+            _isTranscribing.value = active
+            _transcribeStatus.value = if (active) status else ""
+        }
+    }
+
+    internal fun setActiveArtifactFor(sessionKey: String, artifact: ArtifactItem?) {
+        sessionRegistry.setActiveArtifact(sessionKey, artifact)
+        if (sessionKey == currentSessionKey()) {
+            _activeArtifact.value = artifact
+        }
+    }
+
+    internal fun setWorkspaceSheetOpenFor(sessionKey: String, open: Boolean) {
+        sessionRegistry.setWorkspaceSheetOpen(sessionKey, open)
+        if (sessionKey == currentSessionKey()) {
+            _workspaceSheetOpen.value = open
+        }
+    }
+
+    internal fun setDaytonaBusyFor(sessionKey: String, busy: Boolean, label: String = "") {
+        sessionRegistry.setDaytonaBusy(sessionKey, busy, label)
+        if (sessionKey == currentSessionKey()) {
+            _daytonaBusy.value = busy
+            _daytonaCommandLabel.value = if (busy) label else ""
+        }
+    }
+
+    internal fun setVmTelemetryLoadingFor(sessionKey: String, loading: Boolean) {
+        sessionRegistry.setVmTelemetryLoading(sessionKey, loading)
+        if (sessionKey == currentSessionKey()) {
+            _vmTelemetryLoading.value = loading
+        }
+    }
+
+    internal fun setContextCompactingFor(sessionKey: String, compacting: Boolean, progress: String = "") {
+        sessionRegistry.setContextCompacting(sessionKey, compacting, progress)
+        if (sessionKey == currentSessionKey()) {
+            _contextCompacting.value = compacting
+            _contextCompactProgress.value = if (compacting) progress else ""
+        }
+    }
+
+    internal suspend fun updateConversationById(
+        convId: String,
+        fallback: Conversation? = null,
+        transform: (Conversation) -> Conversation,
+    ): Conversation? {
+        val lock = convMutationLocks.computeIfAbsent(convId) { Mutex() }
+        return lock.withLock {
+            val base = conversations.value.find { it.id == convId } ?: fallback ?: return@withLock null
+            val next = transform(base)
+            repository.saveConversation(next)
+            next
+        }
+    }
+
+    internal fun refreshForegroundServiceNotification(
+        detailHint: String? = null,
+        force: Boolean = false,
+    ) {
+        val activeStreams = sessionRegistry.streamStatesByConv.value.values.filter { it.isStreaming }
+        if (activeStreams.isEmpty() && streamHandles.isEmpty()) {
+            AgentForegroundService.stop(getApplication())
+            return
+        }
+        val nowMs = System.currentTimeMillis()
+        if (!force && nowMs - lastGlobalNotifUpdateAt < 1600L) return
+        lastGlobalNotifUpdateAt = nowMs
+
+        val count = max(activeStreams.size, streamHandles.size)
+        if (count <= 1) {
+            val single = activeStreams.firstOrNull()
+            val conv = single?.let { s -> conversations.value.find { it.id == s.conversationId } }
+            val title = if (conv?.builderMode == BuilderMode.EMERGENT) {
+                "Emergent Agent • ${conv.title.take(28)}"
+            } else {
+                "Adam Studio AI • ${(conv?.title ?: "Sesi Aktif").take(28)}"
+            }
+            val detail = detailHint ?: single?.statusText?.takeIf { it.isNotBlank() }
+                ?: "Menyinkronkan respons & file workspace ke database lokal…"
+            AgentForegroundService.startOrUpdate(getApplication(), title, detail)
+        } else {
+            val names = activeStreams.mapNotNull { s ->
+                conversations.value.find { it.id == s.conversationId }?.title?.take(16)
+            }.distinct().take(3).joinToString(", ")
+            val detail = detailHint ?: if (names.isNotBlank()) "Aktif: $names" else "Menyinkronkan beberapa sesi secara paralel…"
+            AgentForegroundService.startOrUpdate(getApplication(), "$count sesi AI berjalan paralel", detail)
+        }
     }
 
     fun flushActiveStreamCheckpoint() {
-        val flusher = activeCheckpointFlusher ?: return
+        val flushers = streamHandles.values.toList().mapNotNull { it.checkpointFlusher }
+        if (flushers.isEmpty()) return
         persistenceFallbackScope.launch {
-            runCatching { flusher() }
+            flushers.forEach { flusher ->
+                runCatching { flusher() }
+            }
         }
     }
 
@@ -467,11 +662,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         super.onCleared()
         flushActiveStreamCheckpoint()
         AgentForegroundService.stopStreamHandler = null
-        AgentForegroundService.stop(getApplication())
-        geminiEngine.cancelActiveRequests()
-        daytonaClient.cancelActiveRequests()
-        gitHubClient.cancelActiveRequests()
-        streamJob?.cancel()
+        stopAllStreaming()
         wavRecorder.cancel()
         speechHelper.stop()
         ttsController.shutdown()
@@ -502,17 +693,18 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updateComposerDraft(text: String) {
-        _composerDraft.value = text
+        mutateComposerStateFor(currentSessionKey()) { it.copy(draft = text) }
     }
 
     fun clearVisualTarget() {
-        _visualTarget.value = null
+        mutateComposerStateFor(currentSessionKey()) { it.copy(visualTarget = null) }
     }
 
-    fun attachVisualTarget(target: VisualTarget) {
-        _visualTarget.value = target
-        _activeArtifact.value = null
-        _workspaceSheetOpen.value = false
+    fun attachVisualTarget(target: VisualTarget, targetSessionKey: String? = null) {
+        val key = targetSessionKey ?: currentSessionKey()
+        mutateComposerStateFor(key) { it.copy(visualTarget = target) }
+        setActiveArtifactFor(key, null)
+        setWorkspaceSheetOpenFor(key, false)
         showToast("Elemen <${target.selector}> ditandai ke Composer")
     }
 
@@ -525,13 +717,15 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             "\n\n"
         }
-        val prev = _composerDraft.value.trimEnd()
-        _composerDraft.value = if (prev.isNotEmpty()) "$prev\n\n$quoted$suffix" else "$quoted$suffix"
+        mutateComposerStateFor(currentSessionKey()) { cur ->
+            val prev = cur.draft.trimEnd()
+            cur.copy(draft = if (prev.isNotEmpty()) "$prev\n\n$quoted$suffix" else "$quoted$suffix")
+        }
         showToast(if (explainMode) "Dimasukkan ke Composer untuk dijelaskan" else "Kutipan disisipkan ke Composer")
     }
 
     fun setComposerDraftFromTemplate(template: String) {
-        _composerDraft.value = template
+        mutateComposerStateFor(currentSessionKey()) { it.copy(draft = template) }
     }
 
     fun clearPendingJumpMessage() {
@@ -543,6 +737,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun selectConversation(id: String?, searchQuery: String = "") {
+        userChangedSessionSinceInit = true
+        val previousId = activeConversationId.value
+        if (id != previousId) {
+            cancelRecording()
+        }
         val cleanQuery = searchQuery.trim()
         val matchedId = if (id != null && cleanQuery.isNotEmpty()) {
             conversations.value.find { it.id == id }?.let { conv ->
@@ -553,40 +752,42 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         }
         _jumpToMessageId.value = matchedId
         _highlightedMessageId.value = matchedId
+        sessionRegistry.selectConversation(id)
+        syncActiveSessionUiState()
         viewModelScope.launch {
             settingsStore.saveActiveConversationId(id)
         }
-        _activeArtifact.value = null
-        _workspaceSheetOpen.value = false
     }
 
     fun newConversation() {
+        userChangedSessionSinceInit = true
+        cancelRecording()
         _jumpToMessageId.value = null
         _highlightedMessageId.value = null
+        sessionRegistry.startFreshNewSession()
+        syncActiveSessionUiState()
         viewModelScope.launch {
             settingsStore.saveActiveConversationId(null)
         }
-        _activeArtifact.value = null
-        _workspaceSheetOpen.value = false
-        _visualTarget.value = null
     }
 
     fun switchBuilderMode(mode: BuilderMode) {
-        _builderModeDraft.value = mode
-        val current = activeConversation.value ?: return
-        val updatedWs = if (mode == BuilderMode.EMERGENT && current.workspace == null) {
-            WorkspaceEngine.createEmptyWorkspace()
-        } else {
-            current.workspace
-        }
+        val targetKey = currentSessionKey()
+        mutateComposerStateFor(targetKey) { it.copy(builderMode = mode) }
+        val current = activeConversation.value?.takeIf { it.id == targetKey } ?: return
         viewModelScope.launch {
-            repository.saveConversation(
-                current.copy(
+            updateConversationById(current.id, fallback = current) { latest ->
+                val updatedWs = if (mode == BuilderMode.EMERGENT && latest.workspace == null) {
+                    WorkspaceEngine.createEmptyWorkspace()
+                } else {
+                    latest.workspace
+                }
+                latest.copy(
                     builderMode = mode,
                     workspace = updatedWs,
                     updatedAt = System.currentTimeMillis(),
                 )
-            )
+            }
         }
     }
 
@@ -655,28 +856,29 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun deleteConversation(id: String) {
-        terminalEntriesByConv.remove(id)
-        terminalCwdByConv.remove(id)
-        commandHistoryByConv.remove(id)
-        vmTelemetryByConv.remove(id)
-        vmTelemetryHistoryByConv.remove(id)
-        vmTelemetryErrorByConv.remove(id)
+        stopStreaming(id)
+        sessionRegistry.removeSession(id)
+        convMutationLocks.remove(id)
+        if (activeConversationId.value == id) {
+            userChangedSessionSinceInit = true
+            sessionRegistry.startFreshNewSession()
+        }
+        syncActiveSessionUiState()
         viewModelScope.launch {
             repository.deleteConversation(id)
-            if (activeConversationId.value == id) {
+            if (activeConversationId.value == null) {
                 settingsStore.saveActiveConversationId(null)
             }
         }
     }
 
     fun clearAllConversations() {
-        terminalEntriesByConv.clear()
-        terminalCwdByConv.clear()
-        commandHistoryByConv.clear()
-        vmTelemetryByConv.clear()
-        vmTelemetryHistoryByConv.clear()
-        vmTelemetryErrorByConv.clear()
-        syncActiveConversationShellState(null)
+        userChangedSessionSinceInit = true
+        cancelRecording()
+        stopAllStreaming()
+        sessionRegistry.clearAll()
+        convMutationLocks.clear()
+        syncActiveSessionUiState()
         viewModelScope.launch {
             repository.clearAllConversations()
             settingsStore.saveActiveConversationId(null)
@@ -721,9 +923,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun enhanceDraftPrompt() = enhanceDraftPromptImpl()
 
     fun undoEnhancedPrompt() {
-        _previousDraftBeforeEnhance.value?.let { prev ->
-            _composerDraft.value = prev
-            _previousDraftBeforeEnhance.value = null
+        mutateComposerStateFor(currentSessionKey()) { cur ->
+            val prev = cur.previousDraftBeforeEnhance ?: return@mutateComposerStateFor cur
+            cur.copy(draft = prev, previousDraftBeforeEnhance = null)
         }
     }
 
@@ -735,54 +937,92 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun removeAttachment(id: String) {
-        _composerAttachments.value = _composerAttachments.value.filterNot { it.id == id }
+        mutateComposerStateFor(currentSessionKey()) { cur ->
+            cur.copy(attachments = cur.attachments.filterNot { it.id == id })
+        }
     }
 
     fun addAttachmentsFromUris(uris: List<Uri>) = addAttachmentsFromUrisImpl(uris)
     fun handleIncomingShareIntent(intent: Intent?) = handleIncomingShareIntentImpl(intent)
 
     // Core Chat Streaming & Emergent Loop
-    fun sendMessage(overrideText: String? = null) = sendMessageImpl(overrideText)
-    fun submitEmergentClarification(messageId: String, summaryText: String) =
-        submitEmergentClarificationImpl(messageId, summaryText)
-    fun continueFromMessage(messageId: String) = continueFromMessageImpl(messageId)
-    fun editAndResendMessage(messageId: String, editedText: String) =
-        editAndResendMessageImpl(messageId, editedText)
-    fun regenerateFromAssistant(assistantMsgId: String) = regenerateFromAssistantImpl(assistantMsgId)
-    fun fixErrorWithAi(errorMsg: String, contextTitle: String) = fixErrorWithAiImpl(errorMsg, contextTitle)
+    fun sendMessage(overrideText: String? = null, targetConversationId: String? = null) =
+        sendMessageImpl(overrideText, targetConversationId)
+    fun submitEmergentClarification(
+        messageId: String,
+        summaryText: String,
+        targetConversationId: String? = activeConversationId.value,
+    ) = submitEmergentClarificationImpl(messageId, summaryText, targetConversationId)
+    fun continueFromMessage(
+        messageId: String,
+        targetConversationId: String? = activeConversationId.value,
+    ) = continueFromMessageImpl(messageId, targetConversationId)
+    fun editAndResendMessage(
+        messageId: String,
+        editedText: String,
+        targetConversationId: String? = activeConversationId.value,
+    ) = editAndResendMessageImpl(messageId, editedText, targetConversationId)
+    fun regenerateFromAssistant(
+        assistantMsgId: String,
+        targetConversationId: String? = activeConversationId.value,
+    ) = regenerateFromAssistantImpl(assistantMsgId, targetConversationId)
+    fun fixErrorWithAi(
+        errorMsg: String,
+        contextTitle: String,
+        targetConversationId: String? = activeConversationId.value,
+    ) = fixErrorWithAiImpl(errorMsg, contextTitle, targetConversationId)
 
-    fun stopStreaming() {
+    fun stopStreaming(conversationId: String? = activeConversationId.value) {
+        val targetId = conversationId ?: return
+        val handle = streamHandles[targetId] ?: return
+        sessionRegistry.markStreamStopped(targetId)
+        handle.stopImmediateHook?.invoke()
+        handle.job?.cancel()
+        refreshForegroundServiceNotification(force = true)
+    }
+
+    fun stopAllStreaming() {
         streamGeneration.incrementAndGet()
-        val cur = _streamState.value
-        if (cur.isStreaming) {
-            _streamState.value = cur.copy(isStreaming = false, statusText = "Dihentikan")
+        val handles = streamHandles.values.toList()
+        handles.forEach { handle ->
+            sessionRegistry.markStreamStopped(handle.conversationId)
+            handle.stopImmediateHook?.invoke()
         }
-        activeStopImmediateHook?.invoke()
         geminiEngine.cancelActiveRequests()
         daytonaClient.cancelActiveRequests()
         gitHubClient.cancelActiveRequests()
-        streamJob?.cancel()
+        handles.forEach { it.job?.cancel() }
+        streamHandles.clear()
         AgentForegroundService.stop(getApplication())
     }
 
     // Artifacts & Emergent Workspace IDE Actions
-    fun openArtifact(artifact: ArtifactItem) {
-        _activeArtifact.value = artifact
+    fun openArtifact(artifact: ArtifactItem, targetSessionKey: String? = null) {
+        setActiveArtifactFor(targetSessionKey ?: currentSessionKey(), artifact)
     }
 
-    fun closeArtifact() {
-        _activeArtifact.value = null
+    fun closeArtifact(targetSessionKey: String? = null) {
+        setActiveArtifactFor(targetSessionKey ?: currentSessionKey(), null)
     }
 
     fun openLatestArtifact() = openLatestArtifactImpl()
-    fun updateArtifactContent(artifact: ArtifactItem, newContent: String) =
-        updateArtifactContentImpl(artifact, newContent)
-    fun iterateArtifactWithAi(artifact: ArtifactItem, instruction: String) =
-        iterateArtifactWithAiImpl(artifact, instruction)
-    fun sendArtifactToWorkspace(artifact: ArtifactItem) = sendArtifactToWorkspaceImpl(artifact)
+    fun updateArtifactContent(
+        artifact: ArtifactItem,
+        newContent: String,
+        targetConversationId: String? = activeConversationId.value,
+    ) = updateArtifactContentImpl(artifact, newContent, targetConversationId)
+    fun iterateArtifactWithAi(
+        artifact: ArtifactItem,
+        instruction: String,
+        targetConversationId: String? = activeConversationId.value,
+    ) = iterateArtifactWithAiImpl(artifact, instruction, targetConversationId)
+    fun sendArtifactToWorkspace(
+        artifact: ArtifactItem,
+        targetConversationId: String? = activeConversationId.value,
+    ) = sendArtifactToWorkspaceImpl(artifact, targetConversationId)
 
-    fun setWorkspaceSheetOpen(open: Boolean) {
-        _workspaceSheetOpen.value = open
+    fun setWorkspaceSheetOpen(open: Boolean, targetSessionKey: String? = null) {
+        setWorkspaceSheetOpenFor(targetSessionKey ?: currentSessionKey(), open)
     }
 
     fun selectWorkspaceActiveFile(path: String) = selectWorkspaceActiveFileImpl(path)
@@ -795,8 +1035,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun askAiAboutWorkspaceFile(path: String) = askAiAboutWorkspaceFileImpl(path)
     fun scaffoldWorkspaceConfigs() = scaffoldWorkspaceConfigsImpl()
     fun buildWorkspaceZipBytes(): ByteArray? = buildWorkspaceZipBytesImpl()
-    fun saveImageAttachmentToWorkspaceAssets(attachment: Attachment) =
-        saveImageAttachmentToWorkspaceAssetsImpl(attachment)
+    fun saveImageAttachmentToWorkspaceAssets(
+        attachment: Attachment,
+        targetConversationId: String? = activeConversationId.value,
+    ) = saveImageAttachmentToWorkspaceAssetsImpl(attachment, targetConversationId)
 
     // Daytona Cloud VM Terminal & Live Preview
     fun clearTerminal() = clearTerminalImpl()
@@ -809,7 +1051,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun attachDaytonaSandbox(sandboxId: String, port: Int = 5173) = attachDaytonaSandboxImpl(sandboxId, port)
     suspend fun deleteDaytonaSandbox(sandboxId: String): Boolean = deleteDaytonaSandboxImpl(sandboxId)
     suspend fun listDaytonaSandboxes(): List<DaytonaSandboxSummary> = listDaytonaSandboxesImpl()
-    fun inspectDaytonaVm(silent: Boolean = false) = inspectDaytonaVmImpl(silent)
+    fun inspectDaytonaVm(
+        silent: Boolean = false,
+        targetConversationId: String? = activeConversationId.value,
+    ) = inspectDaytonaVmImpl(silent, targetConversationId)
     suspend fun startDaytonaSandboxById(sandboxId: String): Boolean = startDaytonaSandboxByIdImpl(sandboxId)
     suspend fun readDaytonaEnv(): Result<String> = readDaytonaEnvImpl()
     suspend fun saveDaytonaEnv(content: String): Result<Unit> = saveDaytonaEnvImpl(content)

@@ -1,11 +1,22 @@
 package com.adamstudio.workspace.ui.viewmodel
 
 import com.adamstudio.workspace.data.model.ArtifactItem
+import com.adamstudio.workspace.data.model.Attachment
 import com.adamstudio.workspace.data.model.BuilderMode
 import com.adamstudio.workspace.data.model.Conversation
 import com.adamstudio.workspace.data.model.VirtualWorkspace
+import com.adamstudio.workspace.data.model.VisualTarget
 import com.adamstudio.workspace.domain.SidebarDateBucket
 import com.adamstudio.workspace.domain.SidebarFilter
+
+data class SessionComposerState(
+    val draft: String = "",
+    val previousDraftBeforeEnhance: String? = null,
+    val isEnhancingPrompt: Boolean = false,
+    val attachments: List<Attachment> = emptyList(),
+    val visualTarget: VisualTarget? = null,
+    val builderMode: BuilderMode = BuilderMode.CHAT,
+)
 
 sealed interface StudioDialog {
     data object ModelSelector : StudioDialog

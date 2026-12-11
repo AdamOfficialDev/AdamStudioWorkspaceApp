@@ -14,11 +14,16 @@ internal fun StudioViewModel.openLatestArtifactImpl() {
     val conv = activeConversation.value ?: return
     val all = conv.messages.filter { it.role == "assistant" }
         .flatMap { ArtifactEngine.extractArtifactsFromMarkdown(it.id, it.content) }
-    if (all.isNotEmpty()) _activeArtifact.value = all.last()
+    if (all.isNotEmpty()) setActiveArtifactFor(conv.id, all.last())
 }
 
-internal fun StudioViewModel.updateArtifactContentImpl(artifact: ArtifactItem, newContent: String) {
-    val conv = activeConversation.value ?: return
+internal fun StudioViewModel.updateArtifactContentImpl(
+    artifact: ArtifactItem,
+    newContent: String,
+    targetConversationId: String? = activeConversationId.value,
+) {
+    val targetId = targetConversationId ?: activeConversationId.value ?: return
+    val conv = conversations.value.find { it.id == targetId } ?: return
     val msgId = artifact.id.substringBefore("-artifact-", "")
     if (msgId.isBlank()) return
     val targetMsg = conv.messages.find { it.id == msgId } ?: return
@@ -41,24 +46,29 @@ internal fun StudioViewModel.updateArtifactContentImpl(artifact: ArtifactItem, n
         return
     }
     val nextArtifact = artifact.copy(content = newContent)
-    _activeArtifact.value = nextArtifact
+    setActiveArtifactFor(targetId, nextArtifact)
     viewModelScope.launch {
-        repository.saveConversation(
-            conv.copy(
-                messages = conv.messages.map { m ->
+        updateConversationById(targetId, fallback = conv) { latest ->
+            latest.copy(
+                messages = latest.messages.map { m ->
                     if (m.id == msgId) m.copy(content = updatedMarkdown) else m
                 },
                 updatedAt = System.currentTimeMillis(),
             )
-        )
+        }
         showToast("Perubahan kode artifact disimpan")
     }
 }
 
-internal fun StudioViewModel.iterateArtifactWithAiImpl(artifact: ArtifactItem, instruction: String) {
+internal fun StudioViewModel.iterateArtifactWithAiImpl(
+    artifact: ArtifactItem,
+    instruction: String,
+    targetConversationId: String? = activeConversationId.value,
+) {
     val clean = instruction.trim()
     if (clean.isEmpty()) return
-    _activeArtifact.value = null
+    val targetKey = targetConversationId ?: currentSessionKey()
+    setActiveArtifactFor(targetKey, null)
     val lang = artifact.language.ifBlank { "text" }
     val prompt = """Perbarui artifact `${artifact.title}` sesuai instruksi berikut:
 $clean
@@ -67,11 +77,15 @@ Kode saat ini:
 ```$lang
 ${artifact.content.take(12_000)}
 ```"""
-    sendMessage(overrideText = prompt)
+    sendMessageImpl(overrideText = prompt, targetConversationId = targetConversationId)
 }
 
-internal fun StudioViewModel.sendArtifactToWorkspaceImpl(artifact: ArtifactItem) {
-    val conv = activeConversation.value ?: return
+internal fun StudioViewModel.sendArtifactToWorkspaceImpl(
+    artifact: ArtifactItem,
+    targetConversationId: String? = activeConversationId.value,
+) {
+    val targetId = targetConversationId ?: activeConversationId.value ?: return
+    val conv = conversations.value.find { it.id == targetId } ?: return
     val ext = ArtifactEngine.getExtensionForLanguage(artifact.language)
     val targetPath = when (ext) {
         "html", "htm" -> "index.html"
@@ -81,11 +95,13 @@ internal fun StudioViewModel.sendArtifactToWorkspaceImpl(artifact: ArtifactItem)
         "js" -> "app.js"
         else -> "${artifact.title.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').ifBlank { "artifact" }}.$ext"
     }
-    val nextWs = WorkspaceEngine.upsertWorkspaceFile(conv.workspace, targetPath, artifact.content)
     viewModelScope.launch {
-        repository.saveConversation(conv.copy(workspace = nextWs, updatedAt = System.currentTimeMillis()))
-        _activeArtifact.value = null
-        _workspaceSheetOpen.value = true
+        updateConversationById(targetId, fallback = conv) { latest ->
+            val nextWs = WorkspaceEngine.upsertWorkspaceFile(latest.workspace, targetPath, artifact.content)
+            latest.copy(workspace = nextWs, updatedAt = System.currentTimeMillis())
+        }
+        setActiveArtifactFor(targetId, null)
+        setWorkspaceSheetOpenFor(targetId, true)
         showToast("Dikirim ke Workspace: $targetPath")
     }
 }
@@ -94,32 +110,46 @@ internal fun StudioViewModel.selectWorkspaceActiveFileImpl(path: String) {
     val conv = activeConversation.value ?: return
     val ws = conv.workspace ?: return
     if (!ws.files.containsKey(path)) return
+    val targetId = conv.id
     viewModelScope.launch {
-        repository.saveConversation(conv.copy(workspace = ws.copy(activePath = path)))
+        updateConversationById(targetId, fallback = conv) { latest ->
+            val latestWs = latest.workspace ?: return@updateConversationById latest
+            if (!latestWs.files.containsKey(path)) return@updateConversationById latest
+            latest.copy(workspace = latestWs.copy(activePath = path))
+        }
     }
 }
 
 internal fun StudioViewModel.updateWorkspaceFileContentImpl(path: String, content: String) {
     val conv = activeConversation.value ?: return
-    val nextWs = WorkspaceEngine.upsertWorkspaceFile(conv.workspace, path, content)
+    val targetId = conv.id
     viewModelScope.launch {
-        repository.saveConversation(conv.copy(workspace = nextWs, updatedAt = System.currentTimeMillis()))
+        updateConversationById(targetId, fallback = conv) { latest ->
+            val nextWs = WorkspaceEngine.upsertWorkspaceFile(latest.workspace, path, content)
+            latest.copy(workspace = nextWs, updatedAt = System.currentTimeMillis())
+        }
     }
 }
 
 internal fun StudioViewModel.createWorkspaceFileImpl(path: String) {
     val conv = activeConversation.value ?: return
-    val nextWs = WorkspaceEngine.upsertWorkspaceFile(conv.workspace, path, "")
+    val targetId = conv.id
     viewModelScope.launch {
-        repository.saveConversation(conv.copy(workspace = nextWs, updatedAt = System.currentTimeMillis()))
+        updateConversationById(targetId, fallback = conv) { latest ->
+            val nextWs = WorkspaceEngine.upsertWorkspaceFile(latest.workspace, path, "")
+            latest.copy(workspace = nextWs, updatedAt = System.currentTimeMillis())
+        }
     }
 }
 
 internal fun StudioViewModel.deleteWorkspaceFileImpl(path: String) {
     val conv = activeConversation.value ?: return
-    val nextWs = WorkspaceEngine.removeWorkspaceFile(conv.workspace, path)
+    val targetId = conv.id
     viewModelScope.launch {
-        repository.saveConversation(conv.copy(workspace = nextWs, updatedAt = System.currentTimeMillis()))
+        updateConversationById(targetId, fallback = conv) { latest ->
+            val nextWs = WorkspaceEngine.removeWorkspaceFile(latest.workspace, path)
+            latest.copy(workspace = nextWs, updatedAt = System.currentTimeMillis())
+        }
     }
 }
 
@@ -128,24 +158,35 @@ internal fun StudioViewModel.renameWorkspaceFileImpl(oldPath: String, newRawPath
     val ws = conv.workspace ?: return
     val cleanNew = WorkspaceEngine.normalizeWorkspacePath(newRawPath)
     if (cleanNew.isBlank() || cleanNew == oldPath) return
-    val oldFile = ws.files[oldPath] ?: return
-    var nextWs = WorkspaceEngine.removeWorkspaceFile(ws, oldPath)
-    nextWs = WorkspaceEngine.upsertWorkspaceFile(nextWs, cleanNew, oldFile.content)
-    if (ws.activePath == oldPath) {
-        nextWs = nextWs.copy(activePath = cleanNew)
-    }
+    if (!ws.files.containsKey(oldPath)) return
+    val targetId = conv.id
     viewModelScope.launch {
-        repository.saveConversation(conv.copy(workspace = nextWs, updatedAt = System.currentTimeMillis()))
+        updateConversationById(targetId, fallback = conv) { latest ->
+            val latestWs = latest.workspace ?: return@updateConversationById latest
+            val oldFile = latestWs.files[oldPath] ?: return@updateConversationById latest
+            var nextWs = WorkspaceEngine.removeWorkspaceFile(latestWs, oldPath)
+            nextWs = WorkspaceEngine.upsertWorkspaceFile(nextWs, cleanNew, oldFile.content)
+            if (latestWs.activePath == oldPath) {
+                nextWs = nextWs.copy(activePath = cleanNew)
+            }
+            latest.copy(workspace = nextWs, updatedAt = System.currentTimeMillis())
+        }
         showToast("Dipindahkan ke $cleanNew")
     }
 }
 
 internal fun StudioViewModel.askAiAboutWorkspaceFileImpl(path: String) {
-    val ws = activeConversation.value?.workspace ?: return
+    val conv = activeConversation.value ?: return
+    val ws = conv.workspace ?: return
     val file = ws.files[path] ?: return
+    val originKey = conv.id
     val preview = file.content.lineSequence().take(45).joinToString("\n")
-    _composerDraft.value = "Tolong tinjau dan tingkatkan file `$path` (${file.language}, ${file.content.lines().size} baris) pada workspace:\n```${file.language}\n$preview\n```"
-    _workspaceSheetOpen.value = false
+    mutateComposerStateFor(originKey) { cur ->
+        cur.copy(
+            draft = "Tolong tinjau dan tingkatkan file `$path` (${file.language}, ${file.content.lines().size} baris) pada workspace:\n```${file.language}\n$preview\n```"
+        )
+    }
+    setWorkspaceSheetOpenFor(originKey, false)
 }
 
 internal fun StudioViewModel.scaffoldWorkspaceConfigsImpl() {
@@ -155,22 +196,30 @@ internal fun StudioViewModel.scaffoldWorkspaceConfigsImpl() {
         showToast("Buat minimal satu file aplikasi terlebih dahulu")
         return
     }
-    val entries = WorkspaceEngine.scaffoldRunnableProjectFiles(ws.files, ws.plan?.title)
-    var nextWs = ws
-    var addedCount = 0
-    for ((path, content) in entries) {
-        if (!ws.files.containsKey(path)) {
-            nextWs = WorkspaceEngine.upsertWorkspaceFile(nextWs, path, content)
-            addedCount++
-        }
-    }
-    if (addedCount == 0) {
-        showToast("Konfigurasi runnable (Vite/TS/Tailwind) sudah lengkap")
-        return
-    }
+    val targetId = conv.id
     viewModelScope.launch {
-        repository.saveConversation(conv.copy(workspace = nextWs, updatedAt = System.currentTimeMillis()))
-        showToast("$addedCount file konfigurasi proyek ditambahkan")
+        var addedCount = 0
+        updateConversationById(targetId, fallback = conv) { latest ->
+            val latestWs = latest.workspace ?: return@updateConversationById latest
+            val entries = WorkspaceEngine.scaffoldRunnableProjectFiles(latestWs.files, latestWs.plan?.title)
+            var nextWs = latestWs
+            for ((path, content) in entries) {
+                if (!latestWs.files.containsKey(path)) {
+                    nextWs = WorkspaceEngine.upsertWorkspaceFile(nextWs, path, content)
+                    addedCount++
+                }
+            }
+            if (addedCount > 0) {
+                latest.copy(workspace = nextWs, updatedAt = System.currentTimeMillis())
+            } else {
+                latest
+            }
+        }
+        if (addedCount == 0) {
+            showToast("Konfigurasi runnable (Vite/TS/Tailwind) sudah lengkap")
+        } else {
+            showToast("$addedCount file konfigurasi proyek ditambahkan")
+        }
     }
 }
 
@@ -180,8 +229,12 @@ internal fun StudioViewModel.buildWorkspaceZipBytesImpl(): ByteArray? {
     return WorkspaceEngine.buildProjectZipBytes(ws.files, ws.plan?.title)
 }
 
-internal fun StudioViewModel.saveImageAttachmentToWorkspaceAssetsImpl(attachment: Attachment) {
-    val conv = activeConversation.value ?: run {
+internal fun StudioViewModel.saveImageAttachmentToWorkspaceAssetsImpl(
+    attachment: Attachment,
+    targetConversationId: String? = activeConversationId.value,
+) {
+    val targetId = targetConversationId ?: activeConversationId.value
+    val conv = targetId?.let { id -> conversations.value.find { it.id == id } } ?: run {
         showToast("Buka sesi percakapan terlebih dahulu")
         return
     }
@@ -210,20 +263,19 @@ internal fun StudioViewModel.saveImageAttachmentToWorkspaceAssetsImpl(attachment
         val safeMime = attachment.mimeType.takeIf { it.startsWith("image/", ignoreCase = true) } ?: "image/$safeExt"
         val dataUri = "data:$safeMime;base64,${rawB64.replace(Regex("\\s+"), "")}"
 
-        val baseConv = activeConversation.value ?: conv
-        var nextWs = WorkspaceEngine.upsertWorkspaceFile(
-            baseConv.workspace ?: WorkspaceEngine.createEmptyWorkspace(),
-            targetPath,
-            dataUri,
-        )
-        nextWs = nextWs.copy(activePath = targetPath)
-        repository.saveConversation(
-            baseConv.copy(
+        updateConversationById(conv.id, fallback = conv) { latest ->
+            var nextWs = WorkspaceEngine.upsertWorkspaceFile(
+                latest.workspace ?: WorkspaceEngine.createEmptyWorkspace(),
+                targetPath,
+                dataUri,
+            )
+            nextWs = nextWs.copy(activePath = targetPath)
+            latest.copy(
                 builderMode = BuilderMode.EMERGENT,
                 workspace = nextWs,
                 updatedAt = System.currentTimeMillis(),
             )
-        )
+        }
         showToast("Disimpan ke $targetPath")
     }
 }

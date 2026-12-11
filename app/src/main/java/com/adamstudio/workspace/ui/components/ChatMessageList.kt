@@ -69,6 +69,7 @@ fun ChatMessageList(
     streamState: ActiveStreamState,
     playingTtsMessageId: String?,
     hasWorkspaceFiles: Boolean,
+    conversationId: String? = null,
     workspacePlan: EmergentPlan? = null,
     jumpToMessageId: String? = null,
     highlightedMessageId: String? = null,
@@ -93,7 +94,13 @@ fun ChatMessageList(
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
-    val sessionKey = messages.firstOrNull()?.id
+    val scopedStream = if (conversationId == null || streamState.conversationId == conversationId) {
+        streamState
+    } else {
+        ActiveStreamState()
+    }
+
+    val sessionKey = conversationId ?: messages.firstOrNull()?.id
     var visibleLimit by remember(sessionKey) { mutableIntStateOf(40) }
     val hiddenCount = (messages.size - visibleLimit).coerceAtLeast(0)
     val visibleMessages = remember(messages, visibleLimit) {
@@ -154,10 +161,10 @@ fun ChatMessageList(
         }
     }
 
-    LaunchedEffect(streamState.isStreaming, streamState.messageId) {
-        if (!streamState.isStreaming) return@LaunchedEffect
+    LaunchedEffect(scopedStream.isStreaming, scopedStream.messageId) {
+        if (!scopedStream.isStreaming) return@LaunchedEffect
         snapshotFlow {
-            Triple(streamState.content.length, streamState.thought.length, streamState.toolEvents.size)
+            Triple(scopedStream.content.length, scopedStream.thought.length, scopedStream.toolEvents.size)
         }.collect {
             delay(110)
             val totalItems = listState.layoutInfo.totalItemsCount
@@ -170,17 +177,17 @@ fun ChatMessageList(
         }
     }
 
-    val activeStreamMsgId = if (streamState.isStreaming) streamState.messageId else null
-    val latestPlanMsgId = remember(visibleMessages, streamState.isStreaming, streamState.messageId, streamState.plan) {
+    val activeStreamMsgId = if (scopedStream.isStreaming) scopedStream.messageId else null
+    val latestPlanMsgId = remember(visibleMessages, scopedStream.isStreaming, scopedStream.messageId, scopedStream.plan) {
         visibleMessages.lastOrNull { msg ->
             msg.role == "assistant" && (
-                msg.plan != null || (streamState.isStreaming && streamState.messageId == msg.id && streamState.plan != null)
+                msg.plan != null || (scopedStream.isStreaming && scopedStream.messageId == msg.id && scopedStream.plan != null)
             )
         }?.id
     }
-    val latestPlanRef = remember(visibleMessages, latestPlanMsgId, workspacePlan, streamState.isStreaming, streamState.messageId, streamState.plan) {
+    val latestPlanRef = remember(visibleMessages, latestPlanMsgId, workspacePlan, scopedStream.isStreaming, scopedStream.messageId, scopedStream.plan) {
         when {
-            streamState.isStreaming && streamState.plan != null -> streamState.plan
+            scopedStream.isStreaming && scopedStream.plan != null -> scopedStream.plan
             latestPlanMsgId != null && workspacePlan != null -> workspacePlan
             latestPlanMsgId != null -> visibleMessages.find { it.id == latestPlanMsgId }?.plan
             else -> workspacePlan
@@ -305,18 +312,18 @@ fun ChatMessageList(
                     )
                 } else {
                     val isActiveStreaming = activeStreamMsgId == msg.id
-                    val hasLiveOverlay = isActiveStreaming || (streamState.messageId == msg.id && !msg.stopped)
-                    val effectiveContent = if (hasLiveOverlay) streamState.content else msg.content
-                    val effectiveThought = if (hasLiveOverlay) streamState.thought else msg.thought.orEmpty()
-                    val effectiveTools = if (hasLiveOverlay) streamState.toolEvents else msg.toolEvents.orEmpty()
+                    val hasLiveOverlay = isActiveStreaming || (scopedStream.messageId == msg.id && !msg.stopped)
+                    val effectiveContent = if (hasLiveOverlay) scopedStream.content else msg.content
+                    val effectiveThought = if (hasLiveOverlay) scopedStream.thought else msg.thought.orEmpty()
+                    val effectiveTools = if (hasLiveOverlay) scopedStream.toolEvents else msg.toolEvents.orEmpty()
                     val effectiveAttachments = if (hasLiveOverlay) {
-                        streamState.attachments.ifEmpty { msg.attachments.orEmpty() }
+                        scopedStream.attachments.ifEmpty { msg.attachments.orEmpty() }
                     } else {
                         msg.attachments.orEmpty()
                     }
-                    val effectiveClarification = if (hasLiveOverlay) streamState.clarification else msg.clarification
+                    val effectiveClarification = if (hasLiveOverlay) scopedStream.clarification else msg.clarification
                     val rawEffectivePlan = when {
-                        hasLiveOverlay -> streamState.plan ?: msg.plan
+                        hasLiveOverlay -> scopedStream.plan ?: msg.plan
                         msg.id == latestPlanMsgId && workspacePlan != null -> workspacePlan
                         else -> msg.plan
                     }
@@ -330,15 +337,15 @@ fun ChatMessageList(
                                 rawEffectivePlan.tasks.any { oldT -> latestPlanRef.tasks.any { it.id == oldT.id } }
                             )
                     val effectivePlan = if (isSupersededIncompletePlan) null else rawEffectivePlan
-                    val effectiveGrounding = if (hasLiveOverlay) streamState.grounding else msg.grounding
-                    val effectiveUsage = if (hasLiveOverlay) streamState.usage else msg.usage
-                    val effectiveMetrics = if (hasLiveOverlay) streamState.metrics else msg.metrics
+                    val effectiveGrounding = if (hasLiveOverlay) scopedStream.grounding else msg.grounding
+                    val effectiveUsage = if (hasLiveOverlay) scopedStream.usage else msg.usage
+                    val effectiveMetrics = if (hasLiveOverlay) scopedStream.metrics else msg.metrics
 
                     AssistantMessageCard(
                         message = msg,
                         isStreaming = isActiveStreaming,
                         isHighlighted = isMsgHighlighted,
-                        statusText = if (hasLiveOverlay) streamState.statusText else "",
+                        statusText = if (hasLiveOverlay) scopedStream.statusText else "",
                         content = effectiveContent,
                         thought = effectiveThought,
                         toolEvents = effectiveTools,

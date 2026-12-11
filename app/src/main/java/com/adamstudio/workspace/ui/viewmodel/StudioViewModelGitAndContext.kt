@@ -26,17 +26,35 @@ internal suspend fun StudioViewModel.connectGitHubRepoImpl(
     repo: String,
     branch: String?,
 ): Result<GitHubProjectContext> {
+    val originKey = currentSessionKey()
+    val startConv = activeConversation.value?.takeIf { it.id == originKey }
+    val originComposer = sessionRegistry.getComposerState(originKey)
     val res = gitHubClient.getRepoTree(owner, repo, branch, settings.value.githubToken)
     res.onSuccess { ctx ->
-        val current = activeConversation.value ?: Conversation(
-            id = StudioFormatUtils.generateId(),
-            title = "${ctx.owner}/${ctx.repo}",
-            model = activeModelId.value,
-            personaId = settings.value.activePersonaId,
-            builderMode = _builderModeDraft.value,
-        )
-        repository.saveConversation(current.copy(githubProject = ctx, updatedAt = System.currentTimeMillis()))
-        settingsStore.saveActiveConversationId(current.id)
+        if (startConv != null) {
+            updateConversationById(startConv.id, fallback = startConv) { latest ->
+                latest.copy(githubProject = ctx, updatedAt = System.currentTimeMillis())
+            }
+        } else {
+            val created = Conversation(
+                id = StudioFormatUtils.generateId(),
+                title = "${ctx.owner}/${ctx.repo}",
+                model = activeModelId.value,
+                personaId = settings.value.activePersonaId,
+                builderMode = originComposer.builderMode,
+                workspace = if (originComposer.builderMode == BuilderMode.EMERGENT) WorkspaceEngine.createEmptyWorkspace() else null,
+                githubProject = ctx,
+                updatedAt = System.currentTimeMillis(),
+            )
+            repository.saveConversation(created)
+            sessionRegistry.migrateSession(originKey, created.id)
+            if (currentSessionKey() == originKey) {
+                userChangedSessionSinceInit = true
+                sessionRegistry.selectConversation(created.id)
+                syncActiveSessionUiState()
+                settingsStore.saveActiveConversationId(created.id)
+            }
+        }
     }
     return res
 }
@@ -44,10 +62,14 @@ internal suspend fun StudioViewModel.connectGitHubRepoImpl(
 internal fun StudioViewModel.pinGitHubFilesToContextImpl(paths: List<String>) {
     val conv = activeConversation.value ?: return
     val gh = conv.githubProject ?: return
+    val targetConvId = conv.id
     viewModelScope.launch {
         val fetched = gitHubClient.readFiles(gh.owner, gh.repo, gh.branch, paths, settings.value.githubToken)
-        val merged = (gh.pinnedFiles.filterNot { existing -> fetched.any { it.path == existing.path } } + fetched).take(16)
-        repository.saveConversation(conv.copy(githubProject = gh.copy(pinnedFiles = merged)))
+        updateConversationById(targetConvId, fallback = conv) { latest ->
+            val curGh = latest.githubProject ?: gh
+            val merged = (curGh.pinnedFiles.filterNot { existing -> fetched.any { it.path == existing.path } } + fetched).take(16)
+            latest.copy(githubProject = curGh.copy(pinnedFiles = merged))
+        }
         showToast("${fetched.size} file disematkan ke konteks AI")
     }
 }
@@ -55,6 +77,7 @@ internal fun StudioViewModel.pinGitHubFilesToContextImpl(paths: List<String>) {
 internal fun StudioViewModel.cloneGitHubRepoIntoEmergentWorkspaceImpl() {
     val conv = activeConversation.value ?: return
     val gh = conv.githubProject ?: return
+    val targetConvId = conv.id
     viewModelScope.launch {
         showToast("Mengklon ${gh.owner}/${gh.repo} ke Workspace…")
         val res = gitHubClient.cloneRepoFiles(
@@ -65,22 +88,24 @@ internal fun StudioViewModel.cloneGitHubRepoIntoEmergentWorkspaceImpl() {
             maxFiles = 1500,
         )
         res.onSuccess { files ->
-            val targetConvId = conv.id
-            val latestBaseConv = conversations.value.find { it.id == targetConvId } ?: conv
-            val ws = withContext(Dispatchers.Default) {
-                WorkspaceEngine.mergeWorkspaceFiles(
-                    workspace = latestBaseConv.workspace,
-                    entries = files,
-                    clearDeletedPaths = true,
-                )
-            }
-            var currentConv = latestBaseConv.copy(
-                builderMode = BuilderMode.EMERGENT,
-                workspace = ws,
-                updatedAt = System.currentTimeMillis(),
-            )
-            repository.saveConversation(currentConv)
-            _workspaceSheetOpen.value = true
+            val savedConv = withContext(Dispatchers.Default) {
+                updateConversationById(targetConvId, fallback = conv) { latest ->
+                    val mergedWs = WorkspaceEngine.mergeWorkspaceFiles(
+                        workspace = latest.workspace,
+                        entries = files,
+                        clearDeletedPaths = true,
+                    )
+                    latest.copy(
+                        builderMode = BuilderMode.EMERGENT,
+                        workspace = mergedWs,
+                        updatedAt = System.currentTimeMillis(),
+                    )
+                }
+            } ?: return@onSuccess
+
+            var currentConv = savedConv
+            val ws = currentConv.workspace ?: WorkspaceEngine.createEmptyWorkspace()
+            setWorkspaceSheetOpenFor(targetConvId, true)
 
             val cfg = settings.value
             val repoNote = if (gh.totalFiles > files.size) {
@@ -93,13 +118,12 @@ internal fun StudioViewModel.cloneGitHubRepoIntoEmergentWorkspaceImpl() {
                 showToast("$repoNote (isi DAYTONA_API_KEY untuk auto-VM)")
                 return@onSuccess
             }
-            if (_daytonaBusy.value) {
-                showToast("$repoNote (VM sedang sibuk)")
+            if (sessionRegistry.isDaytonaBusy(targetConvId)) {
+                showToast("$repoNote (VM sesi ini sedang sibuk)")
                 return@onSuccess
             }
 
-            _daytonaBusy.value = true
-            _daytonaCommandLabel.value = "Menyiapkan & Sync Daytona VM (daytona-large)…"
+            setDaytonaBusyFor(targetConvId, true, "Menyiapkan & Sync Daytona VM (daytona-large)…")
             val entryId = StudioFormatUtils.generateId()
             val started = System.currentTimeMillis()
             appendTerminalEntry(
@@ -117,69 +141,76 @@ internal fun StudioViewModel.cloneGitHubRepoIntoEmergentWorkspaceImpl() {
                     if (entry.id == entryId) transform(entry) else entry
                 }
                 terminalEntriesByConv[targetConvId] = updated
-                if (targetConvId == (activeConversationId.value ?: "__new__")) {
+                if (targetConvId == currentSessionKey()) {
                     _terminalEntries.value = updated
                 }
             }
 
             var provisionedSandboxId: String? = ws.daytonaSandboxId
-            val vmRes = runCatching {
-                val sbId = daytonaClient.ensureSandbox(
-                    sandboxId = ws.daytonaSandboxId,
-                    projectId = ws.projectId.orEmpty(),
-                    apiKey = cfg.daytonaApiKey,
-                    apiUrl = cfg.daytonaApiUrl,
-                ).getOrThrow()
-                provisionedSandboxId = sbId
+            val vmRes = try {
+                runCatching {
+                    val sbId = daytonaClient.ensureSandbox(
+                        sandboxId = ws.daytonaSandboxId,
+                        projectId = ws.projectId.orEmpty(),
+                        apiKey = cfg.daytonaApiKey,
+                        apiUrl = cfg.daytonaApiUrl,
+                    ).getOrThrow()
+                    provisionedSandboxId = sbId
 
-                // Persist sandbox ID immediately so later steps never leave an orphaned VM
-                val midConv = conversations.value.find { it.id == targetConvId } ?: currentConv
-                val midWs = (midConv.workspace ?: ws).copy(
-                    daytonaSandboxId = sbId,
-                    vmBacked = true,
-                )
-                currentConv = midConv.copy(workspace = midWs, updatedAt = System.currentTimeMillis())
-                repository.saveConversation(currentConv)
+                    val midConv = updateConversationById(targetConvId, fallback = currentConv) { latest ->
+                        val baseWs = latest.workspace ?: ws
+                        latest.copy(
+                            workspace = baseWs.copy(daytonaSandboxId = sbId, vmBacked = true),
+                            updatedAt = System.currentTimeMillis(),
+                        )
+                    } ?: currentConv
+                    currentConv = midConv
+                    val midWs = midConv.workspace ?: ws
 
-                updateTerm { it.copy(output = "Sandbox $sbId aktif. Menyinkronkan ${files.size} file ke VM…") }
-                val runnableFiles = withContext(Dispatchers.Default) {
-                    WorkspaceEngine.scaffoldRunnableProjectFiles(
-                        rawFiles = midWs.files,
-                        projectTitle = midWs.plan?.title ?: gh.repo,
-                        port = midWs.selectedPort,
+                    updateTerm { it.copy(output = "Sandbox $sbId aktif. Menyinkronkan ${files.size} file ke VM…") }
+                    val runnableFiles = withContext(Dispatchers.Default) {
+                        WorkspaceEngine.scaffoldRunnableProjectFiles(
+                            rawFiles = midWs.files,
+                            projectTitle = midWs.plan?.title ?: gh.repo,
+                            port = midWs.selectedPort,
+                        )
+                    }
+                    var tb = daytonaClient.resolveToolboxBaseUrl(sbId, cfg.daytonaApiKey, cfg.daytonaApiUrl)
+                    tb = daytonaClient.syncFiles(
+                        sandboxId = sbId,
+                        toolboxBaseUrl = tb,
+                        files = runnableFiles,
+                        deletedPaths = emptyList(),
+                        allowEmpty = false,
+                        projectId = midWs.projectId.orEmpty(),
+                        forceFull = true,
+                        apiKey = cfg.daytonaApiKey,
+                        apiUrl = cfg.daytonaApiUrl,
                     )
-                }
-                var tb = daytonaClient.resolveToolboxBaseUrl(sbId, cfg.daytonaApiKey, cfg.daytonaApiUrl)
-                tb = daytonaClient.syncFiles(
-                    sandboxId = sbId,
-                    toolboxBaseUrl = tb,
-                    files = runnableFiles,
-                    deletedPaths = emptyList(),
-                    allowEmpty = false,
-                    projectId = midWs.projectId.orEmpty(),
-                    forceFull = true,
-                    apiKey = cfg.daytonaApiKey,
-                    apiUrl = cfg.daytonaApiUrl,
-                )
-                val (allPaths, _) = runCatching {
-                    daytonaClient.listTree(sbId, tb, apiKey = cfg.daytonaApiKey, apiUrl = cfg.daytonaApiUrl)
-                }.getOrDefault(runnableFiles.map { it.first } to tb)
+                    val (allPaths, _) = runCatching {
+                        daytonaClient.listTree(sbId, tb, apiKey = cfg.daytonaApiKey, apiUrl = cfg.daytonaApiUrl)
+                    }.getOrDefault(runnableFiles.map { it.first } to tb)
 
-                val latestConv = conversations.value.find { it.id == targetConvId } ?: currentConv
-                val latestWs = (latestConv.workspace ?: midWs).copy(
-                    daytonaSandboxId = sbId,
-                    vmBacked = true,
-                    vmFileTree = allPaths.ifEmpty { runnableFiles.map { it.first }.sorted() },
-                    vmTotalFiles = if (allPaths.isNotEmpty()) allPaths.size else runnableFiles.size,
-                    deletedPaths = emptyList(),
-                    updatedAt = System.currentTimeMillis(),
-                )
-                repository.saveConversation(latestConv.copy(workspace = latestWs, updatedAt = System.currentTimeMillis()))
-                sbId to runnableFiles.size
+                    updateConversationById(targetConvId, fallback = currentConv) { latest ->
+                        val baseWs = latest.workspace ?: midWs
+                        latest.copy(
+                            workspace = baseWs.copy(
+                                daytonaSandboxId = sbId,
+                                vmBacked = true,
+                                vmFileTree = allPaths.ifEmpty { runnableFiles.map { it.first }.sorted() },
+                                vmTotalFiles = if (allPaths.isNotEmpty()) allPaths.size else runnableFiles.size,
+                                deletedPaths = emptyList(),
+                                updatedAt = System.currentTimeMillis(),
+                            ),
+                            updatedAt = System.currentTimeMillis(),
+                        )
+                    }
+                    sbId to runnableFiles.size
+                }
+            } finally {
+                setDaytonaBusyFor(targetConvId, false)
             }
             val duration = System.currentTimeMillis() - started
-            _daytonaBusy.value = false
-            _daytonaCommandLabel.value = ""
 
             vmRes.onSuccess { (sbId, syncedCount) ->
                 updateTerm { entry ->
@@ -191,7 +222,7 @@ internal fun StudioViewModel.cloneGitHubRepoIntoEmergentWorkspaceImpl() {
                     )
                 }
                 showToast("$repoNote • Daytona VM siap!")
-                inspectDaytonaVm(silent = true)
+                inspectDaytonaVmImpl(silent = true, targetConversationId = targetConvId)
             }.onFailure { err ->
                 if (err is kotlinx.coroutines.CancellationException) throw err
                 val note = err.message ?: "Gagal menyiapkan Daytona VM"
@@ -206,6 +237,7 @@ internal fun StudioViewModel.cloneGitHubRepoIntoEmergentWorkspaceImpl() {
                 showToast("$repoNote • VM: $note")
             }
         }.onFailure { err ->
+            if (err is kotlinx.coroutines.CancellationException) throw err
             showToast(err.message ?: "Gagal klon repo")
         }
     }
@@ -213,8 +245,11 @@ internal fun StudioViewModel.cloneGitHubRepoIntoEmergentWorkspaceImpl() {
 
 internal fun StudioViewModel.disconnectGitHubRepoImpl() {
     val conv = activeConversation.value ?: return
+    val targetConvId = conv.id
     viewModelScope.launch {
-        repository.saveConversation(conv.copy(githubProject = null))
+        updateConversationById(targetConvId, fallback = conv) { latest ->
+            latest.copy(githubProject = null)
+        }
         showToast("Repository GitHub dilepas dari sesi ini")
     }
 }
@@ -311,25 +346,30 @@ internal suspend fun StudioViewModel.loadLocalGitCommitDiffImpl(commitId: String
 
 internal suspend fun StudioViewModel.restoreLocalGitCommitImpl(commitId: String): Result<Int> {
     val conv = activeConversation.value ?: return Result.failure(IllegalStateException("Belum ada sesi aktif"))
+    val targetConvId = conv.id
     val res = WorkspaceGitEngine.loadFilesAtCommit(
         filesDir = getApplication<Application>().filesDir,
-        conversationId = conv.id,
+        conversationId = targetConvId,
         commitId = commitId,
     )
     return res.mapCatching { filesMap ->
         if (filesMap.isEmpty()) error("Snapshot commit kosong")
-        var ws = WorkspaceEngine.createEmptyWorkspace()
-        ws = ws.copy(
-            projectId = conv.workspace?.projectId ?: ws.projectId,
-            plan = conv.workspace?.plan,
-            daytonaSandboxId = conv.workspace?.daytonaSandboxId,
-            daytonaPreviewUrl = conv.workspace?.daytonaPreviewUrl,
-            selectedPort = conv.workspace?.selectedPort ?: 5173,
-        )
-        filesMap.forEach { (p, content) ->
-            ws = WorkspaceEngine.upsertWorkspaceFile(ws, p, content)
+        updateConversationById(targetConvId, fallback = conv) { latest ->
+            var ws = WorkspaceEngine.createEmptyWorkspace()
+            ws = ws.copy(
+                projectId = latest.workspace?.projectId ?: conv.workspace?.projectId ?: ws.projectId,
+                plan = latest.workspace?.plan ?: conv.workspace?.plan,
+                daytonaSandboxId = latest.workspace?.daytonaSandboxId ?: conv.workspace?.daytonaSandboxId,
+                daytonaPreviewUrl = latest.workspace?.daytonaPreviewUrl ?: conv.workspace?.daytonaPreviewUrl,
+                daytonaPreviewToken = latest.workspace?.daytonaPreviewToken ?: conv.workspace?.daytonaPreviewToken,
+                vmBacked = latest.workspace?.vmBacked ?: conv.workspace?.vmBacked ?: false,
+                selectedPort = latest.workspace?.selectedPort ?: conv.workspace?.selectedPort ?: 5173,
+            )
+            filesMap.forEach { (p, content) ->
+                ws = WorkspaceEngine.upsertWorkspaceFile(ws, p, content)
+            }
+            latest.copy(workspace = ws, updatedAt = System.currentTimeMillis())
         }
-        repository.saveConversation(conv.copy(workspace = ws, updatedAt = System.currentTimeMillis()))
         showToast("Workspace dipulihkan ke snapshot ${commitId.take(7)} (${filesMap.size} file)")
         filesMap.size
     }
@@ -337,61 +377,78 @@ internal suspend fun StudioViewModel.restoreLocalGitCommitImpl(commitId: String)
 
 internal fun StudioViewModel.updateConversationContextConfigImpl(config: ConversationContextConfig) {
     val conv = activeConversation.value ?: return
+    val targetConvId = conv.id
     viewModelScope.launch {
-        repository.saveConversation(conv.copy(contextConfig = config))
+        updateConversationById(targetConvId, fallback = conv) { latest ->
+            latest.copy(contextConfig = config)
+        }
         showToast("Konfigurasi memori sesi disimpan")
     }
 }
 
 internal fun StudioViewModel.compactActiveContextWithAiImpl(keepRecentCount: Int) {
     val conv = activeConversation.value ?: return
-    if (_contextCompacting.value) return
+    val targetConvId = conv.id
+    if (sessionRegistry.isContextCompacting(targetConvId)) return
     val splitIdx = max(0, conv.messages.size - keepRecentCount)
     if (splitIdx <= 0) {
         showToast("Belum cukup pesan lama untuk dirangkum")
         return
     }
-    _contextCompacting.value = true
+    setContextCompactingFor(targetConvId, true, "Memadatkan konteks sesi…")
     viewModelScope.launch {
-        val res = geminiEngine.compactContextIncremental(
-            messagesToCompact = conv.messages.take(splitIdx),
-            existingSummary = conv.compactedContext?.summaryPrefix,
-            model = conv.model,
-            rawApiKeys = settings.value.apiKey,
-            geminiBaseUrl = settings.value.geminiBaseUrl,
-            onProgress = { _contextCompactProgress.value = it },
-        )
-        _contextCompacting.value = false
-        _contextCompactProgress.value = ""
-        res.onSuccess { summary ->
-            repository.saveConversation(
-                conv.copy(
-                    compactedContext = CompactedContextState(
-                        mode = "ai-summary",
-                        summaryPrefix = summary,
-                        keepRecentCount = keepRecentCount,
-                        archivedCount = splitIdx,
-                        estimatedTokens = StudioFormatUtils.estimateTokens(summary),
-                    )
-                )
+        try {
+            val res = geminiEngine.compactContextIncremental(
+                messagesToCompact = conv.messages.take(splitIdx),
+                existingSummary = conv.compactedContext?.summaryPrefix,
+                model = conv.model,
+                rawApiKeys = settings.value.apiKey,
+                geminiBaseUrl = settings.value.geminiBaseUrl,
+                onProgress = { progress ->
+                    if (sessionRegistry.isContextCompacting(targetConvId)) {
+                        setContextCompactingFor(targetConvId, true, progress)
+                    }
+                },
             )
-            showToast("Konteks berhasil dipadatkan")
-        }.onFailure { err ->
-            showToast(err.message ?: "Gagal meringkas konteks")
+            res.onSuccess { summary ->
+                updateConversationById(targetConvId, fallback = conv) { latest ->
+                    latest.copy(
+                        compactedContext = CompactedContextState(
+                            mode = "ai-summary",
+                            summaryPrefix = summary,
+                            keepRecentCount = keepRecentCount,
+                            archivedCount = splitIdx,
+                            estimatedTokens = StudioFormatUtils.estimateTokens(summary),
+                        ),
+                        updatedAt = System.currentTimeMillis(),
+                    )
+                }
+                showToast("Konteks berhasil dipadatkan")
+            }.onFailure { err ->
+                if (err is kotlinx.coroutines.CancellationException) throw err
+                showToast(err.message ?: "Gagal meringkas konteks")
+            }
+        } finally {
+            setContextCompactingFor(targetConvId, false)
         }
     }
 }
 
 internal fun StudioViewModel.resetCompactedContextImpl() {
     val conv = activeConversation.value ?: return
+    val targetConvId = conv.id
     viewModelScope.launch {
-        repository.saveConversation(conv.copy(compactedContext = null))
+        updateConversationById(targetConvId, fallback = conv) { latest ->
+            latest.copy(compactedContext = null)
+        }
         showToast("Ringkasan memori dihapus (mode riwayat penuh)")
     }
 }
 
 internal fun StudioViewModel.createImportedConversationImpl(parsed: ParsedImportResult) {
     if (!parsed.ok || parsed.messages.isEmpty()) return
+    cancelRecording()
+    userChangedSessionSinceInit = true
     val now = System.currentTimeMillis()
     val conv = Conversation(
         id = StudioFormatUtils.generateId(),
@@ -403,6 +460,8 @@ internal fun StudioViewModel.createImportedConversationImpl(parsed: ParsedImport
         createdAt = now,
         updatedAt = now,
     )
+    sessionRegistry.selectConversation(conv.id)
+    syncActiveSessionUiState()
     viewModelScope.launch {
         repository.saveConversation(conv)
         settingsStore.saveActiveConversationId(conv.id)

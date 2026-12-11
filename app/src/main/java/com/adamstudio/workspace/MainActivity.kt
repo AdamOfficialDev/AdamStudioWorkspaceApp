@@ -43,6 +43,7 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -258,6 +259,8 @@ private fun AdamStudioRootScreen(
     val conversations by viewModel.conversations.collectAsStateWithLifecycle()
     val activeConversation by viewModel.activeConversation.collectAsStateWithLifecycle()
     val activeConversationId by viewModel.activeConversationId.collectAsStateWithLifecycle()
+    val activeSessionKey by viewModel.activeSessionKey.collectAsStateWithLifecycle()
+    val activeStreamingConvIds by viewModel.activeStreamingConvIds.collectAsStateWithLifecycle()
     val activeModelId by viewModel.activeModelId.collectAsStateWithLifecycle()
     val streamState by viewModel.streamState.collectAsStateWithLifecycle()
     val keyPoolSummary by viewModel.keyPoolSummary.collectAsStateWithLifecycle()
@@ -349,6 +352,7 @@ private fun AdamStudioRootScreen(
             SidebarContent(
                 groups = sidebarGroups,
                 activeConversationId = activeConversationId,
+                activeStreamingConvIds = activeStreamingConvIds,
                 searchQuery = sidebarSearch,
                 activeFilter = sidebarFilter,
                 skin = settings.skin,
@@ -405,13 +409,18 @@ private fun AdamStudioRootScreen(
                         .fillMaxSize()
                         .padding(innerPadding),
                 ) {
+                    val scopedStreamState = if (activeConversation?.id != null && streamState.conversationId == activeConversation?.id) {
+                        streamState
+                    } else {
+                        com.adamstudio.workspace.data.model.ActiveStreamState()
+                    }
                     StudioHeader(
                         zenMode = zenMode,
                         showDrawerButton = !showPermanentSidebar,
                         activeConversation = activeConversation,
                         currentModelInfo = currentModelInfo,
                         thinkingLevel = settings.thinkingLevel,
-                        streamState = streamState,
+                        streamState = scopedStreamState,
                         contextTelemetry = contextTelemetry,
                         artifactsCount = allArtifacts.size,
                         keyPoolSummary = keyPoolSummary,
@@ -432,8 +441,8 @@ private fun AdamStudioRootScreen(
                             val slug = (activeConversation?.title ?: "chat").replace(Regex("[^a-zA-Z0-9-_]+"), "_")
                             onExportBytes("$slug.json", json.toByteArray(StandardCharsets.UTF_8))
                         },
-                        onStopStream = viewModel::stopStreaming,
-                        onOpenWorkspace = { viewModel.setWorkspaceSheetOpen(true) },
+                        onStopStream = { viewModel.stopStreaming(activeConversation?.id) },
+                        onOpenWorkspace = { viewModel.setWorkspaceSheetOpen(true, activeSessionKey) },
                         onOpenLatestArtifact = viewModel::openLatestArtifact,
                         onCycleSkin = viewModel::cycleThemeSkin,
                         onNewChat = viewModel::newConversation,
@@ -444,6 +453,8 @@ private fun AdamStudioRootScreen(
                         val conv = activeConversation
                         if (conv == null || conv.messages.isEmpty()) {
                             val thinkingCaps = ModelCatalog.getModelThinkingCapabilities(effectiveModelId)
+                            val welcomeSessionKey = activeSessionKey
+                            val welcomeConvId = conv?.id
                             WelcomeScreen(
                                 currentModelInfo = currentModelInfo,
                                 thinkingEnabled = thinkingCaps.supported && settings.includeThoughts && settings.thinkingLevel != com.adamstudio.workspace.data.model.ThinkingLevel.OFF,
@@ -452,76 +463,82 @@ private fun AdamStudioRootScreen(
                                 keyPoolSummary = keyPoolSummary,
                                 builderMode = effectiveBuilderMode,
                                 onSelectBuilderMode = viewModel::switchBuilderMode,
-                                onOpenWorkspace = { viewModel.setWorkspaceSheetOpen(true) },
+                                onOpenWorkspace = { viewModel.setWorkspaceSheetOpen(true, welcomeSessionKey) },
                                 onSendPrompt = { prompt ->
                                     requestNotificationPermissionIfNeeded()
-                                    viewModel.sendMessage(overrideText = prompt)
+                                    viewModel.sendMessage(overrideText = prompt, targetConversationId = welcomeConvId)
                                 },
                                 onPrefillPrompt = viewModel::setComposerDraftFromTemplate,
                                 onOpenDialog = viewModel::openDialog,
                             )
                         } else {
-                            val activeWs = streamState.workspace ?: conv.workspace
+                            val convId = conv.id
+                            val activeWs = scopedStreamState.workspace?.takeIf { scopedStreamState.conversationId == convId }
+                                ?: conv.workspace
                             val activeWsFiles = activeWs?.files?.isNotEmpty() == true
                             ChatMessageList(
                                 messages = conv.messages,
-                                streamState = streamState,
+                                streamState = scopedStreamState,
                                 playingTtsMessageId = playingTtsId,
                                 hasWorkspaceFiles = activeWsFiles,
+                                conversationId = convId,
                                 workspacePlan = activeWs?.plan,
                                 jumpToMessageId = jumpToMessageId,
                                 highlightedMessageId = highlightedMessageId,
                                 onJumpHandled = viewModel::clearPendingJumpMessage,
                                 onClearHighlight = viewModel::clearHighlightedMessage,
-                                onSaveImageToWorkspace = viewModel::saveImageAttachmentToWorkspaceAssets,
-                                onOpenArtifact = viewModel::openArtifact,
-                                onOpenWorkspace = { viewModel.setWorkspaceSheetOpen(true) },
-                                onSubmitClarification = viewModel::submitEmergentClarification,
-                                onContinueMessage = viewModel::continueFromMessage,
-                                onEditUserMessage = viewModel::editAndResendMessage,
-                                onRegenerateAssistant = viewModel::regenerateFromAssistant,
+                                onSaveImageToWorkspace = { att -> viewModel.saveImageAttachmentToWorkspaceAssets(att, convId) },
+                                onOpenArtifact = { art -> viewModel.openArtifact(art, convId) },
+                                onOpenWorkspace = { viewModel.setWorkspaceSheetOpen(true, convId) },
+                                onSubmitClarification = { msgId, summary -> viewModel.submitEmergentClarification(msgId, summary, convId) },
+                                onContinueMessage = { msgId -> viewModel.continueFromMessage(msgId, convId) },
+                                onEditUserMessage = { msgId, text -> viewModel.editAndResendMessage(msgId, text, convId) },
+                                onRegenerateAssistant = { msgId -> viewModel.regenerateFromAssistant(msgId, convId) },
                                 onQuoteText = viewModel::quoteTextIntoComposer,
-                                onToggleStar = { msgId -> viewModel.toggleStarMessage(conv.id, msgId) },
+                                onToggleStar = { msgId -> viewModel.toggleStarMessage(convId, msgId) },
                                 onToggleSpeak = viewModel::toggleSpeakMessage,
                                 onOpenDialog = viewModel::openDialog,
                             )
                         }
                     }
 
-                    ChatComposer(
-                        draft = composerDraft,
-                        previousDraftBeforeEnhance = prevDraft,
-                        isEnhancingPrompt = isEnhancing,
-                        attachments = attachments,
-                        visualTarget = visualTarget,
-                        modelId = effectiveModelId,
-                        builderMode = effectiveBuilderMode,
-                        isStreaming = streamState.isStreaming,
-                        isRecordingAudio = isRecordingAudio,
-                        recordingSeconds = recordingSeconds,
-                        isTranscribing = isTranscribing,
-                        transcribeStatus = transcribeStatus,
-                        settings = settings,
-                        onDraftChange = viewModel::updateComposerDraft,
-                        onSend = {
-                            requestNotificationPermissionIfNeeded()
-                            viewModel.sendMessage()
-                        },
-                        onStop = viewModel::stopStreaming,
-                        onClearVisualTarget = viewModel::clearVisualTarget,
-                        onRemoveAttachment = viewModel::removeAttachment,
-                        onPickVisualMedia = onPickVisualMedia,
-                        onPickDocuments = onPickDocuments,
-                        onToggleVoiceInput = viewModel::toggleSpeechRecording,
-                        onCancelRecording = viewModel::cancelRecording,
-                        onEnhancePrompt = viewModel::enhanceDraftPrompt,
-                        onUndoEnhance = viewModel::undoEnhancedPrompt,
-                        onToggleBuilderMode = viewModel::switchBuilderMode,
-                        onUpdateSettings = viewModel::updateSettings,
-                        onSelectPersona = viewModel::selectPersona,
-                        onOpenDialog = viewModel::openDialog,
-                        onVoicePermissionDenied = { viewModel.showToast("Izin mikrofon ditolak") },
-                    )
+                    val composerConvId = activeConversation?.id
+                    key(activeSessionKey) {
+                        ChatComposer(
+                            draft = composerDraft,
+                            previousDraftBeforeEnhance = prevDraft,
+                            isEnhancingPrompt = isEnhancing,
+                            attachments = attachments,
+                            visualTarget = visualTarget,
+                            modelId = effectiveModelId,
+                            builderMode = effectiveBuilderMode,
+                            isStreaming = scopedStreamState.isStreaming,
+                            isRecordingAudio = isRecordingAudio,
+                            recordingSeconds = recordingSeconds,
+                            isTranscribing = isTranscribing,
+                            transcribeStatus = transcribeStatus,
+                            settings = settings,
+                            onDraftChange = viewModel::updateComposerDraft,
+                            onSend = {
+                                requestNotificationPermissionIfNeeded()
+                                viewModel.sendMessage(targetConversationId = composerConvId)
+                            },
+                            onStop = { viewModel.stopStreaming(composerConvId) },
+                            onClearVisualTarget = viewModel::clearVisualTarget,
+                            onRemoveAttachment = viewModel::removeAttachment,
+                            onPickVisualMedia = onPickVisualMedia,
+                            onPickDocuments = onPickDocuments,
+                            onToggleVoiceInput = viewModel::toggleSpeechRecording,
+                            onCancelRecording = viewModel::cancelRecording,
+                            onEnhancePrompt = viewModel::enhanceDraftPrompt,
+                            onUndoEnhance = viewModel::undoEnhancedPrompt,
+                            onToggleBuilderMode = viewModel::switchBuilderMode,
+                            onUpdateSettings = viewModel::updateSettings,
+                            onSelectPersona = viewModel::selectPersona,
+                            onOpenDialog = viewModel::openDialog,
+                            onVoicePermissionDenied = { viewModel.showToast("Izin mikrofon ditolak") },
+                        )
+                    }
                 }
             }
         }
@@ -560,87 +577,95 @@ private fun AdamStudioRootScreen(
 
         // Fullscreen Artifact Live Canvas Sheet
         activeArtifact?.let { artifact ->
-            ArtifactPanelSheet(
-                artifact = artifact,
-                allArtifacts = allArtifacts,
-                onSelectArtifact = viewModel::openArtifact,
-                onClose = viewModel::closeArtifact,
-                onAttachVisualTarget = viewModel::attachVisualTarget,
-                onFixWithAi = viewModel::fixErrorWithAi,
-                onExportArtifact = { item, ext ->
-                    val slug = item.title.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
-                    onExportBytes("$slug.$ext", item.content.toByteArray(StandardCharsets.UTF_8))
-                },
-                onToast = viewModel::showToast,
-                onSendToWorkspace = viewModel::sendArtifactToWorkspace,
-                onIterateWithAi = viewModel::iterateArtifactWithAi,
-                onSaveCode = viewModel::updateArtifactContent,
-            )
+            val sheetKey = activeSessionKey
+            val sheetConvId = activeConversationId
+            key(sheetKey, artifact.id) {
+                ArtifactPanelSheet(
+                    artifact = artifact,
+                    allArtifacts = allArtifacts,
+                    onSelectArtifact = { item -> viewModel.openArtifact(item, sheetKey) },
+                    onClose = { viewModel.closeArtifact(sheetKey) },
+                    onAttachVisualTarget = { target -> viewModel.attachVisualTarget(target, sheetKey) },
+                    onFixWithAi = { errMsg, ctxTitle -> viewModel.fixErrorWithAi(errMsg, ctxTitle, sheetConvId) },
+                    onExportArtifact = { item, ext ->
+                        val slug = item.title.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
+                        onExportBytes("$slug.$ext", item.content.toByteArray(StandardCharsets.UTF_8))
+                    },
+                    onToast = viewModel::showToast,
+                    onSendToWorkspace = { item -> viewModel.sendArtifactToWorkspace(item, sheetConvId) },
+                    onIterateWithAi = { item, instr -> viewModel.iterateArtifactWithAi(item, instr, sheetConvId) },
+                    onSaveCode = { item, code -> viewModel.updateArtifactContent(item, code, sheetConvId) },
+                )
+            }
         }
 
         // Fullscreen Emergent Multi-File Workspace IDE Sheet
         if (workspaceSheetOpen) {
-            val activeWs = streamState.workspace
+            val wsSheetKey = activeSessionKey
+            val wsConvId = activeConversationId
+            val activeWs = streamState.workspace?.takeIf { streamState.conversationId == wsConvId }
                 ?: activeConversation?.workspace
                 ?: com.adamstudio.workspace.domain.WorkspaceEngine.createEmptyWorkspace()
-            WorkspacePanelSheet(
-                workspace = activeWs,
-                terminalEntries = terminalEntries,
-                terminalCwd = terminalCwd,
-                commandHistory = commandHistory,
-                vmTelemetry = vmTelemetry,
-                vmTelemetryHistory = vmTelemetryHistory,
-                vmTelemetryLoading = vmTelemetryLoading,
-                vmTelemetryError = vmTelemetryError,
-                daytonaBusy = daytonaBusy,
-                daytonaCommandLabel = daytonaCommandLabel,
-                hasDaytonaKey = settings.daytonaApiKey.isNotBlank(),
-                onClose = { viewModel.setWorkspaceSheetOpen(false) },
-                onSelectActiveFile = viewModel::selectWorkspaceActiveFile,
-                onEditFile = viewModel::updateWorkspaceFileContent,
-                onCreateFile = viewModel::createWorkspaceFile,
-                onRenameFile = viewModel::renameWorkspaceFile,
-                onDeleteFile = viewModel::deleteWorkspaceFile,
-                onExportZip = {
-                    val zip = viewModel.buildWorkspaceZipBytes()
-                    if (zip == null) {
-                        viewModel.showToast("Workspace masih kosong")
-                    } else {
-                        val slug = (activeWs.plan?.title ?: "emergent-app").lowercase().replace(Regex("[^a-z0-9-]+"), "-").trim('-')
-                        onExportBytes("$slug.zip", zip)
-                    }
-                },
-                onOpenGitHubPush = {
-                    viewModel.openDialog(StudioDialog.GitHubPush)
-                },
-                onCommitLocalSnapshot = viewModel::commitLocalWorkspaceSnapshot,
-                onLoadLocalGitHistory = viewModel::loadLocalGitHistory,
-                onLoadLocalGitCommitDiff = viewModel::loadLocalGitCommitDiff,
-                onRestoreLocalGitCommit = viewModel::restoreLocalGitCommit,
-                onRunCommand = viewModel::runDaytonaCommand,
-                onDeployPreview = { port -> viewModel.deployDaytonaPreview(port) },
-                onDeployPreviewMode = { port, preferBundle -> viewModel.deployDaytonaPreview(port, preferBundle) },
-                onStopSandbox = viewModel::stopDaytonaSandbox,
-                onClearTerminal = viewModel::clearTerminal,
-                onFixWithAi = viewModel::fixErrorWithAi,
-                onAskAiAboutFile = viewModel::askAiAboutWorkspaceFile,
-                onSyncToDaytona = viewModel::syncFilesToDaytona,
-                onPullFromDaytona = viewModel::pullFilesFromDaytona,
-                onFetchDevLogs = viewModel::fetchDaytonaDevLogs,
-                onInspectVm = { viewModel.inspectDaytonaVm(silent = false) },
-                onOpenDaytonaSettings = {
-                    viewModel.setWorkspaceSheetOpen(false)
-                    viewModel.openDialog(StudioDialog.Settings(0))
-                },
-                onScaffoldConfigs = viewModel::scaffoldWorkspaceConfigs,
-                onListSandboxes = viewModel::listDaytonaSandboxes,
-                onAttachSandbox = viewModel::attachDaytonaSandbox,
-                onStartSandbox = viewModel::startDaytonaSandboxById,
-                onDeleteSandbox = viewModel::deleteDaytonaSandbox,
-                onReadVmEnv = viewModel::readDaytonaEnv,
-                onSaveVmEnv = viewModel::saveDaytonaEnv,
-                onAttachVisualTarget = viewModel::attachVisualTarget,
-            )
+            key(wsSheetKey) {
+                WorkspacePanelSheet(
+                    workspace = activeWs,
+                    terminalEntries = terminalEntries,
+                    terminalCwd = terminalCwd,
+                    commandHistory = commandHistory,
+                    vmTelemetry = vmTelemetry,
+                    vmTelemetryHistory = vmTelemetryHistory,
+                    vmTelemetryLoading = vmTelemetryLoading,
+                    vmTelemetryError = vmTelemetryError,
+                    daytonaBusy = daytonaBusy,
+                    daytonaCommandLabel = daytonaCommandLabel,
+                    hasDaytonaKey = settings.daytonaApiKey.isNotBlank(),
+                    onClose = { viewModel.setWorkspaceSheetOpen(false, wsSheetKey) },
+                    onSelectActiveFile = viewModel::selectWorkspaceActiveFile,
+                    onEditFile = viewModel::updateWorkspaceFileContent,
+                    onCreateFile = viewModel::createWorkspaceFile,
+                    onRenameFile = viewModel::renameWorkspaceFile,
+                    onDeleteFile = viewModel::deleteWorkspaceFile,
+                    onExportZip = {
+                        val zip = viewModel.buildWorkspaceZipBytes()
+                        if (zip == null) {
+                            viewModel.showToast("Workspace masih kosong")
+                        } else {
+                            val slug = (activeWs.plan?.title ?: "emergent-app").lowercase().replace(Regex("[^a-z0-9-]+"), "-").trim('-')
+                            onExportBytes("$slug.zip", zip)
+                        }
+                    },
+                    onOpenGitHubPush = {
+                        viewModel.openDialog(StudioDialog.GitHubPush)
+                    },
+                    onCommitLocalSnapshot = viewModel::commitLocalWorkspaceSnapshot,
+                    onLoadLocalGitHistory = viewModel::loadLocalGitHistory,
+                    onLoadLocalGitCommitDiff = viewModel::loadLocalGitCommitDiff,
+                    onRestoreLocalGitCommit = viewModel::restoreLocalGitCommit,
+                    onRunCommand = viewModel::runDaytonaCommand,
+                    onDeployPreview = { port -> viewModel.deployDaytonaPreview(port) },
+                    onDeployPreviewMode = { port, preferBundle -> viewModel.deployDaytonaPreview(port, preferBundle) },
+                    onStopSandbox = viewModel::stopDaytonaSandbox,
+                    onClearTerminal = viewModel::clearTerminal,
+                    onFixWithAi = { errMsg, ctxTitle -> viewModel.fixErrorWithAi(errMsg, ctxTitle, wsConvId) },
+                    onAskAiAboutFile = viewModel::askAiAboutWorkspaceFile,
+                    onSyncToDaytona = viewModel::syncFilesToDaytona,
+                    onPullFromDaytona = viewModel::pullFilesFromDaytona,
+                    onFetchDevLogs = viewModel::fetchDaytonaDevLogs,
+                    onInspectVm = { viewModel.inspectDaytonaVm(silent = false, targetConversationId = wsConvId) },
+                    onOpenDaytonaSettings = {
+                        viewModel.setWorkspaceSheetOpen(false, wsSheetKey)
+                        viewModel.openDialog(StudioDialog.Settings(0))
+                    },
+                    onScaffoldConfigs = viewModel::scaffoldWorkspaceConfigs,
+                    onListSandboxes = viewModel::listDaytonaSandboxes,
+                    onAttachSandbox = viewModel::attachDaytonaSandbox,
+                    onStartSandbox = viewModel::startDaytonaSandboxById,
+                    onDeleteSandbox = viewModel::deleteDaytonaSandbox,
+                    onReadVmEnv = viewModel::readDaytonaEnv,
+                    onSaveVmEnv = viewModel::saveDaytonaEnv,
+                    onAttachVisualTarget = { target -> viewModel.attachVisualTarget(target, wsSheetKey) },
+                )
+            }
         }
 
         // Active Dialogs

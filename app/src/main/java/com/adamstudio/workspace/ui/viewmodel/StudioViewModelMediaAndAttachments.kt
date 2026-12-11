@@ -18,25 +18,37 @@ import kotlinx.coroutines.withContext
 import java.nio.charset.StandardCharsets
 
 internal fun StudioViewModel.enhanceDraftPromptImpl() {
-    if (_isEnhancingPrompt.value) return
-    val raw = _composerDraft.value.trim()
+    val originKey = currentSessionKey()
+    val originState = sessionRegistry.getComposerState(originKey)
+    if (originState.isEnhancingPrompt) return
+    val raw = originState.draft.trim()
     if (raw.length < 3) {
         showToast("Tulis minimal beberapa kata sebelum Enhance")
         return
     }
-    _previousDraftBeforeEnhance.value = _composerDraft.value
-    _isEnhancingPrompt.value = true
+    val targetModel = conversations.value.find { it.id == originKey }?.model ?: activeModelId.value
+    mutateComposerStateFor(originKey) { cur ->
+        cur.copy(
+            previousDraftBeforeEnhance = cur.draft,
+            isEnhancingPrompt = true,
+        )
+    }
     viewModelScope.launch {
         val res = geminiEngine.enhancePrompt(
             draft = raw,
             rawApiKeys = settings.value.apiKey,
-            model = activeConversation.value?.model ?: activeModelId.value,
+            model = targetModel,
             demoMode = settings.value.demoMode,
             geminiBaseUrl = settings.value.geminiBaseUrl,
         )
-        _isEnhancingPrompt.value = false
-        res.onSuccess { enhanced ->
-            _composerDraft.value = enhanced
+        mutateComposerStateFor(originKey) { cur ->
+            val nextDraft = res.getOrNull() ?: cur.draft
+            cur.copy(
+                draft = nextDraft,
+                isEnhancingPrompt = false,
+            )
+        }
+        res.onSuccess {
             showToast("Prompt disempurnakan oleh AI")
         }.onFailure { err ->
             showToast(err.message ?: "Gagal menyempurnakan prompt")
@@ -49,8 +61,10 @@ internal fun StudioViewModel.toggleSpeechRecordingImpl() {
         stopAndProcessRecording()
         return
     }
-    if (_isTranscribing.value) return
+    val originKey = currentSessionKey()
+    if (sessionRegistry.transcribingStatusBySession.containsKey(originKey)) return
     val useAi = settings.value.sttMode == SttMode.AI && settings.value.apiKey.isNotBlank()
+    val myGen = sttGeneration.incrementAndGet()
     if (useAi) {
         val ok = wavRecorder.start()
         if (!ok) {
@@ -58,6 +72,7 @@ internal fun StudioViewModel.toggleSpeechRecordingImpl() {
             return
         }
         usingAndroidRecognizer = false
+        recordingOriginSessionKey = originKey
         _isRecordingAudio.value = true
         startRecordingTimer()
     } else {
@@ -66,17 +81,25 @@ internal fun StudioViewModel.toggleSpeechRecordingImpl() {
             return
         }
         usingAndroidRecognizer = true
+        recordingOriginSessionKey = originKey
         _isRecordingAudio.value = true
         startRecordingTimer()
         speechHelper.startListening(
             onResult = { text ->
+                if (sttGeneration.get() != myGen) return@startListening
                 _isRecordingAudio.value = false
                 recordingTimerJob?.cancel()
-                _composerDraft.value = if (_composerDraft.value.isBlank()) text else "${_composerDraft.value.trimEnd()} $text"
+                recordingOriginSessionKey = null
+                mutateComposerStateFor(originKey) { cur ->
+                    val next = if (cur.draft.isBlank()) text else "${cur.draft.trimEnd()} $text"
+                    cur.copy(draft = next)
+                }
             },
             onError = { err ->
+                if (sttGeneration.get() != myGen) return@startListening
                 _isRecordingAudio.value = false
                 recordingTimerJob?.cancel()
+                recordingOriginSessionKey = null
                 showToast(err)
             },
         )
@@ -84,9 +107,13 @@ internal fun StudioViewModel.toggleSpeechRecordingImpl() {
 }
 
 internal fun StudioViewModel.cancelRecordingImpl() {
+    val wasActive = _isRecordingAudio.value || recordingOriginSessionKey != null
+    sttGeneration.incrementAndGet()
     recordingTimerJob?.cancel()
     _isRecordingAudio.value = false
     _recordingSeconds.value = 0
+    recordingOriginSessionKey = null
+    if (!wasActive) return
     if (usingAndroidRecognizer) {
         speechHelper.stop()
     } else {
@@ -106,8 +133,11 @@ internal fun StudioViewModel.startRecordingTimer() {
 }
 
 internal fun StudioViewModel.stopAndProcessRecording() {
+    val originKey = recordingOriginSessionKey ?: currentSessionKey()
+    val myGen = sttGeneration.get()
     recordingTimerJob?.cancel()
     _isRecordingAudio.value = false
+    recordingOriginSessionKey = null
     if (usingAndroidRecognizer) {
         speechHelper.stop()
         return
@@ -117,27 +147,35 @@ internal fun StudioViewModel.stopAndProcessRecording() {
         showToast("Rekaman suara terlalu singkat")
         return
     }
-    _isTranscribing.value = true
-    _transcribeStatus.value = "Mentranskrip WAV via Gemini AI…"
+    val targetModel = conversations.value.find { it.id == originKey }?.model ?: activeModelId.value
+    setTranscribingFor(originKey, true, "Mentranskrip WAV via Gemini AI…")
     viewModelScope.launch {
-        val res = geminiEngine.transcribeWavAudio(
-            wavBytes = wavBytes,
-            rawApiKeys = settings.value.apiKey,
-            model = activeModelId.value,
-            geminiBaseUrl = settings.value.geminiBaseUrl,
-        )
-        _isTranscribing.value = false
-        _transcribeStatus.value = ""
-        res.onSuccess { text ->
-            _composerDraft.value = if (_composerDraft.value.isBlank()) text else "${_composerDraft.value.trimEnd()} $text"
-        }.onFailure { err ->
-            showToast(err.message ?: "Transkripsi AI Audio gagal")
+        try {
+            val res = geminiEngine.transcribeWavAudio(
+                wavBytes = wavBytes,
+                rawApiKeys = settings.value.apiKey,
+                model = targetModel,
+                geminiBaseUrl = settings.value.geminiBaseUrl,
+            )
+            if (sttGeneration.get() != myGen) return@launch
+            res.onSuccess { text ->
+                mutateComposerStateFor(originKey) { cur ->
+                    val next = if (cur.draft.isBlank()) text else "${cur.draft.trimEnd()} $text"
+                    cur.copy(draft = next)
+                }
+            }.onFailure { err ->
+                showToast(err.message ?: "Transkripsi AI Audio gagal")
+            }
+        } finally {
+            setTranscribingFor(originKey, false)
         }
     }
 }
 
 internal fun StudioViewModel.addAttachmentsFromUrisImpl(uris: List<Uri>) {
     if (uris.isEmpty()) return
+    val originKey = currentSessionKey()
+    val targetModel = conversations.value.find { it.id == originKey }?.model ?: activeModelId.value
     viewModelScope.launch {
         val loaded = withContext(Dispatchers.IO) {
             uris.take(6).mapNotNull { readAttachmentFromUri(it) }
@@ -146,7 +184,9 @@ internal fun StudioViewModel.addAttachmentsFromUrisImpl(uris: List<Uri>) {
             showToast("File tidak dapat dibaca atau melewati batas ukuran aman")
             return@launch
         }
-        _composerAttachments.value = (_composerAttachments.value + loaded).take(8)
+        mutateComposerStateFor(originKey) { cur ->
+            cur.copy(attachments = (cur.attachments + loaded).take(8))
+        }
         val webpCount = loaded.count { it.mimeType.equals("image/webp", ignoreCase = true) }
         val toastText = when {
             webpCount == loaded.size -> "$webpCount gambar dikonversi otomatis ke WebP"
@@ -158,14 +198,18 @@ internal fun StudioViewModel.addAttachmentsFromUrisImpl(uris: List<Uri>) {
             loaded.forEach { att ->
                 launch {
                     val exact = geminiEngine.countAttachmentTokensExact(
-                        model = activeConversation.value?.model ?: activeModelId.value,
+                        model = targetModel,
                         attachment = att,
                         rawApiKeys = settings.value.apiKey,
                         geminiBaseUrl = settings.value.geminiBaseUrl,
                     )
                     if (exact != null) {
-                        _composerAttachments.value = _composerAttachments.value.map { cur ->
-                            if (cur.id == att.id) cur.copy(tokenCount = exact, tokenExact = true) else cur
+                        mutateComposerStateFor(originKey) { cur ->
+                            cur.copy(
+                                attachments = cur.attachments.map { existing ->
+                                    if (existing.id == att.id) existing.copy(tokenCount = exact, tokenExact = true) else existing
+                                }
+                            )
                         }
                     }
                 }
@@ -211,9 +255,12 @@ internal fun StudioViewModel.handleIncomingShareIntentImpl(intent: Intent?) {
         }
     }
 
+    val originKey = currentSessionKey()
     if (combinedText.isNotBlank()) {
-        val prev = _composerDraft.value.trimEnd()
-        _composerDraft.value = if (prev.isNotEmpty()) "$prev\n\n$combinedText" else combinedText
+        mutateComposerStateFor(originKey) { cur ->
+            val prev = cur.draft.trimEnd()
+            cur.copy(draft = if (prev.isNotEmpty()) "$prev\n\n$combinedText" else combinedText)
+        }
     }
     if (uris.isNotEmpty()) {
         addAttachmentsFromUris(uris.toList())

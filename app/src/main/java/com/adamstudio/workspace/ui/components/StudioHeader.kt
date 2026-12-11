@@ -205,10 +205,12 @@ fun StudioHeader(
                 else -> 36.dp
             }
 
+            val isStreamActiveForHeader = streamState.isStreaming &&
+                (activeConversation == null || streamState.conversationId == activeConversation.id)
             // Smart auto-shrink rules so right telemetry & actions never clip the session capsule
             val showIdeBadgeInsideCapsule = activeConversation?.builderMode == BuilderMode.EMERGENT &&
-                (!isTight || (workspaceFilesCount == 0 && !streamState.isStreaming))
-            val showContextNumber = !isTight || (!streamState.isStreaming && workspaceFilesCount == 0 && artifactsCount == 0)
+                (!isTight || (workspaceFilesCount == 0 && !isStreamActiveForHeader))
+            val showContextNumber = !isTight || (!isStreamActiveForHeader && workspaceFilesCount == 0 && artifactsCount == 0)
             val showStreamTps = !isTight && workspaceFilesCount == 0 && artifactsCount == 0
 
             Row(
@@ -265,7 +267,7 @@ fun StudioHeader(
                     val capsuleBorder by animateColorAsState(
                         targetValue = when {
                             showSessionMenu -> capsuleAccent.copy(alpha = 0.72f)
-                            streamState.isStreaming -> capsuleAccent.copy(alpha = 0.45f)
+                            isStreamActiveForHeader -> capsuleAccent.copy(alpha = 0.45f)
                             isEmergent -> colors.emerald.copy(alpha = 0.34f)
                             else -> colors.border
                         },
@@ -399,7 +401,7 @@ fun StudioHeader(
                     horizontalArrangement = Arrangement.spacedBy(itemGap),
                 ) {
                     AnimatedVisibility(
-                        visible = streamState.isStreaming,
+                        visible = isStreamActiveForHeader,
                         enter = fadeIn(tween(150)) + expandHorizontally(spring(stiffness = Spring.StiffnessMediumLow)),
                         exit = fadeOut(tween(120)) + shrinkHorizontally(),
                     ) {
@@ -582,7 +584,9 @@ fun StudioHeader(
             }
         }
 
-        if (streamState.isStreaming) {
+        val showBottomShimmer = streamState.isStreaming &&
+            (activeConversation == null || streamState.conversationId == activeConversation.id)
+        if (showBottomShimmer) {
             HeaderStreamingShimmerBar(
                 accent = if (activeConversation?.builderMode == BuilderMode.EMERGENT) colors.emerald else colors.primary,
                 trackColor = colors.border.copy(alpha = 0.45f),
