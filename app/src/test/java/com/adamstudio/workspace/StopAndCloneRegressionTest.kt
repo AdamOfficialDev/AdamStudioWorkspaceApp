@@ -384,4 +384,54 @@ class StopAndCloneRegressionTest {
         assertFalse(telemetryErrorMap.containsKey("conv-1"))
         assertEquals(null, telemetryErrorMap["conv-1"])
     }
+
+    @Test
+    fun listRepos_paginatesAcrossPagesBeyond40AndDeduplicates() = runBlocking {
+        val requestedUrls = mutableListOf<String>()
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val urlStr = req.url.toString()
+                requestedUrls.add(urlStr)
+                val page = req.url.queryParameter("page")?.toIntOrNull() ?: 1
+                val perPage = req.url.queryParameter("per_page")?.toIntOrNull() ?: 30
+                assertEquals(100, perPage)
+
+                val jsonBody = when (page) {
+                    1 -> (1..100).joinToString(prefix = "[", postfix = "]") { idx ->
+                        """{"full_name":"AdamOfficialDev/repo-$idx","name":"repo-$idx","owner":{"login":"AdamOfficialDev"},"default_branch":"main","private":${idx % 2 == 0}}"""
+                    }
+                    2 -> ((100..135)).joinToString(prefix = "[", postfix = "]") { idx ->
+                        // Intentionally overlap repo-100 to verify deduplication
+                        """{"full_name":"AdamOfficialDev/repo-$idx","name":"repo-$idx","owner":{"login":"AdamOfficialDev"},"default_branch":"dev","private":false}"""
+                    }
+                    else -> "[]"
+                }
+
+                val builder = Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(jsonBody.toResponseBody("application/json".toMediaType()))
+                if (page == 1) {
+                    builder.header(
+                        "Link",
+                        """<https://api.github.com/user/repos?sort=updated&affiliation=owner,collaborator,organization_member&per_page=100&page=2>; rel="next", <https://api.github.com/user/repos?page=2>; rel="last"""",
+                    )
+                }
+                builder.build()
+            }
+            .build()
+
+        val client = GitHubClient(mockHttp)
+        val res = client.listRepos("ghp_test_token")
+        assertTrue(res.isSuccess)
+        val repos = res.getOrThrow()
+        assertEquals(135, repos.size)
+        assertEquals(2, requestedUrls.size)
+        assertEquals("AdamOfficialDev/repo-1", repos.first().fullName)
+        assertEquals("AdamOfficialDev/repo-135", repos.last().fullName)
+        assertEquals("dev", repos.last().defaultBranch)
+    }
 }

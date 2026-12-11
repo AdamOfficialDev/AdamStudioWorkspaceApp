@@ -145,27 +145,65 @@ class GitHubClient(
     suspend fun listRepos(token: String): Result<List<GitHubRepoSummary>> = withContext(Dispatchers.IO) {
         if (token.isBlank()) return@withContext Result.failure(IllegalStateException("GitHub PAT wajib diisi untuk daftar repository pribadi."))
         suspendRunCatching {
-            val req = buildRequest("https://api.github.com/user/repos?sort=updated&per_page=40", token).get().build()
-            httpClient.newCall(req).executeCancellable(activeCalls) { resp ->
-                val raw = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) error("GitHub API ${resp.code}: $raw")
-                val arr = json.parseToJsonElement(raw).jsonArray
-                arr.mapNotNull { el ->
-                    val obj = el as? JsonObject ?: return@mapNotNull null
-                    val fullName = obj["full_name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-                    val ownerObj = obj["owner"] as? JsonObject
-                    GitHubRepoSummary(
-                        fullName = fullName,
-                        owner = ownerObj?.get("login")?.jsonPrimitive?.contentOrNull ?: fullName.substringBefore('/'),
-                        repo = obj["name"]?.jsonPrimitive?.contentOrNull ?: fullName.substringAfter('/'),
-                        defaultBranch = obj["default_branch"]?.jsonPrimitive?.contentOrNull ?: "main",
-                        isPrivate = obj["private"]?.jsonPrimitive?.booleanOrNull == true,
-                        description = obj["description"]?.jsonPrimitive?.contentOrNull,
-                        updatedAt = obj["updated_at"]?.jsonPrimitive?.contentOrNull,
-                    )
+            val allRepos = ArrayList<GitHubRepoSummary>(128)
+            val seenFullNames = HashSet<String>(128)
+            val maxPages = 20
+            var nextUrl: String? =
+                "https://api.github.com/user/repos?sort=updated&affiliation=owner,collaborator,organization_member&per_page=100&page=1"
+            var pageCount = 0
+
+            while (nextUrl != null && pageCount < maxPages) {
+                coroutineContext.ensureActive()
+                pageCount += 1
+                val req = buildRequest(nextUrl, token).get().build()
+                val (pageItems, headerNextUrl) = httpClient.newCall(req).executeCancellable(activeCalls) { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) error("GitHub API ${resp.code}: $raw")
+                    val arr = json.parseToJsonElement(raw).jsonArray
+                    val parsed = arr.mapNotNull { el ->
+                        val obj = el as? JsonObject ?: return@mapNotNull null
+                        val fullName = obj["full_name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                        val ownerObj = obj["owner"] as? JsonObject
+                        GitHubRepoSummary(
+                            fullName = fullName,
+                            owner = ownerObj?.get("login")?.jsonPrimitive?.contentOrNull ?: fullName.substringBefore('/'),
+                            repo = obj["name"]?.jsonPrimitive?.contentOrNull ?: fullName.substringAfter('/'),
+                            defaultBranch = obj["default_branch"]?.jsonPrimitive?.contentOrNull ?: "main",
+                            isPrivate = obj["private"]?.jsonPrimitive?.booleanOrNull == true,
+                            description = obj["description"]?.jsonPrimitive?.contentOrNull,
+                            updatedAt = obj["updated_at"]?.jsonPrimitive?.contentOrNull,
+                        )
+                    }
+                    val linkNext = parseNextLinkUrl(resp.header("Link"))
+                    parsed to linkNext
+                }
+
+                pageItems.forEach { item ->
+                    if (seenFullNames.add(item.fullName)) {
+                        allRepos.add(item)
+                    }
+                }
+
+                nextUrl = when {
+                    headerNextUrl != null -> headerNextUrl
+                    respHasFullPageWithoutLink(pageItems.size, nextUrl) ->
+                        "https://api.github.com/user/repos?sort=updated&affiliation=owner,collaborator,organization_member&per_page=100&page=${pageCount + 1}"
+                    else -> null
                 }
             }
+
+            allRepos
         }
+    }
+
+    private fun parseNextLinkUrl(linkHeader: String?): String? {
+        if (linkHeader.isNullOrBlank()) return null
+        val match = Regex("""<([^>]+)>\s*;\s*rel="next"""").find(linkHeader)
+        return match?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
+    }
+
+    private fun respHasFullPageWithoutLink(itemCount: Int, currentUrl: String?): Boolean {
+        return itemCount >= 100 && currentUrl != null
     }
 
     suspend fun getRepoTree(

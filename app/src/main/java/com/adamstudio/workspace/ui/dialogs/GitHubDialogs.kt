@@ -14,6 +14,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -23,6 +26,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Source
 import androidx.compose.material.icons.filled.Warning
@@ -92,6 +96,7 @@ fun GitHubConnectorDialog(
     var loading by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var repos by remember { mutableStateOf<List<GitHubRepoSummary>>(emptyList()) }
+    var repoQuery by remember { mutableStateOf("") }
     var treeQuery by remember { mutableStateOf("") }
     val selectedTreePaths = remember(connectedProject) {
         mutableStateListOf<String>().apply {
@@ -178,49 +183,100 @@ fun GitHubConnectorDialog(
             }
 
             if (repos.isNotEmpty()) {
+                val filteredRepos = remember(repos, repoQuery) {
+                    val q = repoQuery.trim().lowercase()
+                    if (q.isEmpty()) repos
+                    else repos.filter {
+                        it.fullName.lowercase().contains(q) ||
+                            (it.description?.lowercase()?.contains(q) == true)
+                    }
+                }
                 StudioSectionSurface(accent = colors.primary) {
-                    Text("Pilih Repository (${repos.size})", style = MaterialTheme.typography.labelMedium, color = colors.mutedForeground)
-                    repos.take(12).forEach { r ->
-                        val isMatch = slugInput.equals(r.fullName, ignoreCase = true)
-                        StudioInteractiveSurface(
-                            onClick = {
-                                slugInput = r.fullName
-                                branchInput = r.defaultBranch
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (isMatch) colors.primary.copy(alpha = 0.14f) else colors.background.copy(alpha = 0.7f),
-                            borderColor = if (isMatch) colors.primary else colors.border,
-                            pressedScale = 0.975f,
-                            modifier = Modifier.fillMaxWidth(),
+                    val countText = if (repoQuery.isBlank()) {
+                        "Pilih Repository (${repos.size})"
+                    } else {
+                        "Pilih Repository (${filteredRepos.size}/${repos.size})"
+                    }
+                    Text(countText, style = MaterialTheme.typography.labelMedium, color = colors.mutedForeground)
+
+                    StudioInputField(
+                        value = repoQuery,
+                        onValueChange = { repoQuery = it },
+                        label = "Cari repository",
+                        placeholder = "nama-repo atau owner/...",
+                        leadingIcon = Icons.Filled.Search,
+                        monospace = true,
+                        singleLine = true,
+                        inputTestTag = "github_repo_search_input",
+                        accent = colors.primary,
+                    )
+
+                    if (filteredRepos.isEmpty()) {
+                        Text(
+                            text = "Tidak ada repository yang cocok dengan \"${repoQuery.trim()}\"",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.mutedForeground,
+                            modifier = Modifier.padding(vertical = 8.dp),
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 260.dp)
+                                .testTag("github_repo_list"),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = r.fullName,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    color = colors.foreground,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Surface(
-                                    shape = RoundedCornerShape(50),
-                                    color = colors.primary.copy(alpha = 0.14f),
+                            items(filteredRepos, key = { it.fullName }) { r ->
+                                val isMatch = slugInput.equals(r.fullName, ignoreCase = true)
+                                StudioInteractiveSurface(
+                                    onClick = {
+                                        slugInput = r.fullName
+                                        branchInput = r.defaultBranch
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (isMatch) colors.primary.copy(alpha = 0.14f) else colors.background.copy(alpha = 0.7f),
+                                    borderColor = if (isMatch) colors.primary else colors.border,
+                                    pressedScale = 0.975f,
+                                    modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    Text(
-                                        text = r.defaultBranch,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontFamily = JetBrainsMonoFontFamily,
-                                        fontSize = 10.sp,
-                                        color = colors.primary,
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        if (r.isPrivate) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Lock,
+                                                contentDescription = "Private repo",
+                                                tint = colors.amber,
+                                                modifier = Modifier.size(13.dp),
+                                            )
+                                        }
+                                        Text(
+                                            text = r.fullName,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            color = colors.foreground,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(50),
+                                            color = colors.primary.copy(alpha = 0.14f),
+                                        ) {
+                                            Text(
+                                                text = r.defaultBranch,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                fontSize = 10.sp,
+                                                color = colors.primary,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
