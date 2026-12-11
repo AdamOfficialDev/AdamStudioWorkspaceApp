@@ -97,6 +97,60 @@ object WorkspaceEngine {
         )
     }
 
+    fun mergeWorkspaceFiles(
+        workspace: VirtualWorkspace?,
+        entries: List<Pair<String, String>>,
+        clearDeletedPaths: Boolean = false,
+    ): VirtualWorkspace {
+        val base = workspace ?: createEmptyWorkspace()
+        if (entries.isEmpty()) {
+            return if (clearDeletedPaths && base.deletedPaths.isNotEmpty()) {
+                base.copy(deletedPaths = emptyList(), updatedAt = System.currentTimeMillis())
+            } else {
+                base
+            }
+        }
+        val now = System.currentTimeMillis()
+        val nextFiles = base.files.toMutableMap()
+        val nextVmTreeSet = if (base.vmFileTree.isNotEmpty()) LinkedHashSet(base.vmFileTree) else null
+        var firstAddedPath: String? = null
+        val addedCleanPaths = HashSet<String>(entries.size * 2)
+        for ((rawPath, content) in entries) {
+            val cleanPath = normalizeWorkspacePath(rawPath)
+            if (cleanPath.isBlank()) continue
+            if (firstAddedPath == null) firstAddedPath = cleanPath
+            addedCleanPaths.add(cleanPath)
+            nextFiles[cleanPath] = WorkspaceFile(
+                path = cleanPath,
+                content = content,
+                language = detectLanguageFromPath(cleanPath),
+                updatedAt = now,
+            )
+            nextVmTreeSet?.add(cleanPath)
+        }
+        val nextDeleted = if (clearDeletedPaths) {
+            emptyList()
+        } else {
+            base.deletedPaths.filterNot { it in addedCleanPaths }
+        }
+        val entryPath = pickEntryPath(nextFiles, base.entryPath)
+        val activePath = if (base.activePath.isNotBlank() && nextFiles.containsKey(base.activePath)) {
+            base.activePath
+        } else {
+            entryPath.ifBlank { firstAddedPath.orEmpty() }
+        }
+        return base.copy(
+            projectId = base.projectId ?: generateWorkspaceProjectId(),
+            files = nextFiles,
+            activePath = activePath,
+            entryPath = entryPath,
+            lastBuildError = null,
+            vmFileTree = nextVmTreeSet?.sorted() ?: base.vmFileTree,
+            deletedPaths = nextDeleted,
+            updatedAt = now,
+        )
+    }
+
     fun removeWorkspaceFile(workspace: VirtualWorkspace?, filePath: String): VirtualWorkspace {
         if (workspace == null) return createEmptyWorkspace()
         val cleanPath = normalizeWorkspacePath(filePath)

@@ -15,7 +15,9 @@ import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.domain.UnifiedFileDiff
 import com.adamstudio.workspace.domain.WorkspaceEngine
 import com.adamstudio.workspace.domain.WorkspaceGitEngine
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlin.math.max
 
@@ -63,12 +65,16 @@ internal fun StudioViewModel.cloneGitHubRepoIntoEmergentWorkspaceImpl() {
             maxFiles = 1500,
         )
         res.onSuccess { files ->
-            var ws = conv.workspace ?: WorkspaceEngine.createEmptyWorkspace()
-            files.forEach { (p, c) ->
-                ws = WorkspaceEngine.upsertWorkspaceFile(ws, p, c)
+            val targetConvId = conv.id
+            val latestBaseConv = conversations.value.find { it.id == targetConvId } ?: conv
+            val ws = withContext(Dispatchers.Default) {
+                WorkspaceEngine.mergeWorkspaceFiles(
+                    workspace = latestBaseConv.workspace,
+                    entries = files,
+                    clearDeletedPaths = true,
+                )
             }
-            ws = ws.copy(deletedPaths = emptyList())
-            var currentConv = conv.copy(
+            var currentConv = latestBaseConv.copy(
                 builderMode = BuilderMode.EMERGENT,
                 workspace = ws,
                 updatedAt = System.currentTimeMillis(),
@@ -103,11 +109,16 @@ internal fun StudioViewModel.cloneGitHubRepoIntoEmergentWorkspaceImpl() {
                     command = "daytona provision & sync (${gh.owner}/${gh.repo})",
                     output = "Membuat / menyambungkan sandbox Daytona (daytona-large)…",
                     cwd = "~/adam-app",
-                )
+                ),
+                convId = targetConvId,
             )
             fun updateTerm(transform: (TerminalEntry) -> TerminalEntry) {
-                _terminalEntries.value = _terminalEntries.value.map { entry ->
+                val updated = (terminalEntriesByConv[targetConvId] ?: defaultTerminalWelcomeEntries()).map { entry ->
                     if (entry.id == entryId) transform(entry) else entry
+                }
+                terminalEntriesByConv[targetConvId] = updated
+                if (targetConvId == (activeConversationId.value ?: "__new__")) {
+                    _terminalEntries.value = updated
                 }
             }
 
@@ -122,7 +133,7 @@ internal fun StudioViewModel.cloneGitHubRepoIntoEmergentWorkspaceImpl() {
                 provisionedSandboxId = sbId
 
                 // Persist sandbox ID immediately so later steps never leave an orphaned VM
-                val midConv = activeConversation.value?.takeIf { it.id == conv.id } ?: currentConv
+                val midConv = conversations.value.find { it.id == targetConvId } ?: currentConv
                 val midWs = (midConv.workspace ?: ws).copy(
                     daytonaSandboxId = sbId,
                     vmBacked = true,
@@ -131,11 +142,13 @@ internal fun StudioViewModel.cloneGitHubRepoIntoEmergentWorkspaceImpl() {
                 repository.saveConversation(currentConv)
 
                 updateTerm { it.copy(output = "Sandbox $sbId aktif. Menyinkronkan ${files.size} file ke VM…") }
-                val runnableFiles = WorkspaceEngine.scaffoldRunnableProjectFiles(
-                    rawFiles = midWs.files,
-                    projectTitle = midWs.plan?.title ?: gh.repo,
-                    port = midWs.selectedPort,
-                )
+                val runnableFiles = withContext(Dispatchers.Default) {
+                    WorkspaceEngine.scaffoldRunnableProjectFiles(
+                        rawFiles = midWs.files,
+                        projectTitle = midWs.plan?.title ?: gh.repo,
+                        port = midWs.selectedPort,
+                    )
+                }
                 var tb = daytonaClient.resolveToolboxBaseUrl(sbId, cfg.daytonaApiKey, cfg.daytonaApiUrl)
                 tb = daytonaClient.syncFiles(
                     sandboxId = sbId,
@@ -152,7 +165,7 @@ internal fun StudioViewModel.cloneGitHubRepoIntoEmergentWorkspaceImpl() {
                     daytonaClient.listTree(sbId, tb, apiKey = cfg.daytonaApiKey, apiUrl = cfg.daytonaApiUrl)
                 }.getOrDefault(runnableFiles.map { it.first } to tb)
 
-                val latestConv = activeConversation.value?.takeIf { it.id == conv.id } ?: currentConv
+                val latestConv = conversations.value.find { it.id == targetConvId } ?: currentConv
                 val latestWs = (latestConv.workspace ?: midWs).copy(
                     daytonaSandboxId = sbId,
                     vmBacked = true,

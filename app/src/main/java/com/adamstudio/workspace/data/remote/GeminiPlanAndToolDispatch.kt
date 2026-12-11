@@ -852,15 +852,13 @@ echo "__ADAM_VERIFY_BUILD_OK__"
                 apiUrl = settings.daytonaApiUrl,
             )
             if (out.ok) {
-                var nextWs = ws.copy(
+                val baseWs = ws.copy(
                     daytonaSandboxId = out.sandboxId,
                     vmBacked = true,
                     vmFileTree = out.allPaths,
                     vmTotalFiles = out.totalFiles,
                 )
-                out.files.forEach { (p, content) ->
-                    nextWs = WorkspaceEngine.upsertWorkspaceFile(nextWs, p, content)
-                }
+                val nextWs = WorkspaceEngine.mergeWorkspaceFiles(baseWs, out.files, clearDeletedPaths = true)
                 onWorkspaceUpdate(nextWs)
             }
             AgentToolResult(

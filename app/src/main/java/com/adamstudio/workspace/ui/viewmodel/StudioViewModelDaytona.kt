@@ -343,10 +343,7 @@ internal fun StudioViewModel.pullFilesFromDaytonaImpl() {
         val duration = System.currentTimeMillis() - started
         res.onSuccess { (allPaths, pulled) ->
             val latestConv = conversations.value.find { it.id == conv.id } ?: conv
-            var updatedWs = latestConv.workspace ?: ws
-            pulled.forEach { (p, content) ->
-                updatedWs = WorkspaceEngine.upsertWorkspaceFile(updatedWs, p, content)
-            }
+            var updatedWs = WorkspaceEngine.mergeWorkspaceFiles(latestConv.workspace ?: ws, pulled)
             updatedWs = updatedWs.copy(
                 vmBacked = true,
                 vmFileTree = allPaths.ifEmpty { pulled.map { it.first }.sorted() },
@@ -548,8 +545,8 @@ internal fun StudioViewModel.stopDaytonaSandboxImpl() {
                 convId = conv.id,
             )
             showToast("Daytona VM dihentikan (hemat kredit)")
-            vmTelemetryByConv[conv.id] = null
-            vmTelemetryErrorByConv[conv.id] = null
+            vmTelemetryByConv.remove(conv.id)
+            vmTelemetryErrorByConv.remove(conv.id)
             if (conv.id == currentShellKey()) {
                 _vmTelemetry.value = null
                 _vmTelemetryError.value = null
@@ -613,6 +610,12 @@ internal suspend fun StudioViewModel.deleteDaytonaSandboxImpl(sandboxId: String)
                     )
                 )
             )
+            vmTelemetryByConv.remove(conv.id)
+            vmTelemetryErrorByConv.remove(conv.id)
+            if (conv.id == currentShellKey()) {
+                _vmTelemetry.value = null
+                _vmTelemetryError.value = null
+            }
         }
         showToast("Sandbox $sandboxId dihapus")
     }
@@ -638,56 +641,59 @@ internal fun StudioViewModel.inspectDaytonaVmImpl(silent: Boolean = false) {
     val targetConvId = conv.id
     val cwdForConv = terminalCwdByConv[targetConvId] ?: "~/adam-app"
     _vmTelemetryLoading.value = true
-    vmTelemetryErrorByConv[targetConvId] = null
+    vmTelemetryErrorByConv.remove(targetConvId)
     if (targetConvId == currentShellKey()) _vmTelemetryError.value = null
     viewModelScope.launch {
-        val started = System.currentTimeMillis()
-        val res = daytonaClient.inspectVmTelemetry(
-            sandboxId = sbId,
-            currentCwd = cwdForConv,
-            targetPort = ws.selectedPort,
-            apiKey = cfg.daytonaApiKey,
-            apiUrl = cfg.daytonaApiUrl,
-        )
-        _vmTelemetryLoading.value = false
-        val duration = System.currentTimeMillis() - started
-        res.onSuccess { tele ->
-            val prevHist = vmTelemetryHistoryByConv[targetConvId].orEmpty().filter { it.sandboxId == tele.sandboxId }
-            val nextHist = (prevHist + tele).takeLast(18)
-            vmTelemetryByConv[targetConvId] = tele
-            vmTelemetryHistoryByConv[targetConvId] = nextHist
-            vmTelemetryErrorByConv[targetConvId] = null
-            if (targetConvId == currentShellKey()) {
-                _vmTelemetry.value = tele
-                _vmTelemetryHistory.value = nextHist
-                _vmTelemetryError.value = null
+        try {
+            val started = System.currentTimeMillis()
+            val res = daytonaClient.inspectVmTelemetry(
+                sandboxId = sbId,
+                currentCwd = cwdForConv,
+                targetPort = ws.selectedPort,
+                apiKey = cfg.daytonaApiKey,
+                apiUrl = cfg.daytonaApiUrl,
+            )
+            val duration = System.currentTimeMillis() - started
+            res.onSuccess { tele ->
+                val prevHist = vmTelemetryHistoryByConv[targetConvId].orEmpty().filter { it.sandboxId == tele.sandboxId }
+                val nextHist = (prevHist + tele).takeLast(18)
+                vmTelemetryByConv[targetConvId] = tele
+                vmTelemetryHistoryByConv[targetConvId] = nextHist
+                vmTelemetryErrorByConv.remove(targetConvId)
+                if (targetConvId == currentShellKey()) {
+                    _vmTelemetry.value = tele
+                    _vmTelemetryHistory.value = nextHist
+                    _vmTelemetryError.value = null
+                }
+                if (!silent) {
+                    val portsLabel = if (tele.listeningPorts.isEmpty()) "tidak ada" else tele.listeningPorts.joinToString(", ") { ":$it" }
+                    appendTerminalEntry(
+                        TerminalEntry(
+                            id = StudioFormatUtils.generateId(),
+                            kind = "info",
+                            command = "daytona inspect $sbId",
+                            cwd = cwdForConv,
+                            durationMs = duration,
+                            exitCode = 0,
+                            output = buildString {
+                                appendLine("Sandbox : ${tele.sandboxId} (${tele.state.uppercase()})")
+                                appendLine("Runtime : Node ${tele.nodeVersion} • npm ${tele.npmVersion} • Python ${tele.pythonVersion} • Git ${tele.gitVersion}")
+                                appendLine("Resource: Load ${tele.cpuLoad} • RAM ${tele.memoryUsedMb}/${tele.memoryTotalMb} MB • Disk ${tele.diskSummary} (${tele.diskUsedPct}%)")
+                                appendLine("Server  : ${if (tele.devServerRunning) (tele.devServerPid?.let { "RUNNING PID $it" } ?: "RUNNING :${ws.selectedPort}") else "STOPPED"} • Ports: $portsLabel")
+                                append("Files   : ${tele.workspaceFileCount} file di ~/adam-app")
+                            },
+                        ),
+                        convId = targetConvId,
+                    )
+                }
+            }.onFailure { err ->
+                val msg = err.message ?: "Gagal memeriksa telemetri VM"
+                vmTelemetryErrorByConv[targetConvId] = msg
+                if (targetConvId == currentShellKey()) _vmTelemetryError.value = msg
+                if (!silent) showToast(msg)
             }
-            if (!silent) {
-                val portsLabel = if (tele.listeningPorts.isEmpty()) "tidak ada" else tele.listeningPorts.joinToString(", ") { ":$it" }
-                appendTerminalEntry(
-                    TerminalEntry(
-                        id = StudioFormatUtils.generateId(),
-                        kind = "info",
-                        command = "daytona inspect $sbId",
-                        cwd = cwdForConv,
-                        durationMs = duration,
-                        exitCode = 0,
-                        output = buildString {
-                            appendLine("Sandbox : ${tele.sandboxId} (${tele.state.uppercase()})")
-                            appendLine("Runtime : Node ${tele.nodeVersion} • npm ${tele.npmVersion} • Python ${tele.pythonVersion} • Git ${tele.gitVersion}")
-                            appendLine("Resource: Load ${tele.cpuLoad} • RAM ${tele.memoryUsedMb}/${tele.memoryTotalMb} MB • Disk ${tele.diskSummary} (${tele.diskUsedPct}%)")
-                            appendLine("Server  : ${if (tele.devServerRunning) (tele.devServerPid?.let { "RUNNING PID $it" } ?: "RUNNING :${ws.selectedPort}") else "STOPPED"} • Ports: $portsLabel")
-                            append("Files   : ${tele.workspaceFileCount} file di ~/adam-app")
-                        },
-                    ),
-                    convId = targetConvId,
-                )
-            }
-        }.onFailure { err ->
-            val msg = err.message ?: "Gagal memeriksa telemetri VM"
-            vmTelemetryErrorByConv[targetConvId] = msg
-            if (targetConvId == currentShellKey()) _vmTelemetryError.value = msg
-            if (!silent) showToast(msg)
+        } finally {
+            _vmTelemetryLoading.value = false
         }
     }
 }

@@ -352,4 +352,36 @@ class StopAndCloneRegressionTest {
         assertEquals("cat: missing.txt: No such file", errRes.output)
         assertEquals("~/adam-app", rootCwd)
     }
+
+    @Test
+    fun mergeWorkspaceFiles_mergesLargeCloneBatchCleanlyAndClearsDeletedPaths() {
+        val base = WorkspaceEngine.createEmptyWorkspace().copy(
+            deletedPaths = listOf("stale.ts", "src/App.tsx"),
+            vmFileTree = listOf("README.md", "stale.ts"),
+        )
+        val entries = (1..1200).map { idx ->
+            "./src/mod_$idx.ts" to "export const mod$idx = $idx;"
+        } + listOf(
+            "package.json" to """{"name":"cloned"}""",
+            "src/App.tsx" to "export default function App(){return null}",
+        )
+
+        val merged = WorkspaceEngine.mergeWorkspaceFiles(base, entries, clearDeletedPaths = true)
+
+        assertEquals(1202, merged.files.size)
+        assertTrue(merged.deletedPaths.isEmpty())
+        assertEquals("src/App.tsx", merged.entryPath)
+        assertEquals("src/App.tsx", merged.activePath)
+        assertTrue(merged.vmFileTree.contains("src/mod_1200.ts"))
+        assertTrue(merged.vmFileTree.contains("README.md"))
+    }
+
+    @Test
+    fun concurrentHashMapTelemetryCaches_useRemoveInsteadOfNullPut() {
+        val telemetryErrorMap = ConcurrentHashMap<String, String>()
+        telemetryErrorMap["conv-1"] = "Previous error"
+        telemetryErrorMap.remove("conv-1")
+        assertFalse(telemetryErrorMap.containsKey("conv-1"))
+        assertEquals(null, telemetryErrorMap["conv-1"])
+    }
 }
