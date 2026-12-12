@@ -1,0 +1,245 @@
+package com.adamstudio.workspace.domain
+
+import com.adamstudio.workspace.data.model.VirtualWorkspace
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class SelfReviewReport(
+    val ok: Boolean,
+    val readinessScore: Int,
+    val staticVerifyOk: Boolean,
+    val missingContractFiles: List<String>,
+    val missingApiRoutes: List<String>,
+    val missingPackageDeps: List<String>,
+    val unwiredModules: List<String>,
+    val blockers: List<String>,
+    val warnings: List<String>,
+    val suggestions: List<String>,
+    val summary: String,
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("ok", ok)
+        .put("readinessScore", readinessScore)
+        .put("staticVerifyOk", staticVerifyOk)
+        .put("missingContractFiles", JSONArray(missingContractFiles))
+        .put("missingApiRoutes", JSONArray(missingApiRoutes))
+        .put("missingPackageDeps", JSONArray(missingPackageDeps))
+        .put("unwiredModules", JSONArray(unwiredModules))
+        .put("blockers", JSONArray(blockers))
+        .put("warnings", JSONArray(warnings))
+        .put("suggestions", JSONArray(suggestions))
+        .put("summary", summary)
+}
+
+object WorkspaceSelfReviewEngine {
+
+    private val apiRouteTokenRegex = Regex(
+        """(?i)(?:(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+)?(/(?:api|v[1-9]\d*|auth|health|graphql)(?:/[A-Za-z0-9_:${'$'}{}.,-]+)*)"""
+    )
+    private val codeFileRegex = Regex("""\.(tsx?|jsx?|mts|cts|mjs|cjs)$""", RegexOption.IGNORE_CASE)
+    private val moduleFolderRegex = Regex("""^src/(components|hooks|pages|utils|lib|services|context|store)/.+\.(tsx?|jsx?)$""", RegexOption.IGNORE_CASE)
+    private val testFileRegex = Regex("""(\.test\.|\.spec\.|/__tests__/)""", RegexOption.IGNORE_CASE)
+
+    fun analyze(
+        ws: VirtualWorkspace,
+        daytonaActive: Boolean = false,
+    ): SelfReviewReport {
+        val files = ws.files
+        if (files.isEmpty()) {
+            return SelfReviewReport(
+                ok = false,
+                readinessScore = 0,
+                staticVerifyOk = false,
+                missingContractFiles = emptyList(),
+                missingApiRoutes = emptyList(),
+                missingPackageDeps = emptyList(),
+                unwiredModules = emptyList(),
+                blockers = listOf("Workspace masih kosong (belum ada file)."),
+                warnings = emptyList(),
+                suggestions = emptyList(),
+                summary = "Self-review gagal: workspace kosong (skor 0/100)",
+            )
+        }
+
+        var score = 100
+        val blockers = mutableListOf<String>()
+        val warnings = mutableListOf<String>()
+        val suggestions = mutableListOf<String>()
+
+        // 1. Static verifier check
+        val (staticOk, staticMap) = WorkspaceToolHelpers.verifyWorkspaceProject(files, daytonaActive = daytonaActive)
+        val staticIssues = (staticMap["issues"] as? List<*>)?.mapNotNull { it?.toString()?.takeIf(String::isNotBlank) }.orEmpty()
+        val staticWarnings = (staticMap["warnings"] as? List<*>)?.mapNotNull { it?.toString()?.takeIf(String::isNotBlank) }.orEmpty()
+        if (staticIssues.isNotEmpty()) {
+            blockers.addAll(staticIssues)
+            score -= minOf(50, staticIssues.size * 22)
+        }
+        if (staticWarnings.isNotEmpty()) {
+            warnings.addAll(staticWarnings)
+            score -= minOf(15, staticWarnings.size * 4)
+        }
+
+        val allKnownPaths = (files.keys + ws.vmFileTree)
+            .map { WorkspaceEngine.normalizeWorkspacePath(it) }
+            .filter { it.isNotBlank() }
+            .toSet()
+
+        // 2. EmergentPlan.filesContract completeness
+        val missingContractFiles = mutableListOf<String>()
+        ws.plan?.filesContract.orEmpty().forEach { rawContractPath ->
+            val norm = WorkspaceEngine.normalizeWorkspacePath(rawContractPath)
+            if (norm.isNotBlank() && norm !in allKnownPaths) {
+                missingContractFiles.add(norm)
+            }
+        }
+        if (missingContractFiles.isNotEmpty()) {
+            blockers.add("File kontrak plan belum dibuat: ${missingContractFiles.joinToString(", ")}")
+            score -= minOf(35, missingContractFiles.size * 15)
+        }
+
+        // 3. EmergentPlan.apiContract endpoint presence
+        val missingApiRoutes = mutableListOf<String>()
+        val apiContractText = ws.plan?.apiContract.orEmpty()
+        if (apiContractText.isNotBlank()) {
+            val expectedRoutes = linkedSetOf<String>()
+            apiRouteTokenRegex.findAll(apiContractText).forEach { m ->
+                val rawRoute = m.groupValues[1].trim().trimEnd(',', '.', ';', ')', '`', '"', '\'')
+                if (rawRoute.length >= 4) expectedRoutes.add(rawRoute)
+            }
+            val codeCorpus = files.entries
+                .filter { (p, _) -> codeFileRegex.containsMatchIn(p) || p.endsWith(".py", true) || p.endsWith(".go", true) }
+                .joinToString("\n") { it.value.content }
+            expectedRoutes.forEach { route ->
+                val requiredTokens = routeTokensForLookup(route)
+                if (requiredTokens.isNotEmpty() && requiredTokens.any { tok -> !codeCorpus.contains(tok, ignoreCase = true) }) {
+                    missingApiRoutes.add(route)
+                }
+            }
+            if (missingApiRoutes.isNotEmpty()) {
+                blockers.add("Endpoint pada apiContract belum ditemukan di kode: ${missingApiRoutes.joinToString(", ")}")
+                score -= minOf(25, missingApiRoutes.size * 12)
+            }
+        }
+
+        // 4. package.json declared dependency coverage & import graph for orphan detection
+        val declaredDeps = mutableSetOf<String>()
+        val hasPkgJson = files.containsKey("package.json")
+        if (hasPkgJson) {
+            runCatching {
+                val pkgObj = Json.parseToJsonElement(files["package.json"]!!.content) as? JsonObject
+                listOf("dependencies", "devDependencies", "peerDependencies").forEach { sec ->
+                    (pkgObj?.get(sec) as? JsonObject)?.keys?.forEach { declaredDeps.add(it) }
+                }
+            }
+        }
+
+        val missingDepsSet = linkedSetOf<String>()
+        val incomingEdges = HashMap<String, Int>()
+        val fileKeys = files.keys
+        val uiWithNetworkOrForm = mutableListOf<Pair<String, String>>()
+
+        for ((path, wf) in files) {
+            if (!codeFileRegex.containsMatchIn(path)) continue
+            val isTest = testFileRegex.containsMatchIn(path)
+            if (path.endsWith(".tsx", true) || path.endsWith(".jsx", true)) {
+                uiWithNetworkOrForm.add(path to wf.content)
+            }
+
+            WorkspaceToolHelpers.importSpecifierRegex.findAll(wf.content).forEach { m ->
+                val spec = m.groupValues[1].ifBlank { m.groupValues[2] }.ifBlank { m.groupValues[3] }.trim()
+                if (spec.isBlank()) return@forEach
+                if (spec.startsWith(".") || spec.startsWith("@/")) {
+                    val resolved = WorkspaceToolHelpers.resolveWorkspaceImportPath(path, spec, fileKeys)
+                    if (resolved != null && resolved != path) {
+                        incomingEdges[resolved] = (incomingEdges[resolved] ?: 0) + 1
+                    }
+                } else if (hasPkgJson && !spec.startsWith("http://") && !spec.startsWith("https://") && !spec.startsWith("node:")) {
+                    val pkg = WorkspaceToolHelpers.extractPackageName(spec)
+                    if (pkg.isNotBlank() && pkg !in WorkspaceToolHelpers.nodeBuiltinModules && pkg !in declaredDeps) {
+                        if (!isTest) missingDepsSet.add(pkg)
+                    }
+                }
+            }
+        }
+
+        val missingPackageDeps = missingDepsSet.sorted()
+        if (missingPackageDeps.isNotEmpty()) {
+            blockers.add("Paket diimpor tetapi belum terdaftar di package.json: ${missingPackageDeps.joinToString(", ")}")
+            score -= minOf(30, missingPackageDeps.size * 15)
+        }
+
+        // 5. Unwired / orphan module detection under src/{components,hooks,pages,utils,...}
+        val isNextJs = "next" in declaredDeps
+        val unwiredModules = files.keys
+            .filter { p ->
+                moduleFolderRegex.containsMatchIn(p) &&
+                    !(isNextJs && p.startsWith("src/pages/", ignoreCase = true)) &&
+                    !testFileRegex.containsMatchIn(p) &&
+                    !p.endsWith(".d.ts", ignoreCase = true) &&
+                    (incomingEdges[p] ?: 0) == 0
+            }
+            .sorted()
+        if (unwiredModules.isNotEmpty()) {
+            warnings.add("Modul belum di-import oleh file lain (potensi orphan): ${unwiredModules.joinToString(", ")}")
+            score -= minOf(24, unwiredModules.size * 6)
+        }
+
+        // 6. Interactive UI network/form error-handling hygiene
+        if (uiWithNetworkOrForm.isNotEmpty()) {
+            val allUiText = uiWithNetworkOrForm.joinToString("\n") { it.second }
+            val usesNetwork = Regex("""\bfetch\s*\(|axios\.""").containsMatchIn(allUiText)
+            if (usesNetwork) {
+                val hasErrorHandling = Regex("""\bcatch\s*\(|error|Error|isError|onError""").containsMatchIn(allUiText)
+                val hasLoadingState = Regex("""loading|isLoading|pending|isPending|Submitting""", RegexOption.IGNORE_CASE).containsMatchIn(allUiText)
+                if (!hasErrorHandling) {
+                    suggestions.add("UI melakukan panggilan fetch/API tetapi belum terlihat penanganan error/catch yang jelas.")
+                    score -= 4
+                }
+                if (!hasLoadingState) {
+                    suggestions.add("UI melakukan panggilan fetch/API — pertimbangkan indikator status loading/pending untuk UX.")
+                    score -= 3
+                }
+            }
+        }
+
+        val clampedScore = score.coerceIn(0, 100)
+        val ok = staticOk && missingContractFiles.isEmpty() && missingApiRoutes.isEmpty() && missingPackageDeps.isEmpty() && blockers.isEmpty()
+        val summary = if (ok) {
+            if (unwiredModules.isEmpty()) {
+                "Self-review lolos sempurna (skor $clampedScore/100)"
+            } else {
+                "Self-review lolos dengan ${unwiredModules.size} modul orphan (skor $clampedScore/100)"
+            }
+        } else {
+            "Self-review menemukan ${blockers.size} blocker (skor $clampedScore/100)"
+        }
+
+        return SelfReviewReport(
+            ok = ok,
+            readinessScore = clampedScore,
+            staticVerifyOk = staticOk,
+            missingContractFiles = missingContractFiles,
+            missingApiRoutes = missingApiRoutes,
+            missingPackageDeps = missingPackageDeps,
+            unwiredModules = unwiredModules,
+            blockers = blockers,
+            warnings = warnings,
+            suggestions = suggestions,
+            summary = summary,
+        )
+    }
+
+    private fun routeTokensForLookup(rawRoute: String): List<String> {
+        val segments = rawRoute.split('/').filter { it.isNotBlank() }
+        if (segments.isEmpty()) return emptyList()
+        val staticPrefix = segments.takeWhile { seg ->
+            !seg.startsWith(":") && !seg.startsWith("{") && !seg.startsWith("$")
+        }
+        val stem = "/" + (if (staticPrefix.isNotEmpty()) staticPrefix else segments.take(2)).joinToString("/")
+        val tailSegments = segments.drop(staticPrefix.size)
+            .filter { seg -> !seg.startsWith(":") && !seg.startsWith("{") && !seg.startsWith("$") && seg.length >= 2 }
+        return listOf(stem) + tailSegments
+    }
+}

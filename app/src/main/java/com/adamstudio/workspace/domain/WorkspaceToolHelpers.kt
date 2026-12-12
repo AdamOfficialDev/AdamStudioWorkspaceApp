@@ -491,16 +491,16 @@ object WorkspaceToolHelpers {
         "tailwindcss",
     )
 
-    private val nodeBuiltinModules = setOf(
+    internal val nodeBuiltinModules = setOf(
         "fs", "path", "os", "url", "http", "https", "crypto", "stream", "util",
         "events", "buffer", "child_process", "process", "assert", "zlib", "net", "tls",
     )
 
-    private val importSpecifierRegex = Regex(
+    internal val importSpecifierRegex = Regex(
         """(?:^|\n)\s*(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"\n]+)['"]|import\(\s*['"]([^'"\n]+)['"]\s*\)|require\(\s*['"]([^'"\n]+)['"]\s*\)""",
     )
 
-    private fun resolveWorkspaceImportPath(fromPath: String, specifier: String, fileKeys: Set<String>): String? {
+    internal fun resolveWorkspaceImportPath(fromPath: String, specifier: String, fileKeys: Set<String>): String? {
         val resolvedBase = if (specifier.startsWith("@/")) {
             "src/" + specifier.removePrefix("@/")
         } else {
@@ -530,7 +530,7 @@ object WorkspaceToolHelpers {
         return candidates.firstOrNull { it in fileKeys }
     }
 
-    private fun extractPackageName(specifier: String): String {
+    internal fun extractPackageName(specifier: String): String {
         return if (specifier.startsWith("@")) {
             specifier.split('/').take(2).joinToString("/")
         } else {
@@ -826,7 +826,8 @@ object WorkspaceToolHelpers {
         val codeExtRegex = Regex("""\.(tsx?|jsx?|mts|cts|mjs|cjs)$""", RegexOption.IGNORE_CASE)
         val uiCodeCount = paths.count { Regex("""^src/.*\.(tsx|jsx)$""", RegexOption.IGNORE_CASE).containsMatchIn(it) }
         for ((path, file) in files) {
-            if (todoRegex.containsMatchIn(file.content)) {
+            val isMemoryOrDoc = path.startsWith(".adam/") || path.endsWith(".md", ignoreCase = true) || path == ".cursorrules"
+            if (!isMemoryOrDoc && todoRegex.containsMatchIn(file.content)) {
                 issues.add("$path mengandung placeholder TODO/FIXME atau kode disingkat.")
             }
             if (secretLiteralRegex.containsMatchIn(file.content)) {

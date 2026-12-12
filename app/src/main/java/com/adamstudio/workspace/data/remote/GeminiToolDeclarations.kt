@@ -12,6 +12,10 @@ internal fun summarizeToolArgs(name: String, a: JSONObject): String = when {
         "$phase ($vps)"
     }
     name == "sandbox_check_project" -> a.optString("checkType", "all").ifBlank { "all" }
+    name == "sandbox_read_logs" -> "${a.optString("source", "all")} (${a.optInt("lines", 120)} baris)"
+    name == "sandbox_e2e_verify" -> a.optString("route", "/").ifBlank { "/" }
+    name == "web_search_docs" -> "\"${a.optString("query").take(45)}\""
+    name == "web_fetch_url" -> a.optString("url").take(50).ifBlank { name }
     name.startsWith("sandbox_") -> a.optString("command").ifBlank { if (name == "sandbox_start_preview") "port ${a.optInt("port", 5173)}" else name }
     name == "workspace_init_project" -> a.optString("template", "vite-react-ts").ifBlank { "vite-react-ts" }
     name == "code_locate" || name == "workspace_search" -> {
@@ -37,6 +41,17 @@ internal fun summarizeToolArgs(name: String, a: JSONObject): String = when {
     name == "workspace_write_file" || name == "workspace_patch_file" || name == "workspace_delete_file" ->
         WorkspaceEngine.normalizeWorkspacePath(a.optString("path")).ifBlank { name }
     name == "emergent_update_task" -> "${a.optString("taskId")}:${a.optString("status")}"
+    name == "workspace_checkpoint" -> "cp: ${a.optString("label", "safe-checkpoint").ifBlank { "safe-checkpoint" }.take(35)}"
+    name == "workspace_diff" -> {
+        val tgt = a.optString("against", "baseline").ifBlank { "baseline" }
+        val p = WorkspaceEngine.normalizeWorkspacePath(a.optString("path"))
+        if (p.isNotBlank()) "vs $tgt ($p)" else "vs $tgt"
+    }
+    name == "workspace_rollback" -> a.optString("checkpointId", "last_checkpoint").ifBlank { "last_checkpoint" }
+    name == "project_memory_read" -> "ADAM.md / memory.json"
+    name == "project_memory_update" -> a.optString("category", "conventions").ifBlank { "conventions" }
+    name == "workspace_self_review" -> "kontrak & dep audit"
+    name == "delegate_subagent" -> "${a.optString("role", "code_explorer")}: ${a.optString("goal").take(32)}"
     else -> a.optString("path").ifBlank { a.optString("title") }.ifBlank { name }
 }
 
@@ -85,6 +100,36 @@ internal fun buildWorkspaceDeclarations(): List<JSONObject> = listOf(
     toolDecl("workspace_delete_file", "Menghapus file dari workspace.", """{"type":"OBJECT","properties":{"path":{"type":"STRING"}},"required":["path"]}"""),
     toolDecl("workspace_verify_project", "Memvalidasi import/export, kelengkapan kode, keamanan secret, anti-monolith, dan menjalankan typecheck/eslint/build (jika Daytona aktif).", """{"type":"OBJECT","properties":{}}"""),
     toolDecl("workspace_search", "Mencari simbol, teks/regex + enclosing symbol & snippet di workspace dan Daytona VM.", """{"type":"OBJECT","properties":{"pattern":{"type":"STRING"},"dir":{"type":"STRING"},"isRegex":{"type":"BOOLEAN"}},"required":["pattern"]}"""),
+    toolDecl(
+        "workspace_checkpoint",
+        "Simpan snapshot checkpoint in-memory sebelum melakukan refactor besar atau perubahan berisiko agar bisa dibandingkan (diff) atau di-rollback jika rusak.",
+        """{"type":"OBJECT","properties":{"label":{"type":"STRING","description":"Nama singkat checkpoint, mis. 'before-auth-refactor'."}},"required":["label"]}""",
+    ),
+    toolDecl(
+        "workspace_diff",
+        "Tampilkan unified diff (+added/-removed lines) workspace saat ini dibandingkan baseline awal sesi atau checkpoint tertentu.",
+        """{"type":"OBJECT","properties":{"against":{"type":"STRING","description":"Target pembanding: 'baseline', 'last_checkpoint', atau ID/label checkpoint (default 'baseline')."},"path":{"type":"STRING","description":"Opsional: filter path file atau subfolder tertentu."}},"required":[]}""",
+    ),
+    toolDecl(
+        "workspace_rollback",
+        "Kembalikan seluruh workspace atau daftar path tertentu ke snapshot checkpoint sebelumnya (termasuk menyinkronkan deletedPaths untuk Daytona VM).",
+        """{"type":"OBJECT","properties":{"checkpointId":{"type":"STRING","description":"ID atau label checkpoint, atau 'last_checkpoint' / 'baseline' (default 'last_checkpoint')."},"paths":{"type":"ARRAY","items":{"type":"STRING"},"description":"Opsional: daftar path file/folder tertentu untuk rollback selektif."}},"required":[]}""",
+    ),
+    toolDecl(
+        "project_memory_read",
+        "Baca Project Memory & konvensi proyek persisten dari ADAM.md, .adam/memory.json, CLAUDE.md, dan .cursorrules.",
+        """{"type":"OBJECT","properties":{}}""",
+    ),
+    toolDecl(
+        "project_memory_update",
+        "Simpan keputusan arsitektur, konvensi kode, command build/test terverifikasi, atau catatan perbaikan bug ke ADAM.md dan .adam/memory.json agar diingat di sesi berikutnya.",
+        """{"type":"OBJECT","properties":{"category":{"type":"STRING","enum":["architecture","conventions","commands","known_issues"],"description":"Kategori memori proyek."},"note":{"type":"STRING","description":"Ringkasan keputusan/konvensi/fix yang ringkas dan faktual."},"verifiedCommand":{"type":"STRING","description":"Opsional: command terminal yang sudah terbukti berjalan (mis. 'npm run test')."}},"required":["category","note"]}""",
+    ),
+    toolDecl(
+        "workspace_self_review",
+        "Audit kesiapan pra-delivery (skor 0-100): kelengkapan filesContract, ketercakupan apiContract, dependensi di package.json, modul orphan/belum terhubung, serta higiene state error/loading UI.",
+        """{"type":"OBJECT","properties":{}}""",
+    ),
 )
 
 internal fun buildGitHubDeclarations(): List<JSONObject> = listOf(
@@ -106,6 +151,37 @@ internal fun buildDaytonaDeclarations(): List<JSONObject> = listOf(
         "sandbox_capture_screenshot",
         "Tangkap screenshot visual asli di Daytona VM (default Desktop 1440x900 & Mobile 390x844) ke WebP ringan plus cek console/pageerror/httpErrors, horizontal overflow, dan peta section halaman (`discoveredSections`). Bisa men-scroll & membidik section/komponen/tab/modal tertentu. Panggil HANYA jika ada pembangunan/perubahan UI web, investigasi bug visual, atau permintaan screenshot/audit tampilan dari user (lewati untuk tugas backend/logika/tanya-jawab non-UI). Hindari memanggil berulang-ulang di setiap langkah kecil: cukup before (1x sebelum ubah UI), audit seperlunya bila ada bug, dan after (1x hasil akhir).",
         """{"type":"OBJECT","properties":{"port":{"type":"INTEGER","description":"Port server preview di VM (default 5173)."},"route":{"type":"STRING","description":"Path halaman yang akan difoto (default '/')."},"viewports":{"type":"ARRAY","items":{"type":"STRING","enum":["desktop","mobile","tablet"]},"description":"Default ['desktop','mobile']. Tambahkan 'tablet' hanya saat mengaudit responsivitas tablet atau diminta user."},"phase":{"type":"STRING","enum":["before","after","check"],"description":"Gunakan 'before' sebelum perbaikan UI, 'after' sesudah perbaikan UI agar user mendapat perbandingan Before-After, atau 'check' untuk audit."},"comparisonGroup":{"type":"STRING","description":"ID grup opsional agar foto before & after berpasangan di UI."},"selector":{"type":"STRING","description":"CSS selector target section/komponen (mis. '#pricing', 'section.hero', '[role=dialog]'). Otomatis di-scroll ke tengah & tunggu animasi sebelum difoto."},"textTarget":{"type":"STRING","description":"Judul/teks section yang ingin dibidik (mis. 'Section A', 'Paket Harga', 'Testimoni'). Playwright otomatis mencari container section-nya dan men-scroll ke sana."},"scrollPercent":{"type":"INTEGER","description":"Alternatif scroll vertikal 0-100 persen bila ingin membidik area tengah/bawah halaman tanpa selector."},"captureScope":{"type":"STRING","enum":["auto","viewport","element","fullpage"],"description":"Default 'auto' (otomatis fokus ke target atau crop container bila lebih tinggi dari layar; 'element' = crop khusus elemen target; 'fullpage' = seluruh panjang halaman)."},"actions":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"type":{"type":"STRING","enum":["click","hover","fill","scroll_to","wait"]},"selector":{"type":"STRING"},"text":{"type":"STRING"},"value":{"type":"STRING"},"ms":{"type":"INTEGER"}}},"description":"Aksi interaksi pra-foto (mis. klik tab/tombol/modal sebelum screenshot diambil)."},"fullPage":{"type":"BOOLEAN","description":"Alias untuk captureScope='fullpage' (default false agar detail section tetap tajam)."},"reason":{"type":"STRING"}},"required":[]}""",
+    ),
+    toolDecl(
+        "sandbox_read_logs",
+        "Baca log dev server, backend, listening ports, dan status PID proses aplikasi di Daytona VM untuk mendiagnosis crash runtime, port bentrok, atau error 500.",
+        """{"type":"OBJECT","properties":{"lines":{"type":"INTEGER","description":"Jumlah baris log terakhir per file (10-400, default 120)."},"source":{"type":"STRING","enum":["all","dev","backend","npm"],"description":"Sumber log: 'all', 'dev' (/tmp/adam-dev.log), 'backend', atau 'npm'."}},"required":[]}""",
+    ),
+    toolDecl(
+        "sandbox_e2e_verify",
+        "Jalankan verifikasi fungsional E2E di browser Chromium Playwright (klik tombol, isi form, cek DOM/teks/URL/nilai input, serta console/page/HTTP errors) dan smoke-test endpoint API lokal (apiChecks) terhadap server VM.",
+        """{"type":"OBJECT","properties":{"port":{"type":"INTEGER","description":"Port frontend/app di VM (default 5173)."},"apiPort":{"type":"INTEGER","description":"Port backend API lokal opsional jika berbeda dari port frontend."},"route":{"type":"STRING","description":"Path halaman yang diuji (default '/')."},"steps":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"type":{"type":"STRING","enum":["click","fill","hover","scroll_to","wait","select","press"]},"selector":{"type":"STRING"},"text":{"type":"STRING"},"value":{"type":"STRING"},"ms":{"type":"INTEGER"}},"required":["type"]},"description":"Urutan aksi interaksi pengguna sebelum assertions."},"assertions":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"type":{"type":"STRING","enum":["textVisible","textAbsent","selectorVisible","selectorHidden","urlContains","valueEquals"]},"selector":{"type":"STRING"},"text":{"type":"STRING"},"expected":{"type":"STRING"}},"required":["type"]},"description":"Pernyataan kondisi DOM/UI/URL yang wajib terpenuhi."},"apiChecks":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"method":{"type":"STRING","enum":["GET","POST","PUT","PATCH","DELETE","HEAD","OPTIONS"]},"path":{"type":"STRING","description":"Path relatif API lokal mulai '/', mis. '/api/health'."},"expectedStatus":{"type":"INTEGER","description":"Kode HTTP yang diharapkan (default 200; <=0 berarti 2xx apa saja)."},"bodyContains":{"type":"STRING"},"jsonBody":{"type":"STRING"}},"required":["path"]},"description":"Daftar smoke-test HTTP endpoint lokal VM."},"failOnBrowserErrors":{"type":"BOOLEAN","description":"Default true: gagalkan E2E jika ada console.error, uncaught pageerror, atau HTTP >=400."}},"required":[]}""",
+    ),
+)
+
+internal fun buildWebResearchDeclarations(): List<JSONObject> = listOf(
+    toolDecl(
+        "web_search_docs",
+        "Cari dokumentasi library/framework terbaru, API changelog, atau referensi error teknis secara langsung melalui Google Search grounding.",
+        """{"type":"OBJECT","properties":{"query":{"type":"STRING","description":"Kata kunci pencarian dokumentasi/library/error spesifik (mis. 'tailwindcss v4 vite plugin config')."}},"required":["query"]}""",
+    ),
+    toolDecl(
+        "web_fetch_url",
+        "Ambil dan ekstrak teks bersih dari halaman dokumentasi web publik (HTTP/HTTPS) untuk membaca detail API atau contoh kode resmi.",
+        """{"type":"OBJECT","properties":{"url":{"type":"STRING","description":"URL publik http/https yang akan dibaca."},"maxChars":{"type":"INTEGER","description":"Batas karakter per bacaan (500-12000, default 10000)."},"offsetChars":{"type":"INTEGER","description":"Offset karakter awal untuk paginasi halaman panjang (default 0)."}},"required":["url"]}""",
+    ),
+)
+
+internal fun buildSubAgentDeclarations(): List<JSONObject> = listOf(
+    toolDecl(
+        "delegate_subagent",
+        "Delegasikan tugas inspeksi, audit keamanan, perencanaan modul, atau review QA ke sub-agent spesialis read-only di context window terisolasi tanpa memenuhi konteks utama.",
+        """{"type":"OBJECT","properties":{"role":{"type":"STRING","enum":["code_explorer","security_auditor","architect_planner","qa_reviewer"],"description":"Peran spesialis sub-agent."},"goal":{"type":"STRING","description":"Tujuan spesifik yang harus diaudit/dianalisis sub-agent."},"scopePaths":{"type":"ARRAY","items":{"type":"STRING"},"description":"Opsional: daftar file/folder prioritas yang perlu difokuskan."},"maxRounds":{"type":"INTEGER","description":"Batas putaran inspeksi sub-agent (2-6, default 5)."}},"required":["role","goal"]}""",
     ),
 )
 

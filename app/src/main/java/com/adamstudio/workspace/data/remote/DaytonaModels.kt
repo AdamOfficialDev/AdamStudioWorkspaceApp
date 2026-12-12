@@ -97,3 +97,64 @@ data class DaytonaScreenshotResult(
     val message: String? = null,
     val output: String? = null,
 )
+
+data class DaytonaLogResult(
+    val ok: Boolean,
+    val sandboxId: String? = null,
+    val devLogTail: String = "",
+    val extraLogs: Map<String, String> = emptyMap(),
+    val serverAlive: Boolean = false,
+    val activePids: List<String> = emptyList(),
+    val listeningPorts: List<Int> = emptyList(),
+    val message: String? = null,
+    val output: String? = null,
+)
+
+data class DaytonaE2eStep(
+    val type: String, // click | fill | hover | scroll_to | wait | select | press
+    val selector: String? = null,
+    val text: String? = null,
+    val value: String? = null,
+    val ms: Int? = null,
+)
+
+data class DaytonaE2eAssertion(
+    val type: String, // textVisible | textAbsent | selectorVisible | selectorHidden | urlContains | valueEquals
+    val selector: String? = null,
+    val text: String? = null,
+    val expected: String? = null,
+)
+
+data class DaytonaE2eApiCheck(
+    val method: String = "GET",
+    val path: String,
+    val expectedStatus: Int = 200,
+    val bodyContains: String? = null,
+    val jsonBody: String? = null,
+)
+
+data class DaytonaE2eCheckResult(
+    val kind: String, // assertion | api
+    val target: String,
+    val passed: Boolean,
+    val detail: String = "",
+)
+
+data class DaytonaE2eResult(
+    val ok: Boolean,
+    val sandboxId: String? = null,
+    val url: String = "",
+    val passedAssertions: Int = 0,
+    val failedAssertions: Int = 0,
+    val passedApiChecks: Int = 0,
+    val failedApiChecks: Int = 0,
+    val results: List<DaytonaE2eCheckResult> = emptyList(),
+    val consoleErrors: List<String> = emptyList(),
+    val pageErrors: List<String> = emptyList(),
+    val httpErrors: List<String> = emptyList(),
+    val actionErrors: List<String> = emptyList(),
+    val pageTextPreview: String = "",
+    val message: String? = null,
+    val output: String? = null,
+)
+

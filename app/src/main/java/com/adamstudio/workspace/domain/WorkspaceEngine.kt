@@ -60,6 +60,7 @@ object WorkspaceEngine {
         )
         priority.firstOrNull { files.containsKey(it) }?.let { return it }
         return keys.firstOrNull { Regex("\\.(html|tsx|jsx)$", RegexOption.IGNORE_CASE).containsMatchIn(it) }
+            ?: keys.firstOrNull { !it.startsWith(".adam/") && !it.endsWith(".md", ignoreCase = true) && it != ".cursorrules" }
             ?: keys.first()
     }
 

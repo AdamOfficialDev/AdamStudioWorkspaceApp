@@ -1,0 +1,781 @@
+package com.adamstudio.workspace.data.remote
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+private val ALLOWED_API_METHODS = setOf("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
+
+internal fun sanitizeLocalApiPath(rawPath: String): String? {
+    val trimmed = rawPath.trim()
+    if (!trimmed.startsWith("/") || trimmed.startsWith("//")) return null
+    if (trimmed.contains("://") || trimmed.contains('\\') || trimmed.contains("..")) return null
+    if (Regex("%2e|%5c|%00", RegexOption.IGNORE_CASE).containsMatchIn(trimmed)) return null
+    if (trimmed.any { it.isWhitespace() || it.code < 32 }) return null
+    return trimmed
+}
+
+internal suspend fun DaytonaClient.readServerLogsImpl(
+    sandboxId: String?,
+    projectId: String = "",
+    lines: Int = 120,
+    source: String = "all",
+    apiKey: String,
+    apiUrl: String? = null,
+): DaytonaLogResult {
+    var ensuredSbId: String? = sandboxId
+    return suspendRunCatching {
+        val sbId = ensureSandbox(sandboxId, projectId, apiKey, apiUrl).getOrThrow().also { ensuredSbId = it }
+        val tb = resolveToolboxBaseUrl(sbId, apiKey, apiUrl)
+        val safeLines = lines.coerceIn(10, 400)
+        val safeSource = source.trim().lowercase().takeIf { it in setOf("all", "dev", "backend", "npm") } ?: "all"
+
+        val pyScript = """
+import glob, json, os, subprocess
+
+safe_lines = $safeLines
+safe_source = '$safeSource'
+home = os.path.expanduser('~')
+app_dir = os.path.realpath(os.path.join(home, 'adam-app'))
+tmp_dir = os.path.realpath('/tmp')
+
+def is_safe_log_path(p):
+    try:
+        rp = os.path.realpath(p)
+    except Exception:
+        return False
+    if not os.path.isfile(rp):
+        return False
+    return rp.startswith(tmp_dir + os.sep) or rp.startswith(app_dir + os.sep)
+
+def tail_text(path, max_lines, max_chars=6000):
+    if not is_safe_log_path(path):
+        return ''
+    try:
+        with open(path, 'r', encoding='utf-8', errors='replace') as f:
+            all_lines = f.readlines()
+        joined = ''.join(all_lines[-max_lines:])
+        if len(joined) > max_chars:
+            joined = joined[-max_chars:]
+        return joined
+    except Exception as e:
+        return f'[Error membaca {os.path.basename(path)}: {e}]'
+
+dev_log = ''
+if safe_source in ('all', 'dev'):
+    dev_log = tail_text('/tmp/adam-dev.log', safe_lines, 6500)
+
+extra_logs = {}
+candidate_patterns = []
+if safe_source in ('all', 'dev', 'backend'):
+    candidate_patterns.extend([
+        '/tmp/adam-*.log',
+        os.path.join(app_dir, '*.log'),
+        os.path.join(app_dir, 'logs', '*.log'),
+    ])
+if safe_source in ('all', 'npm'):
+    npm_logs_dir = os.path.join(home, '.npm', '_logs')
+    if os.path.isdir(npm_logs_dir):
+        candidate_patterns.append(os.path.join(npm_logs_dir, '*.log'))
+
+seen = {os.path.realpath('/tmp/adam-dev.log')}
+for pat in candidate_patterns:
+    for p in sorted(glob.glob(pat)):
+        rp = os.path.realpath(p)
+        if rp in seen:
+            continue
+        if len(extra_logs) >= 4:
+            break
+        if pat.endswith('.npm/_logs/*.log') or is_safe_log_path(p):
+            if os.path.isfile(rp):
+                seen.add(rp)
+                label = os.path.relpath(rp, app_dir) if rp.startswith(app_dir + os.sep) else rp
+                try:
+                    with open(rp, 'r', encoding='utf-8', errors='replace') as f:
+                        tail_text_raw = ''.join(f.readlines()[-min(safe_lines, 80):])[-2500:]
+                except Exception:
+                    tail_text_raw = ''
+                if tail_text_raw:
+                    extra_logs[label] = tail_text_raw
+
+active_pids = []
+server_alive = False
+if os.path.isfile('/tmp/adam-dev.pid'):
+    try:
+        with open('/tmp/adam-dev.pid', 'r') as pf:
+            pid = pf.read().strip()
+        if pid.isdigit():
+            active_pids.append(pid)
+            os.kill(int(pid), 0)
+            server_alive = True
+    except Exception:
+        pass
+
+ports = set()
+try:
+    out = subprocess.check_output(['sh', '-lc', 'ss -tln 2>/dev/null || netstat -tln 2>/dev/null || true'], text=True, timeout=3)
+    for line in out.splitlines():
+        if 'LISTEN' in line or ':5173' in line or ':3000' in line or ':8080' in line:
+            for tok in line.split():
+                if ':' in tok:
+                    maybe_port = tok.rsplit(':', 1)[-1]
+                    if maybe_port.isdigit():
+                        p_num = int(maybe_port)
+                        if 1024 <= p_num <= 65535:
+                            ports.add(p_num)
+except Exception:
+    pass
+
+print('__ADAM_LOG_JSON_START__')
+print(json.dumps({
+    'ok': True,
+    'devLogTail': dev_log,
+    'extraLogs': extra_logs,
+    'serverAlive': server_alive,
+    'activePids': active_pids,
+    'listeningPorts': sorted(ports)[:16],
+}))
+print('__ADAM_LOG_JSON_END__')
+""".trimIndent()
+        val pyB64 = toB64(pyScript)
+        val cmd = """
+if command -v python3 >/dev/null 2>&1; then
+  printf '%s' '$pyB64' | base64 -d | python3 -
+else
+  echo '__ADAM_LOG_FALLBACK__'
+  if [ -f /tmp/adam-dev.log ]; then tail -n $safeLines /tmp/adam-dev.log; fi
+fi
+""".trimIndent()
+        val execRes = execCommand(sbId, tb, cmd, timeoutSec = 25, apiKey = apiKey, apiUrl = apiUrl)
+        if (execRes.output.contains("__ADAM_LOG_JSON_START__")) {
+            val rawJson = execRes.output
+                .substringAfter("__ADAM_LOG_JSON_START__")
+                .substringBefore("__ADAM_LOG_JSON_END__")
+                .trim()
+            val obj = runCatching { JSONObject(rawJson) }.getOrNull()
+            if (obj != null) {
+                val extraMap = buildMap {
+                    val eObj = obj.optJSONObject("extraLogs")
+                    if (eObj != null) {
+                        val keys = eObj.keys()
+                        while (keys.hasNext()) {
+                            val k = keys.next()
+                            val v = eObj.optString(k)
+                            if (v.isNotBlank()) put(k, v)
+                        }
+                    }
+                }
+                val pids = obj.optJSONArray("activePids")?.let { arr ->
+                    (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
+                }.orEmpty()
+                val ports = obj.optJSONArray("listeningPorts")?.let { arr ->
+                    (0 until arr.length()).mapNotNull { i -> arr.optInt(i, -1).takeIf { p -> p in 1024..65535 } }
+                }.orEmpty()
+                val devLog = obj.optString("devLogTail", "")
+                val alive = obj.optBoolean("serverAlive", false)
+                return DaytonaLogResult(
+                    ok = true,
+                    sandboxId = sbId,
+                    devLogTail = devLog,
+                    extraLogs = extraMap,
+                    serverAlive = alive,
+                    activePids = pids,
+                    listeningPorts = ports,
+                    message = if (devLog.isBlank() && extraMap.isEmpty()) {
+                        "Belum ada log server di Daytona VM (serverAlive=$alive)."
+                    } else {
+                        "Log VM berhasil dibaca (serverAlive=$alive, ${extraMap.size + if (devLog.isNotBlank()) 1 else 0} sumber)."
+                    },
+                )
+            }
+        }
+
+        val fallbackText = execRes.output.substringAfter("__ADAM_LOG_FALLBACK__", execRes.output).trim().takeLast(6000)
+        DaytonaLogResult(
+            ok = execRes.exitCode == 0,
+            sandboxId = sbId,
+            devLogTail = fallbackText,
+            message = if (execRes.exitCode == 0) "Log VM dibaca (mode teks)." else "Gagal membaca log VM.",
+            output = fallbackText,
+        )
+    }.getOrElse { e ->
+        DaytonaLogResult(
+            ok = false,
+            sandboxId = ensuredSbId,
+            message = e.message ?: "Gagal membaca log di Daytona VM.",
+        )
+    }
+}
+
+internal suspend fun DaytonaClient.verifyE2eInSandboxImpl(
+    sandboxId: String?,
+    projectId: String = "",
+    files: List<Pair<String, String>> = emptyList(),
+    deletedPaths: List<String> = emptyList(),
+    port: Int = 5173,
+    apiPort: Int? = null,
+    route: String = "/",
+    steps: List<DaytonaE2eStep> = emptyList(),
+    assertions: List<DaytonaE2eAssertion> = emptyList(),
+    apiChecks: List<DaytonaE2eApiCheck> = emptyList(),
+    failOnBrowserErrors: Boolean = true,
+    apiKey: String,
+    apiUrl: String? = null,
+): DaytonaE2eResult {
+    var ensuredSbId: String? = sandboxId
+    return suspendRunCatching {
+        val sbId = ensureSandbox(sandboxId, projectId, apiKey, apiUrl).getOrThrow().also { ensuredSbId = it }
+        var tb = resolveToolboxBaseUrl(sbId, apiKey, apiUrl)
+        val safePort = port.coerceIn(1024, 65535)
+        val safeApiPort = (apiPort ?: safePort).coerceIn(1024, 65535)
+        val cleanRoute = if (route.isBlank()) "/" else if (route.startsWith("/")) route else "/$route"
+
+        val invalidApiResults = mutableListOf<DaytonaE2eCheckResult>()
+        val apiChecksJsonArr = JSONArray().apply {
+            apiChecks.take(15).forEach { c ->
+                val cleanPath = sanitizeLocalApiPath(c.path)
+                val safeMethod = c.method.trim().uppercase().ifBlank { "GET" }
+                if (cleanPath == null) {
+                    invalidApiResults.add(
+                        DaytonaE2eCheckResult(
+                            kind = "api",
+                            target = "${c.method} ${c.path}",
+                            passed = false,
+                            detail = "Path API tidak valid: wajib path relatif dimulai '/' tanpa '..' atau host eksternal.",
+                        ),
+                    )
+                } else if (safeMethod !in ALLOWED_API_METHODS) {
+                    invalidApiResults.add(
+                        DaytonaE2eCheckResult(
+                            kind = "api",
+                            target = "$safeMethod $cleanPath",
+                            passed = false,
+                            detail = "HTTP method '$safeMethod' tidak diizinkan.",
+                        ),
+                    )
+                } else {
+                    put(
+                        JSONObject().apply {
+                            put("method", safeMethod)
+                            put("path", cleanPath)
+                            put("expectedStatus", c.expectedStatus)
+                            c.bodyContains?.takeIf { it.isNotBlank() }?.let { put("bodyContains", it) }
+                            c.jsonBody?.takeIf { it.isNotBlank() }?.let { put("jsonBody", it) }
+                        },
+                    )
+                }
+            }
+        }
+        if (steps.isEmpty() && assertions.isEmpty() && apiChecksJsonArr.length() == 0 && invalidApiResults.isNotEmpty()) {
+            return DaytonaE2eResult(
+                ok = false,
+                sandboxId = sbId,
+                url = "http://127.0.0.1:$safePort$cleanRoute",
+                failedApiChecks = invalidApiResults.size,
+                results = invalidApiResults,
+                message = "E2E GAGAL: ${invalidApiResults.size} cek API tidak valid.",
+            )
+        }
+
+        if (files.isNotEmpty() || deletedPaths.isNotEmpty()) {
+            tb = syncFiles(
+                sandboxId = sbId,
+                toolboxBaseUrl = tb,
+                files = files,
+                deletedPaths = deletedPaths,
+                allowEmpty = deletedPaths.isNotEmpty(),
+                projectId = projectId,
+                apiKey = apiKey,
+                apiUrl = apiUrl,
+            )
+        }
+
+        val pathBootstrap = "export PATH=\"/usr/local/bin:\${'$'}HOME/.local/bin:\${'$'}PATH\"; " +
+            "if ! command -v node >/dev/null 2>&1 && [ -s \"\${'$'}HOME/.nvm/nvm.sh\" ]; then . \"\${'$'}HOME/.nvm/nvm.sh\" >/dev/null 2>&1 || true; fi"
+
+        val probeAliveCmd = """
+$pathBootstrap
+if command -v curl >/dev/null 2>&1; then
+  curl -fsS -m 3 -o /dev/null http://127.0.0.1:$safePort && echo "__ALIVE__" || echo "__DEAD__"
+elif command -v node >/dev/null 2>&1; then
+  node -e "fetch('http://127.0.0.1:$safePort').then(r=>console.log(r.status<500?'__ALIVE__':'__DEAD__')).catch(()=>console.log('__DEAD__'))"
+else
+  echo "__DEAD__"
+fi
+""".trimIndent()
+        val probeRes = execCommand(sbId, tb, probeAliveCmd, timeoutSec = 20, apiKey = apiKey, apiUrl = apiUrl)
+        tb = probeRes.toolboxBaseUrl
+        if (!probeRes.output.contains("__ALIVE__")) {
+            val deployRes = deployAndPreview(
+                sandboxId = sbId,
+                projectId = projectId,
+                files = files,
+                deletedPaths = deletedPaths,
+                port = safePort,
+                preferBundle = false,
+                apiKey = apiKey,
+                apiUrl = apiUrl,
+            )
+            if (!deployRes.ok) {
+                return DaytonaE2eResult(
+                    ok = false,
+                    sandboxId = sbId,
+                    url = "http://127.0.0.1:$safePort$cleanRoute",
+                    message = deployRes.message ?: "Dev server gagal dijalankan untuk verifikasi E2E.",
+                    output = deployRes.output,
+                )
+            }
+        }
+
+        val stepsJson = JSONArray().apply {
+            steps.take(20).forEach { s ->
+                put(
+                    JSONObject().apply {
+                        put("type", s.type.trim().lowercase())
+                        s.selector?.takeIf { it.isNotBlank() }?.let { put("selector", it) }
+                        s.text?.takeIf { it.isNotBlank() }?.let { put("text", it) }
+                        s.value?.let { put("value", it) }
+                        s.ms?.let { put("ms", it.coerceIn(50, 8000)) }
+                    },
+                )
+            }
+        }.toString()
+
+        val assertionsJson = JSONArray().apply {
+            assertions.take(25).forEach { a ->
+                put(
+                    JSONObject().apply {
+                        put("type", a.type.trim())
+                        a.selector?.takeIf { it.isNotBlank() }?.let { put("selector", it) }
+                        a.text?.takeIf { it.isNotBlank() }?.let { put("text", it) }
+                        a.expected?.let { put("expected", it) }
+                    },
+                )
+            }
+        }.toString()
+
+        val apiChecksJson = apiChecksJsonArr.toString()
+
+        val targetUrl = "http://127.0.0.1:$safePort$cleanRoute"
+        val apiBaseUrl = "http://127.0.0.1:$safeApiPort"
+        val runnerJs = buildE2eVerificationRunnerJs(
+            targetUrl = targetUrl,
+            apiBaseUrl = apiBaseUrl,
+            stepsJson = stepsJson,
+            assertionsJson = assertionsJson,
+            apiChecksJson = apiChecksJson,
+        )
+        val runnerB64 = toB64(runnerJs)
+        val cmd = """
+$pathBootstrap
+PW_DIR="/tmp/adam-pw"
+if [ ! -d "${'$'}PW_DIR/node_modules/playwright" ] && [ ! -d "${'$'}PW_DIR/node_modules/playwright-core" ]; then
+  mkdir -p "${'$'}PW_DIR"
+  cd "${'$'}PW_DIR"
+  npm init -y >/dev/null 2>&1 || true
+  npm install --no-audit --no-fund playwright >/dev/null 2>&1 || npm install --no-audit --no-fund playwright-core >/dev/null 2>&1
+fi
+HAS_CHROME=0
+for c in /usr/bin/chromium /usr/bin/chromium-browser /usr/bin/google-chrome /usr/bin/google-chrome-stable; do
+  if [ -x "${'$'}c" ]; then HAS_CHROME=1; break; fi
+done
+if [ "${'$'}HAS_CHROME" -eq 0 ] && ! ls -d "${'$'}HOME"/.cache/ms-playwright/chromium* >/dev/null 2>&1 && ! ls -d /ms-playwright/chromium* >/dev/null 2>&1; then
+  (cd "${'$'}PW_DIR" && npx playwright install chromium --with-deps >/dev/null 2>&1) || (cd "${'$'}PW_DIR" && npx playwright install chromium >/dev/null 2>&1) || true
+fi
+printf '%s' '$runnerB64' | base64 -d > /tmp/adam-e2e-runner.cjs
+NODE_PATH="${'$'}PW_DIR/node_modules:${'$'}NODE_PATH" node /tmp/adam-e2e-runner.cjs
+""".trimIndent()
+
+        val execRes = execCommand(
+            sandboxId = sbId,
+            toolboxBaseUrl = tb,
+            command = cmd,
+            cwd = "\$HOME/adam-app",
+            timeoutSec = 210,
+            apiKey = apiKey,
+            apiUrl = apiUrl,
+        )
+
+        if (!execRes.output.contains("__ADAM_E2E_START__")) {
+            return DaytonaE2eResult(
+                ok = false,
+                sandboxId = sbId,
+                url = targetUrl,
+                message = "Gagal menjalankan verifikasi E2E di Daytona VM (Playwright belum siap).",
+                output = execRes.output.takeLast(1200),
+            )
+        }
+
+        val jsonBody = execRes.output
+            .substringAfter("__ADAM_E2E_START__")
+            .substringBefore("__ADAM_E2E_END__")
+            .trim()
+        val parsed = runCatching { JSONObject(jsonBody) }.getOrNull()
+        if (parsed == null || !parsed.optBoolean("ok", false)) {
+            val errMsg = parsed?.optString("error")?.ifBlank { null } ?: "Runner E2E gagal."
+            return DaytonaE2eResult(
+                ok = false,
+                sandboxId = sbId,
+                url = targetUrl,
+                message = errMsg.take(300),
+                output = execRes.output.takeLast(1200),
+            )
+        }
+
+        fun JSONObject.optStringList(key: String): List<String> =
+            optJSONArray(key)?.let { arr ->
+                (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
+            }.orEmpty()
+
+        val consoleErrors = parsed.optStringList("consoleErrors")
+        val pageErrors = parsed.optStringList("pageErrors")
+        val httpErrors = parsed.optStringList("httpErrors")
+        val actionErrors = parsed.optStringList("actionErrors")
+        val pagePreview = parsed.optString("pageTextPreview", "")
+
+        val checkResults = mutableListOf<DaytonaE2eCheckResult>()
+        checkResults.addAll(invalidApiResults)
+        val resArr = parsed.optJSONArray("results") ?: JSONArray()
+        for (i in 0 until resArr.length()) {
+            val obj = resArr.optJSONObject(i) ?: continue
+            checkResults.add(
+                DaytonaE2eCheckResult(
+                    kind = obj.optString("kind", "assertion"),
+                    target = obj.optString("target", ""),
+                    passed = obj.optBoolean("passed", false),
+                    detail = obj.optString("detail", ""),
+                ),
+            )
+        }
+
+        val passedAssertions = checkResults.count { it.kind == "assertion" && it.passed }
+        val failedAssertions = checkResults.count { it.kind == "assertion" && !it.passed }
+        val passedApi = checkResults.count { it.kind == "api" && it.passed }
+        val failedApi = checkResults.count { it.kind == "api" && !it.passed }
+        val hasBrowserErrors = consoleErrors.isNotEmpty() || pageErrors.isNotEmpty() || httpErrors.isNotEmpty()
+        val overallOk = failedAssertions == 0 &&
+            failedApi == 0 &&
+            actionErrors.isEmpty() &&
+            (!failOnBrowserErrors || !hasBrowserErrors)
+
+        val summaryMsg = buildString {
+            append(if (overallOk) "E2E LOLOS" else "E2E GAGAL")
+            append(": $passedAssertions/${passedAssertions + failedAssertions} assertion UI")
+            if (passedApi + failedApi > 0) {
+                append(", $passedApi/${passedApi + failedApi} cek API")
+            }
+            if (actionErrors.isNotEmpty()) append(", ${actionErrors.size} error aksi")
+            if (hasBrowserErrors) {
+                append(", browserErr=${consoleErrors.size + pageErrors.size + httpErrors.size}")
+            }
+        }
+
+        DaytonaE2eResult(
+            ok = overallOk,
+            sandboxId = sbId,
+            url = targetUrl,
+            passedAssertions = passedAssertions,
+            failedAssertions = failedAssertions,
+            passedApiChecks = passedApi,
+            failedApiChecks = failedApi,
+            results = checkResults,
+            consoleErrors = consoleErrors,
+            pageErrors = pageErrors,
+            httpErrors = httpErrors,
+            actionErrors = actionErrors,
+            pageTextPreview = pagePreview,
+            message = summaryMsg,
+        )
+    }.getOrElse { e ->
+        DaytonaE2eResult(
+            ok = false,
+            sandboxId = ensuredSbId,
+            message = e.message ?: "Gagal menjalankan E2E verify di Daytona VM.",
+        )
+    }
+}
+
+internal fun buildE2eVerificationRunnerJs(
+    targetUrl: String,
+    apiBaseUrl: String,
+    stepsJson: String,
+    assertionsJson: String,
+    apiChecksJson: String,
+): String {
+    return """
+const fs = require('fs');
+const path = require('path');
+
+function findExistingChrome() {
+  const candidates = [
+    process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+    '/usr/bin/google-chrome',
+    '/usr/bin/google-chrome-stable',
+  ].filter(Boolean);
+  for (const c of candidates) {
+    try { if (fs.existsSync(c)) return c; } catch {}
+  }
+  const cacheDirs = [
+    path.join(process.env.HOME || '/root', '.cache', 'ms-playwright'),
+    '/ms-playwright',
+    '/root/.cache/ms-playwright',
+  ];
+  for (const base of cacheDirs) {
+    try {
+      if (!fs.existsSync(base)) continue;
+      for (const entry of fs.readdirSync(base)) {
+        if (!entry.startsWith('chromium')) continue;
+        const p1 = path.join(base, entry, 'chrome-linux', 'chrome');
+        const p2 = path.join(base, entry, 'chrome-linux64', 'chrome');
+        if (fs.existsSync(p1)) return p1;
+        if (fs.existsSync(p2)) return p2;
+      }
+    } catch {}
+  }
+  return null;
+}
+
+async function resolveActionLocator(page, sel, txt) {
+  if (sel) {
+    const loc = page.locator(sel).first();
+    if (await loc.count().catch(() => 0) > 0) return loc;
+  }
+  if (txt) {
+    const byRole = page.getByRole('button', { name: txt })
+      .or(page.getByRole('tab', { name: txt }))
+      .or(page.getByRole('link', { name: txt }))
+      .first();
+    if (await byRole.count().catch(() => 0) > 0) return byRole;
+    const byLabel = page.getByLabel(txt, { exact: false }).first();
+    if (await byLabel.count().catch(() => 0) > 0) return byLabel;
+    const byText = page.getByText(txt, { exact: false }).first();
+    if (await byText.count().catch(() => 0) > 0) return byText;
+  }
+  return null;
+}
+
+(async () => {
+  let pw;
+  try {
+    pw = require('/tmp/adam-pw/node_modules/playwright');
+  } catch {
+    try {
+      pw = require('playwright');
+    } catch {
+      pw = require('/tmp/adam-pw/node_modules/playwright-core');
+    }
+  }
+
+  const targetUrl = ${JSONObject.quote(targetUrl)};
+  const apiBaseUrl = ${JSONObject.quote(apiBaseUrl)};
+  const steps = $stepsJson;
+  const assertions = $assertionsJson;
+  const apiChecks = $apiChecksJson;
+
+  const consoleErrors = [];
+  const pageErrors = [];
+  const httpErrors = [];
+  const actionErrors = [];
+  const results = [];
+
+  const exePath = findExistingChrome();
+  const launchOpts = {
+    headless: true,
+    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu'],
+  };
+  if (exePath) launchOpts.executablePath = exePath;
+
+  const browser = await pw.chromium.launch(launchOpts);
+  let pageTextPreview = '';
+
+  try {
+    const context = await browser.newContext({
+      viewport: { width: 1440, height: 900 },
+      deviceScaleFactor: 1,
+    });
+    const page = await context.newPage();
+
+    page.on('console', (msg) => {
+      if (msg.type() === 'error' && consoleErrors.length < 20) {
+        consoleErrors.push(msg.text().slice(0, 260));
+      }
+    });
+    page.on('pageerror', (err) => {
+      if (pageErrors.length < 20) {
+        pageErrors.push(String(err && err.message ? err.message : err).slice(0, 260));
+      }
+    });
+    page.on('response', (resp) => {
+      try {
+        const st = resp.status();
+        const u = resp.url();
+        if (st >= 400 && !u.endsWith('/favicon.ico') && httpErrors.length < 20) {
+          httpErrors.push(st + ' ' + u.slice(0, 180));
+        }
+      } catch {}
+    });
+
+    await page.goto(targetUrl, { waitUntil: 'networkidle', timeout: 25000 }).catch(async () => {
+      await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+    });
+    await page.waitForTimeout(700);
+
+    for (const step of steps) {
+      try {
+        const t = String(step.type || '').toLowerCase();
+        if (t === 'wait') {
+          await page.waitForTimeout(Math.min(8000, Math.max(50, Number(step.ms) || 500)));
+        } else if (t === 'click') {
+          const loc = await resolveActionLocator(page, step.selector, step.text);
+          if (!loc) throw new Error('Target click tidak ditemukan: ' + (step.selector || step.text || ''));
+          await loc.scrollIntoViewIfNeeded().catch(() => {});
+          await loc.click({ timeout: 5000 });
+          await page.waitForTimeout(350);
+        } else if (t === 'hover') {
+          const loc = await resolveActionLocator(page, step.selector, step.text);
+          if (!loc) throw new Error('Target hover tidak ditemukan: ' + (step.selector || step.text || ''));
+          await loc.hover({ timeout: 5000 });
+          await page.waitForTimeout(250);
+        } else if (t === 'fill') {
+          const loc = await resolveActionLocator(page, step.selector, step.text);
+          if (!loc) throw new Error('Target fill tidak ditemukan: ' + (step.selector || step.text || ''));
+          await loc.fill(String(step.value || ''), { timeout: 5000 });
+          await page.waitForTimeout(200);
+        } else if (t === 'select') {
+          const loc = await resolveActionLocator(page, step.selector, step.text);
+          if (!loc) throw new Error('Target select tidak ditemukan: ' + (step.selector || step.text || ''));
+          await loc.selectOption(String(step.value || ''), { timeout: 5000 });
+          await page.waitForTimeout(200);
+        } else if (t === 'press') {
+          const key = String(step.value || step.text || 'Enter');
+          if (step.selector) {
+            const loc = await resolveActionLocator(page, step.selector, step.text);
+            if (!loc) throw new Error('Target press tidak ditemukan: ' + step.selector);
+            await loc.press(key, { timeout: 5000 });
+          } else {
+            await page.keyboard.press(key);
+          }
+          await page.waitForTimeout(250);
+        } else if (t === 'scroll_to') {
+          const loc = await resolveActionLocator(page, step.selector, step.text);
+          if (!loc) throw new Error('Target scroll_to tidak ditemukan: ' + (step.selector || step.text || ''));
+          await loc.scrollIntoViewIfNeeded().catch(() => {});
+          await page.waitForTimeout(300);
+        }
+      } catch (err) {
+        actionErrors.push(String(err && err.message ? err.message : err).slice(0, 220));
+      }
+    }
+
+    for (const a of assertions) {
+      const type = String(a.type || '');
+      const sel = a.selector || null;
+      const txt = a.text || null;
+      const exp = a.expected != null ? String(a.expected) : null;
+      const label = type + ':' + (sel || txt || exp || '');
+      try {
+        if (type === 'textVisible') {
+          const needle = txt || exp || '';
+          if (!needle) {
+            results.push({ kind: 'assertion', target: label, passed: false, detail: 'Parameter text/expected wajib diisi untuk textVisible' });
+          } else {
+            const loc = sel ? page.locator(sel).first() : page.getByText(needle, { exact: false }).first();
+            const vis = sel
+              ? ((await loc.innerText({ timeout: 3500 }).catch(() => '')).includes(needle))
+              : await loc.isVisible().catch(() => false);
+            results.push({ kind: 'assertion', target: label, passed: Boolean(vis), detail: vis ? 'Teks ditemukan' : 'Teks tidak terlihat: ' + needle });
+          }
+        } else if (type === 'textAbsent') {
+          const needle = txt || exp || '';
+          if (!needle) {
+            results.push({ kind: 'assertion', target: label, passed: false, detail: 'Parameter text/expected wajib diisi untuk textAbsent' });
+          } else {
+            const vis = await page.getByText(needle, { exact: false }).first().isVisible().catch(() => false);
+            results.push({ kind: 'assertion', target: label, passed: !vis, detail: !vis ? 'Teks absen sesuai harapan' : 'Teks masih terlihat: ' + needle });
+          }
+        } else if (type === 'selectorVisible') {
+          const vis = sel ? await page.locator(sel).first().isVisible().catch(() => false) : false;
+          results.push({ kind: 'assertion', target: label, passed: Boolean(vis), detail: vis ? 'Elemen terlihat' : 'Elemen tidak terlihat: ' + sel });
+        } else if (type === 'selectorHidden') {
+          const vis = sel ? await page.locator(sel).first().isVisible().catch(() => false) : true;
+          results.push({ kind: 'assertion', target: label, passed: !vis, detail: !vis ? 'Elemen tersembunyi/tidak ada' : 'Elemen masih terlihat: ' + sel });
+        } else if (type === 'urlContains') {
+          const curUrl = page.url();
+          const sub = exp || txt || '';
+          const okUrl = Boolean(sub) && curUrl.includes(sub);
+          results.push({ kind: 'assertion', target: label, passed: okUrl, detail: sub ? ('URL saat ini: ' + curUrl) : 'Parameter expected/text wajib diisi untuk urlContains' });
+        } else if (type === 'valueEquals') {
+          const actual = sel ? await page.locator(sel).first().inputValue({ timeout: 3500 }).catch(() => '') : '';
+          const want = exp != null ? exp : (txt || '');
+          const eq = actual === want;
+          results.push({ kind: 'assertion', target: label, passed: eq, detail: 'actual=' + actual.slice(0, 100) + ', expected=' + want.slice(0, 100) });
+        } else {
+          results.push({ kind: 'assertion', target: label, passed: false, detail: 'Tipe assertion tidak dikenal: ' + type });
+        }
+      } catch (aErr) {
+        results.push({ kind: 'assertion', target: label, passed: false, detail: String(aErr && aErr.message ? aErr.message : aErr).slice(0, 180) });
+      }
+    }
+
+    pageTextPreview = await page.evaluate(() => ((document.body && document.body.innerText) || '').trim().replace(/\s+/g, ' ').slice(0, 420)).catch(() => '');
+    await context.close();
+  } finally {
+    await browser.close();
+  }
+
+  for (const chk of apiChecks) {
+    const method = String(chk.method || 'GET').toUpperCase();
+    const apiPath = String(chk.path || '/');
+    const fullApiUrl = apiBaseUrl + apiPath;
+    const expectedStatus = (chk.expectedStatus !== undefined && chk.expectedStatus !== null) ? Number(chk.expectedStatus) : 200;
+    const bodyContains = chk.bodyContains || null;
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 8000);
+      const fetchOpts = { method, signal: controller.signal, headers: {} };
+      if (chk.jsonBody && method !== 'GET' && method !== 'HEAD') {
+        fetchOpts.headers['Content-Type'] = 'application/json';
+        fetchOpts.body = String(chk.jsonBody);
+      }
+      const resp = await fetch(fullApiUrl, fetchOpts);
+      clearTimeout(timer);
+      const bodyText = await resp.text();
+      const statusOk = expectedStatus > 0 ? resp.status === expectedStatus : (resp.status >= 200 && resp.status < 300);
+      const bodyOk = !bodyContains || bodyText.includes(bodyContains);
+      const passed = statusOk && bodyOk;
+      results.push({
+        kind: 'api',
+        target: method + ' ' + apiPath,
+        passed,
+        detail: 'status=' + resp.status + (bodyContains ? (bodyOk ? ' (body match)' : ' (body mismatch)') : '') + ' | ' + bodyText.slice(0, 140),
+      });
+    } catch (apiErr) {
+      results.push({
+        kind: 'api',
+        target: method + ' ' + apiPath,
+        passed: false,
+        detail: String(apiErr && apiErr.message ? apiErr.message : apiErr).slice(0, 180),
+      });
+    }
+  }
+
+  console.log('__ADAM_E2E_START__');
+  console.log(JSON.stringify({
+    ok: true,
+    results,
+    consoleErrors,
+    pageErrors,
+    httpErrors,
+    actionErrors,
+    pageTextPreview,
+  }));
+  console.log('__ADAM_E2E_END__');
+})().catch((err) => {
+  console.log('__ADAM_E2E_START__');
+  console.log(JSON.stringify({ ok: false, error: String(err && err.stack ? err.stack : err).slice(0, 1200) }));
+  console.log('__ADAM_E2E_END__');
+  process.exit(1);
+});
+""".trimIndent()
+}

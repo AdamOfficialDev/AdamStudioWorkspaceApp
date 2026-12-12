@@ -372,6 +372,45 @@ class DaytonaClient(
         apiUrl: String? = null,
     ): DaytonaExecResult = readDevLogsImpl(sandboxId, apiKey, apiUrl)
 
+    suspend fun readServerLogs(
+        sandboxId: String?,
+        projectId: String = "",
+        lines: Int = 120,
+        source: String = "all",
+        apiKey: String,
+        apiUrl: String? = null,
+    ): DaytonaLogResult = readServerLogsImpl(sandboxId, projectId, lines, source, apiKey, apiUrl)
+
+    suspend fun verifyE2eInSandbox(
+        sandboxId: String?,
+        projectId: String = "",
+        files: List<Pair<String, String>> = emptyList(),
+        deletedPaths: List<String> = emptyList(),
+        port: Int = 5173,
+        apiPort: Int? = null,
+        route: String = "/",
+        steps: List<DaytonaE2eStep> = emptyList(),
+        assertions: List<DaytonaE2eAssertion> = emptyList(),
+        apiChecks: List<DaytonaE2eApiCheck> = emptyList(),
+        failOnBrowserErrors: Boolean = true,
+        apiKey: String,
+        apiUrl: String? = null,
+    ): DaytonaE2eResult = verifyE2eInSandboxImpl(
+        sandboxId = sandboxId,
+        projectId = projectId,
+        files = files,
+        deletedPaths = deletedPaths,
+        port = port,
+        apiPort = apiPort,
+        route = route,
+        steps = steps,
+        assertions = assertions,
+        apiChecks = apiChecks,
+        failOnBrowserErrors = failOnBrowserErrors,
+        apiKey = apiKey,
+        apiUrl = apiUrl,
+    )
+
     suspend fun pullTreeAndFiles(
         sandboxId: String,
         toolboxBaseUrl: String? = null,

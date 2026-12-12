@@ -7,9 +7,12 @@ import com.adamstudio.workspace.data.model.EmergentClarificationQuestion
 import com.adamstudio.workspace.data.model.EmergentPlan
 import com.adamstudio.workspace.data.model.EmergentPlanTask
 import com.adamstudio.workspace.data.model.GitHubProjectContext
+import com.adamstudio.workspace.data.model.TokenUsage
 import com.adamstudio.workspace.data.model.VirtualWorkspace
 import com.adamstudio.workspace.domain.StudioImageCompressor
+import com.adamstudio.workspace.domain.WorkspaceCheckpointStore
 import com.adamstudio.workspace.domain.WorkspaceEngine
+import com.adamstudio.workspace.domain.WorkspaceSelfReviewEngine
 import com.adamstudio.workspace.domain.WorkspaceToolHelpers
 import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
@@ -228,6 +231,9 @@ internal suspend fun GeminiEngine.executeAgentTool(
     isResumeTurn: Boolean,
     explicitResetRequested: Boolean,
     qaComparisonGroupOverride: String? = null,
+    preferredModel: String = "gemini-2.5-flash",
+    checkpointStore: WorkspaceCheckpointStore? = null,
+    onUsage: (TokenUsage) -> Unit = {},
     onWorkspaceUpdate: (VirtualWorkspace) -> Unit,
     onClarification: (EmergentClarification) -> Unit,
     onPlan: (EmergentPlan) -> Unit,
@@ -586,6 +592,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
                         }
                     }
                     onWorkspaceUpdate(nextWs)
+                    checkpointStore?.saveCheckpoint("init-$template", nextWs, autoCreated = true)
                     return okRes(
                         JSONObject()
                             .put("ok", true)
@@ -607,6 +614,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
                 overwrite = overwrite,
             )
             onWorkspaceUpdate(nextWs)
+            checkpointStore?.saveCheckpoint("init-$template", nextWs, autoCreated = true)
             okRes(
                 JSONObject()
                     .put("ok", true)
@@ -855,6 +863,11 @@ echo "__ADAM_VERIFY_BUILD_OK__"
             if (workingWs != ws) {
                 onWorkspaceUpdate(workingWs)
             }
+            val selfReview = WorkspaceSelfReviewEngine.analyze(workingWs, daytonaActive = daytonaActive)
+            reportJson.put("selfReview", selfReview.toJson())
+            if (finalOk && selfReview.ok) {
+                checkpointStore?.saveCheckpoint("verified-green", workingWs, autoCreated = true)
+            }
             val warnSuffix = if (warningCount > 0) " ($warningCount catatan kualitas)" else ""
             val summary = if (finalOk) {
                 if (daytonaActive && workingWs.files.containsKey("package.json")) {
@@ -945,6 +958,7 @@ echo "__ADAM_VERIFY_BUILD_OK__"
                 )
                 val nextWs = WorkspaceEngine.mergeWorkspaceFiles(baseWs, out.files, clearDeletedPaths = true)
                 onWorkspaceUpdate(nextWs)
+                checkpointStore?.saveCheckpoint("github-clone", nextWs, autoCreated = true)
             }
             AgentToolResult(
                 out.ok,
@@ -1346,7 +1360,192 @@ echo "__ADAM_VERIFY_BUILD_OK__"
             AgentToolResult(true, resultJson, multimodalList)
         }
 
-            else -> AgentToolResult(false, JSONObject().put("error", "Tool tidak dikenal: $name"))
+        "sandbox_read_logs" -> {
+            if (settings.daytonaApiKey.isBlank()) {
+                return AgentToolResult(
+                    false,
+                    JSONObject().put("error", "DAYTONA_API_KEY belum diisi. Pembacaan log server membutuhkan Daytona VM aktif."),
+                )
+            }
+            val lines = args.optInt("lines", 120).coerceIn(10, 400)
+            val source = args.optString("source", "all").trim().lowercase().ifBlank { "all" }
+            onStatus("Membaca log server ($source, $lines baris terakhir) di Daytona VM…")
+            val res = daytonaClient.readServerLogs(
+                sandboxId = ws.daytonaSandboxId,
+                projectId = ws.projectId.orEmpty(),
+                lines = lines,
+                source = source,
+                apiKey = settings.daytonaApiKey,
+                apiUrl = settings.daytonaApiUrl,
+            )
+            if (res.sandboxId != null && (!ws.vmBacked || ws.daytonaSandboxId != res.sandboxId)) {
+                onWorkspaceUpdate(ws.copy(daytonaSandboxId = res.sandboxId, vmBacked = true))
+            }
+            val extraObj = JSONObject().apply {
+                res.extraLogs.forEach { (k, v) -> put(k, v) }
+            }
+            AgentToolResult(
+                res.ok,
+                JSONObject()
+                    .put("ok", res.ok)
+                    .put("serverAlive", res.serverAlive)
+                    .put("activePids", JSONArray(res.activePids))
+                    .put("listeningPorts", JSONArray(res.listeningPorts))
+                    .put("devLogTail", res.devLogTail)
+                    .put("extraLogs", extraObj)
+                    .put("summary", res.message ?: "Log VM dibaca"),
+            )
+        }
+
+        "sandbox_e2e_verify" -> {
+            if (settings.daytonaApiKey.isBlank()) {
+                return AgentToolResult(
+                    false,
+                    JSONObject().put("error", "DAYTONA_API_KEY belum diisi. Verifikasi E2E browser & API lokal membutuhkan Daytona VM aktif."),
+                )
+            }
+            val port = args.optInt("port", ws.selectedPort).coerceIn(1024, 65535)
+            val apiPort = if (args.has("apiPort")) args.optInt("apiPort", port).coerceIn(1024, 65535) else null
+            val route = args.optString("route", "/").ifBlank { "/" }
+            val failOnBrowserErrors = args.optBoolean("failOnBrowserErrors", true)
+            fun JSONObject.optCleanStr(key: String): String? =
+                if (has(key) && !isNull(key)) optString(key, "").trim().takeIf { it.isNotBlank() } else null
+
+            val steps = args.optJSONArray("steps")?.let { arr ->
+                (0 until arr.length()).mapNotNull { idx ->
+                    val o = arr.optJSONObject(idx) ?: return@mapNotNull null
+                    val t = o.optCleanStr("type")?.lowercase() ?: return@mapNotNull null
+                    DaytonaE2eStep(
+                        type = t,
+                        selector = o.optCleanStr("selector"),
+                        text = o.optCleanStr("text"),
+                        value = if (o.has("value") && !o.isNull("value")) o.optString("value", "") else null,
+                        ms = if (o.has("ms") && !o.isNull("ms")) o.optInt("ms", 500) else null,
+                    )
+                }
+            }.orEmpty()
+            val assertions = args.optJSONArray("assertions")?.let { arr ->
+                (0 until arr.length()).mapNotNull { idx ->
+                    val o = arr.optJSONObject(idx) ?: return@mapNotNull null
+                    val t = o.optCleanStr("type") ?: return@mapNotNull null
+                    DaytonaE2eAssertion(
+                        type = t,
+                        selector = o.optCleanStr("selector"),
+                        text = o.optCleanStr("text"),
+                        expected = if (o.has("expected") && !o.isNull("expected")) o.optString("expected", "") else null,
+                    )
+                }
+            }.orEmpty()
+            val apiChecks = args.optJSONArray("apiChecks")?.let { arr ->
+                (0 until arr.length()).mapNotNull { idx ->
+                    val o = arr.optJSONObject(idx) ?: return@mapNotNull null
+                    val p = o.optCleanStr("path") ?: return@mapNotNull null
+                    DaytonaE2eApiCheck(
+                        method = o.optCleanStr("method")?.uppercase() ?: "GET",
+                        path = p,
+                        expectedStatus = if (o.has("expectedStatus") && !o.isNull("expectedStatus")) o.optInt("expectedStatus", 200) else 200,
+                        bodyContains = o.optCleanStr("bodyContains"),
+                        jsonBody = o.optCleanStr("jsonBody"),
+                    )
+                }
+            }.orEmpty()
+
+            onStatus("Menjalankan verifikasi E2E & API ($route) di Daytona VM…")
+            val filesToSync = if (ws.files.isNotEmpty()) {
+                WorkspaceEngine.scaffoldRunnableProjectFiles(ws.files, ws.plan?.title, port = port)
+            } else {
+                emptyList()
+            }
+            val res = daytonaClient.verifyE2eInSandbox(
+                sandboxId = ws.daytonaSandboxId,
+                projectId = ws.projectId.orEmpty(),
+                files = filesToSync,
+                deletedPaths = ws.deletedPaths,
+                port = port,
+                apiPort = apiPort,
+                route = route,
+                steps = steps,
+                assertions = assertions,
+                apiChecks = apiChecks,
+                failOnBrowserErrors = failOnBrowserErrors,
+                apiKey = settings.daytonaApiKey,
+                apiUrl = settings.daytonaApiUrl,
+            )
+            if (res.sandboxId != null && (!ws.vmBacked || ws.daytonaSandboxId != res.sandboxId)) {
+                onWorkspaceUpdate(ws.copy(daytonaSandboxId = res.sandboxId, vmBacked = true))
+            }
+            val resArr = JSONArray().apply {
+                res.results.forEach { item ->
+                    put(
+                        JSONObject()
+                            .put("kind", item.kind)
+                            .put("target", item.target)
+                            .put("passed", item.passed)
+                            .put("detail", item.detail),
+                    )
+                }
+            }
+            AgentToolResult(
+                res.ok,
+                JSONObject()
+                    .put("ok", res.ok)
+                    .put("url", res.url)
+                    .put("passedAssertions", res.passedAssertions)
+                    .put("failedAssertions", res.failedAssertions)
+                    .put("passedApiChecks", res.passedApiChecks)
+                    .put("failedApiChecks", res.failedApiChecks)
+                    .put("results", resArr)
+                    .put("consoleErrors", JSONArray(res.consoleErrors))
+                    .put("pageErrors", JSONArray(res.pageErrors))
+                    .put("httpErrors", JSONArray(res.httpErrors))
+                    .put("actionErrors", JSONArray(res.actionErrors))
+                    .put("pageTextPreview", res.pageTextPreview)
+                    .put("output", res.output?.takeLast(1200).orEmpty())
+                    .put("summary", res.message ?: if (res.ok) "E2E lolos" else "E2E gagal"),
+            )
+        }
+
+        "web_search_docs" -> {
+            val query = args.optString("query").trim()
+            onStatus("Mencari dokumentasi live: ${query.take(45)}…")
+            GeminiWebResearchTools.searchDocsWithGrounding(
+                query = query,
+                preferredModel = preferredModel,
+                settings = settings,
+                keyPoolManager = keyPoolManager,
+                httpClient = quickClient,
+                activeCalls = activeCalls,
+            )
+        }
+
+        "web_fetch_url" -> {
+            val rawUrl = args.optString("url").trim()
+            val maxChars = args.optInt("maxChars", 10_000)
+            val offsetChars = args.optInt("offsetChars", 0)
+            onStatus("Membaca halaman dokumentasi: ${rawUrl.take(48)}…")
+            GeminiWebResearchTools.fetchUrlCleanText(
+                rawUrl = rawUrl,
+                maxChars = maxChars,
+                offsetChars = offsetChars,
+                httpClient = quickClient,
+                activeCalls = activeCalls,
+            )
+        }
+
+            else -> executeWave2HarnessTool(
+                name = name,
+                args = args,
+                ws = ws,
+                githubProject = githubProject,
+                attachmentFiles = attachmentFiles,
+                settings = settings,
+                latestUserPrompt = latestUserPrompt,
+                preferredModel = preferredModel,
+                checkpointStore = checkpointStore,
+                onWorkspaceUpdate = onWorkspaceUpdate,
+                onUsage = onUsage,
+                onStatus = onStatus,
+            ) ?: AgentToolResult(false, JSONObject().put("error", "Tool tidak dikenal: $name"))
         }
     } catch (e: CancellationException) {
         throw e
