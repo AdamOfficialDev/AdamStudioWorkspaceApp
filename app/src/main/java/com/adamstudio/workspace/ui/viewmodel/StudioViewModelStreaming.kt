@@ -714,6 +714,7 @@ internal fun StudioViewModel.startAssistantGeneration(
                             qaRoute: String?,
                             qaTarget: String?,
                             qaRoundLabel: String?,
+                            qaMetricsSummary: String?,
                         ) {
                             val savedAtt = repository.saveGeneratedImageAttachment(
                                 mimeType = mimeType,
@@ -726,6 +727,7 @@ internal fun StudioViewModel.startAssistantGeneration(
                                 qaRoute = qaRoute,
                                 qaTarget = qaTarget,
                                 qaRoundLabel = qaRoundLabel,
+                                qaMetricsSummary = qaMetricsSummary,
                             ) ?: return
                             synchronized(streamLock) {
                                 if (firstTokenAt == null) firstTokenAt = System.currentTimeMillis()

@@ -315,6 +315,7 @@ class StudioRepository(
         qaRoute: String? = null,
         qaTarget: String? = null,
         qaRoundLabel: String? = null,
+        qaMetricsSummary: String? = null,
     ): Attachment? {
         val cleanB64 = base64Data.trim()
         if (cleanB64.isEmpty()) return null
@@ -351,6 +352,7 @@ class StudioRepository(
             qaRoute = qaRoute,
             qaTarget = qaTarget,
             qaRoundLabel = qaRoundLabel,
+            qaMetricsSummary = qaMetricsSummary,
         )
     }
 

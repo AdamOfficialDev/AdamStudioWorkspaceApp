@@ -843,6 +843,42 @@ internal fun VisualQaStudioCard(
                 }
             }
 
+            // 5.5 Compact Visual & Performance QA Telemetry Badge
+            activeSlot.primaryAttachment.qaMetricsSummary?.takeIf { it.isNotBlank() }?.let { qaMetrics ->
+                val isClean = qaMetrics.startsWith("Overflow 0px • Img OK • Clip 0")
+                val badgeAccent = if (isClean) colors.emerald else colors.amber
+                Surface(
+                    shape = RoundedCornerShape(9.dp),
+                    color = badgeAccent.copy(alpha = 0.11f),
+                    border = BorderStroke(1.dp, badgeAccent.copy(alpha = 0.32f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("visual_qa_metrics_badge"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(badgeAccent),
+                        )
+                        Text(
+                            text = qaMetrics,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 10.sp,
+                            color = badgeAccent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
             // 6. Clean Human-Readable Metadata Footer (no raw filename or asset-save clutter)
             Row(
                 modifier = Modifier.fillMaxWidth(),

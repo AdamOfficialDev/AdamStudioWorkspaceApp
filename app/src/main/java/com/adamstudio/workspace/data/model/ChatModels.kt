@@ -95,6 +95,7 @@ data class Attachment(
     val qaRoute: String? = null,
     val qaTarget: String? = null,
     val qaRoundLabel: String? = null,
+    val qaMetricsSummary: String? = null,
 )
 
 @Serializable

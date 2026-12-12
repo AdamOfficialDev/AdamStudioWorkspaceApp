@@ -127,23 +127,24 @@ internal object AgentSkillRouter {
         val chatArtifactNote = if (builderMode == BuilderMode.CHAT) {
             "- Bila diminta membuat UI/prototype di Mode Chat, bungkus solusi lengkap siap jalan dalam satu blok ```html (HTML + CSS + JS) agar langsung hidup di Artifact Live Preview."
         } else {
-            "- Tetapkan token warna, font, dan permukaan di file CSS/theme & catat di `designContract` pada `emergent_set_plan` agar seluruh halaman konsisten."
+            "- Tetapkan token semantik (`--bg`, `--surface`, `--surface-elevated`, `--ink`, `--ink-muted`, `--accent`, `--border`) di CSS root & catat palet + pasangan font di `designContract` pada `emergent_set_plan`. Bebas memilih tema Terang/Editorial/Hangat atau Gelap sesuai domain—jangan mengunci semua web ke dark mode."
         }
         return listOf(
-            "## SKILL: UI & DESIGN CRAFTSMANSHIP",
-            "- Anti-AI-Slop: Hindari gradien ungu-biru klise yang seragam, hindari semua kartu berderet tanpa variasi bobot visual, dan DILARANG memakai teks dummy seperti 'Lorem ipsum', 'Card 1', atau tombol `#` mati.",
-            "- Hierarki & Domain Fit: Pilih karakter visual sesuai domain nyata (mis. UMKM kuliner/retail: hangat & ramah konversi; SaaS/Fintech: bersih, padat metrik, kontras tajam; Editorial/Portofolio: tipografi ekspresif & ruang napas lega). Gunakan ritme spacing kelipatan 4/8px.",
-            "- Kelengkapan 4 State UI: Setiap alur interaktif (data fetch, filter, pencarian, form, keranjang/CRUD) wajib memiliki state **Loading** (skeleton/indikator), **Empty** (pesan jelas + tombol aksi), **Error** (banner/retry), dan **Success**.",
-            "- Responsif Mobile-First: Tata layout tanpa overflow horizontal pada 360px–430px (navigasi adaptif, tabel dapat digulir atau berubah jadi kartu di mobile, target sentuh minimal 44px) sekaligus proporsional di 1440px.",
+            "## SKILL: UI & DESIGN CRAFTSMANSHIP (THE KING WEB STANDARD)",
+            "- Anti-AI-Slop: Hindari gradien ungu-biru klise yang seragam, hindari kartu grid identik tanpa variasi ritme visual, dan DILARANG memakai teks dummy seperti 'Lorem ipsum', 'Card 1', gambar palsu pecah, atau tombol/link `href=\"#\"` mati.",
+            "- Hierarki, Tipografi & Kontras WCAG AA: Pilih karakter visual sesuai domain nyata (UMKM/kuliner: hangat & ramah konversi; SaaS/Fintech: bersih, padat metrik, kontras tajam; Editorial/Portofolio: tipografi display+body ekspresif via Google Fonts `preconnect` + ruang napas lega). Jaga rasio kontras teks >= 4.5:1 dan ritme spacing kelipatan 4/8px.",
+            "- Kelengkapan 4 State UI: Setiap alur interaktif (fetch data, filter, pencarian, form, keranjang/CRUD) wajib memiliki state **Loading** (skeleton/indikator), **Empty** (pesan jelas + tombol aksi), **Error** (banner + retry), dan **Success**.",
+            "- Responsif Mobile-First & Micro-UX: Nol overflow horizontal pada 360px–430px maupun 1440px (navigasi/drawer mobile harus benar-benar bisa dibuka-tutup, tabel responsif, target sentuh minimal 44px, serta hindari teks terpotong di tombol/kartu).",
+            "- Web Performance & Anti-CLS Media: Beri `width`/`height` atau kelas `aspect-*` pada semua `<img>`/media agar CLS mendekati 0; pasang `loading=\"lazy\"` untuk gambar di bawah lipatan; sertakan `<title>` spesifik dan `<meta name=\"description\">`.",
             chatArtifactNote,
         ).joinToString("\n")
     }
 
     private fun buildFrontendModularitySkill(): String = listOf(
-        "## SKILL: FRONTEND MODULARITY & ACCESSIBILITY",
-        "- Batas Ukuran Modul: Jangan menumpuk ratusan baris JSX/logic di `src/App.tsx`. Pecah secara bersih menjadi `src/types/`, `src/data/` atau `src/api/`, `src/hooks/`, dan `src/components/` (target ideal <300 baris per file).",
-        "- Aksesibilitas & Semantik: Gunakan landmark semantik (`header`, `nav`, `main`, `section`, `footer`), `<label>` terhubung pada input, `aria-label` untuk tombol ikon, serta `focus-visible` ring yang jelas.",
-        "- State & Performa: Hindari efek samping di body render, isi dependency array `useEffect` secara akurat, dan pisahkan mock/seed data ke modul terpisah agar UI tetap bersih.",
+        "## SKILL: FRONTEND MODULARITY, A11Y & WEB PERFORMANCE",
+        "- Batas Ukuran Modul & Code-Splitting: Jangan menumpuk ratusan baris JSX/logic di `src/App.tsx`. Pecah secara bersih menjadi `src/types/`, `src/data/` atau `src/api/`, `src/hooks/`, dan `src/components/` (target ideal <300 baris per file), serta pakai `React.lazy` + `Suspense` untuk halaman/panel berat agar chunk JS awal tetap ramping (<350 KB).",
+        "- Aksesibilitas & Semantik: Gunakan landmark semantik (`header`, `nav`, `main`, `section`, `footer`), `<label>` terhubung pada input, `alt` deskriptif pada `<img>`, `aria-label` untuk tombol ikon, serta `focus-visible` ring yang jelas dan dukungan `prefers-reduced-motion`.",
+        "- State & Performa Runtime: Hindari efek samping di body render, isi dependency array `useEffect` secara akurat, memoize kalkulasi berat bila perlu, dan pisahkan seed data ke modul terpisah.",
     ).joinToString("\n")
 
     private fun buildBackendSecuritySkill(): String = listOf(

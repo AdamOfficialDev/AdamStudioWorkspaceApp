@@ -88,6 +88,20 @@ data class DaytonaScreenshotCapture(
     val documentHeight: Int = 0,
     val discoveredSections: List<String> = emptyList(),
     val actionErrors: List<String> = emptyList(),
+    val brokenImageCount: Int = 0,
+    val brokenImageUrls: List<String> = emptyList(),
+    val emptySvgCount: Int = 0,
+    val clippedElementCount: Int = 0,
+    val clippedDetails: List<String> = emptyList(),
+    val deadControlCount: Int = 0,
+    val missingLabelCount: Int = 0,
+    val unloadedFontCount: Int = 0,
+    val clsScore: Double = 0.0,
+    val loadTimeMs: Long = 0L,
+    val domNodeCount: Int = 0,
+    val heavyAssetCount: Int = 0,
+    val interactiveProbeNote: String? = null,
+    val domAuditWarnings: List<String> = emptyList(),
 )
 
 data class DaytonaScreenshotResult(
@@ -154,6 +168,12 @@ data class DaytonaE2eResult(
     val httpErrors: List<String> = emptyList(),
     val actionErrors: List<String> = emptyList(),
     val pageTextPreview: String = "",
+    val brokenImageCount: Int = 0,
+    val clippedElementCount: Int = 0,
+    val horizontalOverflowPx: Int = 0,
+    val clsScore: Double = 0.0,
+    val loadTimeMs: Long = 0L,
+    val domAuditWarnings: List<String> = emptyList(),
     val message: String? = null,
     val output: String? = null,
 )

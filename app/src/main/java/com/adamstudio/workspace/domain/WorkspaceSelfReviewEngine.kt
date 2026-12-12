@@ -223,7 +223,7 @@ object WorkspaceSelfReviewEngine {
             score -= minOf(24, unwiredModules.size * 6)
         }
 
-        // 6. Interactive UI network/form error-handling hygiene
+        // 6. Interactive UI network/form/A11y/perf hygiene
         if (uiWithNetworkOrForm.isNotEmpty()) {
             val allUiText = uiWithNetworkOrForm.joinToString("\n") { it.second }
             val usesNetwork = Regex("""\bfetch\s*\(|axios\.""").containsMatchIn(allUiText)
@@ -237,6 +237,19 @@ object WorkspaceSelfReviewEngine {
                 if (!hasLoadingState) {
                     suggestions.add("UI melakukan panggilan fetch/API — pertimbangkan indikator status loading/pending untuk UX.")
                     score -= 3
+                }
+            }
+            val pageCount = files.keys.count { Regex("""(?:^|/)(pages|views)/.+\.(tsx|jsx)$""", RegexOption.IGNORE_CASE).containsMatchIn(it) }
+            if (pageCount >= 4 && !allUiText.contains("React.lazy") && !allUiText.contains("lazy(")) {
+                suggestions.add("Aplikasi memiliki $pageCount halaman terpisah tanpa `React.lazy()` — pertimbangkan route code-splitting untuk FCP/LCP lebih cepat.")
+                score -= 2
+            }
+            val hasFormOrDialog = Regex("""<(?:form|input|textarea|select)\b""", RegexOption.IGNORE_CASE).containsMatchIn(allUiText)
+            if (hasFormOrDialog) {
+                val hasLabelHint = Regex("""<label\b|aria-label|htmlFor=""", RegexOption.IGNORE_CASE).containsMatchIn(allUiText)
+                if (!hasLabelHint) {
+                    suggestions.add("Komponen form/input sebaiknya terhubung dengan `<label>` atau `aria-label` untuk aksesibilitas.")
+                    score -= 2
                 }
             }
         }

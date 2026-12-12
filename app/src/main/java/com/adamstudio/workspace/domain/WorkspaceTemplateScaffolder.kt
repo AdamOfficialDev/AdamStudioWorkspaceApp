@@ -78,6 +78,10 @@ export default defineConfig({
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="$title — pengalaman web modern yang cepat, responsif, dan terstruktur." />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
     <title>$title</title>
   </head>
   <body>
@@ -86,14 +90,34 @@ export default defineConfig({
   </body>
 </html>
 """
-            templateFiles["src/style.css"] = """* { box-sizing: border-box; }
-body { margin: 0; font-family: Inter, system-ui, sans-serif; background: #09090b; color: #f4f4f5; }
+            templateFiles["src/style.css"] = """:root {
+  --bg: #0b0d12;
+  --surface: #121621;
+  --surface-elevated: #1a2030;
+  --ink: #f4f6fb;
+  --ink-muted: #9aa4b8;
+  --accent: #38bdf8;
+  --border: rgba(255, 255, 255, 0.1);
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  font-family: 'Plus Jakarta Sans', Inter, system-ui, sans-serif;
+  background: var(--bg);
+  color: var(--ink);
+  -webkit-font-smoothing: antialiased;
+}
+img { max-width: 100%; height: auto; display: block; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+}
 """
             templateFiles["src/main.ts"] = """import './style.css';
 
 const app = document.querySelector<HTMLDivElement>('#app');
 if (app) {
-  app.innerHTML = `<main style="padding:2rem;"><h1>$title</h1></main>`;
+  app.innerHTML = `<main style="min-height:100vh;padding:2.5rem 1.5rem;max-width:72rem;margin:0 auto;"><h1>$title</h1></main>`;
 }
 """
         }
@@ -162,7 +186,16 @@ export default nextConfig;
 
 const config: Config = {
   content: ['./src/**/*.{js,ts,jsx,tsx,mdx}'],
-  theme: { extend: {} },
+  theme: {
+    extend: {
+      colors: {
+        bg: 'var(--bg)',
+        surface: 'var(--surface)',
+        ink: 'var(--ink)',
+        accent: 'var(--accent)',
+      },
+    },
+  },
   plugins: [],
 };
 export default config;
@@ -174,27 +207,49 @@ export default config;
             templateFiles["src/app/globals.css"] = """@tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+:root {
+  --bg: #0b0d12;
+  --surface: #121621;
+  --surface-elevated: #1a2030;
+  --ink: #f4f6fb;
+  --ink-muted: #9aa4b8;
+  --accent: #38bdf8;
+  --border: rgba(255, 255, 255, 0.1);
+}
+
+html { scroll-behavior: smooth; }
+body {
+  background-color: var(--bg);
+  color: var(--ink);
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+}
 """
             templateFiles["src/app/layout.tsx"] = """import type { Metadata } from 'next';
+import { Plus_Jakarta_Sans } from 'next/font/google';
 import './globals.css';
+
+const plusJakarta = Plus_Jakarta_Sans({ subsets: ['latin'], display: 'swap' });
 
 export const metadata: Metadata = {
   title: '$title',
-  description: 'Built with Adam Studio Workspace',
+  description: '$title — dibangun dengan fokus UI, UX, aksesibilitas, dan performa tinggi.',
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="id" className="dark">
-      <body className="bg-zinc-950 text-zinc-100 antialiased">{children}</body>
+    <html lang="id">
+      <body className={`${'$'}{plusJakarta.className} bg-[var(--bg)] text-[var(--ink)] antialiased`}>{children}</body>
     </html>
   );
 }
 """
             templateFiles["src/app/page.tsx"] = """export default function HomePage() {
   return (
-    <main className="min-h-screen p-8">
-      <h1 className="text-2xl font-bold">$title</h1>
+    <main className="min-h-screen p-8 max-w-6xl mx-auto">
+      <h1 className="text-3xl font-bold tracking-tight">$title</h1>
     </main>
   );
 }
@@ -272,6 +327,10 @@ app.listen(port, '0.0.0.0', () => {
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="$title — antarmuka web modern, cepat, dan responsif." />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
     <title>$title</title>
     <link rel="stylesheet" href="./styles.css" />
   </head>
@@ -283,8 +342,28 @@ app.listen(port, '0.0.0.0', () => {
   </body>
 </html>
 """
-            templateFiles["styles.css"] = """* { box-sizing: border-box; }
-body { margin: 0; font-family: Inter, system-ui, sans-serif; background: #09090b; color: #f4f4f5; }
+            templateFiles["styles.css"] = """:root {
+  --bg: #0b0d12;
+  --surface: #121621;
+  --surface-elevated: #1a2030;
+  --ink: #f4f6fb;
+  --ink-muted: #9aa4b8;
+  --accent: #38bdf8;
+  --border: rgba(255, 255, 255, 0.1);
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  font-family: 'Plus Jakarta Sans', Inter, system-ui, sans-serif;
+  background: var(--bg);
+  color: var(--ink);
+  -webkit-font-smoothing: antialiased;
+}
+img { max-width: 100%; height: auto; display: block; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+}
 """
             templateFiles["app.js"] = """document.addEventListener('DOMContentLoaded', () => {
   console.log('$slug initialized');
@@ -293,7 +372,7 @@ body { margin: 0; font-family: Inter, system-ui, sans-serif; background: #09090b
         }
 
         else -> {
-            // Default: vite-react-ts with Tailwind & Lucide pre-wired
+            // Default: vite-react-ts with semantic design tokens, Tailwind, and Lucide pre-wired
             val deps = org.json.JSONObject()
                 .put("react", "^18.3.1")
                 .put("react-dom", "^18.3.1")
@@ -312,10 +391,10 @@ body { margin: 0; font-family: Inter, system-ui, sans-serif; background: #09090b
 
 export default function App() {
   return (
-    <main className="min-h-screen bg-zinc-950 text-zinc-100 flex items-center justify-center p-6">
-      <div className="text-center space-y-2">
-        <h1 className="text-2xl font-bold">$title</h1>
-        <p className="text-sm text-zinc-400">Vite + React + TypeScript workspace siap dikembangkan.</p>
+    <main className="min-h-screen bg-[var(--bg)] text-[var(--ink)] flex items-center justify-center p-6">
+      <div className="text-center space-y-2 max-w-xl">
+        <h1 className="text-3xl font-bold tracking-tight">$title</h1>
+        <p className="text-sm text-[var(--ink-muted)]">Workspace siap dikembangkan dengan token desain semantik dan performa optimal.</p>
       </div>
     </main>
   );

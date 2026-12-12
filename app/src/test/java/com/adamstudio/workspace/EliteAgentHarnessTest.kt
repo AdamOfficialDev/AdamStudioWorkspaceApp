@@ -22,9 +22,11 @@ import com.adamstudio.workspace.data.remote.GranularReadCacheHelper
 import com.adamstudio.workspace.data.remote.KeyPoolCooldownManager
 import com.adamstudio.workspace.data.remote.executeAgentTool
 import com.adamstudio.workspace.domain.WorkspaceCheckpointStore
+import com.adamstudio.workspace.domain.WorkspaceEngine
 import com.adamstudio.workspace.domain.WorkspaceSelfReviewEngine
 import com.adamstudio.workspace.domain.WorkspaceToolHelpers
 import kotlinx.coroutines.runBlocking
+import java.util.Base64
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -305,15 +307,26 @@ class EliteAgentHarnessTest {
         // When daytona is inactive, workspace_verify_project is enough
         assertTrue(tracker.missingGateRequirements(daytonaActive = false, workspace = wsWithTest).isEmpty())
 
-        // When daytona is active and real test script exists, gate still requires test run
+        // When daytona is active and real test script exists, gate requires both test run and browser QA for UI edit
         val missingDaytona = tracker.missingGateRequirements(daytonaActive = true, workspace = wsWithTest)
         assertTrue(missingDaytona.any { it.contains("sandbox_check_project") })
+        assertTrue(missingDaytona.any { it.contains("sandbox_capture_screenshot") })
 
-        // Passing test check satisfies test requirement
+        // Passing test check satisfies test requirement, still requires browser QA since src/App.tsx was modified
         tracker.recordToolOutcome(
             "sandbox_check_project",
             JSONObject().put("checkType", "test"),
             AgentToolResult(true, JSONObject().put("ok", true)),
+            mutating,
+        )
+        val missingAfterTest = tracker.missingGateRequirements(daytonaActive = true, workspace = wsWithTest)
+        assertTrue(missingAfterTest.any { it.contains("sandbox_capture_screenshot") })
+
+        // Clean browser screenshot satisfies browser QA gate
+        tracker.recordToolOutcome(
+            "sandbox_capture_screenshot",
+            JSONObject().put("phase", "after"),
+            AgentToolResult(true, JSONObject().put("ok", true).put("hasVisualOrRuntimeIssues", false)),
             mutating,
         )
         assertTrue(tracker.missingGateRequirements(daytonaActive = true, workspace = wsWithTest).isEmpty())
@@ -329,6 +342,12 @@ class EliteAgentHarnessTest {
             tracker.missingGateRequirements(daytonaActive = true, workspace = wsWithTest)
                 .any { it.contains("screenshot", ignoreCase = true) },
         )
+
+        // Backend-only tracker does NOT require browser QA
+        val backendTracker = BehavioralVerificationTracker()
+        backendTracker.recordToolOutcome("workspace_write_file", JSONObject().put("path", "server/routes.ts"), AgentToolResult(true, JSONObject()), mutating)
+        backendTracker.recordToolOutcome("workspace_verify_project", JSONObject(), AgentToolResult(true, JSONObject()), mutating)
+        assertTrue(backendTracker.missingGateRequirements(daytonaActive = true, workspace = VirtualWorkspace()).isEmpty())
     }
 
     @Test
@@ -444,5 +463,193 @@ class EliteAgentHarnessTest {
         assertTrue(lastParentPayload.toString().contains("fallbackSynthesized"))
         assertTrue(traces.any { it.name == "delegate_subagent" && it.status == "done" })
         assertTrue(deltas.toString().contains("Selesai membaca paralel"))
+    }
+
+    @Test
+    fun kingOfWebBuilder_scaffolderAndHtmlCompilerIncludeSemanticTokensSeoPreconnectAndMotionShim() {
+        val (scaffoldedWs, _) = WorkspaceEngine.initProjectTemplate(
+            ws = VirtualWorkspace(),
+            template = "vite-react-ts",
+            projectTitle = "Aura Studio",
+        )
+        val indexHtml = scaffoldedWs.files["index.html"]?.content.orEmpty()
+        val indexCss = scaffoldedWs.files["src/index.css"]?.content.orEmpty()
+
+        assertTrue(indexHtml.contains("lang=\"id\""))
+        assertTrue(indexHtml.contains("name=\"description\""))
+        assertTrue(indexHtml.contains("rel=\"preconnect\" href=\"https://fonts.googleapis.com\""))
+        assertTrue(indexCss.contains("--bg:"))
+        assertTrue(indexCss.contains("--surface:"))
+        assertTrue(indexCss.contains("--accent:"))
+        assertTrue(indexCss.contains("prefers-reduced-motion"))
+
+        val (compiled, kind) = WorkspaceEngine.compileWorkspaceToHtml(scaffoldedWs)
+        assertEquals("react-tsx", kind)
+        assertTrue(compiled.contains("@keyframes adamFadeUp"))
+        assertTrue(compiled.contains("adam-motion-enter"))
+        assertTrue(compiled.contains("window.__setAdamInspector"))
+    }
+
+    @Test
+    fun kingOfWebBuilder_staticSeoA11yAndBundleBudgetAuditsDetectRegressionsAndCleanState() {
+        val dirtyFiles = linkedMapOf(
+            "package.json" to WorkspaceFile(
+                "package.json",
+                """{"name":"web","dependencies":{"react":"18.3.1","react-dom":"18.3.1"}}""",
+                "json",
+            ),
+            "index.html" to WorkspaceFile("index.html", "<html><head><title>Vite App</title></head><body><div id='root'></div></body></html>", "html"),
+            "src/App.tsx" to WorkspaceFile(
+                "src/App.tsx",
+                """
+                import React from 'react';
+                export default function App() {
+                  return <main><img src="/hero.jpg" /><form><input type="email" /></form></main>;
+                }
+                """.trimIndent(),
+                "tsx",
+            ),
+            "src/pages/P1.tsx" to WorkspaceFile("src/pages/P1.tsx", "export const P1 = () => null;", "tsx"),
+            "src/pages/P2.tsx" to WorkspaceFile("src/pages/P2.tsx", "export const P2 = () => null;", "tsx"),
+            "src/pages/P3.tsx" to WorkspaceFile("src/pages/P3.tsx", "export const P3 = () => null;", "tsx"),
+            "src/pages/P4.tsx" to WorkspaceFile("src/pages/P4.tsx", "export const P4 = () => null;", "tsx"),
+        )
+        val (ok, report) = WorkspaceToolHelpers.verifyWorkspaceProject(dirtyFiles, daytonaActive = false)
+        assertTrue(ok)
+        @Suppress("UNCHECKED_CAST")
+        val warnings = report["warnings"] as List<String>
+        assertTrue(warnings.any { it.contains("lang") })
+        assertTrue(warnings.any { it.contains("description") })
+        assertTrue(warnings.any { it.contains("alt") })
+        assertTrue(warnings.any { it.contains("CLS") })
+
+        val review = WorkspaceSelfReviewEngine.analyze(VirtualWorkspace(files = dirtyFiles), daytonaActive = false)
+        assertTrue(review.suggestions.any { it.contains("React.lazy") })
+        assertTrue(review.suggestions.any { it.contains("<label>") })
+
+        val okBundle = WorkspaceToolHelpers.parseProductionBundleStats(
+            """__ADAM_BUNDLE_STATS__{"available":true,"totalJsKb":210.4,"largestJsChunk":"index-abc.js","largestJsKb":180.2,"totalCssKb":18.5,"assetCount":4,"heavyAssets":[]}__ADAM_BUNDLE_STATS_END__""",
+        )
+        assertTrue(okBundle.available)
+        assertFalse(okBundle.budgetExceeded)
+        assertTrue(okBundle.warnings.isEmpty())
+
+        val heavyBundle = WorkspaceToolHelpers.parseProductionBundleStats(
+            """__ADAM_BUNDLE_STATS__{"available":true,"totalJsKb":950.0,"largestJsChunk":"vendor-big.js","largestJsKb":860.5,"totalCssKb":42.0,"assetCount":6,"heavyAssets":["hero.png(780KB)"]}__ADAM_BUNDLE_STATS_END__""",
+        )
+        assertTrue(heavyBundle.available)
+        assertTrue(heavyBundle.budgetExceeded)
+        assertTrue(heavyBundle.warnings.any { it.contains("800 KB") })
+        assertTrue(heavyBundle.warnings.any { it.contains("WebP") })
+    }
+
+    @Test
+    fun kingOfWebBuilder_playwrightScreenshotAuditAndScratchpadCaptureDomPerfMetrics() = runBlocking {
+        val ssPayload = JSONObject()
+            .put("ok", true)
+            .put(
+                "captures",
+                JSONArray().put(
+                    JSONObject()
+                        .put("viewport", "mobile")
+                        .put("width", 390)
+                        .put("height", 844)
+                        .put("mimeType", "image/jpeg")
+                        .put("base64Data", Base64.getEncoder().encodeToString(byteArrayOf(1, 2, 3, 4)))
+                        .put("documentTitle", "Aura Studio")
+                        .put("consoleErrors", JSONArray())
+                        .put("pageErrors", JSONArray())
+                        .put("httpErrors", JSONArray())
+                        .put("horizontalOverflowPx", 0)
+                        .put("rootTextLength", 120)
+                        .put("brokenImageCount", 1)
+                        .put("brokenImageUrls", JSONArray().put("https://example.com/missing.jpg"))
+                        .put("emptySvgCount", 0)
+                        .put("clippedElementCount", 1)
+                        .put("clippedDetails", JSONArray().put("button(\"Beli Sekarang\")"))
+                        .put("deadControlCount", 0)
+                        .put("missingLabelCount", 0)
+                        .put("unloadedFontCount", 0)
+                        .put("clsScore", 0.31)
+                        .put("loadTimeMs", 680)
+                        .put("domNodeCount", 142)
+                        .put("heavyAssetCount", 0)
+                        .put("interactiveProbeNote", "Mobile nav toggle OK")
+                        .put("domAuditWarnings", JSONArray().put("1 gambar rusak/gagal dimuat")),
+                ),
+            )
+            .toString()
+
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                val body = when {
+                    url.endsWith("/sandbox/sb-qa") -> """{"id":"sb-qa","state":"started"}"""
+                    url.endsWith("/toolbox-proxy-url") -> """{"url":"https://tb.daytona.example/sb-qa"}"""
+                    url.endsWith("/process/execute") -> JSONObject()
+                        .put("exitCode", 0)
+                        .put("result", "__ALIVE__\n__ADAM_SS_START__\n$ssPayload\n__ADAM_SS_END__")
+                        .toString()
+                    else -> """{"ok":true}"""
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val daytonaClient = DaytonaClient(httpClient = mockHttp)
+        val engine = GeminiEngine(
+            keyPoolManager = KeyPoolCooldownManager({ null }, {}),
+            gitHubClient = GitHubClient(),
+            daytonaClient = daytonaClient,
+        )
+        val ws = VirtualWorkspace(
+            projectId = "proj-king",
+            daytonaSandboxId = "sb-qa",
+            files = linkedMapOf("index.html" to WorkspaceFile("index.html", "<!doctype html><html lang='id'><body>Hi</body></html>", "html")),
+        )
+        daytonaClient.markSyncedFiles("sb-qa", "proj-king", WorkspaceEngine.scaffoldRunnableProjectFiles(ws.files, null, ws.selectedPort))
+
+        var capturedMetricsSummary: String? = null
+        val ssRes = engine.executeAgentTool(
+            name = "sandbox_capture_screenshot",
+            args = JSONObject().put("phase", "after").put("viewports", JSONArray().put("mobile")),
+            workspace = ws,
+            githubProject = null,
+            settings = AppSettings(daytonaApiKey = "dtn_test_key"),
+            latestUserPrompt = "audit",
+            isResumeTurn = false,
+            explicitResetRequested = false,
+            onWorkspaceUpdate = {},
+            onClarification = {},
+            onPlan = {},
+            onScreenshotCapturedWithMeta = { _, _, _, _, _, _, _, _, _, metrics ->
+                capturedMetricsSummary = metrics
+            },
+            onStatus = {},
+        )
+
+        assertTrue(ssRes.ok)
+        assertTrue(ssRes.json.getBoolean("hasVisualOrRuntimeIssues"))
+        assertNotNull(capturedMetricsSummary)
+        assertTrue(capturedMetricsSummary!!.contains("Img rusak 1"))
+        assertTrue(capturedMetricsSummary!!.contains("Clip 1"))
+        assertTrue(capturedMetricsSummary!!.contains("CLS 0.31"))
+
+        val cap0 = ssRes.json.getJSONArray("captures").getJSONObject(0)
+        assertEquals(1, cap0.getInt("brokenImageCount"))
+        assertEquals("Mobile nav toggle OK", cap0.getString("interactiveProbeNote"))
+
+        val pad = AgentWorkingScratchpad()
+        pad.recordToolOutcome("sandbox_capture_screenshot", JSONObject(), ssRes, ws)
+        val padText = pad.renderCompactBlock()
+        assertTrue(padText.contains("Audit Browser QA terakhir"))
+        assertTrue(padText.contains("brokenImg=1"))
     }
 }

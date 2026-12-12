@@ -430,6 +430,13 @@ NODE_PATH="${'$'}PW_DIR/node_modules:${'$'}NODE_PATH" node /tmp/adam-e2e-runner.
         val pageErrors = parsed.optStringList("pageErrors")
         val httpErrors = parsed.optStringList("httpErrors")
         val actionErrors = parsed.optStringList("actionErrors")
+        val domAuditWarnings = parsed.optStringList("domAuditWarnings")
+        val brokenImageCount = parsed.optInt("brokenImageCount", 0)
+        val clippedElementCount = parsed.optInt("clippedElementCount", 0)
+        val horizontalOverflowPx = parsed.optInt("horizontalOverflowPx", 0)
+        val rawCls = parsed.optDouble("clsScore", 0.0)
+        val clsScore = if (rawCls.isNaN()) 0.0 else rawCls
+        val loadTimeMs = parsed.optLong("loadTimeMs", 0L)
         val pagePreview = parsed.optString("pageTextPreview", "")
 
         val checkResults = mutableListOf<DaytonaE2eCheckResult>()
@@ -467,6 +474,9 @@ NODE_PATH="${'$'}PW_DIR/node_modules:${'$'}NODE_PATH" node /tmp/adam-e2e-runner.
             if (hasBrowserErrors) {
                 append(", browserErr=${consoleErrors.size + pageErrors.size + httpErrors.size}")
             }
+            if (brokenImageCount > 0 || horizontalOverflowPx > 0 || clsScore > 0.25) {
+                append(" | overflow=${horizontalOverflowPx}px brokenImg=$brokenImageCount CLS=$clsScore")
+            }
         }
 
         DaytonaE2eResult(
@@ -483,6 +493,12 @@ NODE_PATH="${'$'}PW_DIR/node_modules:${'$'}NODE_PATH" node /tmp/adam-e2e-runner.
             httpErrors = httpErrors,
             actionErrors = actionErrors,
             pageTextPreview = pagePreview,
+            brokenImageCount = brokenImageCount,
+            clippedElementCount = clippedElementCount,
+            horizontalOverflowPx = horizontalOverflowPx,
+            clsScore = clsScore,
+            loadTimeMs = loadTimeMs,
+            domAuditWarnings = domAuditWarnings,
             message = summaryMsg,
         )
     }.getOrElse { e ->
@@ -588,6 +604,7 @@ async function resolveActionLocator(page, sel, txt) {
 
   const browser = await pw.chromium.launch(launchOpts);
   let pageTextPreview = '';
+  let domMetrics = { brokenImageCount: 0, clippedElementCount: 0, horizontalOverflowPx: 0, clsScore: 0, loadTimeMs: 0, domAuditWarnings: [] };
 
   try {
     const context = await browser.newContext({
@@ -595,6 +612,19 @@ async function resolveActionLocator(page, sel, txt) {
       deviceScaleFactor: 1,
     });
     const page = await context.newPage();
+    await page.addInitScript(() => {
+      window.__adamCls = 0;
+      try {
+        if (typeof PerformanceObserver !== 'undefined') {
+          const obs = new PerformanceObserver((list) => {
+            for (const entry of list.getEntries()) {
+              if (!entry.hadRecentInput) window.__adamCls += entry.value;
+            }
+          });
+          obs.observe({ type: 'layout-shift', buffered: true });
+        }
+      } catch {}
+    });
 
     page.on('console', (msg) => {
       if (msg.type() === 'error' && consoleErrors.length < 20) {
@@ -619,6 +649,7 @@ async function resolveActionLocator(page, sel, txt) {
     await page.goto(targetUrl, { waitUntil: 'networkidle', timeout: 25000 }).catch(async () => {
       await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
     });
+    await page.evaluate(() => (document.fonts ? document.fonts.ready : Promise.resolve())).catch(() => {});
     await page.waitForTimeout(700);
 
     for (const step of steps) {
@@ -718,7 +749,45 @@ async function resolveActionLocator(page, sel, txt) {
       }
     }
 
-    pageTextPreview = await page.evaluate(() => ((document.body && document.body.innerText) || '').trim().replace(/\s+/g, ' ').slice(0, 420)).catch(() => '');
+    const evalRes = await page.evaluate(() => {
+      const textPreview = ((document.body && document.body.innerText) || '').trim().replace(/\s+/g, ' ').slice(0, 420);
+      const docEl = document.documentElement;
+      const horizontalOverflowPx = Math.max(0, Math.round((docEl ? docEl.scrollWidth : 0) - window.innerWidth));
+      let brokenImageCount = 0;
+      for (const img of Array.from(document.querySelectorAll('img'))) {
+        const st = window.getComputedStyle(img);
+        if (st.display === 'none' || st.visibility === 'hidden') continue;
+        if (!img.complete || img.naturalWidth === 0) brokenImageCount += 1;
+      }
+      let clippedElementCount = 0;
+      for (const el of Array.from(document.querySelectorAll('h1,h2,h3,p,button,a,[role="button"]')).slice(0, 200)) {
+        const st = window.getComputedStyle(el);
+        if (st.display === 'none' || st.visibility === 'hidden') continue;
+        const r = el.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) continue;
+        const isEllipsis = st.textOverflow === 'ellipsis' && st.whiteSpace === 'nowrap';
+        if (((st.overflowX === 'hidden' || st.overflowX === 'clip') && !isEllipsis && el.scrollWidth > el.clientWidth + 6) ||
+            ((st.overflowY === 'hidden' || st.overflowY === 'clip') && el.scrollHeight > el.clientHeight + 8)) {
+          clippedElementCount += 1;
+        }
+      }
+      let loadTimeMs = 0;
+      try {
+        const nav = performance.getEntriesByType('navigation')[0];
+        if (nav && nav.duration > 0) loadTimeMs = Math.round(nav.duration);
+      } catch {}
+      const clsScore = Number(((window.__adamCls || 0)).toFixed(3));
+      const domAuditWarnings = [];
+      if (horizontalOverflowPx > 0) domAuditWarnings.push('Overflow horizontal ' + horizontalOverflowPx + 'px');
+      if (brokenImageCount > 0) domAuditWarnings.push(brokenImageCount + ' gambar rusak');
+      if (clippedElementCount > 0) domAuditWarnings.push(clippedElementCount + ' elemen terpotong');
+      if (clsScore > 0.25) domAuditWarnings.push('CLS tinggi (' + clsScore + ')');
+      return { textPreview, brokenImageCount, clippedElementCount, horizontalOverflowPx, clsScore, loadTimeMs, domAuditWarnings };
+    }).catch(() => null);
+    if (evalRes) {
+      pageTextPreview = evalRes.textPreview || '';
+      domMetrics = evalRes;
+    }
     await context.close();
   } finally {
     await browser.close();
@@ -769,6 +838,12 @@ async function resolveActionLocator(page, sel, txt) {
     httpErrors,
     actionErrors,
     pageTextPreview,
+    brokenImageCount: domMetrics.brokenImageCount,
+    clippedElementCount: domMetrics.clippedElementCount,
+    horizontalOverflowPx: domMetrics.horizontalOverflowPx,
+    clsScore: domMetrics.clsScore,
+    loadTimeMs: domMetrics.loadTimeMs,
+    domAuditWarnings: domMetrics.domAuditWarnings,
   }));
   console.log('__ADAM_E2E_END__');
 })().catch((err) => {

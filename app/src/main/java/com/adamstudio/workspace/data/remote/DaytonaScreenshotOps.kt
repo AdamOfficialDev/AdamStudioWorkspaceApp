@@ -179,21 +179,19 @@ NODE_PATH="${'$'}PW_DIR/node_modules:${'$'}NODE_PATH" node /tmp/adam-ss-runner.c
             val obj = capArr.optJSONObject(idx) ?: return@mapNotNull null
             val b64 = obj.optString("base64Data")
             if (b64.isBlank()) return@mapNotNull null
-            val cErrs = obj.optJSONArray("consoleErrors")?.let { arr ->
-                (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
-            }.orEmpty()
-            val pErrs = obj.optJSONArray("pageErrors")?.let { arr ->
-                (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
-            }.orEmpty()
-            val hErrs = obj.optJSONArray("httpErrors")?.let { arr ->
-                (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
-            }.orEmpty()
-            val sections = obj.optJSONArray("discoveredSections")?.let { arr ->
-                (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
-            }.orEmpty()
-            val actErrors = obj.optJSONArray("actionErrors")?.let { arr ->
-                (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
-            }.orEmpty()
+            fun JSONObject.optStrList(k: String): List<String> =
+                optJSONArray(k)?.let { arr ->
+                    (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
+                }.orEmpty()
+            val cErrs = obj.optStrList("consoleErrors")
+            val pErrs = obj.optStrList("pageErrors")
+            val hErrs = obj.optStrList("httpErrors")
+            val sections = obj.optStrList("discoveredSections")
+            val actErrors = obj.optStrList("actionErrors")
+            val brokenImgUrls = obj.optStrList("brokenImageUrls")
+            val clippedList = obj.optStrList("clippedDetails")
+            val domWarnings = obj.optStrList("domAuditWarnings")
+            val rawCls = obj.optDouble("clsScore", 0.0)
             DaytonaScreenshotCapture(
                 viewport = obj.optString("viewport", "desktop"),
                 width = obj.optInt("width", 1440),
@@ -212,6 +210,20 @@ NODE_PATH="${'$'}PW_DIR/node_modules:${'$'}NODE_PATH" node /tmp/adam-ss-runner.c
                 documentHeight = obj.optInt("documentHeight", 0),
                 discoveredSections = sections,
                 actionErrors = actErrors,
+                brokenImageCount = obj.optInt("brokenImageCount", brokenImgUrls.size),
+                brokenImageUrls = brokenImgUrls,
+                emptySvgCount = obj.optInt("emptySvgCount", 0),
+                clippedElementCount = obj.optInt("clippedElementCount", clippedList.size),
+                clippedDetails = clippedList,
+                deadControlCount = obj.optInt("deadControlCount", 0),
+                missingLabelCount = obj.optInt("missingLabelCount", 0),
+                unloadedFontCount = obj.optInt("unloadedFontCount", 0),
+                clsScore = if (rawCls.isNaN()) 0.0 else rawCls,
+                loadTimeMs = obj.optLong("loadTimeMs", 0L),
+                domNodeCount = obj.optInt("domNodeCount", 0),
+                heavyAssetCount = obj.optInt("heavyAssetCount", 0),
+                interactiveProbeNote = obj.optString("interactiveProbeNote", "").takeIf { it.isNotBlank() },
+                domAuditWarnings = domWarnings,
             )
         }
 
@@ -343,6 +355,19 @@ async function resolveActionLocator(page, sel, txt) {
         deviceScaleFactor: spec.deviceScaleFactor,
       });
       const page = await context.newPage();
+      await page.addInitScript(() => {
+        window.__adamCls = 0;
+        try {
+          if (typeof PerformanceObserver !== 'undefined') {
+            const obs = new PerformanceObserver((list) => {
+              for (const entry of list.getEntries()) {
+                if (!entry.hadRecentInput) window.__adamCls += entry.value;
+              }
+            });
+            obs.observe({ type: 'layout-shift', buffered: true });
+          }
+        } catch {}
+      });
       const consoleErrors = [];
       const pageErrors = [];
       const httpErrors = [];
@@ -371,6 +396,7 @@ async function resolveActionLocator(page, sel, txt) {
       await page.goto(${JSONObject.quote(targetUrl)}, { waitUntil: 'networkidle', timeout: 25000 }).catch(async () => {
         await page.goto(${JSONObject.quote(targetUrl)}, { waitUntil: 'domcontentloaded', timeout: 20000 });
       });
+      await page.evaluate(() => (document.fonts ? document.fonts.ready : Promise.resolve())).catch(() => {});
       await page.waitForTimeout(900);
 
       for (const act of actions) {
@@ -550,18 +576,171 @@ async function resolveActionLocator(page, sel, txt) {
       // Wait for intersection observers / lazy reveals / CSS scroll transitions after scroll
       await page.waitForTimeout(550);
 
+      let interactiveProbeNote = '';
+      if (vpName === 'mobile' && actions.length === 0 && !targetSelector && !targetText && targetScrollPct === null) {
+        try {
+          const probeToggle = await page.evaluate(() => {
+            const btns = Array.from(document.querySelectorAll('header button, nav button, [role="banner"] button'));
+            for (const b of btns) {
+              const st = window.getComputedStyle(b);
+              if (st.display === 'none' || st.visibility === 'hidden') continue;
+              const r = b.getBoundingClientRect();
+              if (r.width < 16 || r.height < 16) continue;
+              const label = ((b.getAttribute('aria-label') || b.innerText || '') + ' ' + (b.className || '')).toLowerCase();
+              if (/menu|nav|drawer|toggle|sidebar|hamburger/.test(label) || b.querySelector('svg')) {
+                b.setAttribute('data-adam-mob-probe', '1');
+                return true;
+              }
+            }
+            return false;
+          });
+          if (probeToggle) {
+            const errCountBefore = pageErrors.length + consoleErrors.length;
+            const loc = page.locator('[data-adam-mob-probe="1"]').first();
+            await loc.click({ timeout: 2500 });
+            await page.waitForTimeout(260);
+            const afterState = await loc.getAttribute('aria-expanded').catch(() => null);
+            await page.keyboard.press('Escape').catch(() => {});
+            await loc.click({ timeout: 1500 }).catch(() => {});
+            await page.waitForTimeout(220);
+            await page.evaluate(() => {
+              document.querySelectorAll('[data-adam-mob-probe]').forEach((n) => n.removeAttribute('data-adam-mob-probe'));
+            }).catch(() => {});
+            const errDelta = (pageErrors.length + consoleErrors.length) - errCountBefore;
+            interactiveProbeNote = errDelta === 0
+              ? ('Mobile nav toggle OK' + (afterState ? ' (expanded=' + afterState + ')' : ''))
+              : ('Mobile nav toggle memicu ' + errDelta + ' error');
+          }
+        } catch (probeErr) {
+          interactiveProbeNote = 'Mobile nav probe skipped';
+        }
+      }
+
       const metrics = await page.evaluate(() => {
         const docEl = document.documentElement;
         const body = document.body;
         const root = document.getElementById('root') || document.getElementById('app') || body;
         const overflowPx = Math.max(0, Math.round((docEl ? docEl.scrollWidth : 0) - window.innerWidth));
         const textLen = ((root && root.innerText) || '').trim().length;
+
+        const brokenImgUrls = [];
+        for (const img of Array.from(document.querySelectorAll('img'))) {
+          const st = window.getComputedStyle(img);
+          if (st.display === 'none' || st.visibility === 'hidden') continue;
+          if (!img.complete || img.naturalWidth === 0) {
+            const u = img.currentSrc || img.getAttribute('src') || '(no-src)';
+            if (brokenImgUrls.length < 8) brokenImgUrls.push(String(u).slice(0, 120));
+          }
+        }
+
+        let emptySvgCount = 0;
+        for (const svg of Array.from(document.querySelectorAll('svg'))) {
+          const st = window.getComputedStyle(svg);
+          if (st.display === 'none' || st.visibility === 'hidden') continue;
+          const r = svg.getBoundingClientRect();
+          const hasShapes = svg.querySelectorAll('path,circle,rect,line,polyline,polygon,ellipse,use,image,text,g').length > 0;
+          if ((r.width === 0 && r.height === 0) || !hasShapes) {
+            emptySvgCount += 1;
+          }
+        }
+
+        const clippedDetails = [];
+        const clipCandidates = Array.from(document.querySelectorAll('h1,h2,h3,h4,p,button,a,[role="button"]')).slice(0, 240);
+        for (const el of clipCandidates) {
+          const st = window.getComputedStyle(el);
+          if (st.display === 'none' || st.visibility === 'hidden') continue;
+          const r = el.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) continue;
+          const isEllipsis = st.textOverflow === 'ellipsis' && st.whiteSpace === 'nowrap';
+          const clipX = (st.overflowX === 'hidden' || st.overflowX === 'clip') && !isEllipsis && el.scrollWidth > el.clientWidth + 6;
+          const clipY = (st.overflowY === 'hidden' || st.overflowY === 'clip') && el.scrollHeight > el.clientHeight + 8;
+          if (clipX || clipY) {
+            const lbl = (el.innerText || el.getAttribute('aria-label') || '').trim().replace(/\s+/g, ' ').slice(0, 28);
+            if (clippedDetails.length < 6) {
+              clippedDetails.push(el.tagName.toLowerCase() + (lbl ? '("' + lbl + '")' : ''));
+            }
+          }
+        }
+
+        let deadControlCount = 0;
+        for (const a of Array.from(document.querySelectorAll('a'))) {
+          const st = window.getComputedStyle(a);
+          if (st.display === 'none' || st.visibility === 'hidden') continue;
+          if ((a.getAttribute('href') || '').trim() === '#') deadControlCount += 1;
+        }
+        for (const btn of Array.from(document.querySelectorAll('button'))) {
+          const st = window.getComputedStyle(btn);
+          if (st.display === 'none' || st.visibility === 'hidden') continue;
+          const hasText = Boolean((btn.innerText || btn.getAttribute('aria-label') || btn.getAttribute('title') || '').trim());
+          const hasIconOrImg = Boolean(btn.querySelector('svg,img'));
+          if (!hasText && !hasIconOrImg) deadControlCount += 1;
+        }
+
+        let missingLabelCount = 0;
+        for (const inp of Array.from(document.querySelectorAll('input:not([type="hidden"]),textarea,select'))) {
+          const st = window.getComputedStyle(inp);
+          if (st.display === 'none' || st.visibility === 'hidden') continue;
+          const id = inp.id;
+          const hasForLabel = id ? Boolean(document.querySelector('label[for="' + id + '"]')) : false;
+          const hasLabel = Boolean(
+            inp.getAttribute('aria-label') ||
+            inp.getAttribute('aria-labelledby') ||
+            inp.getAttribute('title') ||
+            hasForLabel ||
+            inp.closest('label')
+          );
+          if (!hasLabel) missingLabelCount += 1;
+        }
+
+        let unloadedFontCount = 0;
+        try {
+          if (document.fonts && typeof document.fonts.forEach === 'function') {
+            document.fonts.forEach((f) => {
+              if (f.status === 'error') unloadedFontCount += 1;
+            });
+          }
+        } catch {}
+
+        let loadTimeMs = 0;
+        let heavyAssetCount = 0;
+        try {
+          const nav = performance.getEntriesByType('navigation')[0];
+          if (nav && nav.duration > 0) loadTimeMs = Math.round(nav.duration);
+          for (const res of performance.getEntriesByType('resource')) {
+            if (res.transferSize && res.transferSize > 500000) heavyAssetCount += 1;
+          }
+        } catch {}
+
+        const domNodeCount = document.querySelectorAll('*').length;
+        const clsScore = Number(((window.__adamCls || 0)).toFixed(3));
+        const domAuditWarnings = [];
+        if (brokenImgUrls.length > 0) domAuditWarnings.push(brokenImgUrls.length + ' gambar rusak/gagal dimuat');
+        if (emptySvgCount > 0) domAuditWarnings.push(emptySvgCount + ' SVG kosong/0px');
+        if (clippedDetails.length > 0) domAuditWarnings.push('Teks terpotong pada ' + clippedDetails.join(', '));
+        if (unloadedFontCount > 0) domAuditWarnings.push(unloadedFontCount + ' custom font gagal dimuat');
+        if (clsScore > 0.25) domAuditWarnings.push('CLS tinggi (' + clsScore + ' > 0.25)');
+        if (deadControlCount >= 2) domAuditWarnings.push(deadControlCount + ' kontrol/tautan placeholder (#)');
+        if (missingLabelCount > 0) domAuditWarnings.push(missingLabelCount + ' input form tanpa label A11y');
+
         return {
           title: document.title || '',
           overflowPx,
           rootTextLength: textLen,
           scrollY: Math.round(window.scrollY),
           docHeight: Math.max(docEl ? docEl.scrollHeight : 0, body ? body.scrollHeight : 0, window.innerHeight),
+          brokenImageCount: brokenImgUrls.length,
+          brokenImageUrls: brokenImgUrls,
+          emptySvgCount,
+          clippedElementCount: clippedDetails.length,
+          clippedDetails,
+          deadControlCount,
+          missingLabelCount,
+          unloadedFontCount,
+          clsScore,
+          loadTimeMs,
+          domNodeCount,
+          heavyAssetCount,
+          domAuditWarnings,
         };
       });
 
@@ -616,6 +795,20 @@ async function resolveActionLocator(page, sel, txt) {
         documentHeight: metrics.docHeight,
         discoveredSections: targetResolution.sections,
         actionErrors,
+        brokenImageCount: metrics.brokenImageCount,
+        brokenImageUrls: metrics.brokenImageUrls,
+        emptySvgCount: metrics.emptySvgCount,
+        clippedElementCount: metrics.clippedElementCount,
+        clippedDetails: metrics.clippedDetails,
+        deadControlCount: metrics.deadControlCount,
+        missingLabelCount: metrics.missingLabelCount,
+        unloadedFontCount: metrics.unloadedFontCount,
+        clsScore: metrics.clsScore,
+        loadTimeMs: metrics.loadTimeMs,
+        domNodeCount: metrics.domNodeCount,
+        heavyAssetCount: metrics.heavyAssetCount,
+        interactiveProbeNote,
+        domAuditWarnings: metrics.domAuditWarnings,
       });
       await context.close();
     }

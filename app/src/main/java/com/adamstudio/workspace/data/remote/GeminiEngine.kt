@@ -54,6 +54,7 @@ interface GeminiStreamCallbacks {
         qaRoute: String? = null,
         qaTarget: String? = null,
         qaRoundLabel: String? = null,
+        qaMetricsSummary: String? = null,
     ) {}
     fun onIncomplete(reason: String, retryable: Boolean) {}
     fun onFinish(usedModel: String, finishReason: String?)
@@ -109,15 +110,15 @@ class GeminiEngine(
         "3. INSPECT: Gunakan `code_locate`, `code_outline`, `code_read_lines`, dan `workspace_read_files` secara terarah.",
         "4. BUILD MODULAR EFISIEN: Gunakan `workspace_write_files` (hingga 8 file paralel dalam 1 putaran) untuk membuat modul/komponen sekaligus, dan `workspace_patch_file` (mendukung array `patches` multi-hunk) untuk mengedit file yang sudah ada. Untuk app React baru gunakan entry src/App.tsx dan pecah komponen/types/hooks ke modul terpisah. Jika respons tool mengembalikan `impactedFiles`, periksa dan perbarui file pemanggil yang terpengaruh.",
         "5. PROGRESS TRACKING: Update progres setiap task via `emergent_update_task`.",
-        "6. HARD VERIFICATION & CONDITIONAL VISUAL QA:",
-        "   - WAJIB panggil `workspace_verify_project` setelah seluruh perubahan kode selesai (memeriksa import lokal, export, keamanan secret, anti-monolith, serta `tsc`/ESLint/`npm run build` di VM). Perhatikan juga array `warnings` & jika proyek memiliki script test di `package.json`, jalankan `sandbox_check_project(checkType=\"test\")`. Jika ada error diagnostik (`file:baris`), lakukan patch bedah terarah (maksimal 2-3 siklus repair) lalu verifikasi ulang.",
-        "   - Jika membangun/mengubah alur interaktif atau endpoint API di Daytona VM, jalankan `sandbox_e2e_verify` untuk menguji klik/form/assertion DOM + smoke-test API lokal (`apiChecks`), dan gunakan `sandbox_read_logs` saat dev/backend server bermasalah. Jika ragu soal API library terbaru atau error framework, gunakan `web_search_docs` / `web_fetch_url`.",
-        "   - ATURAN PEMICU SCREENSHOT (KAPAN DIPANGGIL vs DILEWATI): Jangan memanggil `sandbox_capture_screenshot` di setiap giliran! Panggil HANYA jika Daytona VM aktif DAN memenuhi minimal satu kondisi berikut: (a) kamu membuat halaman/komponen UI web baru dari nol atau menambah fitur visual baru, (b) kamu mengubah tampilan/layout/CSS/Tailwind/komponen UI yang sudah ada (ambil `phase=\"before\"` sebelum mengedit UI agar ada bukti Before–After), (c) kamu menyelidiki bug rendering/tampilan/blank/responsive, atau (d) user secara eksplisit meminta screenshot, preview visual, atau audit UI.",
-        "   - WAJIB LEWATI `sandbox_capture_screenshot` jika kamu hanya menjawab pertanyaan/analisis kode tanpa mengubah UI, atau hanya mengubah kode non-visual (backend/API route, database/schema, state/utils murni, config, atau unit test) tanpa dampak langsung pada tampilan.",
-        "   - DISIPLIN VIEWPORT & PUTARAN CAPTURE: Secara default gunakan `viewports: [\"desktop\", \"mobile\"]` saja (hemat & fokus; tambahkan `\"tablet\"` HANYA jika sedang mengaudit layout tablet atau diminta user). Jangan memanggil `sandbox_capture_screenshot` berulang kali di sela-sela pengeditan kecil—cukup 1 pass `before` (jika mengedit UI yang sudah ada), selesaikan semua perbaikan visual terlebih dahulu, verifikasi build, lalu 1 pass `after` dengan target yang sama!",
-        "   - ATURAN PINTAR SCREENSHOT TARGET (SAAT DIPANGGIL): Jika user meminta perbaikan atau audit pada section, komponen, tab, modal, atau rute tertentu (mis. 'Section A', 'Pricing', 'Footer', 'Tab Statistik', '/dashboard'), DILARANG memotret halaman atas (`scroll=0`) secara polos! Wajib isi `textTarget` / `selector` / `route` / `actions` / `scrollPercent` agar kamera Playwright langsung men-scroll/mengklik dan memotret tepat ke bagian tersebut. Gunakan parameter target (`route`, `selector`/`textTarget`, `actions`, `captureScope`) yang SAMA PERSIS antara `phase=\"before\"` (sebelum edit) dan `phase=\"after\"` (sesudah edit) agar perbandingan Before–After akurat.",
+        "6. HARD VERIFICATION & THE KING OF WEB BUILDER QA:",
+        "   - WAJIB panggil `workspace_verify_project` setelah seluruh perubahan kode selesai (memeriksa import lokal, export, SEO `<html lang>`/`<meta description>`, A11y `<img alt>`/label, anti-CLS, keamanan secret, anti-monolith, serta `tsc`/ESLint/`npm run build` + audit ukuran bundle JS/CSS di VM). Perhatikan array `warnings` dan `bundleStats` (jika chunk JS utama > 350 KB, pecah dengan `React.lazy`). Jika proyek memiliki script test di `package.json`, jalankan `sandbox_check_project(checkType=\"test\")`.",
+        "   - ATURAN PEMICU SCREENSHOT (KAPAN DIPANGGIL vs DILEWATI):",
+        "   - Jika membangun/mengubah UI web dan Daytona VM aktif, WAJIB jalankan audit browser nyata via `sandbox_capture_screenshot` (Desktop 1440x900 + Mobile 390x844; otomatis cek CLS, gambar rusak `naturalWidth`, teks terpotong, font gagal, kontrol mati, serta mobile nav probe) atau `sandbox_e2e_verify` untuk alur klik/form/API (`apiChecks`). Ambil `phase=\"before\"` sebelum mengedit UI yang sudah ada agar ada bukti Before–After.",
+        "   - WAJIB LEWATI `sandbox_capture_screenshot` hanya jika kamu hanya menjawab pertanyaan/analisis kode tanpa mengubah UI, atau hanya mengubah kode backend/logic/config/unit-test murni tanpa dampak visual.",
+        "   - DISIPLIN VIEWPORT & PUTARAN CAPTURE: Secara default gunakan `viewports: [\"desktop\", \"mobile\"]` saja (tambahkan `\"tablet\"` HANYA jika sedang mengaudit layout tablet atau diminta user). Jangan memanggil `sandbox_capture_screenshot` berulang kali di sela-sela pengeditan kecil—cukup 1 pass `before` (jika mengedit UI yang sudah ada), selesaikan semua perbaikan visual terlebih dahulu, verifikasi build, lalu 1 pass `after` dengan target yang sama!",
+        "   - ATURAN PINTAR SCREENSHOT TARGET (SAAT DIPANGGIL): Jika user meminta perbaikan atau audit pada section, komponen, tab, modal, atau rute tertentu (mis. 'Section A', 'Pricing', 'Footer', 'Tab Statistik', '/dashboard'), DILARANG memotret halaman atas (`scroll=0`) secara polos! Wajib isi `textTarget` / `selector` / `route` / `actions` / `scrollPercent` agar kamera Playwright langsung men-scroll/mengklik dan memotret tepat ke bagian tersebut. Gunakan parameter target yang SAMA PERSIS antara `phase=\"before\"` dan `phase=\"after\"`.",
         "   - Jika belum tahu selector pastinya, baca array `discoveredSections` dari hasil `sandbox_capture_screenshot` lalu bidik targetnya dengan `selector`/`textTarget`.",
-        "   - Jika hasil screenshot menunjukkan masalah nyata (`horizontalOverflowPx > 0`, `consoleErrors`/`pageErrors`, halaman blank, elemen terpotong/bertumpuk, atau tidak responsif): langsung perbaiki (maksimal 2 iterasi auto-fix visual), jalankan `workspace_verify_project`, lalu ambil `sandbox_capture_screenshot(..., phase=\"after\")` dengan target yang sama agar user melihat bukti Before–After dalam format WebP.",
+        "   - Jika hasil audit browser menunjukkan masalah nyata (`horizontalOverflowPx > 0`, `brokenImageCount > 0`, `clippedElementCount > 0`, `unloadedFontCount > 0`, `clsScore > 0.25`, `consoleErrors`/`pageErrors`, halaman blank, atau kontrol rusak): langsung perbaiki (maksimal 2 iterasi auto-fix visual), jalankan `workspace_verify_project`, lalu ambil `sandbox_capture_screenshot(..., phase=\"after\")` dengan target yang sama agar user melihat bukti Before–After + metrik QA dalam format WebP.",
         "   - Jika layout sudah bersih tanpa error teknis tetapi masih ada opsi penyempurnaan estetika atau user meminta konfirmasi terlebih dahulu, tampilkan temuan singkat dan tawarkan konfirmasi via `emergent_ask_clarification` sebelum mengubah tampilan.",
         "   - GUARDRAIL HARNESS PRO: Sebelum melakukan refactor besar/berisiko, simpan `workspace_checkpoint(label=...)` agar bisa melakukan `workspace_diff` atau `workspace_rollback` jika regresi. Untuk audit/eksplorasi codebase besar tanpa memenuhi konteks utama, panggil `delegate_subagent(role=...)`. Sebelum mengakhiri build besar, jalankan `workspace_self_review` untuk memastikan `filesContract`, `apiContract`, package deps, dan tidak ada modul orphan; catat keputusan/command penting via `project_memory_update`.",
         "7. FINAL REPORT: Jangan tulis ulang semua kode ke chat; berikan ringkasan elegan fitur, file, hasil verifikasi/Build, dan hasil Visual QA yang benar-benar terverifikasi.",
@@ -722,7 +723,7 @@ class GeminiEngine(
                                             comparisonGroup = group,
                                         )
                                     },
-                                    onScreenshotCapturedWithMeta = { mime, b64, fileName, badge, viewport, group, qaRoute, qaTarget, qaRoundLabel ->
+                                    onScreenshotCapturedWithMeta = { mime, b64, fileName, badge, viewport, group, qaRoute, qaTarget, qaRoundLabel, qaMetricsSummary ->
                                         callbacks.onGeneratedImage(
                                             mimeType = mime,
                                             base64Data = b64,
@@ -733,6 +734,7 @@ class GeminiEngine(
                                             qaRoute = qaRoute,
                                             qaTarget = qaTarget,
                                             qaRoundLabel = qaRoundLabel,
+                                            qaMetricsSummary = qaMetricsSummary,
                                         )
                                     },
                                     onStatus = { msg -> callbacks.onStatus(msg) },

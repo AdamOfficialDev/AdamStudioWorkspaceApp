@@ -118,10 +118,13 @@ document.addEventListener('click',function(e){
 
         val combinedJs = jsFiles.joinToString("\n\n") { "// $it\n${files[it]!!.content.replace("</script", "<\\/script", ignoreCase = true)}" }
         val fallbackHtml = """<!doctype html><html lang="id"><head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
 $bridgeScript
 <script src="https://cdn.tailwindcss.com"></script>
-<style>$combinedCss</style></head>
-<body class="bg-zinc-950 text-zinc-100"><div id="app"></div>
+<style>:root{--bg:#0b0d12;--surface:#121621;--ink:#f4f6fb;--ink-muted:#9aa4b8;--accent:#38bdf8;--border:rgba(255,255,255,.1);}body{margin:0;font-family:'Plus Jakarta Sans',Inter,system-ui,sans-serif;background:var(--bg);color:var(--ink);}$combinedCss</style></head>
+<body class="antialiased"><div id="app"></div>
 <script>$combinedJs</script></body></html>"""
         return fallbackHtml to "html"
     }
@@ -252,11 +255,19 @@ $bridgeScript
       get: function(_t, tag) {
         if (tag === '__esModule') return true;
         return window.React.forwardRef(function MotionComp(props, ref) {
+          var p = props || {};
           var clean = {};
           var skip = {initial:1,animate:1,exit:1,transition:1,variants:1,whileHover:1,whileTap:1,whileInView:1,viewport:1,layout:1,layoutId:1};
-          for (var k in (props || {})) { if (!skip[k]) clean[k] = props[k]; }
+          for (var k in p) { if (!skip[k]) clean[k] = p[k]; }
+          var motionClasses = [];
+          if (p.initial || p.animate || p.whileInView) motionClasses.push('adam-motion-enter');
+          if (p.whileHover) motionClasses.push('adam-motion-hover');
+          if (p.whileTap) motionClasses.push('adam-motion-tap');
+          if (motionClasses.length) {
+            clean.className = (clean.className ? String(clean.className) + ' ' : '') + motionClasses.join(' ');
+          }
           if (ref) clean.ref = ref;
-          return window.React.createElement(String(tag), clean, props && props.children);
+          return window.React.createElement(String(tag), clean, p.children);
         });
       }
     });
@@ -265,7 +276,9 @@ $bridgeScript
       motion: MotionTagProxy,
       AnimatePresence: function(props){ return window.React.createElement(window.React.Fragment, null, props && props.children); },
       useAnimation: function(){ return { start: function(){}, stop: function(){}, set: function(){} }; },
-      useInView: function(){ return true; }
+      useInView: function(){ return true; },
+      useScroll: function(){ return { scrollY: { get: function(){ return 0; } }, scrollYProgress: { get: function(){ return 0; } } }; },
+      useTransform: function(v){ return v; }
     };
     function resolveModulePath(fromPath, request) {
       if (!request.startsWith('.') && !request.startsWith('@/')) return null;
@@ -338,13 +351,16 @@ $bridgeScript
 """.trimIndent()
 
     val reactHtml = """<!doctype html><html lang="id"><head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
 <script src="https://cdn.tailwindcss.com"></script>
 <script crossorigin src="https://cdn.jsdelivr.net/npm/react@18/umd/react.production.min.js"></script>
 <script crossorigin src="https://cdn.jsdelivr.net/npm/react-dom@18/umd/react-dom.production.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@babel/standalone@7/babel.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/lucide@latest/dist/umd/lucide.min.js"></script>
-<style>html,body,#root{min-height:100%;height:100%;}body{margin:0;font-family:Inter,system-ui,-apple-system,sans-serif;}$combinedCss</style></head>
-<body class="bg-zinc-950 text-zinc-100 antialiased"><div id="root"></div>
+<style>:root{--bg:#0b0d12;--surface:#121621;--surface-elevated:#1a2030;--ink:#f4f6fb;--ink-muted:#9aa4b8;--accent:#38bdf8;--border:rgba(255,255,255,.1);}html,body,#root{min-height:100%;height:100%;}body{margin:0;font-family:'Plus Jakarta Sans',Inter,system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--ink);}@keyframes adamFadeUp{from{opacity:.01;transform:translateY(8px);}to{opacity:1;transform:translateY(0);}}.adam-motion-enter{animation:adamFadeUp .38s cubic-bezier(.16,1,.3,1) both;}.adam-motion-hover{transition:transform .2s ease,opacity .2s ease;}.adam-motion-hover:hover{transform:translateY(-2px);}.adam-motion-tap:active{transform:scale(.98);}@media (prefers-reduced-motion:reduce){.adam-motion-enter,.adam-motion-hover,.adam-motion-tap{animation:none!important;transition:none!important;}}$combinedCss</style></head>
+<body class="antialiased"><div id="root"></div>
 <script>$bootScript</script></body></html>"""
     return reactHtml to "react-tsx"
 }

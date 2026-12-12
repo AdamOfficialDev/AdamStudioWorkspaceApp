@@ -41,6 +41,32 @@ if [ -f package.json ]; then
 fi
 """.trimIndent()
 
+private fun buildVmBundleStatsSnippet(): String {
+    val js = "const fs=require('fs'),p=require('path');" +
+        "const dirs=['dist','.next/static/chunks','build','out'].filter(d=>fs.existsSync(d));" +
+        "if(!dirs.length){console.log('__ADAM_BUNDLE_STATS__'+JSON.stringify({available:false})+'__ADAM_BUNDLE_STATS_END__');process.exit(0);}" +
+        "let totalJs=0,totalCss=0,maxJs=0,maxName='',assets=0,heavy=[];" +
+        "const walk=(d,dep)=>{if(dep>4)return;for(const e of fs.readdirSync(d,{withFileTypes:true})){const fp=p.join(d,e.name);if(e.isDirectory())walk(fp,dep+1);else{const sz=fs.statSync(fp).size;const n=e.name.toLowerCase();assets++;if(n.endsWith('.js')||n.endsWith('.mjs')){totalJs+=sz;if(sz>maxJs){maxJs=sz;maxName=e.name;}}else if(n.endsWith('.css')){totalCss+=sz;}else if(['.png','.jpg','.jpeg','.webp','.gif','.svg','.woff','.woff2','.avif','.mp4'].some(x=>n.endsWith(x))&&sz>512000){heavy.push(e.name+'('+(sz/1024).toFixed(0)+'KB)');}}};};" +
+        "walk(dirs[0],0);" +
+        "console.log('__ADAM_BUNDLE_STATS__'+JSON.stringify({available:true,totalJsKb:+(totalJs/1024).toFixed(1),largestJsChunk:maxName,largestJsKb:+(maxJs/1024).toFixed(1),totalCssKb:+(totalCss/1024).toFixed(1),assetCount:assets,heavyAssets:heavy.slice(0,8)})+'__ADAM_BUNDLE_STATS_END__');"
+    return "node -e \"$js\" 2>/dev/null || true"
+}
+
+private fun WorkspaceToolHelpers.ProductionBundleReport.toJson(): JSONObject = JSONObject()
+    .put("available", available)
+    .put("totalJsKb", totalJsKb)
+    .put("largestJsChunk", largestJsChunk)
+    .put("largestJsKb", largestJsKb)
+    .put("totalCssKb", totalCssKb)
+    .put("assetCount", assetCount)
+    .put("budgetExceeded", budgetExceeded)
+    .put("heavyAssets", JSONArray(heavyAssets))
+    .put("warnings", JSONArray(warnings))
+
+private fun WorkspaceToolHelpers.ProductionBundleReport.toCompactSummary(): String =
+    if (!available) "" else "JS ${totalJsKb}KB (max ${largestJsChunk.ifBlank { "chunk" }} ${largestJsKb}KB), CSS ${totalCssKb}KB" +
+        if (budgetExceeded) " [OVER BUDGET]" else ""
+
 internal fun normalizeTaskStatus(raw: String): String = when (raw.trim().lowercase()) {
     "completed", "complete", "done", "finished", "success", "passed", "selesai" -> "completed"
     "in_progress", "in-progress", "inprogress", "active", "running", "working", "doing", "started" -> "in_progress"
@@ -255,6 +281,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
         qaRoute: String?,
         qaTarget: String?,
         qaRoundLabel: String?,
+        qaMetricsSummary: String?,
     ) -> Unit)? = null,
     onStatus: (String) -> Unit,
 ): AgentToolResult {
@@ -771,10 +798,11 @@ internal suspend fun GeminiEngine.executeAgentTool(
             reportJson.optJSONArray("issues")?.let { arr ->
                 for (i in 0 until arr.length()) arr.optString(i).takeIf { it.isNotBlank() }?.let { combinedIssues.add(it) }
             }
-            val warningCount = reportJson.optJSONArray("warnings")?.length() ?: 0
+            var warningCount = reportJson.optJSONArray("warnings")?.length() ?: 0
 
             var buildCheckPassed = true
             var vmBuildOutput = ""
+            var bundleReport = WorkspaceToolHelpers.ProductionBundleReport()
             if (staticOk && daytonaActive && workingWs.files.containsKey("package.json")) {
                 onStatus("Menjalankan verifikasi tsc, lint & build di Daytona VM…")
                 val runBuildRes = runCatching {
@@ -805,6 +833,7 @@ elif node -e "const p=JSON.parse(require('fs').readFileSync('package.json','utf8
 fi
 if node -e "const p=JSON.parse(require('fs').readFileSync('package.json','utf8'));process.exit(p.scripts&&p.scripts.build?0:1)" 2>/dev/null; then
   npm run build 2>&1 || exit 3
+  ${buildVmBundleStatsSnippet()}
 fi
 echo "__ADAM_VERIFY_BUILD_OK__"
 """.trimIndent()
@@ -824,6 +853,19 @@ echo "__ADAM_VERIFY_BUILD_OK__"
                 }
                 runBuildRes.onSuccess { exec ->
                     vmBuildOutput = exec.output.takeLast(3500)
+                    bundleReport = WorkspaceToolHelpers.parseProductionBundleStats(exec.output)
+                    if (bundleReport.available) {
+                        reportJson.put("bundleStats", bundleReport.toJson())
+                        val bundleSummary = bundleReport.toCompactSummary()
+                        if (bundleSummary.isNotBlank()) {
+                            reportJson.put("bundleStatsSummary", bundleSummary)
+                        }
+                        if (bundleReport.warnings.isNotEmpty()) {
+                            val warnArr = reportJson.optJSONArray("warnings") ?: JSONArray().also { reportJson.put("warnings", it) }
+                            bundleReport.warnings.forEach { warnArr.put(it) }
+                            warningCount = warnArr.length()
+                        }
+                    }
                     val diags = WorkspaceToolHelpers.parseProjectDiagnostics(exec.output)
                     if (diags.isNotEmpty()) {
                         val dArr = JSONArray().apply {
@@ -888,9 +930,10 @@ echo "__ADAM_VERIFY_BUILD_OK__"
                 checkpointStore?.saveCheckpoint("verified-green", workingWs, autoCreated = true)
             }
             val warnSuffix = if (warningCount > 0) " ($warningCount catatan kualitas)" else ""
+            val bundleSuffix = bundleReport.toCompactSummary().takeIf { it.isNotBlank() }?.let { " | $it" }.orEmpty()
             val summary = if (finalOk) {
                 if (daytonaActive && workingWs.files.containsKey("package.json")) {
-                    "Verifikasi statis & build VM lolos$warnSuffix"
+                    "Verifikasi statis & build VM lolos$warnSuffix$bundleSuffix"
                 } else {
                     "Verifikasi statis lolos$warnSuffix"
                 }
@@ -1121,7 +1164,7 @@ echo "__ADAM_VERIFY_BUILD_OK__"
                         appendLine("if [ -x ./node_modules/.bin/eslint ] && ls eslint.config.* .eslintrc* >/dev/null 2>&1; then ./node_modules/.bin/eslint . --quiet --format unix 2>&1 || exit 5; elif node -e \"const p=JSON.parse(require('fs').readFileSync('package.json','utf8'));process.exit(p.scripts&&p.scripts.lint?0:1)\" 2>/dev/null; then npm run lint 2>&1 || exit 5; fi")
                     }
                     if (runBuild) {
-                        appendLine("if node -e \"const p=JSON.parse(require('fs').readFileSync('package.json','utf8'));process.exit(p.scripts&&p.scripts.build?0:1)\" 2>/dev/null; then npm run build 2>&1 || exit 3; fi")
+                        appendLine("if node -e \"const p=JSON.parse(require('fs').readFileSync('package.json','utf8'));process.exit(p.scripts&&p.scripts.build?0:1)\" 2>/dev/null; then npm run build 2>&1 || exit 3; ${buildVmBundleStatsSnippet()}; fi")
                     }
                     if (runTest) {
                         appendLine("if node -e \"const p=JSON.parse(require('fs').readFileSync('package.json','utf8'));process.exit(p.scripts&&p.scripts.test?0:1)\" 2>/dev/null; then CI=true npm test -- --watchAll=false --run 2>&1 || CI=true npm test 2>&1 || exit 4; else echo 'NO_TEST_SCRIPT'; fi")
@@ -1139,6 +1182,7 @@ echo "__ADAM_VERIFY_BUILD_OK__"
                 apiUrl = settings.daytonaApiUrl,
             )
             val parsedDiagnostics = WorkspaceToolHelpers.parseProjectDiagnostics(exec.output)
+            val bundleReport = WorkspaceToolHelpers.parseProductionBundleStats(exec.output)
             val passed = exec.exitCode == 0 && (customCmd.isNotBlank() || exec.output.contains("__ADAM_CHECK_OK__"))
             val nextBuildError = if (passed) {
                 null
@@ -1162,24 +1206,29 @@ echo "__ADAM_VERIFY_BUILD_OK__"
                     )
                 }
             }
+            val bundleSuffix = bundleReport.toCompactSummary().takeIf { it.isNotBlank() }?.let { " | $it" }.orEmpty()
             val summary = if (passed) {
-                "Check $checkType lolos"
+                "Check $checkType lolos$bundleSuffix"
             } else if (parsedDiagnostics.isNotEmpty()) {
                 "Check $checkType gagal (${parsedDiagnostics.size} diagnostik)"
             } else {
                 "Check $checkType gagal (exit ${exec.exitCode})"
             }
-            AgentToolResult(
-                passed,
-                JSONObject()
-                    .put("ok", passed)
-                    .put("checkType", checkType)
-                    .put("exitCode", exec.exitCode)
-                    .put("diagnosticCount", parsedDiagnostics.size)
-                    .put("diagnostics", diagArr)
-                    .put("output", exec.output.takeLast(5000))
-                    .put("summary", summary),
-            )
+            val resultJson = JSONObject()
+                .put("ok", passed)
+                .put("checkType", checkType)
+                .put("exitCode", exec.exitCode)
+                .put("diagnosticCount", parsedDiagnostics.size)
+                .put("diagnostics", diagArr)
+                .put("output", exec.output.takeLast(5000))
+                .put("summary", summary)
+            if (bundleReport.available) {
+                resultJson.put("bundleStats", bundleReport.toJson())
+                bundleReport.toCompactSummary().takeIf { it.isNotBlank() }?.let {
+                    resultJson.put("bundleStatsSummary", it)
+                }
+            }
+            AgentToolResult(passed, resultJson)
         }
 
         "sandbox_capture_screenshot" -> {
@@ -1306,6 +1355,24 @@ echo "__ADAM_VERIFY_BUILD_OK__"
                     else -> if (qaTargetLabel != null) "Audit UI" else "Preview UI"
                 }
 
+                val qaMetricsBadge = buildString {
+                    val issueBadges = mutableListOf<String>()
+                    if (cap.horizontalOverflowPx > 0) issueBadges.add("Overflow ${cap.horizontalOverflowPx}px")
+                    if (cap.brokenImageCount > 0) issueBadges.add("Img rusak ${cap.brokenImageCount}")
+                    if (cap.clippedElementCount > 0) issueBadges.add("Clip ${cap.clippedElementCount}")
+                    if (cap.unloadedFontCount > 0) issueBadges.add("Font err ${cap.unloadedFontCount}")
+                    if (cap.consoleErrors.isNotEmpty() || cap.pageErrors.isNotEmpty()) {
+                        issueBadges.add("Err ${cap.consoleErrors.size + cap.pageErrors.size}")
+                    }
+                    if (issueBadges.isEmpty()) {
+                        append("Overflow 0px • Img OK • Clip 0")
+                    } else {
+                        append(issueBadges.joinToString(" • "))
+                    }
+                    append(" • CLS ${String.format(java.util.Locale.US, "%.2f", cap.clsScore)}")
+                    if (cap.loadTimeMs > 0L) append(" • ${cap.loadTimeMs}ms")
+                }
+
                 if (onScreenshotCapturedWithMeta != null) {
                     onScreenshotCapturedWithMeta.invoke(
                         finalMime,
@@ -1317,6 +1384,7 @@ echo "__ADAM_VERIFY_BUILD_OK__"
                         route,
                         qaTargetLabel,
                         qaRoundLabel,
+                        qaMetricsBadge,
                     )
                 } else {
                     onScreenshotCaptured(
@@ -1330,7 +1398,7 @@ echo "__ADAM_VERIFY_BUILD_OK__"
                 }
 
                 val targetDesc = cap.matchedTarget?.let { " | target=$it" }.orEmpty()
-                val caption = "[Screenshot $phaseBadge • $vpLabel ($finalMime, ${finalSize / 1024} KB) | route=$route | mode=${cap.captureMode}$targetDesc | scrollY=${cap.scrollY}/${cap.documentHeight} | overflowPx=${cap.horizontalOverflowPx} | consoleErrors=${cap.consoleErrors.size} | pageErrors=${cap.pageErrors.size} | httpErrors=${cap.httpErrors.size}]"
+                val caption = "[Screenshot $phaseBadge • $vpLabel ($finalMime, ${finalSize / 1024} KB) | route=$route | mode=${cap.captureMode}$targetDesc | scrollY=${cap.scrollY}/${cap.documentHeight} | overflowPx=${cap.horizontalOverflowPx} | brokenImg=${cap.brokenImageCount} | clipped=${cap.clippedElementCount} | cls=${cap.clsScore} | loadMs=${cap.loadTimeMs} | consoleErrors=${cap.consoleErrors.size} | pageErrors=${cap.pageErrors.size} | httpErrors=${cap.httpErrors.size}]"
                 multimodalList.add(
                     AgentMultimodalImage(
                         mimeType = finalMime,
@@ -1353,6 +1421,21 @@ echo "__ADAM_VERIFY_BUILD_OK__"
                         .put("documentHeight", cap.documentHeight)
                         .put("horizontalOverflowPx", cap.horizontalOverflowPx)
                         .put("rootTextLength", cap.rootTextLength)
+                        .put("brokenImageCount", cap.brokenImageCount)
+                        .put("brokenImageUrls", JSONArray(cap.brokenImageUrls))
+                        .put("emptySvgCount", cap.emptySvgCount)
+                        .put("clippedElementCount", cap.clippedElementCount)
+                        .put("clippedDetails", JSONArray(cap.clippedDetails))
+                        .put("deadControlCount", cap.deadControlCount)
+                        .put("missingLabelCount", cap.missingLabelCount)
+                        .put("unloadedFontCount", cap.unloadedFontCount)
+                        .put("clsScore", cap.clsScore)
+                        .put("loadTimeMs", cap.loadTimeMs)
+                        .put("domNodeCount", cap.domNodeCount)
+                        .put("heavyAssetCount", cap.heavyAssetCount)
+                        .put("interactiveProbeNote", cap.interactiveProbeNote ?: "")
+                        .put("domAuditWarnings", JSONArray(cap.domAuditWarnings))
+                        .put("qaMetricsSummary", qaMetricsBadge)
                         .put("consoleErrors", JSONArray(cap.consoleErrors))
                         .put("pageErrors", JSONArray(cap.pageErrors))
                         .put("httpErrors", JSONArray(cap.httpErrors))
@@ -1367,10 +1450,20 @@ echo "__ADAM_VERIFY_BUILD_OK__"
                     it.pageErrors.isNotEmpty() ||
                     it.httpErrors.isNotEmpty() ||
                     it.actionErrors.isNotEmpty() ||
-                    it.rootTextLength == 0
+                    it.rootTextLength == 0 ||
+                    it.brokenImageCount > 0 ||
+                    it.clippedElementCount > 0 ||
+                    it.unloadedFontCount > 0 ||
+                    it.clsScore > 0.25
             }
             val firstSections = res.captures.firstOrNull { it.discoveredSections.isNotEmpty() }?.discoveredSections.orEmpty()
             val matchedSummary = res.captures.firstOrNull { !it.matchedTarget.isNullOrBlank() }?.matchedTarget
+            val maxOverflow = res.captures.maxOfOrNull { it.horizontalOverflowPx } ?: 0
+            val maxBrokenImg = res.captures.maxOfOrNull { it.brokenImageCount } ?: 0
+            val maxCls = res.captures.maxOfOrNull { it.clsScore } ?: 0.0
+            val avgLoadMs = res.captures.map { it.loadTimeMs }.filter { it > 0L }.average().takeIf { !it.isNaN() }?.toLong() ?: 0L
+            val qaAuditHeadline = "overflow=${maxOverflow}px, brokenImg=$maxBrokenImg, cls=${String.format(java.util.Locale.US, "%.2f", maxCls)}" +
+                if (avgLoadMs > 0L) ", load=${avgLoadMs}ms" else ""
             val resultJson = JSONObject()
                 .put("ok", true)
                 .put("phase", phase)
@@ -1379,8 +1472,9 @@ echo "__ADAM_VERIFY_BUILD_OK__"
                 .put("matchedTarget", matchedSummary ?: "")
                 .put("discoveredSections", JSONArray(firstSections))
                 .put("hasVisualOrRuntimeIssues", hasIssues)
+                .put("qaAuditHeadline", qaAuditHeadline)
                 .put("captures", metricsArr)
-                .put("summary", "$phaseBadge ${res.captures.size} viewport WebP (${totalBytes / 1024} KB)${matchedSummary?.let { " • $it" }.orEmpty()}")
+                .put("summary", "$phaseBadge ${res.captures.size} viewport WebP (${totalBytes / 1024} KB) • $qaAuditHeadline${matchedSummary?.let { " • $it" }.orEmpty()}")
             AgentToolResult(true, resultJson, multimodalList)
         }
 
@@ -1524,6 +1618,12 @@ echo "__ADAM_VERIFY_BUILD_OK__"
                     .put("httpErrors", JSONArray(res.httpErrors))
                     .put("actionErrors", JSONArray(res.actionErrors))
                     .put("pageTextPreview", res.pageTextPreview)
+                    .put("brokenImageCount", res.brokenImageCount)
+                    .put("clippedElementCount", res.clippedElementCount)
+                    .put("horizontalOverflowPx", res.horizontalOverflowPx)
+                    .put("clsScore", res.clsScore)
+                    .put("loadTimeMs", res.loadTimeMs)
+                    .put("domAuditWarnings", JSONArray(res.domAuditWarnings))
                     .put("output", res.output?.takeLast(1200).orEmpty())
                     .put("summary", res.message ?: if (res.ok) "E2E lolos" else "E2E gagal"),
             )

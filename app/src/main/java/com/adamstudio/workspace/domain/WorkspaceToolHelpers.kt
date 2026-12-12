@@ -734,6 +734,68 @@ object WorkspaceToolHelpers {
         val message: String,
     )
 
+    data class ProductionBundleReport(
+        val available: Boolean = false,
+        val totalJsKb: Double = 0.0,
+        val largestJsChunk: String = "",
+        val largestJsKb: Double = 0.0,
+        val totalCssKb: Double = 0.0,
+        val assetCount: Int = 0,
+        val budgetExceeded: Boolean = false,
+        val heavyAssets: List<String> = emptyList(),
+        val warnings: List<String> = emptyList(),
+    )
+
+    fun parseProductionBundleStats(output: String): ProductionBundleReport {
+        val markerStart = "__ADAM_BUNDLE_STATS__"
+        val markerEnd = "__ADAM_BUNDLE_STATS_END__"
+        if (!output.contains(markerStart)) return ProductionBundleReport()
+        val raw = output.substringAfter(markerStart).substringBefore(markerEnd).trim()
+        val obj = runCatching { org.json.JSONObject(raw) }.getOrNull() ?: return ProductionBundleReport()
+        val available = obj.optBoolean("available", false)
+        if (!available) return ProductionBundleReport()
+        val totalJsKb = obj.optDouble("totalJsKb", 0.0)
+        val largestJsChunk = obj.optString("largestJsChunk", "")
+        val largestJsKb = obj.optDouble("largestJsKb", 0.0)
+        val totalCssKb = obj.optDouble("totalCssKb", 0.0)
+        val assetCount = obj.optInt("assetCount", 0)
+        val heavyArr = obj.optJSONArray("heavyAssets")
+        val heavyAssets = buildList {
+            if (heavyArr != null) {
+                for (i in 0 until heavyArr.length()) {
+                    heavyArr.optString(i).takeIf { it.isNotBlank() }?.let(::add)
+                }
+            }
+        }
+        val warnings = mutableListOf<String>()
+        var budgetExceeded = false
+        if (largestJsKb > 800.0) {
+            budgetExceeded = true
+            warnings.add(
+                "Chunk JS utama '$largestJsChunk' sangat besar (${String.format(java.util.Locale.US, "%.1f", largestJsKb)} KB > 800 KB) — pecah dengan React.lazy() / code-splitting agar FCP & LCP cepat.",
+            )
+        } else if (largestJsKb > 350.0) {
+            budgetExceeded = true
+            warnings.add(
+                "Chunk JS '$largestJsChunk' (${String.format(java.util.Locale.US, "%.1f", largestJsKb)} KB) melebihi target budget 350 KB — pertimbangkan lazy-loading rute/komponen berat.",
+            )
+        }
+        if (heavyAssets.isNotEmpty()) {
+            warnings.add("Aset statis besar terdeteksi di bundle produksi (${heavyAssets.joinToString(", ")}) — pertimbangkan kompresi WebP/AVIF.")
+        }
+        return ProductionBundleReport(
+            available = true,
+            totalJsKb = totalJsKb,
+            largestJsChunk = largestJsChunk,
+            largestJsKb = largestJsKb,
+            totalCssKb = totalCssKb,
+            assetCount = assetCount,
+            budgetExceeded = budgetExceeded,
+            heavyAssets = heavyAssets,
+            warnings = warnings,
+        )
+    }
+
     fun parseProjectDiagnostics(output: String): List<CompilerDiagnostic> {
         if (output.isBlank()) return emptyList()
         val results = mutableListOf<CompilerDiagnostic>()
@@ -894,6 +956,10 @@ object WorkspaceToolHelpers {
         return issues
     }
 
+    private val imgTagRegex = Regex("""<img\b([^>]*?)>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val imgAltAttrRegex = Regex("""\balt\s*=""", RegexOption.IGNORE_CASE)
+    private val imgSizeHintRegex = Regex("""\b(?:width|height)\s*=|\baspect-|\b[wh]-\d|\b[wh]-\[""", RegexOption.IGNORE_CASE)
+
     fun verifyWorkspaceProject(
         files: Map<String, WorkspaceFile>,
         daytonaActive: Boolean = false,
@@ -934,6 +1000,24 @@ object WorkspaceToolHelpers {
             }
         }
 
+        // SEO & HTML head hygiene check
+        files["index.html"]?.content?.let { htmlContent ->
+            val isFullHtmlDoc = Regex("""<(?:!doctype|html|head)\b""", RegexOption.IGNORE_CASE).containsMatchIn(htmlContent)
+            if (isFullHtmlDoc) {
+                if (!Regex("""<html\b[^>]*\blang\s*=""", RegexOption.IGNORE_CASE).containsMatchIn(htmlContent)) {
+                    warnings.add("index.html belum menyertakan atribut `lang` pada `<html>` (penting untuk SEO & screen reader).")
+                }
+                if (!Regex("""<meta\b[^>]*\bname\s*=\s*["']description["']""", RegexOption.IGNORE_CASE).containsMatchIn(htmlContent)) {
+                    warnings.add("index.html belum memiliki `<meta name=\"description\">` untuk SEO.")
+                }
+                val titleMatch = Regex("""<title>([^<]*)</title>""", RegexOption.IGNORE_CASE).find(htmlContent)
+                val titleText = titleMatch?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                if (titleText.isBlank() || titleText.lowercase() in setOf("vite app", "react app", "document", "vite + react + ts")) {
+                    warnings.add("index.html masih memakai `<title>` generik — sesuaikan dengan nama brand/website.")
+                }
+            }
+        }
+
         val fileKeys = files.keys
         val codeExtRegex = Regex("""\.(tsx?|jsx?|mts|cts|mjs|cjs)$""", RegexOption.IGNORE_CASE)
         val uiCodeCount = paths.count { Regex("""^src/.*\.(tsx|jsx)$""", RegexOption.IGNORE_CASE).containsMatchIn(it) }
@@ -955,6 +1039,21 @@ object WorkspaceToolHelpers {
                     issues.add("$path memiliki sintaks JSON tidak valid.")
                 }
             }
+            if (path.endsWith(".html", ignoreCase = true) || Regex("""\.(tsx|jsx)$""", RegexOption.IGNORE_CASE).containsMatchIn(path)) {
+                var missingAltCount = 0
+                var unsizedImgCount = 0
+                imgTagRegex.findAll(file.content).forEach { m ->
+                    val attrs = m.groupValues[1]
+                    if (!imgAltAttrRegex.containsMatchIn(attrs)) missingAltCount += 1
+                    if (!imgSizeHintRegex.containsMatchIn(attrs)) unsizedImgCount += 1
+                }
+                if (missingAltCount > 0) {
+                    warnings.add("$path memiliki $missingAltCount tag `<img>` tanpa atribut `alt` (aksesibilitas).")
+                }
+                if (unsizedImgCount > 0) {
+                    warnings.add("$path memiliki $unsizedImgCount `<img>` tanpa ukuran/rasio aspek (`width`/`height` atau `aspect-*`) — berisiko CLS.")
+                }
+            }
             if (codeExtRegex.containsMatchIn(path)) {
                 if (hasUnbalancedBraces(file.content)) {
                     issues.add("$path kemungkinan memiliki kurung kurawal `{ }` tidak seimbang / kode terpotong.")
@@ -970,7 +1069,7 @@ object WorkspaceToolHelpers {
                         warnings.add("$path memiliki $emptyClickCount handler `onClick={() => {}}` kosong — pastikan semua tombol interaktif berfungsi nyata.")
                     }
                     val deadHrefCount = deadHrefRegex.findAll(file.content).count()
-                    if (deadHrefCount >= 3) {
+                    if (deadHrefCount >= 2) {
                         warnings.add("$path memiliki $deadHrefCount tautan placeholder `href=\"#\"` — arahkan ke route/section nyata atau aksi state.")
                     }
                 }

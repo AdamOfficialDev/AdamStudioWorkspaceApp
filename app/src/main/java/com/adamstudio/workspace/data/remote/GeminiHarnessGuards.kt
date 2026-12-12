@@ -395,6 +395,8 @@ internal class AgentWorkingScratchpad {
     private val steeringDirectives = mutableListOf<String>()
     private var lastSelfReviewScore: Int? = null
     private var latestVerificationError: String? = null
+    private var latestBundleStats: String? = null
+    private var latestBrowserQaSummary: String? = null
 
     @Synchronized
     fun addSteeringDirective(directive: String) {
@@ -478,6 +480,21 @@ internal class AgentWorkingScratchpad {
                         lastSelfReviewScore = it
                     }
                 }
+                if (toolName == "workspace_verify_project" || toolName == "sandbox_check_project") {
+                    result.json.optString("bundleStatsSummary", "").takeIf { it.isNotBlank() }?.let {
+                        latestBundleStats = it
+                    }
+                }
+                if (toolName == "sandbox_capture_screenshot") {
+                    result.json.optString("qaAuditHeadline", "").takeIf { it.isNotBlank() }?.let {
+                        latestBrowserQaSummary = it
+                    }
+                } else if (toolName == "sandbox_e2e_verify") {
+                    val ov = result.json.optInt("horizontalOverflowPx", 0)
+                    val brk = result.json.optInt("brokenImageCount", 0)
+                    val cls = result.json.optDouble("clsScore", 0.0)
+                    latestBrowserQaSummary = "E2E=${if (result.ok) "PASS" else "FAIL"}, overflow=${ov}px, brokenImg=$brk, cls=${String.format(java.util.Locale.US, "%.2f", cls)}"
+                }
             }
             "workspace_self_review" -> {
                 result.json.optInt("readinessScore", -1).takeIf { it >= 0 }?.let { lastSelfReviewScore = it }
@@ -504,6 +521,12 @@ internal class AgentWorkingScratchpad {
             lastSelfReviewScore?.let { sc ->
                 appendLine("Skor Self-Review terakhir: $sc/100")
             }
+            latestBundleStats?.takeIf { it.isNotBlank() }?.let { bs ->
+                appendLine("Bundle produksi terakhir: $bs")
+            }
+            latestBrowserQaSummary?.takeIf { it.isNotBlank() }?.let { qa ->
+                appendLine("Audit Browser QA terakhir: $qa")
+            }
             latestVerificationError?.takeIf { it.isNotBlank() }?.let { err ->
                 appendLine("Error verifikasi aktif: $err")
             }
@@ -520,6 +543,8 @@ internal class AgentWorkingScratchpad {
 internal class BehavioralVerificationTracker {
     var wroteFilesInRun: Boolean = false
         private set
+    var wroteUiFilesInRun: Boolean = false
+        private set
     var staticOrBuildVerified: Boolean = false
         private set
     var testPassedInRun: Boolean = false
@@ -528,8 +553,43 @@ internal class BehavioralVerificationTracker {
         private set
     var e2ePassedInRun: Boolean = false
         private set
+    var browserQaPassedInRun: Boolean = false
+        private set
     var visualIssuesPendingInRun: Boolean = false
         private set
+
+    private val uiFileRegex = Regex("""\.(tsx|jsx|html|css|scss|vue|svelte)$""", RegexOption.IGNORE_CASE)
+
+    private fun touchesUiFiles(toolName: String, args: JSONObject, result: AgentToolResult): Boolean {
+        return when (toolName) {
+            "workspace_init_project" -> true
+            "workspace_write_file", "workspace_patch_file" -> {
+                uiFileRegex.containsMatchIn(args.optString("path"))
+            }
+            "workspace_write_files" -> {
+                val filesArr = args.optJSONArray("files")
+                val argsMatch = filesArr != null && (0 until filesArr.length()).any { idx ->
+                    uiFileRegex.containsMatchIn(filesArr.optJSONObject(idx)?.optString("path").orEmpty())
+                }
+                val writtenArr = result.json.optJSONArray("written")
+                val resMatch = writtenArr != null && (0 until writtenArr.length()).any { idx ->
+                    uiFileRegex.containsMatchIn(writtenArr.optJSONObject(idx)?.optString("path").orEmpty())
+                }
+                argsMatch || resMatch
+            }
+            "workspace_rollback" -> {
+                if (!result.json.optBoolean("changed", false)) {
+                    false
+                } else {
+                    val restored = result.json.optJSONArray("restoredFiles")
+                    restored != null && (0 until restored.length()).any { idx ->
+                        uiFileRegex.containsMatchIn(restored.optString(idx))
+                    }
+                }
+            }
+            else -> false
+        }
+    }
 
     fun recordToolOutcome(
         toolName: String,
@@ -544,6 +604,11 @@ internal class BehavioralVerificationTracker {
                 )
         ) {
             wroteFilesInRun = true
+        }
+        val touchedUi = ok && touchesUiFiles(toolName, args, result)
+        if (touchedUi) {
+            wroteUiFilesInRun = true
+            browserQaPassedInRun = false
         }
         staticOrBuildVerified = updateVerifiedStateAfterTool(
             currentVerified = staticOrBuildVerified,
@@ -569,15 +634,23 @@ internal class BehavioralVerificationTracker {
                     e2ePassedInRun = true
                     e2eFailedInRun = false
                     visualIssuesPendingInRun = false
+                    val domClean = result.json.optInt("brokenImageCount", 0) == 0 &&
+                        result.json.optInt("horizontalOverflowPx", 0) == 0 &&
+                        result.json.optInt("clippedElementCount", 0) == 0
+                    if (domClean) {
+                        browserQaPassedInRun = true
+                    }
                 } else {
                     e2eFailedInRun = true
                     e2ePassedInRun = false
+                    browserQaPassedInRun = false
                 }
             }
             "sandbox_capture_screenshot" -> {
                 if (ok) {
                     val hasIssues = result.json.optBoolean("hasVisualOrRuntimeIssues", false)
                     visualIssuesPendingInRun = hasIssues
+                    browserQaPassedInRun = !hasIssues
                 }
             }
         }
@@ -608,7 +681,10 @@ internal class BehavioralVerificationTracker {
             missing.add("Perbaiki kegagalan E2E/API dan jalankan ulang `sandbox_e2e_verify` hingga lolos")
         }
         if (visualIssuesPendingInRun) {
-            missing.add("Perbaiki temuan visual/console pada screenshot terakhir, verifikasi build, lalu ambil ulang `sandbox_capture_screenshot(..., phase=\"after\")`")
+            missing.add("Perbaiki temuan visual/console/DOM pada screenshot terakhir, verifikasi build, lalu ambil ulang `sandbox_capture_screenshot(..., phase=\"after\")`")
+        }
+        if (daytonaActive && wroteUiFilesInRun && !browserQaPassedInRun && !visualIssuesPendingInRun) {
+            missing.add("Jalankan audit real-browser (`sandbox_capture_screenshot` atau `sandbox_e2e_verify`) untuk memverifikasi layout Desktop/Mobile, gambar, dan bebas error runtime")
         }
         return missing
     }
