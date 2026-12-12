@@ -169,6 +169,7 @@ fun ChatComposer(
     onSelectPersona: (String) -> Unit,
     onOpenDialog: (StudioDialog) -> Unit,
     onVoicePermissionDenied: () -> Unit,
+    onSteer: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalStudioColors.current
@@ -614,10 +615,10 @@ fun ChatComposer(
                         ) {
                             if (draft.isEmpty()) {
                                 Text(
-                                    text = if (builderMode == BuilderMode.EMERGENT) {
-                                        "Jelaskan aplikasi yang ingin dibangun Emergent E1…"
-                                    } else {
-                                        "Tanya $modelId…"
+                                    text = when {
+                                        isStreaming -> "Kirim arahan tambahan ke agen (live steering)…"
+                                        builderMode == BuilderMode.EMERGENT -> "Jelaskan aplikasi yang ingin dibangun Emergent E1…"
+                                        else -> "Tanya $modelId…"
                                     },
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = colors.mutedForeground,
@@ -961,6 +962,20 @@ fun ChatComposer(
                                 },
                                 testTag = "composer_mic_button",
                             )
+
+                            AnimatedVisibility(
+                                visible = isStreaming && draft.isNotBlank() && attachments.isEmpty() && visualTarget == null,
+                                enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.85f),
+                                exit = fadeOut(tween(110)) + scaleOut(targetScale = 0.85f),
+                            ) {
+                                ComposerSteerButton(
+                                    accent = targetAccent,
+                                    onSteer = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        (onSteer ?: onSend)()
+                                    },
+                                )
+                            }
 
                             ComposerSendStopButton(
                                 isStreaming = isStreaming,

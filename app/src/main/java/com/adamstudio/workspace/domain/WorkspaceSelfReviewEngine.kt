@@ -39,8 +39,17 @@ object WorkspaceSelfReviewEngine {
         """(?i)(?:(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+)?(/(?:api|v[1-9]\d*|auth|health|graphql)(?:/[A-Za-z0-9_:${'$'}{}.,-]+)*)"""
     )
     private val codeFileRegex = Regex("""\.(tsx?|jsx?|mts|cts|mjs|cjs)$""", RegexOption.IGNORE_CASE)
-    private val moduleFolderRegex = Regex("""^src/(components|hooks|pages|utils|lib|services|context|store)/.+\.(tsx?|jsx?)$""", RegexOption.IGNORE_CASE)
-    private val testFileRegex = Regex("""(\.test\.|\.spec\.|/__tests__/)""", RegexOption.IGNORE_CASE)
+    private val moduleFolderRegex = Regex("""^(?:src/|app/)?(components|hooks|pages|routes|controllers|services|middleware|utils|lib|context|store)/.+\.(tsx?|jsx?|ts|js|mjs|py)$""", RegexOption.IGNORE_CASE)
+    private val frameworkEntryRegex = Regex("""(^|/)(layout|page|loading|error|not-found|route|middleware|__init__|main|server|app)\.(tsx?|jsx?|mjs|py)$""", RegexOption.IGNORE_CASE)
+    private val testFileRegex = Regex("""(\.test\.|\.spec\.|/__tests__/|test_[^/]+\.py$|_test\.py$)""", RegexOption.IGNORE_CASE)
+    private val pythonThirdPartyHintRegex = Regex("""^\s*(?:from|import)\s+([A-Za-z_][A-Za-z0-9_]*)""")
+    private val pythonStdlibAndLocalSkip = setOf(
+        "os", "sys", "json", "re", "math", "time", "datetime", "pathlib", "typing", "collections",
+        "functools", "itertools", "asyncio", "logging", "uuid", "hashlib", "hmac", "base64",
+        "urllib", "http", "subprocess", "tempfile", "shutil", "glob", "io", "dataclasses", "enum",
+        "abc", "contextlib", "sqlite3", "csv", "random", "string", "copy", "unittest", "pytest",
+        "app", "src", "routes", "models", "services", "utils", "config", "db", "core", "api",
+    )
 
     fun analyze(
         ws: VirtualWorkspace,
@@ -123,7 +132,7 @@ object WorkspaceSelfReviewEngine {
             }
         }
 
-        // 4. package.json declared dependency coverage & import graph for orphan detection
+        // 4. package.json / requirements.txt dependency coverage & import graph for orphan detection
         val declaredDeps = mutableSetOf<String>()
         val hasPkgJson = files.containsKey("package.json")
         if (hasPkgJson) {
@@ -134,6 +143,17 @@ object WorkspaceSelfReviewEngine {
                 }
             }
         }
+        val hasReqTxt = files.containsKey("requirements.txt")
+        val declaredPyDeps = mutableSetOf<String>()
+        if (hasReqTxt) {
+            files["requirements.txt"]!!.content.lineSequence().forEach { ln ->
+                val clean = ln.substringBefore('#').trim()
+                if (clean.isNotEmpty()) {
+                    val pkgName = clean.split(Regex("[=<>!~\\[]"), limit = 2).first().trim().lowercase().replace('-', '_')
+                    if (pkgName.isNotEmpty()) declaredPyDeps.add(pkgName)
+                }
+            }
+        }
 
         val missingDepsSet = linkedSetOf<String>()
         val incomingEdges = HashMap<String, Int>()
@@ -141,8 +161,24 @@ object WorkspaceSelfReviewEngine {
         val uiWithNetworkOrForm = mutableListOf<Pair<String, String>>()
 
         for ((path, wf) in files) {
-            if (!codeFileRegex.containsMatchIn(path)) continue
             val isTest = testFileRegex.containsMatchIn(path)
+            if (path.endsWith(".py", true)) {
+                val pyBaseDirs = files.keys.filter { it.endsWith(".py", true) }
+                    .map { it.substringBefore('/').removeSuffix(".py").lowercase() }.toSet()
+                wf.content.lineSequence().forEach { ln ->
+                    val pm = pythonThirdPartyHintRegex.find(ln) ?: return@forEach
+                    val mod = pm.groupValues[1].trim()
+                    val modNorm = mod.lowercase()
+                    if (hasReqTxt && !isTest && modNorm !in pythonStdlibAndLocalSkip && modNorm !in pyBaseDirs && modNorm !in declaredPyDeps) {
+                        missingDepsSet.add(mod)
+                    }
+                    files.keys.filter { it.endsWith(".py", true) && it != path && it.contains(mod, ignoreCase = true) }.forEach { target ->
+                        incomingEdges[target] = (incomingEdges[target] ?: 0) + 1
+                    }
+                }
+                continue
+            }
+            if (!codeFileRegex.containsMatchIn(path)) continue
             if (path.endsWith(".tsx", true) || path.endsWith(".jsx", true)) {
                 uiWithNetworkOrForm.add(path to wf.content)
             }
@@ -166,16 +202,17 @@ object WorkspaceSelfReviewEngine {
 
         val missingPackageDeps = missingDepsSet.sorted()
         if (missingPackageDeps.isNotEmpty()) {
-            blockers.add("Paket diimpor tetapi belum terdaftar di package.json: ${missingPackageDeps.joinToString(", ")}")
+            blockers.add("Paket diimpor tetapi belum terdaftar di package.json/requirements.txt: ${missingPackageDeps.joinToString(", ")}")
             score -= minOf(30, missingPackageDeps.size * 15)
         }
 
-        // 5. Unwired / orphan module detection under src/{components,hooks,pages,utils,...}
+        // 5. Unwired / orphan module detection under modular folders
         val isNextJs = "next" in declaredDeps
         val unwiredModules = files.keys
             .filter { p ->
                 moduleFolderRegex.containsMatchIn(p) &&
-                    !(isNextJs && p.startsWith("src/pages/", ignoreCase = true)) &&
+                    !(isNextJs && (p.startsWith("src/pages/", ignoreCase = true) || p.startsWith("src/app/", ignoreCase = true) || p.startsWith("app/", ignoreCase = true))) &&
+                    !(isNextJs && frameworkEntryRegex.containsMatchIn(p)) &&
                     !testFileRegex.containsMatchIn(p) &&
                     !p.endsWith(".d.ts", ignoreCase = true) &&
                     (incomingEdges[p] ?: 0) == 0

@@ -410,7 +410,82 @@ object WorkspaceToolHelpers {
                 return (head + replace.replace("\r\n", "\n").split('\n') + tail).joinToString("\n")
             }
         }
+
+        // Secondary fallback: collapse internal runs of whitespace per line, ONLY if match is strictly unique
+        val collapsedNeedles = needleLines.map { it.trim().replace(Regex("\\s+"), " ") }
+        if (collapsedNeedles.any { it.isNotEmpty() }) {
+            val matches = mutableListOf<Int>()
+            for (start in 0..(srcLines.size - needleLines.size)) {
+                var allMatch = true
+                for (offset in needleLines.indices) {
+                    val sLine = srcLines[start + offset].trim().replace(Regex("\\s+"), " ")
+                    if (sLine != collapsedNeedles[offset]) {
+                        allMatch = false
+                        break
+                    }
+                }
+                if (allMatch) matches.add(start)
+            }
+            if (matches.size == 1) {
+                val start = matches.first()
+                val head = srcLines.take(start)
+                val tail = srcLines.drop(start + needleLines.size)
+                return (head + replace.replace("\r\n", "\n").split('\n') + tail).joinToString("\n")
+            }
+        }
         return null
+    }
+
+    private fun buildPatchFailureContextHint(
+        original: String,
+        startLine: Int?,
+        endLine: Int?,
+        search: String?,
+    ): String {
+        val lines = original.replace("\r\n", "\n").split('\n')
+        if (lines.isEmpty()) return ""
+        val (ctxStart0, ctxEndExcl) = if (startLine != null && endLine != null) {
+            val s0 = (startLine - 4).coerceIn(0, (lines.size - 1).coerceAtLeast(0))
+            val eEx = (endLine + 3).coerceIn(s0 + 1, lines.size)
+            s0 to eEx
+        } else {
+            val anchorTokens = search.orEmpty()
+                .replace("\r\n", "\n")
+                .lineSequence()
+                .map { it.trim() }
+                .filter { it.length >= 4 }
+                .take(4)
+                .toList()
+            var bestIdx = 0
+            var bestScore = -1
+            if (anchorTokens.isNotEmpty()) {
+                lines.forEachIndexed { idx, ln ->
+                    val trimmed = ln.trim()
+                    if (trimmed.isEmpty()) return@forEachIndexed
+                    var score = 0
+                    anchorTokens.forEach { tok ->
+                        if (trimmed.contains(tok)) score += 3
+                        else {
+                            val words = tok.split(Regex("[^A-Za-z0-9_]+")).filter { it.length >= 3 }
+                            score += words.count { w -> trimmed.contains(w) }
+                        }
+                    }
+                    if (score > bestScore) {
+                        bestScore = score
+                        bestIdx = idx
+                    }
+                }
+            }
+            if (bestScore <= 0) return ""
+            val s0 = (bestIdx - 3).coerceIn(0, (lines.size - 1).coerceAtLeast(0))
+            val eEx = (bestIdx + 10).coerceIn(s0 + 1, lines.size)
+            s0 to eEx
+        }
+        val width = maxOf(2, lines.size.toString().length)
+        val snippet = (ctxStart0 until ctxEndExcl).joinToString("\n") { idx ->
+            "${(idx + 1).toString().padStart(width, ' ')}| ${lines[idx].take(180)}"
+        }
+        return "\nBaris aktual di file (L${ctxStart0 + 1}-L$ctxEndExcl/${lines.size}):\n$snippet"
     }
 
     fun applyPatch(
@@ -430,7 +505,12 @@ object WorkspaceToolHelpers {
                     segment.replaceFirst(search, replace)
                 } else {
                     replaceTrimmedLineSpan(segment, search, replace)
-                        ?: return Result.failure(IllegalArgumentException("Teks search tidak ditemukan pada rentang baris $startLine-$endLine."))
+                        ?: run {
+                            val hint = buildPatchFailureContextHint(original, startLine, endLine, search)
+                            return Result.failure(
+                                IllegalArgumentException("Teks search tidak ditemukan pada rentang baris $startLine-$endLine.$hint"),
+                            )
+                        }
                 }
             } else {
                 replace
@@ -451,7 +531,8 @@ object WorkspaceToolHelpers {
         if (fuzzyReplaced != null) {
             return Result.success(fuzzyReplaced)
         }
-        return Result.failure(IllegalArgumentException("Teks target tidak ditemukan di file."))
+        val hint = buildPatchFailureContextHint(original, null, null, search)
+        return Result.failure(IllegalArgumentException("Teks target tidak ditemukan di file.$hint"))
     }
 
     fun applyMultiPatch(
@@ -780,6 +861,37 @@ object WorkspaceToolHelpers {
             }
         }
         return reverseEdges.mapValues { (_, list) -> list.distinct().sorted().take(12) }
+    }
+
+    private val inlineTodoRegex = Regex("""(?:^|[\s;{])(?://|/\*)\s*(?:TODO|FIXME)\b|\.\.\.\s*rest of code""", RegexOption.IGNORE_CASE)
+    private val inlineSecretRegex = Regex("""(["'`])(?:AIza[0-9A-Za-z_-]{30,}|ghp_[0-9A-Za-z]{24,}|github_pat_[0-9A-Za-z_]{20,}|AKIA[0-9A-Z]{16}|sk-(?:proj-|live-)?[0-9A-Za-z_-]{20,}|(?:sk|rk)_live_[0-9A-Za-z_-]{20,})\1""")
+
+    fun checkSingleFileInlineSanity(path: String, content: String): List<String> {
+        val norm = WorkspaceEngine.normalizeWorkspacePath(path)
+        val issues = mutableListOf<String>()
+        val isMemoryOrDoc = norm.startsWith(".adam/") || norm.endsWith(".md", ignoreCase = true) || norm == ".cursorrules"
+        if (!isMemoryOrDoc && inlineTodoRegex.containsMatchIn(content)) {
+            issues.add("$norm mengandung placeholder TODO/FIXME atau kode disingkat.")
+        }
+        if (inlineSecretRegex.containsMatchIn(content)) {
+            issues.add("$norm mengandung literal API key/token sensitif ter-hardcode.")
+        }
+        if (norm.endsWith(".json", ignoreCase = true)) {
+            runCatching {
+                val elem = Json.parseToJsonElement(content)
+                if (elem !is JsonObject && elem !is JsonArray) {
+                    issues.add("$norm memiliki struktur JSON tidak valid.")
+                }
+            }.onFailure {
+                issues.add("$norm memiliki sintaks JSON tidak valid: ${it.message?.take(80) ?: "parse error"}")
+            }
+        }
+        if (Regex("""\.(tsx?|jsx?|mts|cts|mjs|cjs)$""", RegexOption.IGNORE_CASE).containsMatchIn(norm)) {
+            if (hasUnbalancedBraces(content)) {
+                issues.add("$norm memiliki kurung kurawal `{ }` tidak seimbang — kemungkinan kode terpotong.")
+            }
+        }
+        return issues
     }
 
     fun verifyWorkspaceProject(

@@ -388,3 +388,302 @@ internal object GeminiContextCompactor {
         return hits
     }
 }
+
+internal class AgentWorkingScratchpad {
+    private val touchedFiles = LinkedHashMap<String, String>()
+    private val verificationNotes = ArrayDeque<String>()
+    private val steeringDirectives = mutableListOf<String>()
+    private var lastSelfReviewScore: Int? = null
+    private var latestVerificationError: String? = null
+
+    @Synchronized
+    fun addSteeringDirective(directive: String) {
+        val clean = directive.trim().replace(Regex("\\s+"), " ").take(240)
+        if (clean.isNotBlank()) {
+            steeringDirectives.add(clean)
+            if (steeringDirectives.size > 6) steeringDirectives.removeAt(0)
+        }
+    }
+
+    @Synchronized
+    fun recordToolOutcome(
+        toolName: String,
+        args: JSONObject,
+        result: AgentToolResult,
+        workspaceAfter: com.adamstudio.workspace.data.model.VirtualWorkspace?,
+    ) {
+        when (toolName) {
+            "workspace_write_file", "workspace_patch_file" -> {
+                val p = com.adamstudio.workspace.domain.WorkspaceEngine.normalizeWorkspacePath(args.optString("path"))
+                if (p.isNotBlank() && result.ok) {
+                    val lines = workspaceAfter?.files?.get(p)?.content?.let { it.count { ch -> ch == '\n' } + 1 } ?: 0
+                    val warnFlag = if (!result.json.optBoolean("syntaxCheckOk", true)) " [WARN: cek sintaks]" else ""
+                    touchedFiles[p] = "${if (toolName == "workspace_patch_file") "patched" else "written"} (${lines}L)$warnFlag"
+                }
+            }
+            "workspace_write_files" -> {
+                if (result.ok) {
+                    val writtenArr = result.json.optJSONArray("written")
+                    if (writtenArr != null) {
+                        for (i in 0 until writtenArr.length()) {
+                            val item = writtenArr.optJSONObject(i) ?: continue
+                            val p = item.optString("path")
+                            val lines = item.optInt("lines", 0)
+                            if (p.isNotBlank()) touchedFiles[p] = "written (${lines}L)"
+                        }
+                    }
+                }
+            }
+            "workspace_delete_file" -> {
+                val p = com.adamstudio.workspace.domain.WorkspaceEngine.normalizeWorkspacePath(args.optString("path"))
+                if (p.isNotBlank() && result.ok) touchedFiles[p] = "deleted"
+            }
+            "workspace_init_project" -> {
+                if (result.ok) {
+                    val arr = result.json.optJSONArray("files")
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            val p = arr.optString(i)
+                            if (p.isNotBlank()) touchedFiles[p] = "scaffolded"
+                        }
+                    }
+                }
+            }
+            "workspace_rollback" -> {
+                if (result.ok && result.json.optBoolean("changed", false)) {
+                    result.json.optJSONArray("restoredFiles")?.let { arr ->
+                        for (i in 0 until arr.length()) {
+                            arr.optString(i).takeIf { it.isNotBlank() }?.let { touchedFiles[it] = "rolled_back" }
+                        }
+                    }
+                    result.json.optJSONArray("removedFiles")?.let { arr ->
+                        for (i in 0 until arr.length()) {
+                            arr.optString(i).takeIf { it.isNotBlank() }?.let { touchedFiles[it] = "removed_by_rollback" }
+                        }
+                    }
+                }
+            }
+            "workspace_verify_project", "sandbox_check_project", "sandbox_e2e_verify", "sandbox_capture_screenshot" -> {
+                val sum = result.json.optString("summary").ifBlank { if (result.ok) "PASS" else "FAIL" }
+                val note = "$toolName: ${if (result.ok) "PASS" else "FAIL"} ($sum)".take(140)
+                if (verificationNotes.size >= 6) verificationNotes.removeFirst()
+                verificationNotes.addLast(note)
+                latestVerificationError = if (result.ok) {
+                    null
+                } else {
+                    result.json.optString("error").ifBlank { sum }.take(220)
+                }
+                if (toolName == "workspace_verify_project") {
+                    result.json.optJSONObject("selfReview")?.optInt("readinessScore", -1)?.takeIf { it >= 0 }?.let {
+                        lastSelfReviewScore = it
+                    }
+                }
+            }
+            "workspace_self_review" -> {
+                result.json.optInt("readinessScore", -1).takeIf { it >= 0 }?.let { lastSelfReviewScore = it }
+            }
+        }
+    }
+
+    @Synchronized
+    fun renderCompactBlock(checkpointSummary: String? = null): String {
+        if (touchedFiles.isEmpty() && verificationNotes.isEmpty() && steeringDirectives.isEmpty() && checkpointSummary.isNullOrBlank()) {
+            return ""
+        }
+        return buildString {
+            appendLine("[AGENT WORKING SCRATCHPAD — FAKTA TERVERIFIKASI SESI INI]")
+            if (touchedFiles.isNotEmpty()) {
+                val entries = touchedFiles.entries.toList()
+                val shown = entries.takeLast(14).joinToString(", ") { "${it.key} [${it.value}]" }
+                val extra = if (entries.size > 14) " (+${entries.size - 14} file lain)" else ""
+                appendLine("File tersentuh (${entries.size}): $shown$extra")
+            }
+            if (verificationNotes.isNotEmpty()) {
+                appendLine("Riwayat verifikasi: ${verificationNotes.joinToString(" | ")}")
+            }
+            lastSelfReviewScore?.let { sc ->
+                appendLine("Skor Self-Review terakhir: $sc/100")
+            }
+            latestVerificationError?.takeIf { it.isNotBlank() }?.let { err ->
+                appendLine("Error verifikasi aktif: $err")
+            }
+            checkpointSummary?.takeIf { it.isNotBlank() }?.let { cp ->
+                appendLine("Checkpoint tersedia: $cp")
+            }
+            if (steeringDirectives.isNotEmpty()) {
+                appendLine("Arahan Live Steering user: ${steeringDirectives.joinToString(" ; ")}")
+            }
+        }.trim()
+    }
+}
+
+internal class BehavioralVerificationTracker {
+    var wroteFilesInRun: Boolean = false
+        private set
+    var staticOrBuildVerified: Boolean = false
+        private set
+    var testPassedInRun: Boolean = false
+        private set
+    var e2eFailedInRun: Boolean = false
+        private set
+    var e2ePassedInRun: Boolean = false
+        private set
+    var visualIssuesPendingInRun: Boolean = false
+        private set
+
+    fun recordToolOutcome(
+        toolName: String,
+        args: JSONObject,
+        result: AgentToolResult,
+        mutatingTools: Set<String>,
+    ) {
+        val ok = result.ok
+        if (ok && (
+                toolName in setOf("workspace_init_project", "workspace_write_file", "workspace_write_files", "workspace_patch_file") ||
+                    (toolName == "workspace_rollback" && result.json.optBoolean("changed", false))
+                )
+        ) {
+            wroteFilesInRun = true
+        }
+        staticOrBuildVerified = updateVerifiedStateAfterTool(
+            currentVerified = staticOrBuildVerified,
+            toolName = toolName,
+            args = args,
+            ok = ok,
+            mutatingTools = mutatingTools,
+        )
+        if (ok && toolName in mutatingTools) {
+            testPassedInRun = false
+            e2ePassedInRun = false
+            // Visual issue from an earlier screenshot stays pending until re-verified or cleaned
+        }
+        when (toolName) {
+            "sandbox_check_project" -> {
+                val ct = args.optString("checkType", "all").trim().lowercase()
+                if (ct == "test") {
+                    testPassedInRun = ok
+                }
+            }
+            "sandbox_e2e_verify" -> {
+                if (ok) {
+                    e2ePassedInRun = true
+                    e2eFailedInRun = false
+                    visualIssuesPendingInRun = false
+                } else {
+                    e2eFailedInRun = true
+                    e2ePassedInRun = false
+                }
+            }
+            "sandbox_capture_screenshot" -> {
+                if (ok) {
+                    val hasIssues = result.json.optBoolean("hasVisualOrRuntimeIssues", false)
+                    visualIssuesPendingInRun = hasIssues
+                }
+            }
+        }
+    }
+
+    fun hasRealTestScript(workspace: com.adamstudio.workspace.data.model.VirtualWorkspace?): Boolean {
+        val pkgRaw = workspace?.files?.get("package.json")?.content ?: return false
+        return runCatching {
+            val scripts = JSONObject(pkgRaw).optJSONObject("scripts") ?: return@runCatching false
+            val testScript = scripts.optString("test", "").trim()
+            testScript.isNotBlank() && !testScript.contains("no test specified", ignoreCase = true)
+        }.getOrDefault(false)
+    }
+
+    fun missingGateRequirements(
+        daytonaActive: Boolean,
+        workspace: com.adamstudio.workspace.data.model.VirtualWorkspace?,
+    ): List<String> {
+        if (!wroteFilesInRun) return emptyList()
+        val missing = mutableListOf<String>()
+        if (!staticOrBuildVerified) {
+            missing.add("Jalankan `workspace_verify_project` hingga `ok=true` setelah perubahan kode terakhir")
+        }
+        if (daytonaActive && hasRealTestScript(workspace) && !testPassedInRun) {
+            missing.add("Jalankan `sandbox_check_project(checkType=\"test\")` karena proyek memiliki script `test` di `package.json`")
+        }
+        if (e2eFailedInRun && !e2ePassedInRun) {
+            missing.add("Perbaiki kegagalan E2E/API dan jalankan ulang `sandbox_e2e_verify` hingga lolos")
+        }
+        if (visualIssuesPendingInRun) {
+            missing.add("Perbaiki temuan visual/console pada screenshot terakhir, verifikasi build, lalu ambil ulang `sandbox_capture_screenshot(..., phase=\"after\")`")
+        }
+        return missing
+    }
+}
+
+internal object GranularReadCacheHelper {
+    private val globalWorkspaceReadTools = setOf(
+        "code_locate",
+        "workspace_list_files",
+        "workspace_search",
+        "workspace_self_review",
+        "workspace_diff",
+        "project_memory_read",
+    )
+
+    private val pathScopedWorkspaceReadTools = setOf(
+        "code_outline",
+        "code_read_lines",
+        "workspace_file_outline",
+        "workspace_read_file",
+        "workspace_read_files",
+    )
+
+    fun extractMutatedPaths(toolName: String, args: JSONObject, result: AgentToolResult): Set<String>? {
+        return when (toolName) {
+            "workspace_write_file", "workspace_patch_file", "workspace_delete_file" -> {
+                val p = com.adamstudio.workspace.domain.WorkspaceEngine.normalizeWorkspacePath(args.optString("path"))
+                if (p.isNotBlank()) setOf(p) else null
+            }
+            "workspace_write_files" -> {
+                val out = linkedSetOf<String>()
+                args.optJSONArray("files")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val p = com.adamstudio.workspace.domain.WorkspaceEngine.normalizeWorkspacePath(
+                            arr.optJSONObject(i)?.optString("path").orEmpty(),
+                        )
+                        if (p.isNotBlank()) out.add(p)
+                    }
+                }
+                result.json.optJSONArray("written")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val p = com.adamstudio.workspace.domain.WorkspaceEngine.normalizeWorkspacePath(
+                            arr.optJSONObject(i)?.optString("path").orEmpty(),
+                        )
+                        if (p.isNotBlank()) out.add(p)
+                    }
+                }
+                out.ifEmpty { null }
+            }
+            // Global mutators invalidate everything
+            "workspace_init_project", "workspace_rollback", "sandbox_clone_github", "sandbox_run_command", "project_memory_update" -> null
+            else -> emptySet()
+        }
+    }
+
+    fun invalidate(
+        readCache: MutableMap<String, JSONObject>,
+        mutatedPaths: Set<String>?,
+    ) {
+        if (mutatedPaths == null) {
+            readCache.clear()
+            return
+        }
+        if (mutatedPaths.isEmpty()) return
+        val keysToRemove = readCache.keys.filter { cacheKey ->
+            val toolName = cacheKey.substringBefore("::")
+            when (toolName) {
+                in globalWorkspaceReadTools -> true
+                in pathScopedWorkspaceReadTools -> {
+                    val argsRaw = cacheKey.substringAfter("::", "")
+                    mutatedPaths.any { p -> argsRaw.contains(p) }
+                }
+                else -> false
+            }
+        }
+        keysToRemove.forEach { readCache.remove(it) }
+    }
+}

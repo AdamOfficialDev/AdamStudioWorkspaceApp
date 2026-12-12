@@ -188,6 +188,7 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
     )
 
     val citedFiles = linkedSetOf<String>()
+    val toolFindings = mutableListOf<String>()
     val readCache = HashMap<String, JSONObject>()
     val doomLoopTracker = AgentDoomLoopTracker(mutatingTools = emptySet())
     val toolTurnIndexPairs = mutableListOf<Pair<Int, Int>>()
@@ -197,6 +198,10 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
     var activeModel = preferredModel.ifBlank { ModelCatalog.DEFAULT_MODEL_ID }
     var roundsUsed = 0
     var lastError: String? = null
+    val desiredRoleThinking = when (normRole) {
+        "security_auditor", "architect_planner" -> ThinkingLevel.MEDIUM
+        else -> ThinkingLevel.LOW
+    }
 
     val silentCallbacks = object : GeminiStreamCallbacks {
         override fun onDelta(text: String) {
@@ -253,6 +258,7 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
 
         roundsUsed += 1
         roundDeltaBuffer.clear()
+        val effectiveThinking = ModelCatalog.resolveValidThinkingLevel(activeModel, desiredRoleThinking)
         val result = streamSingleRound(
             targetModel = activeModel,
             apiKeys = apiKeys,
@@ -260,7 +266,7 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
             systemInstruction = subSystemPrompt,
             maxOutputTokens = minOf(settings.maxOutputTokens, 4096),
             includeThoughts = false,
-            thinkingLevel = ThinkingLevel.LOW,
+            thinkingLevel = effectiveThinking,
             functionDeclarations = if (allowToolsThisRound) declarations else null,
             enableGoogleSearch = false,
             enableUrlContext = false,
@@ -358,6 +364,10 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
                 if (execOut.ok) {
                     readCache[cacheKey] = execOut.json
                     collectCitedPathsFromResult(execOut.json, citedFiles)
+                    val sum = execOut.json.optString("summary").take(140)
+                    if (sum.isNotBlank() && toolFindings.size < 14) {
+                        toolFindings.add("${fc.name}: $sum")
+                    }
                 }
             }
 
@@ -382,7 +392,27 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
         if (abortedByDoomLoop) break
     }
 
-    val reportText = lastCleanRoundReport.ifBlank { reportBuffer.toString().trim() }
+    val rawReportText = lastCleanRoundReport.ifBlank { reportBuffer.toString().trim() }
+    val synthesizedFallback = if (rawReportText.isBlank() && (citedFiles.isNotEmpty() || toolFindings.isNotEmpty())) {
+        buildString {
+            appendLine("## Ringkasan Otomatis Sub-Agent [$normRole]")
+            appendLine("Sub-agent mencapai batas $roundsUsed putaran sebelum menyusun narasi penuh. Berikut temuan terverifikasi dari tool inspeksi:")
+            if (citedFiles.isNotEmpty()) {
+                appendLine("\n### File Dirujuk")
+                citedFiles.take(15).forEach { appendLine("- `$it`") }
+            }
+            if (toolFindings.isNotEmpty()) {
+                appendLine("\n### Jejak Inspeksi")
+                toolFindings.takeLast(8).forEach { appendLine("- $it") }
+            }
+            if (!lastError.isNullOrBlank()) {
+                appendLine("\nCatatan kendala: $lastError")
+            }
+        }.trim()
+    } else {
+        ""
+    }
+    val reportText = rawReportText.ifBlank { synthesizedFallback }
     val ok = reportText.isNotBlank()
     val citedList = citedFiles.take(30)
     val respJson = JSONObject()
@@ -391,7 +421,10 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
         .put("roundsUsed", roundsUsed)
         .put("citedFiles", JSONArray(citedList))
         .put("report", reportText)
-        .apply { if (!lastError.isNullOrBlank()) put("error", lastError) }
+        .apply {
+            if (!lastError.isNullOrBlank()) put("error", lastError)
+            if (synthesizedFallback.isNotBlank()) put("fallbackSynthesized", true)
+        }
         .put(
             "summary",
             if (ok) {

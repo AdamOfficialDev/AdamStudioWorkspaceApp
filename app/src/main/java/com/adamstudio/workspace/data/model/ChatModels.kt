@@ -208,6 +208,17 @@ data class WorkspaceFile(
 )
 
 @Serializable
+data class PersistedWorkspaceCheckpoint(
+    val id: String,
+    val label: String,
+    val createdAt: Long = System.currentTimeMillis(),
+    val autoCreated: Boolean = false,
+    val files: Map<String, WorkspaceFile> = emptyMap(),
+    val activePath: String = "",
+    val entryPath: String = "",
+)
+
+@Serializable
 data class VirtualWorkspace(
     val projectId: String? = null,
     val files: Map<String, WorkspaceFile> = emptyMap(),
@@ -224,6 +235,7 @@ data class VirtualWorkspace(
     val deletedPaths: List<String> = emptyList(),
     val selectedPort: Int = 5173,
     val deployNonce: Int = 0,
+    val persistedCheckpoints: List<PersistedWorkspaceCheckpoint> = emptyList(),
     val updatedAt: Long = System.currentTimeMillis(),
 )
 

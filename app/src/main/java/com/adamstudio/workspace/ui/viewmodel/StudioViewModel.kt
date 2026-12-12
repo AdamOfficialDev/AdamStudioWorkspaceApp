@@ -64,6 +64,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
 import kotlin.math.min
@@ -440,6 +441,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         @Volatile var job: Job? = null,
         @Volatile var stopImmediateHook: (() -> Unit)? = null,
         @Volatile var checkpointFlusher: (suspend () -> Unit)? = null,
+        val pendingSteeringQueue: ConcurrentLinkedQueue<String> = ConcurrentLinkedQueue(),
     )
 
     internal val streamHandles = ConcurrentHashMap<String, StreamSessionHandle>()
@@ -948,6 +950,18 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     // Core Chat Streaming & Emergent Loop
     fun sendMessage(overrideText: String? = null, targetConversationId: String? = null) =
         sendMessageImpl(overrideText, targetConversationId)
+
+    fun steerActiveRun(directive: String, targetConversationId: String? = activeConversationId.value): Boolean {
+        val clean = directive.trim()
+        val convId = targetConversationId ?: return false
+        if (clean.isBlank()) return false
+        val handle = streamHandles[convId] ?: return false
+        if (!sessionRegistry.isStreaming(convId) && !streamHandles.containsKey(convId)) return false
+        handle.pendingSteeringQueue.offer(clean)
+        showToast("Arahan live steering dikirim (${handle.pendingSteeringQueue.size})")
+        return true
+    }
+
     fun submitEmergentClarification(
         messageId: String,
         summaryText: String,

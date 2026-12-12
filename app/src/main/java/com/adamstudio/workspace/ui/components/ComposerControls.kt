@@ -37,10 +37,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -297,6 +299,63 @@ internal fun ComposerSendStopButton(
                         .graphicsLayer { translationY = arrowLift },
                 )
             }
+        }
+    }
+}
+
+@Composable
+internal fun ComposerSteerButton(
+    accent: Color,
+    onSteer: () -> Unit,
+) {
+    val colors = LocalStudioColors.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.90f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium,
+        ),
+        label = "steer_scale",
+    )
+    val shape = RoundedCornerShape(50)
+    val gradientEnd = remember(accent, colors.violet) { lerp(accent, colors.violet, 0.28f) }
+
+    Box(
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .scale(scale)
+            .height(38.dp)
+            .clip(shape)
+            .background(Brush.linearGradient(listOf(accent, gradientEnd)), shape)
+            .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)), shape)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onSteer,
+            )
+            .testTag("steer_agent_button"),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Bolt,
+                contentDescription = "Kirim arahan langsung ke agen",
+                tint = colors.primaryForeground,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = "Steer",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.primaryForeground,
+                maxLines = 1,
+            )
         }
     }
 }

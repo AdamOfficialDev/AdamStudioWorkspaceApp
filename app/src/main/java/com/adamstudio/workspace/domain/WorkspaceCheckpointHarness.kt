@@ -1,5 +1,6 @@
 package com.adamstudio.workspace.domain
 
+import com.adamstudio.workspace.data.model.PersistedWorkspaceCheckpoint
 import com.adamstudio.workspace.data.model.VirtualWorkspace
 import com.adamstudio.workspace.data.model.WorkspaceFile
 import org.json.JSONArray
@@ -145,6 +146,83 @@ class WorkspaceCheckpointStore {
             }
             return snap
         }
+    }
+
+    fun hydrateFrom(persisted: List<PersistedWorkspaceCheckpoint>) {
+        if (persisted.isEmpty()) return
+        synchronized(lock) {
+            if (checkpoints.isNotEmpty()) return
+            var maxSeq = seq
+            persisted.forEach { item ->
+                if (item.id.equals(BASELINE_ID, ignoreCase = true)) {
+                    if (baseline == null) {
+                        baseline = WorkspaceSnapshot(
+                            id = BASELINE_ID,
+                            label = item.label.ifBlank { "Run Baseline" },
+                            createdAt = item.createdAt,
+                            autoCreated = item.autoCreated,
+                            files = item.files.mapValues { (_, wf) -> wf.copy() },
+                            activePath = item.activePath,
+                            entryPath = item.entryPath,
+                        )
+                    }
+                } else {
+                    val numeric = Regex("""^cp-(\d+)$""").find(item.id)?.groupValues?.get(1)?.toIntOrNull()
+                    if (numeric != null && numeric > maxSeq) maxSeq = numeric
+                    checkpoints.add(
+                        WorkspaceSnapshot(
+                            id = item.id,
+                            label = item.label,
+                            createdAt = item.createdAt,
+                            autoCreated = item.autoCreated,
+                            files = item.files.mapValues { (_, wf) -> wf.copy() },
+                            activePath = item.activePath,
+                            entryPath = item.entryPath,
+                        ),
+                    )
+                }
+            }
+            seq = maxSeq
+            while (checkpoints.size > MAX_CHECKPOINTS) {
+                val evictIdx = checkpoints.indexOfFirst { it.autoCreated }.let { idx -> if (idx >= 0) idx else 0 }
+                checkpoints.removeAt(evictIdx)
+            }
+        }
+    }
+
+    fun toPersistedList(maxTotal: Int = MAX_PERSISTED_CHECKPOINTS): List<PersistedWorkspaceCheckpoint> {
+        synchronized(lock) {
+            if (checkpoints.isEmpty()) return emptyList()
+            val latestGreen = checkpoints.lastOrNull { it.label.equals(VERIFIED_GREEN_LABEL, ignoreCase = true) }
+            val chosen = LinkedHashMap<String, WorkspaceSnapshot>()
+            checkpoints.takeLast(maxTotal).forEach { chosen[it.id] = it }
+            if (latestGreen != null && !chosen.containsKey(latestGreen.id)) {
+                val oldestNonGreenKey = chosen.entries.firstOrNull { !it.value.label.equals(VERIFIED_GREEN_LABEL, ignoreCase = true) }?.key
+                if (oldestNonGreenKey != null) chosen.remove(oldestNonGreenKey)
+                chosen[latestGreen.id] = latestGreen
+            }
+            return chosen.values
+                .sortedBy { it.createdAt }
+                .filter { snap ->
+                    val totalBytes = snap.files.values.sumOf { it.content.length }
+                    totalBytes <= MAX_PERSISTED_SNAPSHOT_CHARS
+                }
+                .map { snap ->
+                    PersistedWorkspaceCheckpoint(
+                        id = snap.id,
+                        label = snap.label,
+                        createdAt = snap.createdAt,
+                        autoCreated = snap.autoCreated,
+                        files = snap.files.mapValues { (_, wf) -> wf.copy() },
+                        activePath = snap.activePath,
+                        entryPath = snap.entryPath,
+                    )
+                }
+        }
+    }
+
+    fun hasVerifiedGreenCheckpoint(): Boolean = synchronized(lock) {
+        checkpoints.any { it.label.equals(VERIFIED_GREEN_LABEL, ignoreCase = true) }
     }
 
     fun listCheckpoints(): List<WorkspaceSnapshot> {
@@ -382,6 +460,15 @@ class WorkspaceCheckpointStore {
             if (t.isEmpty() || t.equals(BASELINE_ID, ignoreCase = true)) {
                 return baseline
             }
+            if (t.equals("last_verified_green", ignoreCase = true) ||
+                t.equals("last_green", ignoreCase = true) ||
+                t.equals("verified-green", ignoreCase = true) ||
+                t.equals("green", ignoreCase = true)
+            ) {
+                return checkpoints.lastOrNull { it.label.equals(VERIFIED_GREEN_LABEL, ignoreCase = true) }
+                    ?: checkpoints.lastOrNull()
+                    ?: baseline
+            }
             if (t.equals("last_checkpoint", ignoreCase = true) ||
                 t.equals("last", ignoreCase = true) ||
                 t.equals("latest", ignoreCase = true)
@@ -434,6 +521,9 @@ class WorkspaceCheckpointStore {
 
     companion object {
         const val BASELINE_ID = "baseline"
+        const val VERIFIED_GREEN_LABEL = "verified-green"
         private const val MAX_CHECKPOINTS = 16
+        private const val MAX_PERSISTED_CHECKPOINTS = 5
+        private const val MAX_PERSISTED_SNAPSHOT_CHARS = 1_500_000
     }
 }

@@ -52,14 +52,30 @@ internal fun StudioViewModel.sendMessageImpl(
         conversations.value.find { it.id == tid }
     } ?: activeConversation.value?.takeIf { it.id == originSessionKey }
 
-    if (existingConv != null && (sessionRegistry.isStreaming(existingConv.id) || streamHandles.containsKey(existingConv.id))) {
-        return
-    }
-
     val originComposer = sessionRegistry.getComposerState(originSessionKey)
     val text = (overrideText ?: originComposer.draft).trim()
     val atts = if (overrideText == null) originComposer.attachments else emptyList()
     val vTarget = if (overrideText == null) originComposer.visualTarget else null
+
+    if (existingConv != null && (sessionRegistry.isStreaming(existingConv.id) || streamHandles.containsKey(existingConv.id))) {
+        if (text.isNotBlank() && atts.isEmpty() && vTarget == null) {
+            val handle = streamHandles[existingConv.id]
+            if (handle != null) {
+                handle.pendingSteeringQueue.offer(text)
+                if (overrideText == null) {
+                    mutateComposerStateFor(originSessionKey) { cur ->
+                        cur.copy(
+                            draft = "",
+                            previousDraftBeforeEnhance = null,
+                        )
+                    }
+                }
+                val queuedCount = handle.pendingSteeringQueue.size
+                showToast("Arahan live steering masuk antrean ($queuedCount)")
+            }
+        }
+        return
+    }
     if (text.isBlank() && atts.isEmpty()) return
 
     if (overrideText == null) {
@@ -747,6 +763,14 @@ internal fun StudioViewModel.startAssistantGeneration(
                             finishedWithError = message
                             if (retryable && attempt < maxAttemptRetries) {
                                 retryRequested = true
+                            }
+                        }
+                    },
+                    steeringMessageDrain = {
+                        buildList {
+                            while (true) {
+                                val next = handle.pendingSteeringQueue.poll() ?: break
+                                add(next)
                             }
                         }
                     },

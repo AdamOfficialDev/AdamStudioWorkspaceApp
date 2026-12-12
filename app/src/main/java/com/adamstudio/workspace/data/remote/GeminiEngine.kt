@@ -19,6 +19,9 @@ import com.adamstudio.workspace.domain.WorkspaceEngine
 import com.adamstudio.workspace.domain.WorkspaceGitEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
@@ -130,6 +133,7 @@ class GeminiEngine(
         sessionSystemInstruction: String?,
         continueFrom: String?,
         callbacks: GeminiStreamCallbacks,
+        steeringMessageDrain: (() -> List<String>)? = null,
     ) = withContext(Dispatchers.IO) {
         if (settings.demoMode) {
             runDemoSseStream(
@@ -266,7 +270,10 @@ class GeminiEngine(
             "workspace_list_files", "workspace_search", "workspace_read_file",
             "workspace_read_files", "workspace_file_outline",
             "github_list_files", "github_search_code", "github_read_file",
-            "project_memory_read",
+            "project_memory_read", "workspace_self_review", "workspace_diff",
+        )
+        val parallelizableReadOnlyTools = readOnlyTools + setOf(
+            "web_search_docs", "web_fetch_url", "delegate_subagent",
         )
         val mutatingTools = setOf(
             "workspace_init_project", "workspace_write_file", "workspace_write_files",
@@ -274,13 +281,25 @@ class GeminiEngine(
             "sandbox_clone_github", "sandbox_run_command",
         )
         val checkpointStore = WorkspaceCheckpointStore().apply {
-            currentWorkspace?.let { ensureBaseline(it) }
+            currentWorkspace?.let { ws ->
+                hydrateFrom(ws.persistedCheckpoints)
+                ensureBaseline(ws)
+            }
+        }
+        fun syncCheckpointsToWorkspace(ws: VirtualWorkspace?): VirtualWorkspace? {
+            if (ws == null) return null
+            val persisted = checkpointStore.toPersistedList()
+            return if (ws.persistedCheckpoints != persisted) {
+                ws.copy(persistedCheckpoints = persisted)
+            } else {
+                ws
+            }
         }
         val readCache = HashMap<String, JSONObject>()
         val doomLoopTracker = AgentDoomLoopTracker(mutatingTools)
+        val scratchpad = AgentWorkingScratchpad()
+        val verificationTracker = BehavioralVerificationTracker()
         var clarificationEmitted = false
-        var wroteFilesInRun = false
-        var verifiedSuccessfullyInRun = false
         var verifyGateRetries = 0
         var lastVerifyFailureHint: String? = null
         var activeModel = model.ifBlank { ModelCatalog.DEFAULT_MODEL_ID }
@@ -295,12 +314,55 @@ class GeminiEngine(
 
         for (round in 0 until maxRounds) {
             if (!coroutineContext.isActive) throw CancellationException()
+
+            val drainedSteering = steeringMessageDrain?.invoke().orEmpty()
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+            if (drainedSteering.isNotEmpty()) {
+                drainedSteering.forEach { scratchpad.addSteeringDirective(it) }
+                callbacks.onStatus("Menerapkan ${drainedSteering.size} arahan Live Steering dari user…")
+                val steeringText = buildString {
+                    appendLine("[LIVE USER STEERING — PRIORITAS TINGGI]")
+                    appendLine("User mengirimkan arahan tambahan saat kamu sedang berjalan. Wajib prioritaskan penyesuaian ini di langkah berikutnya:")
+                    drainedSteering.forEachIndexed { idx, dir ->
+                        appendLine("${idx + 1}. $dir")
+                    }
+                }.trim()
+                val lastIdx = workingContents.length() - 1
+                val lastTurn = if (lastIdx >= 0) workingContents.optJSONObject(lastIdx) else null
+                if (lastTurn != null && lastTurn.optString("role") == "user") {
+                    val parts = lastTurn.optJSONArray("parts") ?: JSONArray().also { lastTurn.put("parts", it) }
+                    parts.put(JSONObject().put("text", steeringText))
+                } else {
+                    workingContents.put(
+                        JSONObject()
+                            .put("role", "user")
+                            .put("parts", JSONArray().put(JSONObject().put("text", steeringText))),
+                    )
+                }
+            }
+
+            val cpList = checkpointStore.listCheckpoints()
+            val cpSummary = if (cpList.size > 1) {
+                val hasGreen = checkpointStore.hasVerifiedGreenCheckpoint()
+                val latest = cpList.last()
+                "${cpList.size} snapshot (terakhir: ${latest.id} '${latest.label}'${if (hasGreen) ", tersedia rollback 'last_verified_green'" else ""})"
+            } else {
+                null
+            }
+            val scratchpadBlock = scratchpad.renderCompactBlock(cpSummary)
+            val roundSysPrompt = if (scratchpadBlock.isNotBlank()) {
+                "$sysPrompt\n\n$scratchpadBlock"
+            } else {
+                sysPrompt
+            }
+
             compactOlderToolTurnsInPlace(
                 workingContents = workingContents,
                 toolTurnIndexPairs = toolTurnIndexPairs,
                 keepRecentToolRounds = 2,
                 keepRecentInlineDataRounds = 1,
-                systemInstruction = sysPrompt,
+                systemInstruction = roundSysPrompt,
             )
             val roundTools = if (clarificationEmitted || !declarationsEnabled) null else activeDeclarations
 
@@ -308,7 +370,7 @@ class GeminiEngine(
                 targetModel = activeModel,
                 apiKeys = apiKeys,
                 contents = workingContents,
-                systemInstruction = sysPrompt,
+                systemInstruction = roundSysPrompt,
                 maxOutputTokens = settings.maxOutputTokens,
                 includeThoughts = settings.includeThoughts,
                 thinkingLevel = settings.thinkingLevel,
@@ -330,16 +392,16 @@ class GeminiEngine(
             finalFinishReason = result.finishReason
 
             if (result.functionCalls.isEmpty()) {
+                val missingReqs = verificationTracker.missingGateRequirements(daytonaActive, currentWorkspace)
                 val shouldEnforceVerifyGate = isEmergent &&
                     !clarificationEmitted &&
-                    wroteFilesInRun &&
-                    !verifiedSuccessfullyInRun &&
+                    missingReqs.isNotEmpty() &&
                     !finalFinishReason.equals("MAX_TOKENS", ignoreCase = true) &&
                     verifyGateRetries < 2 &&
                     round < maxRounds - 1
                 if (shouldEnforceVerifyGate) {
                     verifyGateRetries += 1
-                    callbacks.onStatus("Gerbang verifikasi otomatis aktif — memeriksa build sebelum selesai ($verifyGateRetries/2)…")
+                    callbacks.onStatus("Gerbang verifikasi otomatis aktif — memeriksa build & QA sebelum selesai ($verifyGateRetries/2)…")
                     val modelTurnParts = if (result.modelPartsJson.length() > 0) {
                         result.modelPartsJson
                     } else {
@@ -353,16 +415,19 @@ class GeminiEngine(
                     val lastErrHint = currentWorkspace?.lastBuildError?.takeIf { it.isNotBlank() }
                         ?.let { " Error build terakhir: $it." }
                         ?: lastVerifyFailureHint?.let { " Kegagalan verifikasi terakhir: $it." }
-                        ?: " Belum ada pemanggilan `workspace_verify_project` yang sukses setelah perubahan file."
+                        ?: ""
                     val gateInstruction = buildString {
                         append("[HARNESS VERIFICATION GATE — PERCOBAAN $verifyGateRetries/2] ")
-                        append("Kamu baru saja menulis/mengubah kode workspace tetapi belum lolos verifikasi akhir (`workspace_verify_project`).")
-                        append(lastErrHint)
-                        append(" DILARANG mengakhiri respons sebelum perbaikan selesai dan `workspace_verify_project` mengembalikan `ok=true`")
-                        if (daytonaActive) {
-                            append(" (gunakan `sandbox_read_logs` / `sandbox_e2e_verify` jika perlu memeriksa runtime/API)")
+                        append("Kamu baru saja mengubah kode workspace tetapi belum memenuhi syarat verifikasi akhir:")
+                        missingReqs.forEachIndexed { idx, req ->
+                            append(" (${idx + 1}) $req;")
                         }
-                        append(". Segera perbaiki masalah yang ada, jalankan `workspace_verify_project`, dan baru tulis laporan akhir setelah lolos.")
+                        if (lastErrHint.isNotBlank()) append(lastErrHint)
+                        append(" DILARANG mengakhiri respons sebelum verifikasi (`workspace_verify_project`")
+                        if (daytonaActive) {
+                            append(" serta check test/E2E/visual QA terkait")
+                        }
+                        append(") mengembalikan hasil lolos.")
                     }
                     workingContents.put(
                         JSONObject()
@@ -386,251 +451,395 @@ class GeminiEngine(
             workingContents.put(
                 JSONObject()
                     .put("role", "model")
-                    .put("parts", result.modelPartsJson)
+                    .put("parts", result.modelPartsJson),
             )
 
             val responseParts = JSONArray()
-            for (fc in result.functionCalls) {
-                coroutineContext.ensureActive()
-                val toolId = StudioFormatUtils.generateId()
-                val argsSummary = summarizeToolArgs(fc.name, fc.args)
-                var trace = ToolTraceItem(
-                    id = toolId,
-                    name = fc.name,
-                    argsSummary = argsSummary,
-                    status = "running",
-                    startedAt = System.currentTimeMillis(),
-                )
-                callbacks.onToolEvent(trace)
 
-                val prevFilesSnapshot = when (fc.name) {
-                    "workspace_write_file", "workspace_patch_file" -> {
-                        val singlePath = WorkspaceEngine.normalizeWorkspacePath(fc.args.optString("path"))
-                        if (singlePath.isNotBlank()) mapOf(singlePath to currentWorkspace?.files?.get(singlePath)?.content) else emptyMap()
+            // Partition functionCalls into contiguous segments so batches of >=2 read-only tools execute in parallel
+            val segments = mutableListOf<Pair<Boolean, List<FunctionCallItem>>>()
+            for (fc in result.functionCalls) {
+                val isParallelRead = fc.name in parallelizableReadOnlyTools
+                val lastSeg = segments.lastOrNull()
+                if (lastSeg != null && lastSeg.first && isParallelRead) {
+                    segments[segments.lastIndex] = true to (lastSeg.second + fc)
+                } else {
+                    segments.add(isParallelRead to listOf(fc))
+                }
+            }
+
+            for ((isReadSegment, segCalls) in segments) {
+                coroutineContext.ensureActive()
+                if (isReadSegment && segCalls.size >= 2) {
+                    val wsSnapshot = currentWorkspace
+                    val prepItems = segCalls.map { fc ->
+                        val toolId = StudioFormatUtils.generateId()
+                        val startedAt = System.currentTimeMillis()
+                        val initialTrace = ToolTraceItem(
+                            id = toolId,
+                            name = fc.name,
+                            argsSummary = summarizeToolArgs(fc.name, fc.args),
+                            status = "running",
+                            startedAt = startedAt,
+                        )
+                        callbacks.onToolEvent(initialTrace)
+                        val priorAbort = hitDoomLoopAbort
+                        val preDoom = if (priorAbort != null) {
+                            DoomLoopDecision(DoomLoopAction.ABORT, priorAbort)
+                        } else {
+                            doomLoopTracker.checkBeforeExecution(fc.name, fc.args)
+                        }
+                        val cacheKey = "${fc.name}::${fc.args}"
+                        val cachedJson = if (preDoom.action == DoomLoopAction.ALLOW && readOnlyTools.contains(fc.name)) {
+                            readCache[cacheKey]
+                        } else {
+                            null
+                        }
+                        QuadPrep(fc, initialTrace, startedAt, preDoom, cacheKey, cachedJson)
                     }
-                    "workspace_write_files" -> {
-                        val arr = fc.args.optJSONArray("files")
-                        buildMap {
-                            if (arr != null) {
-                                for (i in 0 until minOf(arr.length(), 8)) {
-                                    val p = WorkspaceEngine.normalizeWorkspacePath(arr.optJSONObject(i)?.optString("path").orEmpty())
-                                    if (p.isNotBlank()) put(p, currentWorkspace?.files?.get(p)?.content)
+
+                    val batchOutputs: List<AgentToolResult> = coroutineScope {
+                        prepItems.map { item ->
+                            async(Dispatchers.IO) {
+                                when (item.preDoom.action) {
+                                    DoomLoopAction.ABORT -> {
+                                        AgentToolResult(
+                                            false,
+                                            JSONObject()
+                                                .put("ok", false)
+                                                .put("doomLoopAborted", true)
+                                                .put("error", item.preDoom.reason)
+                                                .put("summary", "Doom-loop dihentikan"),
+                                        )
+                                    }
+                                    DoomLoopAction.FORCE_PIVOT -> {
+                                        callbacks.onStatus("Mencegah pengulangan identik pada `${item.fc.name}`…")
+                                        AgentToolResult(
+                                            false,
+                                            JSONObject()
+                                                .put("ok", false)
+                                                .put("doomLoopBlocked", true)
+                                                .put("error", item.preDoom.reason)
+                                                .put("summary", "Wajib ubah pendekatan"),
+                                        )
+                                    }
+                                    DoomLoopAction.ALLOW -> {
+                                        if (item.cachedJson != null) {
+                                            AgentToolResult(true, item.cachedJson)
+                                        } else {
+                                            executeAgentTool(
+                                                name = item.fc.name,
+                                                args = item.fc.args,
+                                                workspace = wsSnapshot,
+                                                githubProject = githubProject,
+                                                attachmentFiles = attachmentFiles,
+                                                settings = settings,
+                                                latestUserPrompt = latestUserPrompt,
+                                                isResumeTurn = isResumeTurn,
+                                                explicitResetRequested = explicitResetRequested,
+                                                qaComparisonGroupOverride = null,
+                                                preferredModel = activeModel,
+                                                checkpointStore = checkpointStore,
+                                                onUsage = { usage -> callbacks.onUsage(usage) },
+                                                onWorkspaceUpdate = { /* Read-only batch never mutates workspace */ },
+                                                onClarification = {},
+                                                onPlan = {},
+                                                onStatus = { msg -> callbacks.onStatus(msg) },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }.awaitAll()
+                    }
+                    coroutineContext.ensureActive()
+
+                    prepItems.forEachIndexed { idx, item ->
+                        val fc = item.fc
+                        val execOutput = batchOutputs[idx]
+                        if (item.preDoom.action == DoomLoopAction.ABORT && hitDoomLoopAbort == null) {
+                            hitDoomLoopAbort = item.preDoom.reason
+                        } else if (item.preDoom.action == DoomLoopAction.ALLOW) {
+                            val postDoom = doomLoopTracker.recordAfterExecution(fc.name, fc.args, execOutput.ok)
+                            if (postDoom.action == DoomLoopAction.FORCE_PIVOT) {
+                                execOutput.json.put("harnessWarning", postDoom.reason)
+                                callbacks.onStatus("Mencegah pengulangan gagal — mengarahkan agent ganti strategi…")
+                            } else if (postDoom.action == DoomLoopAction.ABORT) {
+                                execOutput.json.put("harnessWarning", postDoom.reason)
+                                hitDoomLoopAbort = postDoom.reason
+                            }
+                        }
+
+                        if (readOnlyTools.contains(fc.name) && execOutput.ok) {
+                            readCache[item.cacheKey] = execOutput.json
+                        }
+                        scratchpad.recordToolOutcome(fc.name, fc.args, execOutput, currentWorkspace)
+                        verificationTracker.recordToolOutcome(fc.name, fc.args, execOutput, mutatingTools)
+
+                        val duration = System.currentTimeMillis() - item.startedAt
+                        val summaryText = execOutput.json.optString("summary")
+                            .ifBlank { if (execOutput.ok) "Selesai" else execOutput.json.optString("error", "Gagal") }
+                        callbacks.onToolEvent(
+                            item.trace.copy(
+                                status = if (execOutput.ok) "done" else "error",
+                                resultSummary = summaryText.take(140),
+                                durationMs = duration,
+                            ),
+                        )
+
+                        responseParts.put(
+                            JSONObject().put(
+                                "functionResponse",
+                                JSONObject()
+                                    .put("name", fc.name)
+                                    .put("response", JSONObject().put("result", execOutput.json)),
+                            ),
+                        )
+                    }
+                    continue
+                }
+
+                for (fc in segCalls) {
+                    coroutineContext.ensureActive()
+                    val toolId = StudioFormatUtils.generateId()
+                    val argsSummary = summarizeToolArgs(fc.name, fc.args)
+                    var trace = ToolTraceItem(
+                        id = toolId,
+                        name = fc.name,
+                        argsSummary = argsSummary,
+                        status = "running",
+                        startedAt = System.currentTimeMillis(),
+                    )
+                    callbacks.onToolEvent(trace)
+
+                    val prevFilesSnapshot = when (fc.name) {
+                        "workspace_write_file", "workspace_patch_file" -> {
+                            val singlePath = WorkspaceEngine.normalizeWorkspacePath(fc.args.optString("path"))
+                            if (singlePath.isNotBlank()) mapOf(singlePath to currentWorkspace?.files?.get(singlePath)?.content) else emptyMap()
+                        }
+                        "workspace_write_files" -> {
+                            val arr = fc.args.optJSONArray("files")
+                            buildMap {
+                                if (arr != null) {
+                                    for (i in 0 until minOf(arr.length(), 8)) {
+                                        val p = WorkspaceEngine.normalizeWorkspacePath(arr.optJSONObject(i)?.optString("path").orEmpty())
+                                        if (p.isNotBlank()) put(p, currentWorkspace?.files?.get(p)?.content)
+                                    }
                                 }
                             }
                         }
+                        else -> emptyMap()
                     }
-                    else -> emptyMap()
-                }
 
-                val cacheKey = "${fc.name}::${fc.args}"
-                val startedAt = System.currentTimeMillis()
-                val qaGroupOverride = if (fc.name == "sandbox_capture_screenshot" && fc.args.optString("comparisonGroup").isBlank()) {
-                    val phase = fc.args.optString("phase", "check").trim().lowercase().ifBlank { "check" }
-                    val proj = currentWorkspace?.projectId?.takeIf { it.isNotBlank() } ?: "app"
-                    when (phase) {
-                        "before" -> {
-                            qaPairSeq += 1
-                            "qa-$proj-$runTag-r$qaPairSeq"
+                    val cacheKey = "${fc.name}::${fc.args}"
+                    val startedAt = System.currentTimeMillis()
+                    val qaGroupOverride = if (fc.name == "sandbox_capture_screenshot" && fc.args.optString("comparisonGroup").isBlank()) {
+                        val phase = fc.args.optString("phase", "check").trim().lowercase().ifBlank { "check" }
+                        val proj = currentWorkspace?.projectId?.takeIf { it.isNotBlank() } ?: "app"
+                        when (phase) {
+                            "before" -> {
+                                qaPairSeq += 1
+                                "qa-$proj-$runTag-r$qaPairSeq"
+                            }
+                            "after" -> {
+                                val roundNo = qaPairSeq.coerceAtLeast(1)
+                                "qa-$proj-$runTag-r$roundNo"
+                            }
+                            else -> {
+                                qaCheckSeq += 1
+                                "qa-$proj-$runTag-chk$qaCheckSeq"
+                            }
                         }
-                        "after" -> {
-                            val roundNo = qaPairSeq.coerceAtLeast(1)
-                            "qa-$proj-$runTag-r$roundNo"
-                        }
-                        else -> {
-                            qaCheckSeq += 1
-                            "qa-$proj-$runTag-chk$qaCheckSeq"
-                        }
-                    }
-                } else {
-                    null
-                }
-                val priorAbort = hitDoomLoopAbort
-                val preDoom = if (priorAbort != null) {
-                    DoomLoopDecision(DoomLoopAction.ABORT, priorAbort)
-                } else {
-                    doomLoopTracker.checkBeforeExecution(fc.name, fc.args)
-                }
-                val execOutput: AgentToolResult = when (preDoom.action) {
-                    DoomLoopAction.ABORT -> {
-                        if (hitDoomLoopAbort == null) hitDoomLoopAbort = preDoom.reason
-                        AgentToolResult(
-                            false,
-                            JSONObject()
-                                .put("ok", false)
-                                .put("doomLoopAborted", true)
-                                .put("error", preDoom.reason)
-                                .put("summary", "Doom-loop dihentikan"),
-                        )
-                    }
-                    DoomLoopAction.FORCE_PIVOT -> {
-                        callbacks.onStatus("Mencegah pengulangan identik pada `${fc.name}`…")
-                        AgentToolResult(
-                            false,
-                            JSONObject()
-                                .put("ok", false)
-                                .put("doomLoopBlocked", true)
-                                .put("error", preDoom.reason)
-                                .put("summary", "Wajib ubah pendekatan"),
-                        )
-                    }
-                    DoomLoopAction.ALLOW -> {
-                        if (readOnlyTools.contains(fc.name) && readCache.containsKey(cacheKey)) {
-                            AgentToolResult(true, readCache[cacheKey]!!)
-                        } else {
-                            executeAgentTool(
-                                name = fc.name,
-                                args = fc.args,
-                                workspace = currentWorkspace,
-                                githubProject = githubProject,
-                                attachmentFiles = attachmentFiles,
-                                settings = settings,
-                                latestUserPrompt = latestUserPrompt,
-                                isResumeTurn = isResumeTurn,
-                                explicitResetRequested = explicitResetRequested,
-                                qaComparisonGroupOverride = qaGroupOverride,
-                                preferredModel = activeModel,
-                                checkpointStore = checkpointStore,
-                                onUsage = { usage -> callbacks.onUsage(usage) },
-                                onWorkspaceUpdate = { nextWs ->
-                                    currentWorkspace = nextWs
-                                    callbacks.onWorkspaceChanged(nextWs)
-                                },
-                                onClarification = { clar ->
-                                    clarificationEmitted = true
-                                    callbacks.onClarification(clar)
-                                },
-                                onPlan = { plan ->
-                                    callbacks.onPlan(plan)
-                                },
-                                onScreenshotCaptured = { mime, b64, fileName, badge, viewport, group ->
-                                    callbacks.onGeneratedImage(
-                                        mimeType = mime,
-                                        base64Data = b64,
-                                        fileName = fileName,
-                                        badgeLabel = badge,
-                                        viewport = viewport,
-                                        comparisonGroup = group,
-                                    )
-                                },
-                                onScreenshotCapturedWithMeta = { mime, b64, fileName, badge, viewport, group, qaRoute, qaTarget, qaRoundLabel ->
-                                    callbacks.onGeneratedImage(
-                                        mimeType = mime,
-                                        base64Data = b64,
-                                        fileName = fileName,
-                                        badgeLabel = badge,
-                                        viewport = viewport,
-                                        comparisonGroup = group,
-                                        qaRoute = qaRoute,
-                                        qaTarget = qaTarget,
-                                        qaRoundLabel = qaRoundLabel,
-                                    )
-                                },
-                                onStatus = { msg -> callbacks.onStatus(msg) },
-                            )
-                        }
-                    }
-                }
-                coroutineContext.ensureActive()
-
-                if (preDoom.action == DoomLoopAction.ALLOW) {
-                    val postDoom = doomLoopTracker.recordAfterExecution(fc.name, fc.args, execOutput.ok)
-                    if (postDoom.action == DoomLoopAction.FORCE_PIVOT) {
-                        execOutput.json.put("harnessWarning", postDoom.reason)
-                        callbacks.onStatus("Mencegah pengulangan gagal — mengarahkan agent ganti strategi…")
-                    } else if (postDoom.action == DoomLoopAction.ABORT) {
-                        execOutput.json.put("harnessWarning", postDoom.reason)
-                        hitDoomLoopAbort = postDoom.reason
-                    }
-                }
-
-                if (execOutput.ok && (
-                        fc.name in setOf("workspace_init_project", "workspace_write_file", "workspace_write_files", "workspace_patch_file") ||
-                            (fc.name == "workspace_rollback" && execOutput.json.optBoolean("changed", false))
-                        )
-                ) {
-                    wroteFilesInRun = true
-                }
-                verifiedSuccessfullyInRun = updateVerifiedStateAfterTool(
-                    currentVerified = verifiedSuccessfullyInRun,
-                    toolName = fc.name,
-                    args = fc.args,
-                    ok = execOutput.ok,
-                    mutatingTools = mutatingTools,
-                )
-                if (fc.name in setOf("workspace_verify_project", "sandbox_check_project", "sandbox_e2e_verify")) {
-                    lastVerifyFailureHint = if (execOutput.ok) {
-                        null
                     } else {
-                        execOutput.json.optString("summary")
-                            .ifBlank { execOutput.json.optString("error") }
-                            .take(200)
-                            .takeIf { it.isNotBlank() }
+                        null
                     }
-                }
-
-                if (readOnlyTools.contains(fc.name) && execOutput.ok) {
-                    readCache[cacheKey] = execOutput.json
-                }
-                if (mutatingTools.contains(fc.name) || fc.name == "project_memory_update") {
-                    readCache.clear()
-                }
-
-                var diffLinesAgg: List<String>? = null
-                var diffAddedAgg = 0
-                var diffRemovedAgg = 0
-                if (execOutput.ok && prevFilesSnapshot.isNotEmpty()) {
-                    val combinedDiff = mutableListOf<String>()
-                    for ((p, prevContent) in prevFilesSnapshot) {
-                        val nextContent = currentWorkspace?.files?.get(p)?.content
-                        if (nextContent != null && nextContent != prevContent) {
-                            val d = WorkspaceGitEngine.generateUnifiedFileDiff(
-                                path = p,
-                                originalText = prevContent.orEmpty(),
-                                modifiedText = nextContent,
-                                status = if (prevContent == null) "added" else "modified",
-                                maxDisplayLines = if (prevFilesSnapshot.size > 1) 24 else 70,
+                    val priorAbort = hitDoomLoopAbort
+                    val preDoom = if (priorAbort != null) {
+                        DoomLoopDecision(DoomLoopAction.ABORT, priorAbort)
+                    } else {
+                        doomLoopTracker.checkBeforeExecution(fc.name, fc.args)
+                    }
+                    val execOutput: AgentToolResult = when (preDoom.action) {
+                        DoomLoopAction.ABORT -> {
+                            if (hitDoomLoopAbort == null) hitDoomLoopAbort = preDoom.reason
+                            AgentToolResult(
+                                false,
+                                JSONObject()
+                                    .put("ok", false)
+                                    .put("doomLoopAborted", true)
+                                    .put("error", preDoom.reason)
+                                    .put("summary", "Doom-loop dihentikan"),
                             )
-                            diffAddedAgg += d.addedLines
-                            diffRemovedAgg += d.removedLines
-                            if (combinedDiff.size < 72 && d.diffLines.isNotEmpty()) {
-                                combinedDiff.addAll(d.diffLines.take(72 - combinedDiff.size))
+                        }
+                        DoomLoopAction.FORCE_PIVOT -> {
+                            callbacks.onStatus("Mencegah pengulangan identik pada `${fc.name}`…")
+                            AgentToolResult(
+                                false,
+                                JSONObject()
+                                    .put("ok", false)
+                                    .put("doomLoopBlocked", true)
+                                    .put("error", preDoom.reason)
+                                    .put("summary", "Wajib ubah pendekatan"),
+                            )
+                        }
+                        DoomLoopAction.ALLOW -> {
+                            if (readOnlyTools.contains(fc.name) && readCache.containsKey(cacheKey)) {
+                                AgentToolResult(true, readCache[cacheKey]!!)
+                            } else {
+                                executeAgentTool(
+                                    name = fc.name,
+                                    args = fc.args,
+                                    workspace = currentWorkspace,
+                                    githubProject = githubProject,
+                                    attachmentFiles = attachmentFiles,
+                                    settings = settings,
+                                    latestUserPrompt = latestUserPrompt,
+                                    isResumeTurn = isResumeTurn,
+                                    explicitResetRequested = explicitResetRequested,
+                                    qaComparisonGroupOverride = qaGroupOverride,
+                                    preferredModel = activeModel,
+                                    checkpointStore = checkpointStore,
+                                    onUsage = { usage -> callbacks.onUsage(usage) },
+                                    onWorkspaceUpdate = { nextWs ->
+                                        val synced = syncCheckpointsToWorkspace(nextWs) ?: nextWs
+                                        currentWorkspace = synced
+                                        callbacks.onWorkspaceChanged(synced)
+                                    },
+                                    onClarification = { clar ->
+                                        clarificationEmitted = true
+                                        callbacks.onClarification(clar)
+                                    },
+                                    onPlan = { plan ->
+                                        callbacks.onPlan(plan)
+                                    },
+                                    onScreenshotCaptured = { mime, b64, fileName, badge, viewport, group ->
+                                        callbacks.onGeneratedImage(
+                                            mimeType = mime,
+                                            base64Data = b64,
+                                            fileName = fileName,
+                                            badgeLabel = badge,
+                                            viewport = viewport,
+                                            comparisonGroup = group,
+                                        )
+                                    },
+                                    onScreenshotCapturedWithMeta = { mime, b64, fileName, badge, viewport, group, qaRoute, qaTarget, qaRoundLabel ->
+                                        callbacks.onGeneratedImage(
+                                            mimeType = mime,
+                                            base64Data = b64,
+                                            fileName = fileName,
+                                            badgeLabel = badge,
+                                            viewport = viewport,
+                                            comparisonGroup = group,
+                                            qaRoute = qaRoute,
+                                            qaTarget = qaTarget,
+                                            qaRoundLabel = qaRoundLabel,
+                                        )
+                                    },
+                                    onStatus = { msg -> callbacks.onStatus(msg) },
+                                )
                             }
                         }
                     }
-                    if (combinedDiff.isNotEmpty()) diffLinesAgg = combinedDiff
-                }
+                    coroutineContext.ensureActive()
 
-                val duration = System.currentTimeMillis() - startedAt
-                val summaryText = execOutput.json.optString("summary")
-                    .ifBlank { if (execOutput.ok) "Selesai" else execOutput.json.optString("error", "Gagal") }
-                trace = trace.copy(
-                    status = if (execOutput.ok) "done" else "error",
-                    resultSummary = summaryText.take(140),
-                    durationMs = duration,
-                    diffLines = diffLinesAgg,
-                    diffAdded = diffAddedAgg,
-                    diffRemoved = diffRemovedAgg,
-                )
-                callbacks.onToolEvent(trace)
+                    if (fc.name in setOf("workspace_checkpoint", "workspace_verify_project", "workspace_rollback", "workspace_init_project", "sandbox_clone_github")) {
+                        val synced = syncCheckpointsToWorkspace(currentWorkspace)
+                        if (synced != null && synced != currentWorkspace) {
+                            currentWorkspace = synced
+                            callbacks.onWorkspaceChanged(synced)
+                        }
+                    }
 
-                responseParts.put(
-                    JSONObject().put(
-                        "functionResponse",
-                        JSONObject()
-                            .put("name", fc.name)
-                            .put("response", JSONObject().put("result", execOutput.json)),
+                    if (preDoom.action == DoomLoopAction.ALLOW) {
+                        val postDoom = doomLoopTracker.recordAfterExecution(fc.name, fc.args, execOutput.ok)
+                        if (postDoom.action == DoomLoopAction.FORCE_PIVOT) {
+                            execOutput.json.put("harnessWarning", postDoom.reason)
+                            callbacks.onStatus("Mencegah pengulangan gagal — mengarahkan agent ganti strategi…")
+                        } else if (postDoom.action == DoomLoopAction.ABORT) {
+                            execOutput.json.put("harnessWarning", postDoom.reason)
+                            hitDoomLoopAbort = postDoom.reason
+                        }
+                    }
+
+                    scratchpad.recordToolOutcome(fc.name, fc.args, execOutput, currentWorkspace)
+                    verificationTracker.recordToolOutcome(fc.name, fc.args, execOutput, mutatingTools)
+
+                    if (fc.name in setOf("workspace_verify_project", "sandbox_check_project", "sandbox_e2e_verify")) {
+                        lastVerifyFailureHint = if (execOutput.ok) {
+                            null
+                        } else {
+                            execOutput.json.optString("summary")
+                                .ifBlank { execOutput.json.optString("error") }
+                                .take(200)
+                                .takeIf { it.isNotBlank() }
+                        }
+                    }
+
+                    if (readOnlyTools.contains(fc.name) && execOutput.ok) {
+                        readCache[cacheKey] = execOutput.json
+                    }
+                    if (mutatingTools.contains(fc.name) || fc.name == "project_memory_update") {
+                        val mutatedPaths = GranularReadCacheHelper.extractMutatedPaths(fc.name, fc.args, execOutput)
+                        GranularReadCacheHelper.invalidate(readCache, mutatedPaths)
+                    }
+
+                    var diffLinesAgg: List<String>? = null
+                    var diffAddedAgg = 0
+                    var diffRemovedAgg = 0
+                    if (execOutput.ok && prevFilesSnapshot.isNotEmpty()) {
+                        val combinedDiff = mutableListOf<String>()
+                        for ((p, prevContent) in prevFilesSnapshot) {
+                            val nextContent = currentWorkspace?.files?.get(p)?.content
+                            if (nextContent != null && nextContent != prevContent) {
+                                val d = WorkspaceGitEngine.generateUnifiedFileDiff(
+                                    path = p,
+                                    originalText = prevContent.orEmpty(),
+                                    modifiedText = nextContent,
+                                    status = if (prevContent == null) "added" else "modified",
+                                    maxDisplayLines = if (prevFilesSnapshot.size > 1) 24 else 70,
+                                )
+                                diffAddedAgg += d.addedLines
+                                diffRemovedAgg += d.removedLines
+                                if (combinedDiff.size < 72 && d.diffLines.isNotEmpty()) {
+                                    combinedDiff.addAll(d.diffLines.take(72 - combinedDiff.size))
+                                }
+                            }
+                        }
+                        if (combinedDiff.isNotEmpty()) diffLinesAgg = combinedDiff
+                    }
+
+                    val duration = System.currentTimeMillis() - startedAt
+                    val summaryText = execOutput.json.optString("summary")
+                        .ifBlank { if (execOutput.ok) "Selesai" else execOutput.json.optString("error", "Gagal") }
+                    trace = trace.copy(
+                        status = if (execOutput.ok) "done" else "error",
+                        resultSummary = summaryText.take(140),
+                        durationMs = duration,
+                        diffLines = diffLinesAgg,
+                        diffAdded = diffAddedAgg,
+                        diffRemoved = diffRemovedAgg,
                     )
-                )
-                execOutput.multimodalImages.forEach { img ->
-                    responseParts.put(JSONObject().put("text", img.caption))
+                    callbacks.onToolEvent(trace)
+
                     responseParts.put(
                         JSONObject().put(
-                            "inlineData",
+                            "functionResponse",
                             JSONObject()
-                                .put("mimeType", img.mimeType)
-                                .put("data", img.base64Data),
-                        )
+                                .put("name", fc.name)
+                                .put("response", JSONObject().put("result", execOutput.json)),
+                        ),
                     )
+                    execOutput.multimodalImages.forEach { img ->
+                        responseParts.put(JSONObject().put("text", img.caption))
+                        responseParts.put(
+                            JSONObject().put(
+                                "inlineData",
+                                JSONObject()
+                                    .put("mimeType", img.mimeType)
+                                    .put("data", img.base64Data),
+                            ),
+                        )
+                    }
                 }
             }
 
@@ -638,7 +847,7 @@ class GeminiEngine(
             workingContents.put(
                 JSONObject()
                     .put("role", "user")
-                    .put("parts", responseParts)
+                    .put("parts", responseParts),
             )
             toolTurnIndexPairs.add(modelTurnIdx to userToolTurnIdx)
 
@@ -654,12 +863,21 @@ class GeminiEngine(
             }
         }
 
+        val finalSyncedWs = syncCheckpointsToWorkspace(currentWorkspace)
+        if (finalSyncedWs != null && finalSyncedWs != currentWorkspace) {
+            currentWorkspace = finalSyncedWs
+            callbacks.onWorkspaceChanged(finalSyncedWs)
+        }
+
         val currentWsSnapshot = currentWorkspace
         val currentPlanSnapshot = currentWsSnapshot?.plan
-        val verificationRequiredButMissing = wroteFilesInRun && !verifiedSuccessfullyInRun
+        val wroteFilesInRun = verificationTracker.wroteFilesInRun
+        val verifiedSuccessfullyInRun = verificationTracker.staticOrBuildVerified
+        val missingFinalReqs = verificationTracker.missingGateRequirements(daytonaActive, currentWsSnapshot)
+        val verificationRequiredButMissing = missingFinalReqs.isNotEmpty()
         if (!clarificationEmitted && currentPlanSnapshot != null && currentPlanSnapshot.tasks.isNotEmpty()) {
             val allCompleted = currentPlanSnapshot.tasks.all { it.status == "completed" }
-            val reconciledTasks = if (!allCompleted && wroteFilesInRun && verifiedSuccessfullyInRun && !hitMaxRounds && finalFinishReason == "STOP") {
+            val reconciledTasks = if (!allCompleted && wroteFilesInRun && !verificationRequiredButMissing && !hitMaxRounds && finalFinishReason == "STOP") {
                 val activeOnlyOneOrLast = currentPlanSnapshot.tasks.count { it.status == "in_progress" } == 1 &&
                     currentPlanSnapshot.tasks.none { it.status == "pending" }
                 if (activeOnlyOneOrLast) {
@@ -685,20 +903,26 @@ class GeminiEngine(
                     status = targetPlanStatus,
                     updatedAt = System.currentTimeMillis(),
                 )
-                val updatedWs = WorkspaceEngine.updateWorkspacePlan(currentWsSnapshot, reconciledPlan)
+                val updatedWs = syncCheckpointsToWorkspace(WorkspaceEngine.updateWorkspacePlan(currentWsSnapshot, reconciledPlan))
+                    ?: WorkspaceEngine.updateWorkspacePlan(currentWsSnapshot, reconciledPlan)
                 currentWorkspace = updatedWs
                 callbacks.onPlan(reconciledPlan)
                 callbacks.onWorkspaceChanged(updatedWs)
             }
         }
 
+        val hasGreenHint = if (checkpointStore.hasVerifiedGreenCheckpoint()) {
+            " (tersedia pemulihan cepat via checkpoint 'last_verified_green')"
+        } else {
+            ""
+        }
         val finalPlan = currentWorkspace?.plan
         val incompleteTaskCount = finalPlan?.tasks?.count { it.status == "pending" || it.status == "in_progress" } ?: 0
         val doneTaskCount = finalPlan?.tasks?.count { it.status == "completed" } ?: 0
         val totalTaskCount = finalPlan?.tasks?.size ?: 0
         val incompleteInfo: Pair<String, Boolean>? = when {
             clarificationEmitted -> null
-            hitDoomLoopAbort != null -> "$hitDoomLoopAbort — silakan koreksi instruksi atau lanjutkan." to true
+            hitDoomLoopAbort != null -> "$hitDoomLoopAbort — silakan koreksi instruksi atau lanjutkan$hasGreenHint." to true
             hitMaxRounds -> {
                 val progressHint = if (totalTaskCount > 0) " (progres $doneTaskCount/$totalTaskCount tahap)" else ""
                 "Batas $maxRounds langkah agent tercapai$progressHint — siap dilanjutkan." to true
@@ -712,7 +936,12 @@ class GeminiEngine(
                 "Stream berhenti sebelum selesai$progressHint — siap dilanjutkan." to true
             }
             isEmergent && verificationRequiredButMissing -> {
-                "Perubahan kode belum lolos verifikasi akhir (`workspace_verify_project`) — siap dilanjutkan untuk verifikasi & perbaikan." to false
+                val detailMsg = if (!verifiedSuccessfullyInRun) {
+                    "Perubahan kode belum lolos verifikasi akhir (`workspace_verify_project`)$hasGreenHint — siap dilanjutkan untuk verifikasi & perbaikan."
+                } else {
+                    "Verifikasi lanjutan belum selesai (${missingFinalReqs.firstOrNull().orEmpty()})$hasGreenHint — siap dilanjutkan."
+                }
+                detailMsg to false
             }
             isEmergent && totalTaskCount > 0 && incompleteTaskCount > 0 -> {
                 "Eksekusi berhenti pada $doneTaskCount/$totalTaskCount tahap Emergent Build Plan — siap dilanjutkan." to false
@@ -802,6 +1031,15 @@ class GeminiEngine(
         onProgress: (String) -> Unit,
     ): Result<String> = compactContextIncrementalImpl(messagesToCompact, existingSummary, model, rawApiKeys, geminiBaseUrl, onProgress)
 }
+
+private data class QuadPrep(
+    val fc: FunctionCallItem,
+    val trace: ToolTraceItem,
+    val startedAt: Long,
+    val preDoom: DoomLoopDecision,
+    val cacheKey: String,
+    val cachedJson: JSONObject?,
+)
 
 internal fun updateVerifiedStateAfterTool(
     currentVerified: Boolean,

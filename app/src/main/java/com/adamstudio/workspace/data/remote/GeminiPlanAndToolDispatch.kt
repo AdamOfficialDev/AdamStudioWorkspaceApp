@@ -632,8 +632,15 @@ internal suspend fun GeminiEngine.executeAgentTool(
             val nextWs = WorkspaceEngine.upsertWorkspaceFile(ws, p, content)
             onWorkspaceUpdate(nextWs)
             val impacted = WorkspaceToolHelpers.findFileDependents(nextWs.files, listOf(p))[p].orEmpty()
-            val resp = JSONObject().put("ok", true).put("path", p).put("bytes", content.length).put("summary", "Write $p")
+            val inlineIssues = WorkspaceToolHelpers.checkSingleFileInlineSanity(p, content)
+            val resp = JSONObject()
+                .put("ok", true)
+                .put("path", p)
+                .put("bytes", content.length)
+                .put("syntaxCheckOk", inlineIssues.isEmpty())
+                .put("summary", if (inlineIssues.isEmpty()) "Write $p" else "Write $p (${inlineIssues.size} catatan sintaks/keamanan)")
             if (impacted.isNotEmpty()) resp.put("impactedFiles", JSONArray(impacted))
+            if (inlineIssues.isNotEmpty()) resp.put("inlineWarnings", JSONArray(inlineIssues))
             okRes(resp)
         }
 
@@ -645,6 +652,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
             var nextWs = ws
             val writtenPaths = mutableListOf<String>()
             val skippedPaths = mutableListOf<String>()
+            val inlineWarnings = mutableListOf<String>()
             val detailsArr = JSONArray()
             val maxWriteBatch = 8
             for (i in 0 until arr.length()) {
@@ -658,6 +666,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
                 val content = item.optString("content")
                 nextWs = WorkspaceEngine.upsertWorkspaceFile(nextWs, p, content)
                 writtenPaths.add(p)
+                inlineWarnings.addAll(WorkspaceToolHelpers.checkSingleFileInlineSanity(p, content))
                 detailsArr.put(
                     JSONObject()
                         .put("path", p)
@@ -675,6 +684,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
                 .put("ok", true)
                 .put("written", detailsArr)
                 .put("count", writtenPaths.size)
+                .put("syntaxCheckOk", inlineWarnings.isEmpty())
                 .put(
                     "summary",
                     if (skippedPaths.isEmpty()) {
@@ -685,6 +695,9 @@ internal suspend fun GeminiEngine.executeAgentTool(
                 )
             if (allImpacted.isNotEmpty()) {
                 resp.put("impactedFiles", JSONArray(allImpacted))
+            }
+            if (inlineWarnings.isNotEmpty()) {
+                resp.put("inlineWarnings", JSONArray(inlineWarnings.distinct().take(12)))
             }
             if (skippedPaths.isNotEmpty()) {
                 resp.put("truncated", true)
@@ -723,9 +736,15 @@ internal suspend fun GeminiEngine.executeAgentTool(
                     val nextWs = WorkspaceEngine.upsertWorkspaceFile(ws, p, nextContent)
                     onWorkspaceUpdate(nextWs)
                     val impacted = WorkspaceToolHelpers.findFileDependents(nextWs.files, listOf(p))[p].orEmpty()
+                    val inlineIssues = WorkspaceToolHelpers.checkSingleFileInlineSanity(p, nextContent)
                     val hunkLabel = if (patchesArr != null && patchesArr.length() > 1) " (${patchesArr.length()} hunks)" else ""
-                    val resp = JSONObject().put("ok", true).put("path", p).put("summary", "Patched $p$hunkLabel")
+                    val resp = JSONObject()
+                        .put("ok", true)
+                        .put("path", p)
+                        .put("syntaxCheckOk", inlineIssues.isEmpty())
+                        .put("summary", if (inlineIssues.isEmpty()) "Patched $p$hunkLabel" else "Patched $p$hunkLabel (${inlineIssues.size} catatan sintaks)")
                     if (impacted.isNotEmpty()) resp.put("impactedFiles", JSONArray(impacted))
+                    if (inlineIssues.isNotEmpty()) resp.put("inlineWarnings", JSONArray(inlineIssues))
                     okRes(resp)
                 },
                 onFailure = { err ->
