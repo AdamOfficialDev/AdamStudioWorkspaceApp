@@ -24,6 +24,21 @@ internal fun summarizeToolArgs(name: String, a: JSONObject): String = when {
     }
     name == "code_outline" || name == "workspace_file_outline" ->
         WorkspaceEngine.normalizeWorkspacePath(a.optString("path")).ifBlank { name }
+    name == "code_read_symbol" -> {
+        val p = WorkspaceEngine.normalizeWorkspacePath(a.optString("path")).ifBlank { name }
+        val sym = a.optString("symbolName").trim()
+        if (sym.isNotBlank()) "$p#$sym" else p
+    }
+    name == "code_trace_feature" -> {
+        val q = a.optString("query").trim()
+        val entry = WorkspaceEngine.normalizeWorkspacePath(a.optString("entryPath"))
+        when {
+            q.isNotBlank() && entry.isNotBlank() -> "\"${q.take(30)}\" @ $entry"
+            q.isNotBlank() -> "\"${q.take(40)}\""
+            entry.isNotBlank() -> entry
+            else -> name
+        }
+    }
     name == "code_read_lines" || name == "workspace_read_file" || name == "github_read_file" -> {
         val p = WorkspaceEngine.normalizeWorkspacePath(a.optString("path")).ifBlank { name }
         if (a.has("startLine") || a.has("endLine")) {
@@ -37,6 +52,10 @@ internal fun summarizeToolArgs(name: String, a: JSONObject): String = when {
     name == "workspace_write_files" -> {
         val count = a.optJSONArray("files")?.length() ?: 0
         "$count file (batch)"
+    }
+    name == "workspace_patch_files" -> {
+        val count = a.optJSONArray("files")?.length() ?: 0
+        "$count file (batch patch)"
     }
     name == "workspace_write_file" || name == "workspace_patch_file" || name == "workspace_delete_file" ->
         WorkspaceEngine.normalizeWorkspacePath(a.optString("path")).ifBlank { name }
@@ -57,18 +76,28 @@ internal fun summarizeToolArgs(name: String, a: JSONObject): String = when {
 
 internal fun buildCodeIntelDeclarations(): List<JSONObject> = listOf(
     toolDecl(
+        "code_trace_feature",
+        "Graf pelacakan fitur lintas-file dalam 1 panggilan: memetakan entry file, import/dependent, pemanggil simbol (caller line numbers), tautan API endpoint frontend-backend, serta otomatis membundle isi kode relevan & slice simbol file besar.",
+        """{"type":"OBJECT","properties":{"query":{"type":"STRING","description":"Nama fitur, domain, rute API, atau simbol yang ingin dilacak lintas file (mis. 'checkout', 'pricing', 'handleOrderSubmit')."},"entryPath":{"type":"STRING","description":"Opsional: path file awal jika sudah diketahui untuk ditelusuri graf dependency-nya."},"depth":{"type":"INTEGER","description":"Kedalaman graf import/dependent 1-3 (default 2)."},"includeCode":{"type":"BOOLEAN","description":"Default true: sertakan isi file terkait & slice simbol file besar langsung di respons."}},"required":["query"]}""",
+    ),
+    toolDecl(
         "code_locate",
         "Cari lokasi simbol (nama class/fungsi/hook dengan Lstart-Lend), baris kode (+ enclosing symbol & snippet), atau nama file secara cepat di repo GitHub, VM Daytona, workspace, dan lampiran besar.",
         """{"type":"OBJECT","properties":{"query":{"type":"STRING","description":"Nama fungsi/class/variabel, potongan kode, regex, atau fragmen path file."},"dir":{"type":"STRING","description":"Opsional: filter subfolder seperti src/components"},"kind":{"type":"STRING","enum":["all","symbol","text","file"],"description":"Default 'all'. Gunakan 'symbol' untuk lompat langsung ke definisi fungsi/class."},"isRegex":{"type":"BOOLEAN"},"includeSnippet":{"type":"BOOLEAN"}},"required":["query"]}""",
     ),
     toolDecl(
         "code_outline",
-        "Ekstrak peta simbol (class, interface, fun/function, @Composable, hook, heading) beserta rentang baris Lstart-Lend dari file besar tanpa membaca seluruh isi file.",
+        "Ekstrak peta simbol (class, interface, fun/function, @Composable, hook, heading) beserta rentang baris Lstart-Lend dari file besar.",
         """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"query":{"type":"STRING","description":"Opsional: filter nama simbol"}},"required":["path"]}""",
     ),
     toolDecl(
+        "code_read_symbol",
+        "Baca satu fungsi/komponen/class/simbol secara utuh berdasarkan namanya dari file (termasuk file 5.000+ baris) tanpa paginasi manual—otomatis menyertakan header imports & rentang Lstart-Lend penuh.",
+        """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"symbolName":{"type":"STRING","description":"Nama fungsi, komponen, hook, atau class yang ingin dibaca penuh."},"contextLines":{"type":"INTEGER","description":"Baris konteks sebelum/sesudah simbol (default 6)."}},"required":["path","symbolName"]}""",
+    ),
+    toolDecl(
         "code_read_lines",
-        "Baca baris tertentu dengan nomor baris (NNN| ) dari file workspace, GitHub, Daytona VM, atau lampiran besar. Selalu gunakan startLine/endLine untuk file ribuan baris.",
+        "Baca isi file bernomor baris (hingga 1.500 baris utuh sekaligus untuk file standar, atau rentang startLine/endLine spesifik untuk file raksasa multi-ribu baris).",
         """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"startLine":{"type":"INTEGER"},"endLine":{"type":"INTEGER"}},"required":["path"]}""",
     ),
 )
@@ -84,18 +113,23 @@ internal fun buildWorkspaceDeclarations(): List<JSONObject> = listOf(
     toolDecl("workspace_init_project", "Scaffold proyek baru sekaligus dalam 1 langkah (via CLI resmi di Daytona atau template instan). Gunakan ini daripada menulis package.json/vite.config/tsconfig satu per satu.", """{"type":"OBJECT","properties":{"template":{"type":"STRING","enum":["vite-react-ts","vite-vanilla-ts","nextjs-app","node-express-api","static-html"]},"projectTitle":{"type":"STRING"},"extraDependencies":{"type":"ARRAY","items":{"type":"STRING"}},"installDeps":{"type":"BOOLEAN"},"overwrite":{"type":"BOOLEAN"}},"required":["template"]}"""),
     toolDecl("workspace_list_files", "Daftar file di Emergent Virtual Workspace.", """{"type":"OBJECT","properties":{"dir":{"type":"STRING"},"query":{"type":"STRING"}}}"""),
     toolDecl("workspace_file_outline", "Ekstrak daftar simbol & rentang nomor baris (Lstart-Lend) dari file (termasuk file VM & GitHub).", """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"query":{"type":"STRING"}},"required":["path"]}"""),
-    toolDecl("workspace_read_file", "Membaca file dengan nomor baris (mendukung startLine/endLine & otomatis menyertakan outlineMap bila file besar).", """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"startLine":{"type":"INTEGER"},"endLine":{"type":"INTEGER"}},"required":["path"]}"""),
-    toolDecl("workspace_read_files", "Membaca hingga 6 file sekaligus (mendukung rentang startLine/endLine per file).", """{"type":"OBJECT","properties":{"files":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"path":{"type":"STRING"},"startLine":{"type":"INTEGER"},"endLine":{"type":"INTEGER"}},"required":["path"]}}},"required":["files"]}"""),
+    toolDecl("workspace_read_file", "Membaca file utuh (hingga 1.500 baris sekaligus) atau rentang startLine/endLine spesifik dengan nomor baris.", """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"startLine":{"type":"INTEGER"},"endLine":{"type":"INTEGER"}},"required":["path"]}"""),
+    toolDecl("workspace_read_files", "Membaca hingga 16 file sekaligus dalam 1 batch paralel (mendukung rentang startLine/endLine per file).", """{"type":"OBJECT","properties":{"files":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"path":{"type":"STRING"},"startLine":{"type":"INTEGER"},"endLine":{"type":"INTEGER"}},"required":["path"]}}},"required":["files"]}"""),
     toolDecl("workspace_write_file", "Menulis atau membuat satu file fitur/komponen lengkap tanpa placeholder.", """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"content":{"type":"STRING"}},"required":["path","content"]}"""),
     toolDecl(
         "workspace_write_files",
-        "Menulis atau memperbarui hingga 8 file sekaligus dalam 1 putaran untuk menghemat langkah build.",
+        "Menulis atau memperbarui hingga 16 file sekaligus secara paralel dalam 1 putaran untuk mempercepat pembangunan fitur multi-modul.",
         """{"type":"OBJECT","properties":{"files":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"path":{"type":"STRING"},"content":{"type":"STRING"}},"required":["path","content"]}}},"required":["files"]}""",
     ),
     toolDecl(
         "workspace_patch_file",
         "Mengedit satu atau beberapa blok (hunk) pada file yang sudah ada tanpa menulis ulang seluruh file.",
         """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"startLine":{"type":"INTEGER"},"endLine":{"type":"INTEGER"},"search":{"type":"STRING"},"replace":{"type":"STRING"},"patches":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"startLine":{"type":"INTEGER"},"endLine":{"type":"INTEGER"},"search":{"type":"STRING"},"replace":{"type":"STRING"}},"required":["replace"]}}},"required":["path"]}""",
+    ),
+    toolDecl(
+        "workspace_patch_files",
+        "Terapkan patch bedah terkoordinasi ke banyak file sekaligus (hingga 16 file atomik dalam 1 putaran — gagal validasi tidak meninggalkan workspace setengah-rusak).",
+        """{"type":"OBJECT","properties":{"files":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"path":{"type":"STRING"},"startLine":{"type":"INTEGER"},"endLine":{"type":"INTEGER"},"search":{"type":"STRING"},"replace":{"type":"STRING"},"patches":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"startLine":{"type":"INTEGER"},"endLine":{"type":"INTEGER"},"search":{"type":"STRING"},"replace":{"type":"STRING"}},"required":["replace"]}}},"required":["path"]}}},"required":["files"]}""",
     ),
     toolDecl("workspace_delete_file", "Menghapus file dari workspace.", """{"type":"OBJECT","properties":{"path":{"type":"STRING"}},"required":["path"]}"""),
     toolDecl("workspace_verify_project", "Memvalidasi import/export, kelengkapan kode, keamanan secret, anti-monolith, dan menjalankan typecheck/eslint/build (jika Daytona aktif).", """{"type":"OBJECT","properties":{}}"""),

@@ -203,9 +203,9 @@ class AuditFixesAndFeaturesTest {
         )
         var ws = VirtualWorkspace(projectId = "batch-warn")
 
-        // 10 files (> maxWriteBatch 8)
+        // 18 files (> maxWriteBatch 16)
         val writeArr = JSONArray()
-        for (i in 1..10) {
+        for (i in 1..18) {
             writeArr.put(JSONObject().put("path", "src/F$i.ts").put("content", "export const v$i = $i;"))
         }
         val writeRes = engine.executeAgentTool(
@@ -214,7 +214,7 @@ class AuditFixesAndFeaturesTest {
             workspace = ws,
             githubProject = null,
             settings = AppSettings(),
-            latestUserPrompt = "write 10",
+            latestUserPrompt = "write 18",
             isResumeTurn = false,
             explicitResetRequested = false,
             onWorkspaceUpdate = { ws = it },
@@ -223,22 +223,22 @@ class AuditFixesAndFeaturesTest {
             onStatus = {},
         )
         assertTrue(writeRes.ok)
-        assertEquals(8, writeRes.json.getInt("count"))
+        assertEquals(16, writeRes.json.getInt("count"))
         assertTrue(writeRes.json.getBoolean("truncated"))
         assertEquals(2, writeRes.json.getJSONArray("skippedPaths").length())
-        assertEquals("src/F9.ts", writeRes.json.getJSONArray("skippedPaths").getString(0))
-        assertTrue(writeRes.json.optString("warning").contains("src/F9.ts"))
+        assertEquals("src/F17.ts", writeRes.json.getJSONArray("skippedPaths").getString(0))
+        assertTrue(writeRes.json.optString("warning").contains("src/F17.ts"))
 
-        // 8 paths (> maxReadBatch 6)
+        // 18 paths (> maxReadBatch 16)
         val readArr = JSONArray()
-        for (i in 1..8) readArr.put(JSONObject().put("path", "src/F$i.ts"))
+        for (i in 1..18) readArr.put(JSONObject().put("path", "src/F$i.ts"))
         val readRes = engine.executeAgentTool(
             name = "workspace_read_files",
             args = JSONObject().put("files", readArr),
             workspace = ws,
             githubProject = null,
             settings = AppSettings(),
-            latestUserPrompt = "read 8",
+            latestUserPrompt = "read 18",
             isResumeTurn = false,
             explicitResetRequested = false,
             onWorkspaceUpdate = { ws = it },
@@ -247,11 +247,11 @@ class AuditFixesAndFeaturesTest {
             onStatus = {},
         )
         assertTrue(readRes.ok)
-        assertEquals(6, readRes.json.getJSONArray("files").length())
+        assertEquals(16, readRes.json.getJSONArray("files").length())
         assertTrue(readRes.json.getBoolean("truncated"))
         assertEquals(2, readRes.json.getJSONArray("skippedPaths").length())
-        assertEquals("src/F7.ts", readRes.json.getJSONArray("skippedPaths").getString(0))
-        assertTrue(readRes.json.optString("warning").contains("src/F7.ts"))
+        assertEquals("src/F17.ts", readRes.json.getJSONArray("skippedPaths").getString(0))
+        assertTrue(readRes.json.optString("warning").contains("src/F17.ts"))
     }
 
     @Test

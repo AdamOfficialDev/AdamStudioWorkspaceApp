@@ -13,6 +13,10 @@ import com.adamstudio.workspace.data.model.VirtualWorkspace
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.domain.WorkspaceEngine
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import org.json.JSONArray
@@ -32,6 +36,8 @@ internal object GeminiSubAgentRunner {
         "code_locate",
         "code_outline",
         "code_read_lines",
+        "code_read_symbol",
+        "code_trace_feature",
         "workspace_list_files",
         "workspace_search",
         "workspace_read_file",
@@ -143,7 +149,7 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
         hasDaytonaLogs = hasDaytonaLogs,
     )
 
-    val boundedMaxRounds = maxRounds.coerceIn(2, 6)
+    val boundedMaxRounds = maxRounds.coerceIn(2, 8)
     val cleanScope = scopePaths
         .map { WorkspaceEngine.normalizeWorkspacePath(it) }
         .filter { it.isNotBlank() && !it.split('/').contains("..") }
@@ -235,8 +241,9 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
             workingContents = workingContents,
             toolTurnIndexPairs = toolTurnIndexPairs,
             systemInstruction = subSystemPrompt,
-            keepRecentToolRounds = 2,
-            maxContextTokensBudget = 48_000,
+            keepRecentToolRounds = 4,
+            keepRecentCodeReadRounds = 6,
+            maxContextTokensBudget = 120_000,
         )
 
         val allowToolsThisRound = round < boundedMaxRounds && declarations.length() > 0
@@ -264,7 +271,7 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
             apiKeys = apiKeys,
             contents = workingContents,
             systemInstruction = subSystemPrompt,
-            maxOutputTokens = minOf(settings.maxOutputTokens, 4096),
+            maxOutputTokens = minOf(settings.maxOutputTokens, 8192),
             includeThoughts = false,
             thinkingLevel = effectiveThinking,
             functionDeclarations = if (allowToolsThisRound) declarations else null,
@@ -296,67 +303,62 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
 
         val responseParts = JSONArray()
         var abortedByDoomLoop = false
-        for (fc in result.functionCalls) {
+
+        val batchPreps = result.functionCalls.map { fc ->
             coroutineContext.ensureActive()
-
-            if (fc.name !in GeminiSubAgentRunner.SUBAGENT_ALLOWED_TOOLS) {
-                responseParts.put(
-                    JSONObject().put(
-                        "functionResponse",
-                        JSONObject()
-                            .put("name", fc.name)
-                            .put(
-                                "response",
-                                JSONObject().put(
-                                    "result",
-                                    JSONObject()
-                                        .put("ok", false)
-                                        .put("error", "Sub-agent bersifat read-only: tool '${fc.name}' diblokir."),
-                                ),
-                            ),
-                    ),
-                )
-                continue
-            }
-
-            collectCitedPathsFromArgs(fc.args, citedFiles)
-            val preDoom = doomLoopTracker.checkBeforeExecution(fc.name, fc.args)
+            val blocked = fc.name !in GeminiSubAgentRunner.SUBAGENT_ALLOWED_TOOLS
+            if (!blocked) collectCitedPathsFromArgs(fc.args, citedFiles)
+            val preDoom = if (blocked) null else doomLoopTracker.checkBeforeExecution(fc.name, fc.args)
             val cacheKey = "${fc.name}::${fc.args}"
-            val execOut = when (preDoom.action) {
-                DoomLoopAction.ABORT -> {
-                    abortedByDoomLoop = true
-                    AgentToolResult(false, JSONObject().put("ok", false).put("error", preDoom.reason))
-                }
-                DoomLoopAction.FORCE_PIVOT -> {
-                    AgentToolResult(false, JSONObject().put("ok", false).put("error", preDoom.reason))
-                }
-                DoomLoopAction.ALLOW -> {
-                    if (readCache.containsKey(cacheKey)) {
-                        AgentToolResult(true, readCache[cacheKey]!!)
-                    } else {
-                        executeAgentTool(
-                            name = fc.name,
-                            args = fc.args,
-                            workspace = isolatedWs,
-                            githubProject = githubProject,
-                            attachmentFiles = attachmentFiles,
-                            settings = settings,
-                            latestUserPrompt = latestUserPrompt,
-                            isResumeTurn = false,
-                            explicitResetRequested = false,
-                            preferredModel = activeModel,
-                            checkpointStore = null,
-                            onUsage = onUsage,
-                            onWorkspaceUpdate = { /* Sub-agent is strictly isolated read-only */ },
-                            onClarification = { /* Sub-agent never emits clarifications */ },
-                            onPlan = { /* Sub-agent never mutates plan */ },
-                            onStatus = { msg -> onStatus("Sub-agent [$normRole]: $msg") },
-                        )
+            Triple(fc, preDoom, cacheKey)
+        }
+
+        val batchResults = coroutineScope {
+            batchPreps.map { (fc, preDoom, cacheKey) ->
+                async(Dispatchers.IO) {
+                    when {
+                        preDoom == null -> {
+                            AgentToolResult(
+                                false,
+                                JSONObject().put("ok", false).put("error", "Sub-agent bersifat read-only: tool '${fc.name}' diblokir."),
+                            )
+                        }
+                        preDoom.action == DoomLoopAction.ABORT || preDoom.action == DoomLoopAction.FORCE_PIVOT -> {
+                            AgentToolResult(false, JSONObject().put("ok", false).put("error", preDoom.reason))
+                        }
+                        readCache.containsKey(cacheKey) -> {
+                            AgentToolResult(true, readCache[cacheKey]!!)
+                        }
+                        else -> {
+                            executeAgentTool(
+                                name = fc.name,
+                                args = fc.args,
+                                workspace = isolatedWs,
+                                githubProject = githubProject,
+                                attachmentFiles = attachmentFiles,
+                                settings = settings,
+                                latestUserPrompt = latestUserPrompt,
+                                isResumeTurn = false,
+                                explicitResetRequested = false,
+                                preferredModel = activeModel,
+                                checkpointStore = null,
+                                onUsage = onUsage,
+                                onWorkspaceUpdate = { /* Sub-agent is strictly isolated read-only */ },
+                                onClarification = { /* Sub-agent never emits clarifications */ },
+                                onPlan = { /* Sub-agent never mutates plan */ },
+                                onStatus = { msg -> onStatus("Sub-agent [$normRole]: $msg") },
+                            )
+                        }
                     }
                 }
-            }
+            }.awaitAll()
+        }
 
-            if (preDoom.action == DoomLoopAction.ALLOW) {
+        batchPreps.forEachIndexed { idx, (fc, preDoom, cacheKey) ->
+            val execOut = batchResults[idx]
+            if (preDoom?.action == DoomLoopAction.ABORT) {
+                abortedByDoomLoop = true
+            } else if (preDoom?.action == DoomLoopAction.ALLOW) {
                 val postDoom = doomLoopTracker.recordAfterExecution(fc.name, fc.args, execOut.ok)
                 if (postDoom.action == DoomLoopAction.ABORT) {
                     abortedByDoomLoop = true

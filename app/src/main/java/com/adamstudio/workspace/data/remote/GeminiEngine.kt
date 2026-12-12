@@ -107,8 +107,8 @@ class GeminiEngine(
         "2. SCAFFOLD SEKALI (DILARANG MENULIS CONFIG SATU PER SATU):",
         "   - Untuk proyek/website baru dari nol (atau workspace belum punya package.json/config), WAJIB panggil `workspace_init_project` 1x di awal.",
         "   - DILARANG menulis `package.json`, `vite.config.*`, `tsconfig.json`, `tailwind.config.*`, `postcss.config.*`, atau `index.html` standar satu per satu.",
-        "3. INSPECT: Gunakan `code_locate`, `code_outline`, `code_read_lines`, dan `workspace_read_files` secara terarah.",
-        "4. BUILD MODULAR EFISIEN: Gunakan `workspace_write_files` (hingga 8 file paralel dalam 1 putaran) untuk membuat modul/komponen sekaligus, dan `workspace_patch_file` (mendukung array `patches` multi-hunk) untuk mengedit file yang sudah ada. Untuk app React baru gunakan entry src/App.tsx dan pecah komponen/types/hooks ke modul terpisah. Jika respons tool mengembalikan `impactedFiles`, periksa dan perbarui file pemanggil yang terpengaruh.",
+        "3. INSPECT PINTAR TANPA BUTA KONTEKS: Mulai dengan `code_trace_feature(featureQuery)` (1x panggilan melacak grafik import/caller/API route + cuplikan simbol lintas file secara lengkap!), atau `code_locate` + `code_outline` + `code_read_symbol` (untuk fungsi besar di file ribuan baris) + `workspace_read_files` (baca hingga 16 file paralel). File <1.500 baris bisa langsung dibaca penuh dalam 1x panggil.",
+        "4. BUILD & MULTI-FILE PATCH PRESISI: Gunakan `workspace_write_files` (hingga 16 file paralel dalam 1 putaran) untuk membuat modul/komponen baru, `workspace_patch_file` (multi-hunk) untuk mengedit 1 file, dan `workspace_patch_files` untuk mem-patch hingga 16 file sekaligus secara atomik agar seluruh file pemanggil yang terhubung diperbarui serempak! Untuk app React baru gunakan entry src/App.tsx dan pecah komponen/types/hooks ke modul terpisah. Jika respons tool mengembalikan `callerUsages`, `impactedFiles`, atau `qaTargets`, periksa dan perbarui file pemanggil terkait serta fokuskan QA pada target terdampak.",
         "5. PROGRESS TRACKING: Update progres setiap task via `emergent_update_task`.",
         "6. HARD VERIFICATION & THE KING OF WEB BUILDER QA:",
         "   - WAJIB panggil `workspace_verify_project` setelah seluruh perubahan kode selesai (memeriksa import lokal, export, SEO `<html lang>`/`<meta description>`, A11y `<img alt>`/label, anti-CLS, keamanan secret, anti-monolith, serta `tsc`/ESLint/`npm run build` + audit ukuran bundle JS/CSS di VM). Perhatikan array `warnings` dan `bundleStats` (jika chunk JS utama > 350 KB, pecah dengan `React.lazy`). Jika proyek memiliki script test di `package.json`, jalankan `sandbox_check_project(checkType=\"test\")`.",
@@ -200,10 +200,10 @@ class GeminiEngine(
 
         val codeIntelHint = if (hasCodeIntelTools) {
             listOf(
-                "[FAST CODE INTELLIGENCE AKTIF — BERLAKU DI MODE CHAT & EMERGENT]",
-                "- Gunakan `code_locate` untuk langsung menemukan posisi simbol (Lstart-Lend), baris kode, & nama file di repo/workspace/VM/lampiran besar dalam 1 langkah.",
-                "- Gunakan `code_outline` untuk memetakan struktur fungsi/class beserta nomor barisnya sebelum membaca file ribuan baris.",
-                "- Gunakan `code_read_lines(path, startLine, endLine)` (atau `workspace_read_file` / `github_read_file`) yang mengembalikan baris bernomor (`NNN| `) agar kamu tidak membaca ulang ribuan baris yang tidak relevan.",
+                "[FAST SMART CODE INTELLIGENCE AKTIF — GRAPH TRACER & FULL CONTEXT]",
+                "- Gunakan `code_trace_feature(featureQuery)` untuk langsung memetakan grafik dependensi penuh sebuah fitur (simbol, import maju/mundur, endpoint `/api/*`, pemanggil lintas file, dan isi kode relevan sekaligus dalam 1 langkah).",
+                "- Gunakan `code_read_symbol(path, symbol)` untuk langsung mengambil seluruh isi fungsi/komponen/class secara utuh (meski di file 5.000+ baris) tanpa harus menerka nomor baris berulang kali.",
+                "- Gunakan `code_locate`, `code_outline`, dan `code_read_lines(path, startLine, endLine)` / `workspace_read_files` (mendukung hingga 1.500 baris penuh & hingga 16 file per batch) agar membaca tuntas sekali jalan tanpa mengulang.",
             ).joinToString("\n")
         } else {
             ""
@@ -268,6 +268,7 @@ class GeminiEngine(
 
         val readOnlyTools = setOf(
             "code_locate", "code_outline", "code_read_lines",
+            "code_read_symbol", "code_trace_feature",
             "workspace_list_files", "workspace_search", "workspace_read_file",
             "workspace_read_files", "workspace_file_outline",
             "github_list_files", "github_search_code", "github_read_file",
@@ -278,7 +279,7 @@ class GeminiEngine(
         )
         val mutatingTools = setOf(
             "workspace_init_project", "workspace_write_file", "workspace_write_files",
-            "workspace_patch_file", "workspace_delete_file", "workspace_rollback",
+            "workspace_patch_file", "workspace_patch_files", "workspace_delete_file", "workspace_rollback",
             "sandbox_clone_github", "sandbox_run_command",
         )
         val checkpointStore = WorkspaceCheckpointStore().apply {
@@ -361,9 +362,11 @@ class GeminiEngine(
             compactOlderToolTurnsInPlace(
                 workingContents = workingContents,
                 toolTurnIndexPairs = toolTurnIndexPairs,
-                keepRecentToolRounds = 2,
+                keepRecentToolRounds = 6,
                 keepRecentInlineDataRounds = 1,
+                keepRecentCodeReadRounds = 12,
                 systemInstruction = roundSysPrompt,
+                maxContextTokensBudget = 320_000,
             )
             val roundTools = if (clarificationEmitted || !declarationsEnabled) null else activeDeclarations
 
@@ -618,11 +621,11 @@ class GeminiEngine(
                             val singlePath = WorkspaceEngine.normalizeWorkspacePath(fc.args.optString("path"))
                             if (singlePath.isNotBlank()) mapOf(singlePath to currentWorkspace?.files?.get(singlePath)?.content) else emptyMap()
                         }
-                        "workspace_write_files" -> {
+                        "workspace_write_files", "workspace_patch_files" -> {
                             val arr = fc.args.optJSONArray("files")
                             buildMap {
                                 if (arr != null) {
-                                    for (i in 0 until minOf(arr.length(), 8)) {
+                                    for (i in 0 until minOf(arr.length(), 16)) {
                                         val p = WorkspaceEngine.normalizeWorkspacePath(arr.optJSONObject(i)?.optString("path").orEmpty())
                                         if (p.isNotBlank()) put(p, currentWorkspace?.files?.get(p)?.content)
                                     }
@@ -962,6 +965,7 @@ class GeminiEngine(
         toolTurnIndexPairs: List<Pair<Int, Int>>,
         keepRecentToolRounds: Int = 2,
         keepRecentInlineDataRounds: Int = keepRecentToolRounds,
+        keepRecentCodeReadRounds: Int = keepRecentToolRounds,
         systemInstruction: String = "",
         maxContextTokensBudget: Int = 120_000,
     ) {
@@ -971,6 +975,7 @@ class GeminiEngine(
             systemInstruction = systemInstruction,
             keepRecentToolRounds = keepRecentToolRounds,
             keepRecentInlineDataRounds = keepRecentInlineDataRounds,
+            keepRecentCodeReadRounds = keepRecentCodeReadRounds,
             maxContextTokensBudget = maxContextTokensBudget,
         )
     }
@@ -1050,7 +1055,7 @@ internal fun updateVerifiedStateAfterTool(
     ok: Boolean,
     mutatingTools: Set<String> = setOf(
         "workspace_init_project", "workspace_write_file", "workspace_write_files",
-        "workspace_patch_file", "workspace_delete_file", "workspace_rollback",
+        "workspace_patch_file", "workspace_patch_files", "workspace_delete_file", "workspace_rollback",
         "sandbox_clone_github", "sandbox_run_command",
     ),
 ): Boolean {

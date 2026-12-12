@@ -615,6 +615,30 @@ class DaytonaClient(
         apiUrl: String? = null,
     ): Result<String> = outlineFileInSandboxImpl(sandboxId, toolboxBaseUrl, filePath, query, apiKey, apiUrl)
 
+    suspend fun readSymbolInSandbox(
+        sandboxId: String,
+        toolboxBaseUrl: String? = null,
+        filePath: String,
+        symbolName: String,
+        contextLines: Int = 6,
+        apiKey: String,
+        apiUrl: String? = null,
+    ): Result<String> = readSymbolInSandboxImpl(
+        sandboxId, toolboxBaseUrl, filePath, symbolName, contextLines, apiKey, apiUrl,
+    )
+
+    suspend fun traceFeatureInSandbox(
+        sandboxId: String,
+        toolboxBaseUrl: String? = null,
+        query: String,
+        entryPath: String = "",
+        depth: Int = 2,
+        apiKey: String,
+        apiUrl: String? = null,
+    ): Result<String> = traceFeatureInSandboxImpl(
+        sandboxId, toolboxBaseUrl, query, entryPath, depth, apiKey, apiUrl,
+    )
+
     suspend fun capturePreviewScreenshots(
         sandboxId: String?,
         projectId: String = "",

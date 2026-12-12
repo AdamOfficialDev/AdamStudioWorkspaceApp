@@ -142,7 +142,7 @@ internal object AgentSkillRouter {
 
     private fun buildFrontendModularitySkill(): String = listOf(
         "## SKILL: FRONTEND MODULARITY, A11Y & WEB PERFORMANCE",
-        "- Batas Ukuran Modul & Code-Splitting: Jangan menumpuk ratusan baris JSX/logic di `src/App.tsx`. Pecah secara bersih menjadi `src/types/`, `src/data/` atau `src/api/`, `src/hooks/`, dan `src/components/` (target ideal <300 baris per file), serta pakai `React.lazy` + `Suspense` untuk halaman/panel berat agar chunk JS awal tetap ramping (<350 KB).",
+        "- Batas Ukuran Modul & Code-Splitting: Jangan menumpuk ratusan baris JSX/logic di `src/App.tsx`. Pecah secara bersih menjadi `src/types/`, `src/data/` atau `src/api/`, `src/hooks/`, dan `src/components/`, serta pakai `React.lazy` + `Suspense` untuk halaman/panel berat agar chunk JS awal tetap ramping (<350 KB).",
         "- Aksesibilitas & Semantik: Gunakan landmark semantik (`header`, `nav`, `main`, `section`, `footer`), `<label>` terhubung pada input, `alt` deskriptif pada `<img>`, `aria-label` untuk tombol ikon, serta `focus-visible` ring yang jelas dan dukungan `prefers-reduced-motion`.",
         "- State & Performa Runtime: Hindari efek samping di body render, isi dependency array `useEffect` secara akurat, memoize kalkulasi berat bila perlu, dan pisahkan seed data ke modul terpisah.",
     ).joinToString("\n")
@@ -155,9 +155,9 @@ internal object AgentSkillRouter {
     ).joinToString("\n")
 
     private fun buildSurgicalDebugSkill(): String = listOf(
-        "## SKILL: SURGICAL DEBUG & REFACTOR",
-        "- Root Cause First: Lacak akar masalah lewat `code_locate`, `code_outline`, `code_read_lines`, atau log terminal/console sebelum menyentuh satu baris kode pun.",
-        "- Patch Bedah Minimal: Utamakan `workspace_patch_file` pada blok yang bermasalah rather than menulis ulang seluruh file agar tidak merusak fitur yang sudah jalan.",
-        "- Cek Dampak Pemanggil: Jika mengubah signature fungsi/props/tipe data, periksa daftar `impactedFiles` atau `code_locate` lalu perbarui semua file pemanggilnya.",
+        "## SKILL: SURGICAL DEBUG & MULTI-FILE FEATURE TRACING",
+        "- Graph Trace First: Panggil `code_trace_feature(featureQuery)` 1x untuk langsung memetakan rantai import/dependen/API/simbol relevan secara lengkap, dan gunakan `code_read_symbol(path, symbol)` bila ingin mengambil fungsi besar di file ribuan baris sekaligus.",
+        "- Patch Bedah Lintas File Serempak: Gunakan `workspace_patch_files` untuk menerapkan perbaikan/peningkatan pada semua file terhubung dalam 1 putaran atomik, atau `workspace_patch_file` untuk 1 file tanpa merusak fitur yang sudah jalan.",
+        "- Cek Dampak Pemanggil & QA Terarah: Periksa `callerUsages`, `impactedFiles`, serta `qaTargets` lalu perbarui semua pemanggilnya sekaligus.",
     ).joinToString("\n")
 }

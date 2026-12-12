@@ -65,26 +65,36 @@ object WorkspaceToolHelpers {
         fun findBraceBlockEnd(startIdx: Int): Int {
             var depth = 0
             var seenOpen = false
-            val limit = minOf(lines.size - 1, startIdx + 600)
+            val limit = minOf(lines.size - 1, startIdx + 20_000)
             for (j in startIdx..limit) {
                 val ln = lines[j]
                 var inStr: Char? = null
                 var esc = false
-                for (ch in ln) {
+                var k = 0
+                while (k < ln.length) {
+                    val ch = ln[k]
+                    val next = if (k + 1 < ln.length) ln[k + 1] else '\u0000'
                     if (esc) {
                         esc = false
+                        k += 1
                         continue
                     }
                     if (ch == '\\' && inStr != null) {
                         esc = true
+                        k += 1
                         continue
                     }
                     if (inStr != null) {
                         if (ch == inStr) inStr = null
+                        k += 1
                         continue
+                    }
+                    if (ch == '/' && next == '/') {
+                        break
                     }
                     if (ch == '"' || ch == '\'' || ch == '`') {
                         inStr = ch
+                        k += 1
                         continue
                     }
                     if (ch == '{') {
@@ -96,15 +106,16 @@ object WorkspaceToolHelpers {
                             return j + 1
                         }
                     }
+                    k += 1
                 }
-                if (!seenOpen && j > startIdx + 2) break
+                if (!seenOpen && j > startIdx + 3) break
             }
             return startIdx + 1
         }
 
         fun findPythonBlockEnd(startIdx: Int, baseIndent: Int): Int {
             var lastBody = startIdx + 1
-            val limit = minOf(lines.size - 1, startIdx + 600)
+            val limit = minOf(lines.size - 1, startIdx + 20_000)
             for (j in (startIdx + 1)..limit) {
                 val raw = lines[j]
                 if (raw.isBlank() || raw.trimStart().startsWith("#")) continue
@@ -149,8 +160,9 @@ object WorkspaceToolHelpers {
                         val kw = declM.groupValues[1].lowercase()
                         val sym = declM.groupValues[2]
                         val indent = leadingIndent(raw)
-                        // Skip trivial local const/let/var deeply indented inside functions unless uppercase/hook/component
-                        val isLocalVar = kw in setOf("const", "let", "var") && indent >= 4 &&
+                        // Skip local const/let/var indented inside functions (including 2-space JS/TS) unless exported/hook/component
+                        val isLocalVar = kw in setOf("const", "let", "var") && indent > 0 &&
+                            !trimmed.startsWith("export ") &&
                             !sym.startsWith("use") && sym.firstOrNull()?.isUpperCase() != true
                         if (!isLocalVar) {
                             matchedKind = when {
@@ -195,7 +207,7 @@ object WorkspaceToolHelpers {
             }
             prevLineAnnotation = ""
         }
-        return spans.take(350)
+        return spans.take(4000)
     }
 
     fun extractFileOutline(content: String, query: String = ""): List<String> {
@@ -205,19 +217,20 @@ object WorkspaceToolHelpers {
             val rangeLabel = if (sp.endLine > sp.startLine) "L${sp.startLine}-L${sp.endLine}" else "L${sp.startLine}"
             val label = "$rangeLabel: ${sp.signature}"
             if (q.isEmpty() || label.lowercase().contains(q) || sp.name.lowercase().contains(q)) label else null
-        }.take(180)
+        }.take(300)
     }
 
     fun formatLineNumberedSlice(
         content: String,
         startLine: Int? = null,
         endLine: Int? = null,
-        maxChars: Int = 28_000,
-        maxDefaultLines: Int = 260,
+        maxChars: Int = 72_000,
+        maxDefaultLines: Int = 1500,
     ): LineReadSlice {
         val lines = content.split('\n')
         val total = lines.size
         val hasExplicitRange = startLine != null || endLine != null
+        val effectiveMaxChars = if (hasExplicitRange) maxOf(maxChars, 110_000) else maxChars
         val s = if (startLine != null) (startLine - 1).coerceIn(0, maxOf(0, total - 1)) else 0
         val defaultEnd = if (!hasExplicitRange && total > maxDefaultLines) maxDefaultLines else total
         val e = if (endLine != null) endLine.coerceIn(s, total) else defaultEnd
@@ -228,7 +241,7 @@ object WorkspaceToolHelpers {
         var truncated = !hasExplicitRange && total > maxDefaultLines
         for (i in s until e) {
             val formatted = "${(i + 1).toString().padStart(width, ' ')}| ${lines[i]}"
-            if (sb.length + formatted.length + 1 > maxChars && sb.isNotEmpty()) {
+            if (sb.length + formatted.length + 1 > effectiveMaxChars && sb.isNotEmpty()) {
                 truncated = true
                 break
             }
@@ -237,7 +250,7 @@ object WorkspaceToolHelpers {
             actualEnd = i + 1
         }
         val outlineMap = if ((truncated || total > maxDefaultLines) && !hasExplicitRange) {
-            extractFileOutline(content).take(90)
+            extractFileOutline(content).take(120)
         } else {
             emptyList()
         }
@@ -251,6 +264,55 @@ object WorkspaceToolHelpers {
         )
     }
 
+    data class SymbolReadResult(
+        val symbol: CodeSymbolSpan,
+        val slice: LineReadSlice,
+        val importsHeader: String,
+    )
+
+    fun readSymbolSlice(
+        path: String,
+        content: String,
+        symbolName: String,
+        contextLines: Int = 6,
+        maxChars: Int = 90_000,
+    ): SymbolReadResult? {
+        val q = symbolName.trim()
+        if (q.isEmpty() || content.isBlank()) return null
+        val qLower = q.lowercase()
+        val spans = extractSymbolSpans(path, content)
+        val matched = spans.firstOrNull { it.name.equals(q, ignoreCase = true) }
+            ?: spans.firstOrNull { it.name.lowercase().startsWith(qLower) }
+            ?: spans.firstOrNull { it.name.lowercase().contains(qLower) || it.signature.lowercase().contains(qLower) }
+            ?: return null
+
+        val lines = content.split('\n')
+        val pad = contextLines.coerceIn(0, 30)
+        val reqStart = (matched.startLine - pad).coerceAtLeast(1)
+        val reqEnd = (matched.endLine + pad).coerceAtMost(lines.size)
+        val slice = formatLineNumberedSlice(
+            content = content,
+            startLine = reqStart,
+            endLine = reqEnd,
+            maxChars = maxChars,
+            maxDefaultLines = (reqEnd - reqStart + 1).coerceAtLeast(200),
+        )
+        val importLines = lines.take(45).mapIndexedNotNull { idx, ln ->
+            val t = ln.trim()
+            if (t.startsWith("import ") || t.startsWith("export ") && t.contains(" from ") || t.startsWith("from ") || t.startsWith("package ")) {
+                "${idx + 1}| $ln"
+            } else {
+                null
+            }
+        }
+        val header = if (reqStart > 15 && importLines.isNotEmpty()) {
+            importLines.take(25).joinToString("\n")
+        } else {
+            ""
+        }
+        return SymbolReadResult(symbol = matched, slice = slice, importsHeader = header)
+    }
+
     fun locateInFiles(
         query: String,
         files: Map<String, String>,
@@ -258,7 +320,7 @@ object WorkspaceToolHelpers {
         dir: String = "",
         kind: String = "all",
         isRegex: Boolean = false,
-        maxHits: Int = 24,
+        maxHits: Int = 36,
     ): CodeLocateReport {
         val q = query.trim()
         if (q.isEmpty()) return CodeLocateReport(emptyList(), emptyList(), emptyList())
@@ -302,7 +364,7 @@ object WorkspaceToolHelpers {
                 val fileSpans = spansByPath[path].orEmpty()
                 var hitsInThisFile = 0
                 lines.forEachIndexed { idx, ln ->
-                    if (hitsInThisFile >= 6 || lineHits.size >= maxHits * 2) return@forEachIndexed
+                    if (hitsInThisFile >= 12 || lineHits.size >= maxHits * 2) return@forEachIndexed
                     val lnLower = ln.lowercase()
                     val directMatch = if (regex != null) regex.containsMatchIn(ln) else lnLower.contains(qLower)
                     val multiMatch = !directMatch && tokens.size > 1 && tokens.all { lnLower.contains(it) }
@@ -339,7 +401,7 @@ object WorkspaceToolHelpers {
             allPaths.filter { p ->
                 (cleanDir.isEmpty() || p.lowercase().startsWith(cleanDir)) &&
                     p.lowercase().contains(qLower)
-            }.take(20)
+            }.take(30)
         } else {
             emptyList()
         }
@@ -350,6 +412,21 @@ object WorkspaceToolHelpers {
             fileHits = fileHits,
         )
     }
+
+    private val naturalLanguageStopWords = setOf(
+        "tolong", "buat", "buatkan", "bikin", "tambah", "tambahkan", "ubah", "ganti", "perbaiki",
+        "fix", "update", "upgrade", "improve", "enhance", "refactor", "debug", "fitur", "feature",
+        "halaman", "bagian", "section", "komponen", "component", "yang", "untuk", "dengan", "dari",
+        "atau", "dan", "ini", "itu", "lebih", "detail", "bagus", "keren", "rapi", "lengkap",
+        "jalan", "error", "bug", "rusak", "gagal", "tidak", "nggak", "bisa", "harus", "supaya",
+        "agar", "pada", "dalam", "saat", "ketika", "semua", "file", "baris", "kode", "code",
+        "aplikasi", "website", "please", "make", "more", "better", "complex", "using", "into",
+        "about", "where", "there", "their", "this", "that", "with", "from", "have", "will",
+        "coba", "dong", "nih", "sih", "aja", "lagi", "langsung", "semuanya", "sekalian",
+        "ui", "ux", "css", "html", "react", "typescript", "javascript", "kotlin", "python",
+        "android", "github", "daytona", "emergent", "studio", "compose", "material", "gemini",
+        "firebase", "tailwind",
+    )
 
     fun extractPreFlightQueryCandidates(prompt: String): List<String> {
         if (prompt.isBlank()) return emptyList()
@@ -377,7 +454,342 @@ object WorkspaceToolHelpers {
                     candidates.add(tok)
                 }
             }
-        return candidates.take(4)
+        // 4. Domain/feature keywords from natural language (Indonesian/English feature nouns, routes, e.g. checkout, cart, pricing)
+        Regex("""/[A-Za-z0-9_/-]{2,40}""").findAll(prompt).forEach { m ->
+            val seg = m.value.trimEnd('/', ',', '.', ')', ']', '`').substringAfterLast('/')
+            if (seg.length >= 3 && seg.lowercase() !in naturalLanguageStopWords) {
+                candidates.add(seg)
+            }
+        }
+        Regex("""\b([a-zA-Z][a-zA-Z0-9_-]{3,28})\b""").findAll(prompt).forEach { m ->
+            val tok = m.groupValues[1]
+            val low = tok.lowercase()
+            if (low !in naturalLanguageStopWords && candidates.none { it.equals(tok, ignoreCase = true) }) {
+                candidates.add(low)
+            }
+        }
+        return candidates.take(8)
+    }
+
+    data class FeatureTraceNode(
+        val path: String,
+        val role: String,
+        val hop: Int,
+        val totalLines: Int,
+        val score: Int,
+        val matchedSymbols: List<CodeSymbolSpan>,
+        val imports: List<String>,
+        val importedBy: List<String>,
+        val referenceLines: List<String>,
+        val apiEndpoints: List<String>,
+    )
+
+    data class FeatureTraceReport(
+        val query: String,
+        val entryFiles: List<String>,
+        val nodes: List<FeatureTraceNode>,
+        val apiLinks: List<String>,
+        val bundledFiles: List<Pair<String, LineReadSlice>>,
+    )
+
+    private val traceApiRouteRegex = Regex("""['"`](/(?:api|v[1-9]\d*|auth|graphql)(?:/[A-Za-z0-9_:${'$'}{}.,-]+)*)['"`]""")
+
+    fun traceFeatureGraph(
+        query: String,
+        files: Map<String, String>,
+        treePaths: List<String> = emptyList(),
+        entryPath: String? = null,
+        depth: Int = 2,
+        includeCode: Boolean = true,
+        maxNodes: Int = 18,
+    ): FeatureTraceReport {
+        val cleanQuery = query.trim()
+        val boundedDepth = depth.coerceIn(1, 3)
+        val fileKeys = files.keys
+        if (files.isEmpty()) {
+            val matchingTree = if (cleanQuery.isNotBlank()) {
+                treePaths.filter { it.contains(cleanQuery, ignoreCase = true) }.take(maxNodes)
+            } else {
+                treePaths.take(maxNodes)
+            }
+            return FeatureTraceReport(
+                query = cleanQuery,
+                entryFiles = matchingTree,
+                nodes = emptyList(),
+                apiLinks = emptyList(),
+                bundledFiles = emptyList(),
+            )
+        }
+
+        // Build adjacency lists (imports & importedBy), symbol maps, and API routes once in-memory
+        val forwardImports = HashMap<String, MutableSet<String>>()
+        val reverseDependents = HashMap<String, MutableSet<String>>()
+        val spansByPath = HashMap<String, List<CodeSymbolSpan>>()
+        val apisByPath = HashMap<String, List<String>>()
+        val lineCountByPath = HashMap<String, Int>()
+        val exportedNamesByPath = HashMap<String, Set<String>>()
+
+        for ((path, content) in files) {
+            lineCountByPath[path] = content.count { it == '\n' } + 1
+            val spans = extractSymbolSpans(path, content)
+            spansByPath[path] = spans
+            exportedNamesByPath[path] = spans.map { it.name }.filter { it.length >= 3 }.toSet()
+
+            val routes = linkedSetOf<String>()
+            traceApiRouteRegex.findAll(content).forEach { m ->
+                routes.add(m.groupValues[1])
+            }
+            if (routes.isNotEmpty()) apisByPath[path] = routes.toList()
+
+            if (Regex("""\.(tsx?|jsx?|mts|cts|mjs|cjs)$""", RegexOption.IGNORE_CASE).containsMatchIn(path)) {
+                importSpecifierRegex.findAll(content).forEach { m ->
+                    val spec = m.groupValues[1].ifBlank { m.groupValues[2] }.ifBlank { m.groupValues[3] }.trim()
+                    if (spec.startsWith(".") || spec.startsWith("@/")) {
+                        val resolved = resolveWorkspaceImportPath(path, spec, fileKeys)
+                        if (resolved != null && resolved != path) {
+                            forwardImports.getOrPut(path) { linkedSetOf() }.add(resolved)
+                            reverseDependents.getOrPut(resolved) { linkedSetOf() }.add(path)
+                        }
+                    }
+                }
+            } else if (path.endsWith(".py", ignoreCase = true)) {
+                for (otherPath in fileKeys) {
+                    if (otherPath == path || !otherPath.endsWith(".py", ignoreCase = true)) continue
+                    val stem = otherPath.substringAfterLast('/').removeSuffix(".py")
+                    if (stem.length >= 3 && (content.contains("import $stem") || content.contains("from $stem"))) {
+                        forwardImports.getOrPut(path) { linkedSetOf() }.add(otherPath)
+                        reverseDependents.getOrPut(otherPath) { linkedSetOf() }.add(path)
+                    }
+                }
+            }
+        }
+
+        // Link frontend/backend files sharing API routes
+        val routeToFiles = HashMap<String, MutableList<String>>()
+        apisByPath.forEach { (p, routes) ->
+            routes.forEach { r ->
+                val stem = r.split('/').filter { it.isNotBlank() && !it.startsWith(":") && !it.startsWith("$") }.take(3).joinToString("/")
+                if (stem.isNotBlank()) routeToFiles.getOrPut(stem) { mutableListOf() }.add(p)
+            }
+        }
+
+        val queryTokens = buildList {
+            if (cleanQuery.isNotBlank()) {
+                val lower = cleanQuery.lowercase()
+                add(lower)
+                Regex("""[A-Za-z0-9_/-]{3,}""").findAll(cleanQuery).forEach { m ->
+                    val t = m.value.lowercase().trim('/')
+                    if (t !in naturalLanguageStopWords) add(t)
+                }
+            }
+        }.distinct()
+
+        // Seed scores for all candidate entry files
+        val seedScores = HashMap<String, Int>()
+        val normEntry = entryPath?.let { WorkspaceEngine.normalizeWorkspacePath(it) }?.takeIf { it.isNotBlank() }
+        if (normEntry != null && files.containsKey(normEntry)) {
+            seedScores[normEntry] = 500
+        }
+        if (queryTokens.isNotEmpty()) {
+            for ((path, content) in files) {
+                var sc = seedScores[path] ?: 0
+                val pLow = path.lowercase()
+                val symList = spansByPath[path].orEmpty()
+                val apis = apisByPath[path].orEmpty()
+                for (tok in queryTokens) {
+                    if (pLow.contains(tok)) sc += if (tok.length >= 5) 90 else 65
+                    symList.forEach { sp ->
+                        val nLow = sp.name.lowercase()
+                        when {
+                            nLow == tok -> sc += 120
+                            nLow.contains(tok) -> sc += 55
+                        }
+                    }
+                    apis.forEach { ep ->
+                        if (ep.lowercase().contains(tok)) sc += 80
+                    }
+                    if (sc == 0 && content.contains(tok, ignoreCase = true)) {
+                        sc += 25
+                    }
+                }
+                if (sc > 0) seedScores[path] = sc
+            }
+        }
+        if (seedScores.isEmpty()) {
+            WorkspaceEngine.pickEntryPath(files.mapValues { (k, v) -> WorkspaceFile(k, v, "") })
+                .takeIf { it.isNotBlank() }
+                ?.let { seedScores[it] = 100 }
+        }
+
+        val orderedSeeds = seedScores.entries.sortedByDescending { it.value }.map { it.key }.take(6)
+
+        // BFS across forward imports, reverse dependents, and shared API links
+        val visitedHop = LinkedHashMap<String, Int>()
+        val roleByPath = HashMap<String, String>()
+        val bfsQueue = ArrayDeque<Pair<String, Int>>()
+        orderedSeeds.forEach { s ->
+            visitedHop[s] = 0
+            roleByPath[s] = "primary"
+            bfsQueue.addLast(s to 0)
+        }
+
+        while (bfsQueue.isNotEmpty() && visitedHop.size < maxNodes) {
+            val (cur, hop) = bfsQueue.removeFirst()
+            if (hop >= boundedDepth) continue
+            val nextHop = hop + 1
+            for (dep in forwardImports[cur].orEmpty()) {
+                if (!visitedHop.containsKey(dep) && visitedHop.size < maxNodes) {
+                    visitedHop[dep] = nextHop
+                    roleByPath[dep] = "dependency"
+                    bfsQueue.addLast(dep to nextHop)
+                }
+            }
+            for (caller in reverseDependents[cur].orEmpty()) {
+                if (!visitedHop.containsKey(caller) && visitedHop.size < maxNodes) {
+                    visitedHop[caller] = nextHop
+                    roleByPath[caller] = "dependent"
+                    bfsQueue.addLast(caller to nextHop)
+                }
+            }
+            // Cross API route links
+            apisByPath[cur].orEmpty().forEach { route ->
+                val stem = route.split('/').filter { it.isNotBlank() && !it.startsWith(":") && !it.startsWith("$") }.take(3).joinToString("/")
+                routeToFiles[stem].orEmpty().forEach { peer ->
+                    if (peer != cur && !visitedHop.containsKey(peer) && visitedHop.size < maxNodes) {
+                        visitedHop[peer] = nextHop
+                        roleByPath[peer] = "api_peer"
+                        bfsQueue.addLast(peer to nextHop)
+                    }
+                }
+            }
+        }
+
+        // Collect exported symbols from primary/seed nodes to pinpoint exact call-site lines across neighbors
+        val tracedSymbolNames = orderedSeeds
+            .flatMap { exportedNamesByPath[it].orEmpty() }
+            .filter { it.length >= 4 }
+            .distinct()
+            .take(18)
+
+        val nodes = visitedHop.entries.map { (path, hop) ->
+            val content = files[path].orEmpty()
+            val spans = spansByPath[path].orEmpty()
+            val matchedSyms = spans.filter { sp ->
+                queryTokens.any { tok -> sp.name.lowercase().contains(tok) || sp.signature.lowercase().contains(tok) }
+            }.ifEmpty { spans.take(15) }.take(25)
+
+            val refLines = mutableListOf<String>()
+            if (content.isNotBlank() && (queryTokens.isNotEmpty() || tracedSymbolNames.isNotEmpty())) {
+                val lines = content.split('\n')
+                val targetTerms = (queryTokens.filter { it.length >= 4 } + tracedSymbolNames).distinct().take(12)
+                for (i in lines.indices) {
+                    if (refLines.size >= 10) break
+                    val ln = lines[i]
+                    if (targetTerms.any { term -> ln.contains(term, ignoreCase = true) }) {
+                        refLines.add("L${i + 1}: ${ln.trim().take(130)}")
+                    }
+                }
+            }
+
+            FeatureTraceNode(
+                path = path,
+                role = roleByPath[path] ?: "related",
+                hop = hop,
+                totalLines = lineCountByPath[path] ?: 0,
+                score = seedScores[path] ?: (50 - hop * 15).coerceAtLeast(10),
+                matchedSymbols = matchedSyms,
+                imports = forwardImports[path].orEmpty().toList().sorted(),
+                importedBy = reverseDependents[path].orEmpty().toList().sorted(),
+                referenceLines = refLines,
+                apiEndpoints = apisByPath[path].orEmpty(),
+            )
+        }.sortedWith(compareBy<FeatureTraceNode> { it.hop }.thenByDescending { it.score })
+
+        val apiLinks = routeToFiles.entries
+            .filter { (_, peers) -> peers.any { it in visitedHop } }
+            .map { (stem, peers) -> "/$stem -> ${peers.sorted().joinToString(", ")}" }
+            .take(15)
+
+        // Smart code bundling: auto-include full content of small/medium nodes and focused symbol slices of huge (>1500 line) files
+        val bundled = mutableListOf<Pair<String, LineReadSlice>>()
+        if (includeCode) {
+            var remainingBundleChars = 90_000
+            for (node in nodes.take(8)) {
+                if (remainingBundleChars < 2000) break
+                val raw = files[node.path] ?: continue
+                if (node.totalLines <= 1200 && raw.length <= minOf(40_000, remainingBundleChars)) {
+                    val slice = formatLineNumberedSlice(
+                        content = raw,
+                        startLine = null,
+                        endLine = null,
+                        maxChars = minOf(40_000, remainingBundleChars),
+                        maxDefaultLines = 1200,
+                    )
+                    bundled.add(node.path to slice)
+                    remainingBundleChars -= slice.content.length
+                } else {
+                    // Massive file (>1200 lines): bundle the primary matched symbol slice if unambiguous
+                    val primarySym = node.matchedSymbols.firstOrNull { sp ->
+                        queryTokens.any { tok -> sp.name.lowercase().contains(tok) }
+                    }
+                    if (primarySym != null) {
+                        val slice = formatLineNumberedSlice(
+                            content = raw,
+                            startLine = (primarySym.startLine - 4).coerceAtLeast(1),
+                            endLine = (primarySym.endLine + 4).coerceAtMost(node.totalLines),
+                            maxChars = minOf(36_000, remainingBundleChars),
+                            maxDefaultLines = 1200,
+                        )
+                        bundled.add(node.path to slice)
+                        remainingBundleChars -= slice.content.length
+                    }
+                }
+            }
+        }
+
+        return FeatureTraceReport(
+            query = cleanQuery,
+            entryFiles = orderedSeeds,
+            nodes = nodes,
+            apiLinks = apiLinks,
+            bundledFiles = bundled,
+        )
+    }
+
+    fun buildWorkspaceArchitectureMap(
+        files: Map<String, WorkspaceFile>,
+        treePaths: List<String> = emptyList(),
+        maxEntries: Int = 24,
+    ): String {
+        val allPaths = (files.keys + treePaths).distinct().sorted()
+        if (allPaths.isEmpty()) return ""
+        val sb = StringBuilder()
+        sb.appendLine("[WORKSPACE ARCHITECTURE MAP — ${files.size} file dimuat / ${allPaths.size} total path]")
+        val priorityPaths = allPaths.sortedBy { p ->
+            when {
+                p == "package.json" || p == "src/App.tsx" || p == "src/App.jsx" || p == "app/page.tsx" -> 0
+                p.startsWith("server/") || p.startsWith("api/") || p.contains("route", ignoreCase = true) -> 1
+                p.startsWith("src/hooks/") || p.startsWith("src/types/") || p.startsWith("src/store/") -> 2
+                else -> 3
+            }
+        }.take(maxEntries)
+        for (p in priorityPaths) {
+            val wf = files[p]
+            if (wf == null) {
+                sb.appendLine("- $p (VM/Repo)")
+            } else {
+                val totalLines = wf.content.count { it == '\n' } + 1
+                val topSyms = extractSymbolSpans(p, wf.content)
+                    .take(5)
+                    .joinToString(", ") { "${it.name}@L${it.startLine}-${it.endLine}" }
+                val symInfo = if (topSyms.isNotBlank()) " | $topSyms" else ""
+                sb.appendLine("- $p (${totalLines}L)$symInfo")
+            }
+        }
+        if (allPaths.size > priorityPaths.size) {
+            sb.appendLine("… (+${allPaths.size - priorityPaths.size} file lain; gunakan `code_trace_feature` atau `workspace_list_files`)")
+        }
+        return sb.toString().trim()
     }
 
     data class PatchHunk(
@@ -922,7 +1334,75 @@ object WorkspaceToolHelpers {
                 }
             }
         }
-        return reverseEdges.mapValues { (_, list) -> list.distinct().sorted().take(12) }
+        return reverseEdges.mapValues { (_, list) -> list.distinct().sorted().take(24) }
+    }
+
+    fun findDependentUsageLines(
+        files: Map<String, WorkspaceFile>,
+        changedPaths: Collection<String>,
+    ): List<String> {
+        val depMap = findFileDependents(files, changedPaths)
+        if (depMap.isEmpty()) return emptyList()
+        val results = linkedSetOf<String>()
+        for ((targetPath, consumers) in depMap) {
+            val exportedSyms = files[targetPath]?.content?.let { extractSymbolSpans(targetPath, it) }
+                ?.map { it.name }
+                ?.filter { it.length >= 4 }
+                ?.take(8)
+                .orEmpty()
+            val fileStem = targetPath.substringAfterLast('/').substringBeforeLast('.')
+            for (consumer in consumers.take(8)) {
+                val cLines = files[consumer]?.content?.split('\n') ?: continue
+                val matchedLines = mutableListOf<Int>()
+                cLines.forEachIndexed { idx, ln ->
+                    if (matchedLines.size < 4 && (
+                            (fileStem.length >= 3 && ln.contains(fileStem)) ||
+                                exportedSyms.any { sym -> ln.contains(sym) }
+                            )
+                    ) {
+                        matchedLines.add(idx + 1)
+                    }
+                }
+                val lineLabel = if (matchedLines.isNotEmpty()) {
+                    " (${matchedLines.joinToString(",") { "L$it" }})"
+                } else {
+                    ""
+                }
+                results.add("$consumer$lineLabel <- $targetPath")
+            }
+        }
+        return results.take(20)
+    }
+
+    fun deriveDiffAwareQaTargets(
+        touchedPaths: Collection<String>,
+        files: Map<String, WorkspaceFile>,
+    ): List<String> {
+        if (touchedPaths.isEmpty()) return emptyList()
+        val targets = linkedSetOf<String>()
+        val dependents = findFileDependents(files, touchedPaths).values.flatten()
+        val allRelevant = (touchedPaths + dependents).distinct()
+        for (p in allRelevant) {
+            val low = p.lowercase()
+            when {
+                low.contains("/pages/") || low.contains("/views/") || low.contains("app/") -> {
+                    val seg = p.substringAfterLast('/').substringBeforeLast('.')
+                        .removeSuffix("Page").removeSuffix("View")
+                    if (seg.equals("App", ignoreCase = true) || seg.equals("page", ignoreCase = true) || seg.equals("index", ignoreCase = true)) {
+                        targets.add("route:/")
+                    } else if (seg.length >= 2) {
+                        targets.add("route:/${seg.lowercase()}")
+                    }
+                }
+                Regex("""\.(tsx|jsx)$""", RegexOption.IGNORE_CASE).containsMatchIn(p) -> {
+                    val comp = p.substringAfterLast('/').substringBeforeLast('.')
+                    if (comp.length >= 3 && comp !in setOf("App", "main", "index")) {
+                        targets.add("component:$comp")
+                    }
+                }
+            }
+        }
+        return targets.take(8)
     }
 
     private val inlineTodoRegex = Regex("""(?:^|[\s;{])(?://|/\*)\s*(?:TODO|FIXME)\b|\.\.\.\s*rest of code""", RegexOption.IGNORE_CASE)

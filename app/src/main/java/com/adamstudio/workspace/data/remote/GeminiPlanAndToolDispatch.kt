@@ -326,6 +326,42 @@ internal suspend fun GeminiEngine.executeAgentTool(
             )
         }
 
+        "code_trace_feature" -> {
+            val query = args.optString("query")
+            val entryPath = if (args.has("entryPath") && !args.isNull("entryPath")) args.optString("entryPath") else null
+            val depth = if (args.has("depth")) args.optInt("depth", 2) else 2
+            val includeCode = args.optBoolean("includeCode", true)
+            pairRes(
+                traceFeatureUnified(
+                    query = query,
+                    entryPath = entryPath,
+                    depth = depth,
+                    includeCode = includeCode,
+                    ws = ws,
+                    attachmentFiles = attachmentFiles,
+                    githubProject = githubProject,
+                    settings = settings,
+                )
+            )
+        }
+
+        "code_read_symbol" -> {
+            val rawPath = args.optString("path")
+            val symbolName = args.optString("symbolName")
+            val contextLines = if (args.has("contextLines")) args.optInt("contextLines", 6) else 6
+            pairRes(
+                readSymbolUnified(
+                    rawPath = rawPath,
+                    symbolName = symbolName,
+                    contextLines = contextLines,
+                    ws = ws,
+                    attachmentFiles = attachmentFiles,
+                    githubProject = githubProject,
+                    settings = settings,
+                )
+            )
+        }
+
         "code_read_lines" -> {
             val rawPath = args.optString("path")
             val startLine = if (args.has("startLine")) args.optInt("startLine") else null
@@ -543,17 +579,20 @@ internal suspend fun GeminiEngine.executeAgentTool(
         "workspace_read_files" -> {
             val reqArr = args.optJSONArray("files") ?: JSONArray()
             val outArr = JSONArray()
-            val maxReadBatch = 6
+            val maxReadBatch = 16
+            val maxTotalBatchChars = 180_000
+            var totalCharsRead = 0
             val skippedPaths = mutableListOf<String>()
             for (i in 0 until reqArr.length()) {
                 val item = reqArr.optJSONObject(i) ?: continue
                 val rawP = item.optString("path")
-                if (i >= maxReadBatch) {
+                if (i >= maxReadBatch || (totalCharsRead >= maxTotalBatchChars && outArr.length() > 0)) {
                     if (rawP.isNotBlank()) skippedPaths.add(WorkspaceEngine.normalizeWorkspacePath(rawP).ifBlank { rawP })
                     continue
                 }
                 val startLine = if (item.has("startLine")) item.optInt("startLine") else null
                 val endLine = if (item.has("endLine")) item.optInt("endLine") else null
+                val remainingChars = (maxTotalBatchChars - totalCharsRead).coerceIn(8_000, 48_000)
                 val (ok, obj) = readLinesUnified(
                     rawPath = rawP,
                     startLine = startLine,
@@ -562,18 +601,21 @@ internal suspend fun GeminiEngine.executeAgentTool(
                     attachmentFiles = attachmentFiles,
                     githubProject = githubProject,
                     settings = settings,
-                    maxChars = 14_000,
-                    maxDefaultLines = 180,
+                    maxChars = remainingChars,
+                    maxDefaultLines = 1200,
                 )
-                if (ok) outArr.put(obj)
+                if (ok) {
+                    totalCharsRead += obj.optString("content").length
+                    outArr.put(obj)
+                }
             }
             val resp = JSONObject()
                 .put("files", outArr)
-                .put("summary", if (skippedPaths.isEmpty()) "Dibaca ${outArr.length()} file" else "Dibaca ${outArr.length()} file (${skippedPaths.size} dilewati: batas maks $maxReadBatch)")
+                .put("summary", if (skippedPaths.isEmpty()) "Dibaca ${outArr.length()} file" else "Dibaca ${outArr.length()} file (${skippedPaths.size} dilewati: batas batch $maxReadBatch)")
             if (skippedPaths.isNotEmpty()) {
                 resp.put("truncated", true)
                 resp.put("skippedPaths", JSONArray(skippedPaths))
-                resp.put("warning", "Maksimal $maxReadBatch file per pemanggilan `workspace_read_files`. Panggil lagi untuk ${skippedPaths.size} file tersisa: ${skippedPaths.joinToString(", ")}")
+                resp.put("warning", "Maksimal $maxReadBatch file / ~180k kar. per pemanggilan `workspace_read_files`. Panggil lagi untuk ${skippedPaths.size} file tersisa: ${skippedPaths.joinToString(", ")}")
             }
             okRes(resp)
         }
@@ -659,6 +701,8 @@ internal suspend fun GeminiEngine.executeAgentTool(
             val nextWs = WorkspaceEngine.upsertWorkspaceFile(ws, p, content)
             onWorkspaceUpdate(nextWs)
             val impacted = WorkspaceToolHelpers.findFileDependents(nextWs.files, listOf(p))[p].orEmpty()
+            val callerRefs = WorkspaceToolHelpers.findDependentUsageLines(nextWs.files, listOf(p))
+            val qaTargets = WorkspaceToolHelpers.deriveDiffAwareQaTargets(listOf(p), nextWs.files)
             val inlineIssues = WorkspaceToolHelpers.checkSingleFileInlineSanity(p, content)
             val resp = JSONObject()
                 .put("ok", true)
@@ -667,6 +711,8 @@ internal suspend fun GeminiEngine.executeAgentTool(
                 .put("syntaxCheckOk", inlineIssues.isEmpty())
                 .put("summary", if (inlineIssues.isEmpty()) "Write $p" else "Write $p (${inlineIssues.size} catatan sintaks/keamanan)")
             if (impacted.isNotEmpty()) resp.put("impactedFiles", JSONArray(impacted))
+            if (callerRefs.isNotEmpty()) resp.put("callerUsages", JSONArray(callerRefs))
+            if (qaTargets.isNotEmpty()) resp.put("qaTargets", JSONArray(qaTargets))
             if (inlineIssues.isNotEmpty()) resp.put("inlineWarnings", JSONArray(inlineIssues))
             okRes(resp)
         }
@@ -681,7 +727,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
             val skippedPaths = mutableListOf<String>()
             val inlineWarnings = mutableListOf<String>()
             val detailsArr = JSONArray()
-            val maxWriteBatch = 8
+            val maxWriteBatch = 16
             for (i in 0 until arr.length()) {
                 val item = arr.optJSONObject(i) ?: continue
                 val p = WorkspaceEngine.normalizeWorkspacePath(item.optString("path"))
@@ -707,6 +753,8 @@ internal suspend fun GeminiEngine.executeAgentTool(
             onWorkspaceUpdate(nextWs)
             val impactedMap = WorkspaceToolHelpers.findFileDependents(nextWs.files, writtenPaths)
             val allImpacted = impactedMap.values.flatten().filterNot { it in writtenPaths }.distinct()
+            val callerRefs = WorkspaceToolHelpers.findDependentUsageLines(nextWs.files, writtenPaths)
+            val qaTargets = WorkspaceToolHelpers.deriveDiffAwareQaTargets(writtenPaths, nextWs.files)
             val resp = JSONObject()
                 .put("ok", true)
                 .put("written", detailsArr)
@@ -720,9 +768,9 @@ internal suspend fun GeminiEngine.executeAgentTool(
                         "Batch write ${writtenPaths.size} file (${skippedPaths.size} file dilewati >$maxWriteBatch)"
                     },
                 )
-            if (allImpacted.isNotEmpty()) {
-                resp.put("impactedFiles", JSONArray(allImpacted))
-            }
+            if (allImpacted.isNotEmpty()) resp.put("impactedFiles", JSONArray(allImpacted))
+            if (callerRefs.isNotEmpty()) resp.put("callerUsages", JSONArray(callerRefs))
+            if (qaTargets.isNotEmpty()) resp.put("qaTargets", JSONArray(qaTargets))
             if (inlineWarnings.isNotEmpty()) {
                 resp.put("inlineWarnings", JSONArray(inlineWarnings.distinct().take(12)))
             }
@@ -763,6 +811,8 @@ internal suspend fun GeminiEngine.executeAgentTool(
                     val nextWs = WorkspaceEngine.upsertWorkspaceFile(ws, p, nextContent)
                     onWorkspaceUpdate(nextWs)
                     val impacted = WorkspaceToolHelpers.findFileDependents(nextWs.files, listOf(p))[p].orEmpty()
+                    val callerRefs = WorkspaceToolHelpers.findDependentUsageLines(nextWs.files, listOf(p))
+                    val qaTargets = WorkspaceToolHelpers.deriveDiffAwareQaTargets(listOf(p), nextWs.files)
                     val inlineIssues = WorkspaceToolHelpers.checkSingleFileInlineSanity(p, nextContent)
                     val hunkLabel = if (patchesArr != null && patchesArr.length() > 1) " (${patchesArr.length()} hunks)" else ""
                     val resp = JSONObject()
@@ -771,6 +821,8 @@ internal suspend fun GeminiEngine.executeAgentTool(
                         .put("syntaxCheckOk", inlineIssues.isEmpty())
                         .put("summary", if (inlineIssues.isEmpty()) "Patched $p$hunkLabel" else "Patched $p$hunkLabel (${inlineIssues.size} catatan sintaks)")
                     if (impacted.isNotEmpty()) resp.put("impactedFiles", JSONArray(impacted))
+                    if (callerRefs.isNotEmpty()) resp.put("callerUsages", JSONArray(callerRefs))
+                    if (qaTargets.isNotEmpty()) resp.put("qaTargets", JSONArray(qaTargets))
                     if (inlineIssues.isNotEmpty()) resp.put("inlineWarnings", JSONArray(inlineIssues))
                     okRes(resp)
                 },
@@ -778,6 +830,115 @@ internal suspend fun GeminiEngine.executeAgentTool(
                     AgentToolResult(false, JSONObject().put("error", err.message ?: "Patch gagal"))
                 },
             )
+        }
+
+        "workspace_patch_files" -> {
+            val arr = args.optJSONArray("files") ?: JSONArray()
+            if (arr.length() == 0) {
+                return AgentToolResult(false, JSONObject().put("error", "Parameter 'files' tidak boleh kosong."))
+            }
+            val maxPatchBatch = 16
+            val stagedEntries = mutableListOf<Pair<String, String>>()
+            val skippedPaths = mutableListOf<String>()
+            val patchFailures = mutableListOf<String>()
+            val inlineWarnings = mutableListOf<String>()
+            val detailsArr = JSONArray()
+
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val p = WorkspaceEngine.normalizeWorkspacePath(item.optString("path"))
+                if (p.isBlank()) continue
+                if (stagedEntries.size >= maxPatchBatch) {
+                    skippedPaths.add(p)
+                    continue
+                }
+                val existing = stagedEntries.lastOrNull { it.first == p }?.second ?: ws.files[p]?.content
+                if (existing == null) {
+                    patchFailures.add("$p: file tidak ditemukan di workspace")
+                    continue
+                }
+                val patchesArr = item.optJSONArray("patches")
+                val res = if (patchesArr != null && patchesArr.length() > 0) {
+                    val hunks = (0 until patchesArr.length()).mapNotNull { idx ->
+                        val h = patchesArr.optJSONObject(idx) ?: return@mapNotNull null
+                        WorkspaceToolHelpers.PatchHunk(
+                            startLine = if (h.has("startLine")) h.optInt("startLine") else null,
+                            endLine = if (h.has("endLine")) h.optInt("endLine") else null,
+                            search = if (h.has("search")) h.optString("search") else null,
+                            replace = h.optString("replace"),
+                        )
+                    }
+                    WorkspaceToolHelpers.applyMultiPatch(existing, hunks)
+                } else {
+                    WorkspaceToolHelpers.applyPatch(
+                        original = existing,
+                        startLine = if (item.has("startLine")) item.optInt("startLine") else null,
+                        endLine = if (item.has("endLine")) item.optInt("endLine") else null,
+                        search = if (item.has("search")) item.optString("search") else null,
+                        replace = item.optString("replace"),
+                    )
+                }
+                res.fold(
+                    onSuccess = { nextContent ->
+                        stagedEntries.add(p to nextContent)
+                        inlineWarnings.addAll(WorkspaceToolHelpers.checkSingleFileInlineSanity(p, nextContent))
+                        detailsArr.put(
+                            JSONObject()
+                                .put("path", p)
+                                .put("lines", nextContent.count { it == '\n' } + 1)
+                                .put("hunks", maxOf(1, patchesArr?.length() ?: 1)),
+                        )
+                    },
+                    onFailure = { err ->
+                        patchFailures.add("$p -> ${err.message ?: "Patch gagal"}")
+                    },
+                )
+            }
+
+            if (patchFailures.isNotEmpty()) {
+                return AgentToolResult(
+                    false,
+                    JSONObject()
+                        .put("ok", false)
+                        .put("error", "Batch patch dibatalkan (atomik — 0 file berubah) karena ${patchFailures.size} file gagal:\n${patchFailures.joinToString("\n")}")
+                        .put("failedFiles", JSONArray(patchFailures))
+                        .put("summary", "Batch patch gagal pada ${patchFailures.size} file"),
+                )
+            }
+            if (stagedEntries.isEmpty()) {
+                return AgentToolResult(false, JSONObject().put("error", "Tidak ada patch valid untuk diterapkan."))
+            }
+
+            val nextWs = WorkspaceEngine.mergeWorkspaceFiles(ws, stagedEntries)
+            onWorkspaceUpdate(nextWs)
+            val patchedPaths = stagedEntries.map { it.first }.distinct()
+            val impactedMap = WorkspaceToolHelpers.findFileDependents(nextWs.files, patchedPaths)
+            val allImpacted = impactedMap.values.flatten().filterNot { it in patchedPaths }.distinct()
+            val callerRefs = WorkspaceToolHelpers.findDependentUsageLines(nextWs.files, patchedPaths)
+            val qaTargets = WorkspaceToolHelpers.deriveDiffAwareQaTargets(patchedPaths, nextWs.files)
+            val resp = JSONObject()
+                .put("ok", true)
+                .put("patched", detailsArr)
+                .put("count", patchedPaths.size)
+                .put("syntaxCheckOk", inlineWarnings.isEmpty())
+                .put(
+                    "summary",
+                    if (skippedPaths.isEmpty()) {
+                        "Batch patch ${patchedPaths.size} file (${patchedPaths.joinToString(", ").take(70)})"
+                    } else {
+                        "Batch patch ${patchedPaths.size} file (${skippedPaths.size} dilewati >$maxPatchBatch)"
+                    },
+                )
+            if (allImpacted.isNotEmpty()) resp.put("impactedFiles", JSONArray(allImpacted))
+            if (callerRefs.isNotEmpty()) resp.put("callerUsages", JSONArray(callerRefs))
+            if (qaTargets.isNotEmpty()) resp.put("qaTargets", JSONArray(qaTargets))
+            if (inlineWarnings.isNotEmpty()) resp.put("inlineWarnings", JSONArray(inlineWarnings.distinct().take(12)))
+            if (skippedPaths.isNotEmpty()) {
+                resp.put("truncated", true)
+                resp.put("skippedPaths", JSONArray(skippedPaths))
+                resp.put("warning", "Maksimal $maxPatchBatch file per pemanggilan `workspace_patch_files`. Panggil lagi untuk: ${skippedPaths.joinToString(", ")}")
+            }
+            okRes(resp)
         }
 
         "workspace_delete_file" -> {

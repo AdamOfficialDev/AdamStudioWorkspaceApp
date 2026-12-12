@@ -55,62 +55,70 @@ internal suspend fun GeminiEngine.buildPreFlightCodeHints(
     attachmentFiles: Map<String, String>,
     settings: AppSettings,
 ): String {
-    val candidates = WorkspaceToolHelpers.extractPreFlightQueryCandidates(prompt)
-    if (candidates.isEmpty()) return ""
     val inMemory = buildCombinedInMemoryFileMap(workspace, githubProject, attachmentFiles)
     val treePaths = ((workspace?.vmFileTree.orEmpty()) + (githubProject?.treePaths.orEmpty())).distinct()
+    val candidates = WorkspaceToolHelpers.extractPreFlightQueryCandidates(prompt)
     val symbolLines = linkedSetOf<String>()
     val hitLines = linkedSetOf<String>()
     val fileLines = linkedSetOf<String>()
-
-    withTimeoutOrNull(1800L) {
-        for (cand in candidates.take(3)) {
-            val localRep = WorkspaceToolHelpers.locateInFiles(
-                query = cand,
-                files = inMemory,
-                treePaths = treePaths,
-                kind = "all",
-                maxHits = 6,
-            )
-            localRep.symbolHits.take(4).forEach { sp ->
-                symbolLines.add("- ${sp.path}:L${sp.startLine}-L${sp.endLine} (${sp.kind} ${sp.name})")
-            }
-            localRep.lineHits.take(4).forEach { h ->
-                val enc = h.enclosingSymbol?.let { " di $it" }.orEmpty()
-                hitLines.add("- ${h.path}:L${h.line}$enc")
-            }
-            localRep.fileHits.take(4).forEach { f ->
-                fileLines.add("- $f")
-            }
+    val archMap = workspace?.files?.let { filesMap ->
+        if (filesMap.isNotEmpty() || treePaths.isNotEmpty()) {
+            WorkspaceToolHelpers.buildWorkspaceArchitectureMap(filesMap, treePaths, maxEntries = 20)
+        } else {
+            ""
         }
+    }.orEmpty()
 
-        val sbId = workspace?.daytonaSandboxId
-        val vmHasMore = !sbId.isNullOrBlank() && settings.daytonaApiKey.isNotBlank() &&
-            (workspace.vmFileTree.size > workspace.files.size || symbolLines.isEmpty())
-        if (vmHasMore) {
-            for (cand in candidates.take(2)) {
-                daytonaClient.locateCodeInSandbox(
-                    sandboxId = sbId,
+    if (candidates.isNotEmpty()) {
+        withTimeoutOrNull(1800L) {
+            for (cand in candidates.take(4)) {
+                val localRep = WorkspaceToolHelpers.locateInFiles(
                     query = cand,
+                    files = inMemory,
+                    treePaths = treePaths,
                     kind = "all",
-                    includeSnippet = false,
-                    apiKey = settings.daytonaApiKey,
-                    apiUrl = settings.daytonaApiUrl,
-                ).onSuccess { rawJson ->
-                    runCatching {
-                        val obj = JSONObject(rawJson)
-                        val syms = obj.optJSONArray("symbolHits") ?: JSONArray()
-                        for (i in 0 until minOf(syms.length(), 4)) {
-                            val s = syms.optJSONObject(i) ?: continue
-                            symbolLines.add(
-                                "- ${s.optString("path")}:L${s.optInt("startLine")}-L${s.optInt("endLine")} (${s.optString("kind")} ${s.optString("name")})"
-                            )
-                        }
-                        val lh = obj.optJSONArray("lineHits") ?: JSONArray()
-                        for (i in 0 until minOf(lh.length(), 4)) {
-                            val h = lh.optJSONObject(i) ?: continue
-                            val enc = h.optString("enclosingSymbol").takeIf { it.isNotBlank() }?.let { " di $it" }.orEmpty()
-                            hitLines.add("- ${h.optString("path")}:L${h.optInt("line")}$enc")
+                    maxHits = 8,
+                )
+                localRep.symbolHits.take(4).forEach { sp ->
+                    symbolLines.add("- ${sp.path}:L${sp.startLine}-L${sp.endLine} (${sp.kind} ${sp.name})")
+                }
+                localRep.lineHits.take(4).forEach { h ->
+                    val enc = h.enclosingSymbol?.let { " di $it" }.orEmpty()
+                    hitLines.add("- ${h.path}:L${h.line}$enc")
+                }
+                localRep.fileHits.take(4).forEach { f ->
+                    fileLines.add("- $f")
+                }
+            }
+
+            val sbId = workspace?.daytonaSandboxId
+            val vmHasMore = !sbId.isNullOrBlank() && settings.daytonaApiKey.isNotBlank() &&
+                (workspace.vmFileTree.size > workspace.files.size || symbolLines.isEmpty())
+            if (vmHasMore) {
+                for (cand in candidates.take(2)) {
+                    daytonaClient.locateCodeInSandbox(
+                        sandboxId = sbId,
+                        query = cand,
+                        kind = "all",
+                        includeSnippet = false,
+                        apiKey = settings.daytonaApiKey,
+                        apiUrl = settings.daytonaApiUrl,
+                    ).onSuccess { rawJson ->
+                        runCatching {
+                            val obj = JSONObject(rawJson)
+                            val syms = obj.optJSONArray("symbolHits") ?: JSONArray()
+                            for (i in 0 until minOf(syms.length(), 4)) {
+                                val s = syms.optJSONObject(i) ?: continue
+                                symbolLines.add(
+                                    "- ${s.optString("path")}:L${s.optInt("startLine")}-L${s.optInt("endLine")} (${s.optString("kind")} ${s.optString("name")})"
+                                )
+                            }
+                            val lh = obj.optJSONArray("lineHits") ?: JSONArray()
+                            for (i in 0 until minOf(lh.length(), 4)) {
+                                val h = lh.optJSONObject(i) ?: continue
+                                val enc = h.optString("enclosingSymbol").takeIf { it.isNotBlank() }?.let { " di $it" }.orEmpty()
+                                hitLines.add("- ${h.optString("path")}:L${h.optInt("line")}$enc")
+                            }
                         }
                     }
                 }
@@ -118,23 +126,29 @@ internal suspend fun GeminiEngine.buildPreFlightCodeHints(
         }
     }
 
-    if (symbolLines.isEmpty() && hitLines.isEmpty() && fileLines.isEmpty()) return ""
+    if (symbolLines.isEmpty() && hitLines.isEmpty() && fileLines.isEmpty() && archMap.isBlank()) return ""
     return buildString {
-        appendLine("[PRE-FLIGHT CODE LOCATION HINTS — LOKASI BARIS TERVERIFIKASI]")
-        appendLine("Kandidat simbol/file terdeteksi dari pertanyaan user: ${candidates.joinToString(", ")}")
-        if (symbolLines.isNotEmpty()) {
-            appendLine("Simbol:")
-            symbolLines.take(8).forEach { appendLine(it) }
+        if (archMap.isNotBlank()) {
+            appendLine(archMap)
+            appendLine()
         }
-        if (hitLines.isNotEmpty()) {
-            appendLine("Baris cocok:")
-            hitLines.take(8).forEach { appendLine(it) }
+        if (symbolLines.isNotEmpty() || hitLines.isNotEmpty() || fileLines.isNotEmpty()) {
+            appendLine("[PRE-FLIGHT CODE LOCATION HINTS — LOKASI BARIS TERVERIFIKASI]")
+            appendLine("Kandidat simbol/fitur dari prompt user: ${candidates.joinToString(", ")}")
+            if (symbolLines.isNotEmpty()) {
+                appendLine("Simbol:")
+                symbolLines.take(10).forEach { appendLine(it) }
+            }
+            if (hitLines.isNotEmpty()) {
+                appendLine("Baris cocok:")
+                hitLines.take(10).forEach { appendLine(it) }
+            }
+            if (fileLines.isNotEmpty()) {
+                appendLine("File kandidat:")
+                fileLines.take(8).forEach { appendLine(it) }
+            }
+            appendLine("Gunakan `code_trace_feature(query=...)` untuk memetakan graf ketergantungan lintas file, `code_read_symbol` untuk membaca simbol spesifik di file ribuan baris, atau `workspace_read_files` untuk membaca banyak file sekaligus.")
         }
-        if (fileLines.isNotEmpty()) {
-            appendLine("File kandidat:")
-            fileLines.take(6).forEach { appendLine(it) }
-        }
-        appendLine("Langsung baca rentang baris terkait memakai `code_read_lines(path, startLine, endLine)` atau `code_outline(path)`.")
     }.trim()
 }
 
@@ -340,8 +354,8 @@ internal suspend fun GeminiEngine.readLinesUnified(
     attachmentFiles: Map<String, String>,
     githubProject: GitHubProjectContext?,
     settings: AppSettings,
-    maxChars: Int = 28_000,
-    maxDefaultLines: Int = 260,
+    maxChars: Int = 72_000,
+    maxDefaultLines: Int = 1500,
 ): Pair<Boolean, JSONObject> {
     val p = WorkspaceEngine.normalizeWorkspacePath(rawPath)
     val localText = ws.files[p]?.content
@@ -381,6 +395,7 @@ internal suspend fun GeminiEngine.readLinesUnified(
             apiUrl = settings.daytonaApiUrl,
         )
         vmRead.getOrNull()?.let { (rawSlice, totalLines) ->
+            val effectiveMaxChars = if (hasExplicitRange) maxOf(maxChars, 110_000) else maxChars
             val rawLines = rawSlice.trimEnd('\n').let { if (it.isEmpty()) emptyList() else it.split('\n') }
             val width = maxOf(3, totalLines.toString().length)
             val sb = StringBuilder()
@@ -389,7 +404,7 @@ internal suspend fun GeminiEngine.readLinesUnified(
             for ((idx, ln) in rawLines.withIndex()) {
                 val lineNo = reqStart + idx
                 val formatted = "${lineNo.toString().padStart(width, ' ')}| $ln"
-                if (sb.length + formatted.length + 1 > maxChars && sb.isNotEmpty()) {
+                if (sb.length + formatted.length + 1 > effectiveMaxChars && sb.isNotEmpty()) {
                     truncated = true
                     break
                 }
@@ -416,7 +431,7 @@ internal suspend fun GeminiEngine.readLinesUnified(
                         val syms = JSONObject(outlineRaw).optJSONArray("symbols")
                         if (syms != null && syms.length() > 0) {
                             val limited = JSONArray()
-                            for (i in 0 until minOf(syms.length(), 90)) limited.put(syms.getString(i))
+                            for (i in 0 until minOf(syms.length(), 120)) limited.put(syms.getString(i))
                             out.put("outlineMap", limited)
                         }
                     }
@@ -445,5 +460,188 @@ internal suspend fun GeminiEngine.readLinesUnified(
         .put("content", slice.content)
         .put("summary", "$p (L${slice.startLine}-L${slice.endLine}/${slice.totalLines})")
     if (slice.outlineMap.isNotEmpty()) out.put("outlineMap", JSONArray(slice.outlineMap))
+    return true to out
+}
+
+internal suspend fun GeminiEngine.readSymbolUnified(
+    rawPath: String,
+    symbolName: String,
+    contextLines: Int = 6,
+    ws: VirtualWorkspace,
+    attachmentFiles: Map<String, String>,
+    githubProject: GitHubProjectContext?,
+    settings: AppSettings,
+): Pair<Boolean, JSONObject> {
+    val p = WorkspaceEngine.normalizeWorkspacePath(rawPath)
+    val q = symbolName.trim()
+    if (p.isBlank() || q.isBlank()) {
+        return false to JSONObject().put("error", "Parameter 'path' dan 'symbolName' wajib diisi.")
+    }
+
+    val localText = ws.files[p]?.content
+        ?: attachmentFiles[rawPath.trim()]
+        ?: attachmentFiles[p]
+    val textToSearch = localText ?: githubProject?.let {
+        gitHubClient.fetchRawFile(it.owner, it.repo, it.branch, p, settings.githubToken)
+    }
+
+    if (textToSearch != null) {
+        val symRes = WorkspaceToolHelpers.readSymbolSlice(p, textToSearch, q, contextLines)
+            ?: run {
+                val available = WorkspaceToolHelpers.extractSymbolSpans(p, textToSearch)
+                    .take(30)
+                    .map { "${it.name}@L${it.startLine}-${it.endLine}" }
+                return false to JSONObject()
+                    .put("error", "Simbol '$q' tidak ditemukan di $p")
+                    .put("availableSymbols", JSONArray(available))
+            }
+        val out = JSONObject()
+            .put("path", p)
+            .put("symbol", symRes.symbol.name)
+            .put("kind", symRes.symbol.kind)
+            .put("symbolStartLine", symRes.symbol.startLine)
+            .put("symbolEndLine", symRes.symbol.endLine)
+            .put("startLine", symRes.slice.startLine)
+            .put("endLine", symRes.slice.endLine)
+            .put("totalLines", symRes.slice.totalLines)
+            .put("truncated", symRes.slice.truncated)
+            .put("content", symRes.slice.content)
+            .put("summary", "${symRes.symbol.name} di $p (L${symRes.symbol.startLine}-L${symRes.symbol.endLine}/${symRes.slice.totalLines})")
+        if (symRes.importsHeader.isNotBlank()) out.put("importsHeader", symRes.importsHeader)
+        return true to out
+    }
+
+    val sbId = ws.daytonaSandboxId
+    if (!sbId.isNullOrBlank() && settings.daytonaApiKey.isNotBlank()) {
+        val vmRes = daytonaClient.readSymbolInSandbox(
+            sandboxId = sbId,
+            filePath = p,
+            symbolName = q,
+            contextLines = contextLines,
+            apiKey = settings.daytonaApiKey,
+            apiUrl = settings.daytonaApiUrl,
+        )
+        vmRes.getOrNull()?.let { rawJson ->
+            runCatching {
+                val obj = JSONObject(rawJson)
+                if (obj.optBoolean("ok", false)) {
+                    obj.put("summary", "${obj.optString("symbol")} di $p (L${obj.optInt("symbolStartLine")}-L${obj.optInt("symbolEndLine")}/${obj.optInt("totalLines")})")
+                    return true to obj
+                }
+                return false to obj
+            }
+        }
+    }
+
+    return false to JSONObject().put("error", "File tidak ditemukan: $rawPath")
+}
+
+internal suspend fun GeminiEngine.traceFeatureUnified(
+    query: String,
+    entryPath: String?,
+    depth: Int,
+    includeCode: Boolean,
+    ws: VirtualWorkspace,
+    attachmentFiles: Map<String, String>,
+    githubProject: GitHubProjectContext?,
+    settings: AppSettings,
+): Pair<Boolean, JSONObject> {
+    val q = query.trim()
+    val cleanEntry = entryPath?.let { WorkspaceEngine.normalizeWorkspacePath(it) }?.takeIf { it.isNotBlank() }
+    if (q.isEmpty() && cleanEntry == null) {
+        return false to JSONObject().put("error", "Isi minimal parameter 'query' atau 'entryPath'.")
+    }
+    val combined = buildCombinedInMemoryFileMap(ws, githubProject, attachmentFiles)
+    val treePaths = (ws.vmFileTree + githubProject?.treePaths.orEmpty()).distinct()
+    val localTrace = WorkspaceToolHelpers.traceFeatureGraph(
+        query = q,
+        files = combined,
+        treePaths = treePaths,
+        entryPath = cleanEntry,
+        depth = depth,
+        includeCode = includeCode,
+    )
+
+    val nodesArr = JSONArray()
+    localTrace.nodes.forEach { n ->
+        val symsArr = JSONArray().apply {
+            n.matchedSymbols.forEach { sp ->
+                put(
+                    JSONObject()
+                        .put("name", sp.name)
+                        .put("kind", sp.kind)
+                        .put("startLine", sp.startLine)
+                        .put("endLine", sp.endLine),
+                )
+            }
+        }
+        nodesArr.put(
+            JSONObject()
+                .put("path", n.path)
+                .put("role", n.role)
+                .put("hop", n.hop)
+                .put("totalLines", n.totalLines)
+                .put("symbols", symsArr)
+                .put("imports", JSONArray(n.imports))
+                .put("importedBy", JSONArray(n.importedBy))
+                .put("referenceLines", JSONArray(n.referenceLines))
+                .put("apiEndpoints", JSONArray(n.apiEndpoints)),
+        )
+    }
+
+    val bundledArr = JSONArray()
+    localTrace.bundledFiles.forEach { (p, slice) ->
+        bundledArr.put(
+            JSONObject()
+                .put("path", p)
+                .put("startLine", slice.startLine)
+                .put("endLine", slice.endLine)
+                .put("totalLines", slice.totalLines)
+                .put("truncated", slice.truncated)
+                .put("content", slice.content),
+        )
+    }
+
+    var vmExtraNodes = 0
+    val sbId = ws.daytonaSandboxId
+    if (!sbId.isNullOrBlank() && settings.daytonaApiKey.isNotBlank() &&
+        (ws.vmFileTree.size > ws.files.size || localTrace.nodes.isEmpty())
+    ) {
+        daytonaClient.traceFeatureInSandbox(
+            sandboxId = sbId,
+            query = q,
+            entryPath = cleanEntry.orEmpty(),
+            depth = depth,
+            apiKey = settings.daytonaApiKey,
+            apiUrl = settings.daytonaApiUrl,
+        ).onSuccess { raw ->
+            runCatching {
+                val vmObj = JSONObject(raw)
+                val existingPaths = (0 until nodesArr.length()).mapNotNull { nodesArr.optJSONObject(it)?.optString("path") }.toMutableSet()
+                val vmNodes = vmObj.optJSONArray("nodes") ?: JSONArray()
+                for (i in 0 until vmNodes.length()) {
+                    val vn = vmNodes.optJSONObject(i) ?: continue
+                    val vp = vn.optString("path")
+                    if (vp.isNotBlank() && existingPaths.add(vp) && nodesArr.length() < 24) {
+                        nodesArr.put(vn)
+                        vmExtraNodes += 1
+                    }
+                }
+            }
+        }
+    }
+
+    val out = JSONObject()
+        .put("ok", true)
+        .put("query", q)
+        .put("entryFiles", JSONArray(localTrace.entryFiles))
+        .put("nodes", nodesArr)
+        .put("apiLinks", JSONArray(localTrace.apiLinks))
+        .put("bundledFiles", bundledArr)
+        .put(
+            "summary",
+            "Traced ${nodesArr.length()} file terkait (${bundledArr.length()} dibundle kontennya" +
+                (if (vmExtraNodes > 0) ", +$vmExtraNodes dari VM" else "") + ")",
+        )
     return true to out
 }

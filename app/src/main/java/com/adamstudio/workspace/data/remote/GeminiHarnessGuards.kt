@@ -23,6 +23,7 @@ internal class AgentDoomLoopTracker(
     private var consecutiveSameCount: Int = 0
     private val consecutiveFailuresBySig = HashMap<String, Int>()
     private val totalFailuresBySig = HashMap<String, Int>()
+    private val readCallsByTarget = HashMap<String, Int>()
     private var totalPivotWarnings: Int = 0
 
     fun checkBeforeExecution(toolName: String, args: JSONObject): DoomLoopDecision {
@@ -43,10 +44,35 @@ internal class AgentDoomLoopTracker(
             totalPivotWarnings += 1
             return DoomLoopDecision(
                 action = DoomLoopAction.FORCE_PIVOT,
-                reason = "HARNESS ANTI-DOOM-LOOP: Panggilan `$toolName` identik sudah diulang $nextConsecutive kali berturut-turut. Dilarang mengulang argumen yang sama persis—gunakan tool inspeksi (`code_read_lines`, `sandbox_read_logs`, `code_locate`) atau ubah pendekatan.",
+                reason = "HARNESS ANTI-DOOM-LOOP: Panggilan `$toolName` identik sudah diulang $nextConsecutive kali berturut-turut. Dilarang mengulang argumen yang sama persis—gunakan `code_trace_feature`, `code_read_symbol`, `sandbox_read_logs`, atau langsung lakukan perubahan kode.",
                 repeatCount = nextConsecutive,
             )
         }
+
+        // Catch alternating / sliding-window read thrashing (e.g. A -> B -> A -> B with shifting lines)
+        if (toolName in READ_LOOP_GUARD_TOOLS) {
+            val targetKey = extractReadLoopTargetKey(toolName, args)
+            if (targetKey != null) {
+                val nextTargetReads = (readCallsByTarget[targetKey] ?: 0) + 1
+                readCallsByTarget[targetKey] = nextTargetReads
+                if (nextTargetReads >= 8) {
+                    return DoomLoopDecision(
+                        action = DoomLoopAction.ABORT,
+                        reason = "Eksekusi dihentikan oleh anti-read-loop: `$targetKey` dibaca/ditrace $nextTargetReads kali dalam satu sesi tanpa mutasi.",
+                        repeatCount = nextTargetReads,
+                    )
+                }
+                if (nextTargetReads >= 5) {
+                    totalPivotWarnings += 1
+                    return DoomLoopDecision(
+                        action = DoomLoopAction.FORCE_PIVOT,
+                        reason = "HARNESS ANTI-READ-LOOP: Kamu sudah membaca `$targetKey` sebanyak $nextTargetReads kali tanpa mengeditnya. Gunakan isi yang sudah dibaca di konteks, panggil `code_read_symbol` / `code_trace_feature` 1x, atau langsung terapkan perbaikan dengan `workspace_patch_file` / `workspace_patch_files`.",
+                        repeatCount = nextTargetReads,
+                    )
+                }
+            }
+        }
+
         return DoomLoopDecision(DoomLoopAction.ALLOW, repeatCount = nextConsecutive)
     }
 
@@ -56,17 +82,19 @@ internal class AgentDoomLoopTracker(
             consecutiveFailuresBySig.remove(sig)
             totalFailuresBySig.remove(sig)
             if (toolName in mutatingTools) {
-                // Code state changed, so verify/check/e2e/edit failures from prior revision can be retried cleanly
+                // Code state changed, so verify/check/e2e/edit failures & read counters from prior revision can reset cleanly
                 val keysToClear = consecutiveFailuresBySig.keys.filter { k ->
                     k.startsWith("workspace_verify_project::") ||
                         k.startsWith("sandbox_check_project::") ||
                         k.startsWith("sandbox_e2e_verify::") ||
                         k.startsWith("sandbox_run_command::") ||
                         k.startsWith("workspace_patch_file::") ||
+                        k.startsWith("workspace_patch_files::") ||
                         k.startsWith("workspace_write_file::") ||
                         k.startsWith("workspace_write_files::")
                 }
                 keysToClear.forEach { consecutiveFailuresBySig.remove(it) }
+                readCallsByTarget.clear()
                 totalPivotWarnings = (totalPivotWarnings - 1).coerceAtLeast(0)
                 consecutiveSameCount = 1
             } else if (toolName in setOf("workspace_verify_project", "sandbox_e2e_verify")) {
@@ -95,22 +123,65 @@ internal class AgentDoomLoopTracker(
             totalPivotWarnings += 1
             return DoomLoopDecision(
                 action = DoomLoopAction.FORCE_PIVOT,
-                reason = "HARNESS ANTI-DOOM-LOOP: `$toolName` gagal $nextConsecFail kali berturut-turut dengan argumen yang sama. Hentikan percobaan berulang yang identik! Analisis akar masalah dulu (baca file target via `code_read_lines`, cek log server via `sandbox_read_logs`, atau ubah strategi patch/command).",
+                reason = "HARNESS ANTI-DOOM-LOOP: `$toolName` gagal $nextConsecFail kali berturut-turut dengan argumen yang sama. Hentikan percobaan berulang yang identik! Analisis akar masalah dulu (baca target via `code_read_symbol` / `code_read_lines`, cek log server via `sandbox_read_logs`, atau ubah strategi patch/command).",
                 repeatCount = nextConsecFail,
             )
         }
         return DoomLoopDecision(DoomLoopAction.ALLOW, repeatCount = nextConsecFail)
     }
 
+    private fun extractReadLoopTargetKey(toolName: String, args: JSONObject): String? {
+        return when (toolName) {
+            "code_read_lines", "workspace_read_file", "github_read_file", "code_outline", "workspace_file_outline" -> {
+                val p = args.optString("path").trim()
+                if (p.isNotBlank()) "file:$p" else null
+            }
+            "code_read_symbol" -> {
+                val p = args.optString("path").trim()
+                val s = args.optString("symbolName").ifBlank { args.optString("symbol") }.trim()
+                if (p.isNotBlank() && s.isNotBlank()) "symbol:$p#$s" else if (p.isNotBlank()) "file:$p" else null
+            }
+            "code_locate", "workspace_search", "github_search_code" -> {
+                val q = args.optString("query").ifBlank { args.optString("pattern") }.trim().lowercase()
+                if (q.isNotBlank()) "query:$toolName:$q" else null
+            }
+            "code_trace_feature" -> {
+                val q = args.optString("query").ifBlank { args.optString("featureQuery") }.trim().lowercase()
+                val ep = args.optString("entryPath").trim()
+                when {
+                    q.isNotBlank() && ep.isNotBlank() -> "trace:$q@$ep"
+                    q.isNotBlank() -> "trace:$q"
+                    ep.isNotBlank() -> "trace:$ep"
+                    else -> null
+                }
+            }
+            else -> null
+        }
+    }
+
     companion object {
+        private val READ_LOOP_GUARD_TOOLS = setOf(
+            "code_read_lines",
+            "workspace_read_file",
+            "github_read_file",
+            "code_outline",
+            "workspace_file_outline",
+            "code_read_symbol",
+            "code_locate",
+            "workspace_search",
+            "github_search_code",
+            "code_trace_feature",
+        )
+
         private val DEFAULT_MUTATING_TOOLS = setOf(
             "workspace_init_project", "workspace_write_file", "workspace_write_files",
-            "workspace_patch_file", "workspace_delete_file", "workspace_rollback",
+            "workspace_patch_file", "workspace_patch_files", "workspace_delete_file", "workspace_rollback",
             "sandbox_clone_github", "sandbox_run_command",
         )
 
         private val HIGH_IMPACT_FAILURE_TOOLS = setOf(
             "workspace_patch_file",
+            "workspace_patch_files",
             "workspace_write_file",
             "workspace_write_files",
             "workspace_verify_project",
@@ -176,6 +247,15 @@ internal object GeminiContextCompactor {
         "pageTextPreview",
     )
 
+    private val SOURCE_READ_TOOLS = setOf(
+        "code_read_lines",
+        "workspace_read_file",
+        "workspace_read_files",
+        "code_read_symbol",
+        "code_trace_feature",
+        "github_read_file",
+    )
+
     fun estimateRequestTokens(systemInstruction: String, workingContents: JSONArray): Int {
         var chars = systemInstruction.length
         var imageCount = 0
@@ -204,15 +284,19 @@ internal object GeminiContextCompactor {
         systemInstruction: String = "",
         keepRecentToolRounds: Int = 2,
         keepRecentInlineDataRounds: Int = keepRecentToolRounds,
+        keepRecentCodeReadRounds: Int = keepRecentToolRounds,
         maxContextTokensBudget: Int = 120_000,
     ): TokenCompactionStats {
         val beforeTokens = estimateRequestTokens(systemInstruction, workingContents)
+        val effectiveCodeReadRounds = maxOf(keepRecentToolRounds, keepRecentCodeReadRounds)
         var compactedParts = compactRoundWindow(
             workingContents = workingContents,
             toolTurnIndexPairs = toolTurnIndexPairs,
             keepRecentToolRounds = keepRecentToolRounds,
             keepRecentInlineDataRounds = keepRecentInlineDataRounds,
+            keepRecentCodeReadRounds = effectiveCodeReadRounds,
             maxResponseStringChars = 900,
+            forceCompactCodeReads = false,
         )
 
         var currentTokens = estimateRequestTokens(systemInstruction, workingContents)
@@ -223,7 +307,9 @@ internal object GeminiContextCompactor {
                 toolTurnIndexPairs = toolTurnIndexPairs,
                 keepRecentToolRounds = 1,
                 keepRecentInlineDataRounds = 1,
+                keepRecentCodeReadRounds = 1,
                 maxResponseStringChars = 280,
+                forceCompactCodeReads = true,
             )
             currentTokens = estimateRequestTokens(systemInstruction, workingContents)
         }
@@ -274,16 +360,51 @@ internal object GeminiContextCompactor {
         toolTurnIndexPairs: List<Pair<Int, Int>>,
         keepRecentToolRounds: Int,
         keepRecentInlineDataRounds: Int = keepRecentToolRounds,
+        keepRecentCodeReadRounds: Int = keepRecentToolRounds,
         maxResponseStringChars: Int,
+        forceCompactCodeReads: Boolean = false,
     ): Int {
         val argCutoff = (toolTurnIndexPairs.size - keepRecentToolRounds).coerceAtLeast(0)
         val inlineCutoff = (toolTurnIndexPairs.size - keepRecentInlineDataRounds.coerceAtLeast(1)).coerceAtLeast(0)
+        val codeReadCutoff = (toolTurnIndexPairs.size - keepRecentCodeReadRounds).coerceAtLeast(0)
         val loopLimit = maxOf(argCutoff, inlineCutoff)
         if (loopLimit <= 0) return 0
         var compactedCount = 0
 
+        // Track newest seen paths backwards so superseded reads of an already re-read or mutated file are deduplicated
+        val supersededPathsAtRound = Array(toolTurnIndexPairs.size) { emptySet<String>() }
+        val seenLaterPaths = HashSet<String>()
+        for (i in toolTurnIndexPairs.indices.reversed()) {
+            supersededPathsAtRound[i] = seenLaterPaths.toSet()
+            val (mIdx, uIdx) = toolTurnIndexPairs[i]
+            val mParts = workingContents.optJSONObject(mIdx)?.optJSONArray("parts")
+            if (mParts != null) {
+                for (pIdx in 0 until mParts.length()) {
+                    val fc = mParts.optJSONObject(pIdx)?.optJSONObject("functionCall") ?: continue
+                    val fnName = fc.optString("name")
+                    val args = fc.optJSONObject("args") ?: continue
+                    if (fnName in setOf("workspace_write_file", "workspace_patch_file", "workspace_delete_file", "code_read_lines", "workspace_read_file", "github_read_file", "code_read_symbol")) {
+                        args.optString("path").trim().takeIf { it.isNotBlank() }?.let { seenLaterPaths.add(it) }
+                    } else if (fnName in setOf("workspace_write_files", "workspace_patch_files", "workspace_read_files")) {
+                        val arr = args.optJSONArray("files") ?: continue
+                        for (fIdx in 0 until arr.length()) {
+                            arr.optJSONObject(fIdx)?.optString("path")?.trim()?.takeIf { it.isNotBlank() }?.let { seenLaterPaths.add(it) }
+                        }
+                    }
+                }
+            }
+            val uParts = workingContents.optJSONObject(uIdx)?.optJSONArray("parts")
+            if (uParts != null) {
+                for (pIdx in 0 until uParts.length()) {
+                    val resultObj = uParts.optJSONObject(pIdx)?.optJSONObject("functionResponse")?.optJSONObject("response")?.optJSONObject("result") ?: continue
+                    resultObj.optString("path").trim().takeIf { it.isNotBlank() }?.let { seenLaterPaths.add(it) }
+                }
+            }
+        }
+
         for (i in 0 until loopLimit) {
             val (modelIdx, userIdx) = toolTurnIndexPairs[i]
+            val supersededInLaterRound = supersededPathsAtRound[i]
             if (i < argCutoff) {
                 val modelTurn = workingContents.optJSONObject(modelIdx)
                 val modelParts = modelTurn?.optJSONArray("parts")
@@ -332,9 +453,20 @@ internal object GeminiContextCompactor {
                         } else {
                             if (i < argCutoff) {
                                 val fnResp = part.optJSONObject("functionResponse")
+                                val fnName = fnResp?.optString("name").orEmpty()
                                 val resultObj = fnResp?.optJSONObject("response")?.optJSONObject("result")
                                 if (resultObj != null) {
-                                    compactedCount += compactVerboseResultJson(resultObj, maxResponseStringChars)
+                                    val isSourceRead = fnName in SOURCE_READ_TOOLS
+                                    val respPath = resultObj.optString("path").trim()
+                                    val isSuperseded = respPath.isNotBlank() && respPath in supersededInLaterRound
+                                    val preserveCodeRead = isSourceRead && !forceCompactCodeReads && i >= codeReadCutoff && !isSuperseded
+                                    if (!preserveCodeRead) {
+                                        compactedCount += compactVerboseResultJson(
+                                            resultObj = resultObj,
+                                            maxChars = maxResponseStringChars,
+                                            supersededPaths = if (isSourceRead && !forceCompactCodeReads && i >= codeReadCutoff) supersededInLaterRound else null,
+                                        )
+                                    }
                                 }
                             }
                             keptParts.put(part)
@@ -347,7 +479,11 @@ internal object GeminiContextCompactor {
         return compactedCount
     }
 
-    private fun compactVerboseResultJson(resultObj: JSONObject, maxChars: Int): Int {
+    private fun compactVerboseResultJson(
+        resultObj: JSONObject,
+        maxChars: Int,
+        supersededPaths: Set<String>? = null,
+    ): Int {
         var hits = 0
         for (key in VERBOSE_RESULT_KEYS) {
             if (!resultObj.has(key)) continue
@@ -363,9 +499,11 @@ internal object GeminiContextCompactor {
         if (filesArr != null) {
             for (i in 0 until filesArr.length()) {
                 val fObj = filesArr.optJSONObject(i) ?: continue
+                val fPath = fObj.optString("path").trim()
+                if (supersededPaths != null && fPath !in supersededPaths) continue
                 val c = fObj.optString("content")
                 if (c.length > 320 && !c.startsWith("[compacted:")) {
-                    fObj.put("content", "[compacted: ${c.length} kar. — gunakan code_read_lines jika perlu baca ulang]")
+                    fObj.put("content", "[compacted: ${c.length} kar. — versi terbaru tersedia di giliran berikutnya]")
                     hits += 1
                 }
             }
@@ -391,6 +529,8 @@ internal object GeminiContextCompactor {
 
 internal class AgentWorkingScratchpad {
     private val touchedFiles = LinkedHashMap<String, String>()
+    private val inspectedFiles = LinkedHashMap<String, String>()
+    private val affectedQaTargets = linkedSetOf<String>()
     private val verificationNotes = ArrayDeque<String>()
     private val steeringDirectives = mutableListOf<String>()
     private var lastSelfReviewScore: Int? = null
@@ -414,31 +554,105 @@ internal class AgentWorkingScratchpad {
         result: AgentToolResult,
         workspaceAfter: com.adamstudio.workspace.data.model.VirtualWorkspace?,
     ) {
+        if (result.ok) {
+            result.json.optJSONArray("qaTargets")?.let { qaArr ->
+                for (i in 0 until qaArr.length()) {
+                    qaArr.optString(i).trim().takeIf { it.isNotBlank() }?.let {
+                        if (affectedQaTargets.size < 16) affectedQaTargets.add(it)
+                    }
+                }
+            }
+        }
         when (toolName) {
+            "code_read_lines", "workspace_read_file", "github_read_file" -> {
+                if (result.ok) {
+                    val p = com.adamstudio.workspace.domain.WorkspaceEngine.normalizeWorkspacePath(
+                        result.json.optString("path").ifBlank { args.optString("path") },
+                    )
+                    if (p.isNotBlank()) {
+                        val s = result.json.optInt("startLine", 1)
+                        val e = result.json.optInt("endLine", s)
+                        val total = result.json.optInt("totalLines", e)
+                        val trunc = result.json.optBoolean("truncated", false)
+                        inspectedFiles[p] = if (!trunc && s <= 1 && e >= total) "full(${total}L)" else "L$s-$e/${total}L"
+                    }
+                }
+            }
+            "code_read_symbol" -> {
+                if (result.ok) {
+                    val p = com.adamstudio.workspace.domain.WorkspaceEngine.normalizeWorkspacePath(
+                        result.json.optString("path").ifBlank { args.optString("path") },
+                    )
+                    val sym = result.json.optString("symbol").ifBlank { args.optString("symbol") }
+                    val s = result.json.optInt("startLine", 1)
+                    val e = result.json.optInt("endLine", s)
+                    if (p.isNotBlank()) inspectedFiles[p] = "$sym(L$s-$e)"
+                }
+            }
+            "workspace_read_files" -> {
+                if (result.ok) {
+                    val arr = result.json.optJSONArray("files")
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            val item = arr.optJSONObject(i) ?: continue
+                            val p = com.adamstudio.workspace.domain.WorkspaceEngine.normalizeWorkspacePath(item.optString("path"))
+                            if (p.isNotBlank()) {
+                                val s = item.optInt("startLine", 1)
+                                val e = item.optInt("endLine", s)
+                                val total = item.optInt("totalLines", e)
+                                inspectedFiles[p] = if (s <= 1 && e >= total) "full(${total}L)" else "L$s-$e/${total}L"
+                            }
+                        }
+                    }
+                }
+            }
+            "code_trace_feature" -> {
+                if (result.ok) {
+                    val arr = result.json.optJSONArray("nodes")
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            val item = arr.optJSONObject(i) ?: continue
+                            val p = com.adamstudio.workspace.domain.WorkspaceEngine.normalizeWorkspacePath(item.optString("path"))
+                            val total = item.optInt("totalLines", 0)
+                            if (p.isNotBlank() && !inspectedFiles.containsKey(p)) {
+                                inspectedFiles[p] = "traced(${total}L)"
+                            }
+                        }
+                    }
+                }
+            }
             "workspace_write_file", "workspace_patch_file" -> {
                 val p = com.adamstudio.workspace.domain.WorkspaceEngine.normalizeWorkspacePath(args.optString("path"))
                 if (p.isNotBlank() && result.ok) {
                     val lines = workspaceAfter?.files?.get(p)?.content?.let { it.count { ch -> ch == '\n' } + 1 } ?: 0
                     val warnFlag = if (!result.json.optBoolean("syntaxCheckOk", true)) " [WARN: cek sintaks]" else ""
                     touchedFiles[p] = "${if (toolName == "workspace_patch_file") "patched" else "written"} (${lines}L)$warnFlag"
+                    inspectedFiles[p] = "edited(${lines}L)"
                 }
             }
-            "workspace_write_files" -> {
+            "workspace_write_files", "workspace_patch_files" -> {
                 if (result.ok) {
-                    val writtenArr = result.json.optJSONArray("written")
+                    val writtenArr = result.json.optJSONArray("written") ?: result.json.optJSONArray("patched")
+                    val tag = if (toolName == "workspace_patch_files") "patched" else "written"
                     if (writtenArr != null) {
                         for (i in 0 until writtenArr.length()) {
                             val item = writtenArr.optJSONObject(i) ?: continue
                             val p = item.optString("path")
                             val lines = item.optInt("lines", 0)
-                            if (p.isNotBlank()) touchedFiles[p] = "written (${lines}L)"
+                            if (p.isNotBlank()) {
+                                touchedFiles[p] = "$tag (${lines}L)"
+                                inspectedFiles[p] = "edited(${lines}L)"
+                            }
                         }
                     }
                 }
             }
             "workspace_delete_file" -> {
                 val p = com.adamstudio.workspace.domain.WorkspaceEngine.normalizeWorkspacePath(args.optString("path"))
-                if (p.isNotBlank() && result.ok) touchedFiles[p] = "deleted"
+                if (p.isNotBlank() && result.ok) {
+                    touchedFiles[p] = "deleted"
+                    inspectedFiles.remove(p)
+                }
             }
             "workspace_init_project" -> {
                 if (result.ok) {
@@ -504,16 +718,25 @@ internal class AgentWorkingScratchpad {
 
     @Synchronized
     fun renderCompactBlock(checkpointSummary: String? = null): String {
-        if (touchedFiles.isEmpty() && verificationNotes.isEmpty() && steeringDirectives.isEmpty() && checkpointSummary.isNullOrBlank()) {
+        if (touchedFiles.isEmpty() && inspectedFiles.isEmpty() && verificationNotes.isEmpty() && steeringDirectives.isEmpty() && checkpointSummary.isNullOrBlank()) {
             return ""
         }
         return buildString {
             appendLine("[AGENT WORKING SCRATCHPAD — FAKTA TERVERIFIKASI SESI INI]")
+            if (inspectedFiles.isNotEmpty()) {
+                val inspEntries = inspectedFiles.entries.toList()
+                val shown = inspEntries.takeLast(16).joinToString(", ") { "${it.key} [${it.value}]" }
+                val extra = if (inspEntries.size > 16) " (+${inspEntries.size - 16} file)" else ""
+                appendLine("File sudah diinspeksi (jangan baca ulang tanpa perubahan): $shown$extra")
+            }
             if (touchedFiles.isNotEmpty()) {
                 val entries = touchedFiles.entries.toList()
-                val shown = entries.takeLast(14).joinToString(", ") { "${it.key} [${it.value}]" }
-                val extra = if (entries.size > 14) " (+${entries.size - 14} file lain)" else ""
+                val shown = entries.takeLast(16).joinToString(", ") { "${it.key} [${it.value}]" }
+                val extra = if (entries.size > 16) " (+${entries.size - 16} file lain)" else ""
                 appendLine("File tersentuh (${entries.size}): $shown$extra")
+            }
+            if (affectedQaTargets.isNotEmpty()) {
+                appendLine("Target QA terdampak (Diff-Aware): ${affectedQaTargets.take(10).joinToString(", ")}")
             }
             if (verificationNotes.isNotEmpty()) {
                 appendLine("Riwayat verifikasi: ${verificationNotes.joinToString(" | ")}")
@@ -566,12 +789,12 @@ internal class BehavioralVerificationTracker {
             "workspace_write_file", "workspace_patch_file" -> {
                 uiFileRegex.containsMatchIn(args.optString("path"))
             }
-            "workspace_write_files" -> {
+            "workspace_write_files", "workspace_patch_files" -> {
                 val filesArr = args.optJSONArray("files")
                 val argsMatch = filesArr != null && (0 until filesArr.length()).any { idx ->
                     uiFileRegex.containsMatchIn(filesArr.optJSONObject(idx)?.optString("path").orEmpty())
                 }
-                val writtenArr = result.json.optJSONArray("written")
+                val writtenArr = result.json.optJSONArray("written") ?: result.json.optJSONArray("patched")
                 val resMatch = writtenArr != null && (0 until writtenArr.length()).any { idx ->
                     uiFileRegex.containsMatchIn(writtenArr.optJSONObject(idx)?.optString("path").orEmpty())
                 }
@@ -599,7 +822,7 @@ internal class BehavioralVerificationTracker {
     ) {
         val ok = result.ok
         if (ok && (
-                toolName in setOf("workspace_init_project", "workspace_write_file", "workspace_write_files", "workspace_patch_file") ||
+                toolName in setOf("workspace_init_project", "workspace_write_file", "workspace_write_files", "workspace_patch_file", "workspace_patch_files") ||
                     (toolName == "workspace_rollback" && result.json.optBoolean("changed", false))
                 )
         ) {
@@ -693,6 +916,7 @@ internal class BehavioralVerificationTracker {
 internal object GranularReadCacheHelper {
     private val globalWorkspaceReadTools = setOf(
         "code_locate",
+        "code_trace_feature",
         "workspace_list_files",
         "workspace_search",
         "workspace_self_review",
@@ -703,6 +927,7 @@ internal object GranularReadCacheHelper {
     private val pathScopedWorkspaceReadTools = setOf(
         "code_outline",
         "code_read_lines",
+        "code_read_symbol",
         "workspace_file_outline",
         "workspace_read_file",
         "workspace_read_files",
@@ -714,7 +939,7 @@ internal object GranularReadCacheHelper {
                 val p = com.adamstudio.workspace.domain.WorkspaceEngine.normalizeWorkspacePath(args.optString("path"))
                 if (p.isNotBlank()) setOf(p) else null
             }
-            "workspace_write_files" -> {
+            "workspace_write_files", "workspace_patch_files" -> {
                 val out = linkedSetOf<String>()
                 args.optJSONArray("files")?.let { arr ->
                     for (i in 0 until arr.length()) {
@@ -724,7 +949,8 @@ internal object GranularReadCacheHelper {
                         if (p.isNotBlank()) out.add(p)
                     }
                 }
-                result.json.optJSONArray("written")?.let { arr ->
+                val resultArr = result.json.optJSONArray("written") ?: result.json.optJSONArray("patched")
+                resultArr?.let { arr ->
                     for (i in 0 until arr.length()) {
                         val p = com.adamstudio.workspace.domain.WorkspaceEngine.normalizeWorkspacePath(
                             arr.optJSONObject(i)?.optString("path").orEmpty(),

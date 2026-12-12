@@ -11,7 +11,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.json.JSONObject
 import java.net.URLEncoder
 
-private const val CODE_INTEL_VERSION = "v1"
+internal const val CODE_INTEL_VERSION = "v2"
 
 private val adamCodeIntelPy = """
 import ast, base64, json, os, re, shutil, sqlite3, subprocess, sys
@@ -40,25 +40,35 @@ ARROW_RE = re.compile(
 METHOD_RE = re.compile(r'^\s*(?:public\s+|private\s+|protected\s+|static\s+|async\s+)*([A-Za-z_][A-Za-z0-9_${'$'}]*)\s*\([^;{}]*\)\s*(?::\s*[^{]+)?\{')
 GO_RE = re.compile(r'^\s*func\s+(?:\([^)]*\)\s*)?([A-Za-z_][A-Za-z0-9_]*)')
 HEADING_RE = re.compile(r'^\s*(#{1,4})\s+(.+)$')
+IMPORT_RE = re.compile(r'(?:^|\n)\s*(?:import|export)\s+(?:[^\x27"]*?\s+from\s+)?[\x27"]([^\x27"\n]+)[\x27"]|import\(\s*[\x27"]([^\x27"\n]+)[\x27"]\s*\)|require\(\s*[\x27"]([^\x27"\n]+)[\x27"]\s*\)')
+API_ROUTE_RE = re.compile(r'[\x27"`](/(?:api|v[1-9]\d*|auth|graphql)(?:/[A-Za-z0-9_:${'$'}{}.,-]+)*)[\x27"`]')
 SKIP_KW = {"if", "for", "while", "switch", "catch", "when", "return", "else", "try", "synchronized"}
 
 
 def ensure_db():
     conn = sqlite3.connect(DB_PATH)
-    conn.execute("CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, mtime INTEGER, size INTEGER)")
+    conn.execute("CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, mtime INTEGER, size INTEGER, total_lines INTEGER DEFAULT 0)")
+    try:
+        conn.execute("ALTER TABLE files ADD COLUMN total_lines INTEGER DEFAULT 0")
+    except Exception:
+        pass
     conn.execute(
         "CREATE TABLE IF NOT EXISTS symbols ("
         "path TEXT, name TEXT, kind TEXT, signature TEXT, start_line INTEGER, end_line INTEGER)"
     )
+    conn.execute("CREATE TABLE IF NOT EXISTS deps (src_path TEXT, dst_path TEXT)")
+    conn.execute("CREATE TABLE IF NOT EXISTS routes (path TEXT, route TEXT)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_sym_name ON symbols(name)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_sym_path ON symbols(path)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_deps_src ON deps(src_path)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_deps_dst ON deps(dst_path)")
     return conn
 
 
 def find_brace_end(lines, start_idx):
     depth = 0
     seen = False
-    limit = min(len(lines) - 1, start_idx + 600)
+    limit = min(len(lines) - 1, start_idx + 20000)
     for j in range(start_idx, limit + 1):
         ln = lines[j]
         in_str = None
@@ -137,7 +147,7 @@ def extract_symbols(rel_path, text):
                 kw = dm.group(1).lower()
                 sym = dm.group(2)
                 indent = len(raw) - len(raw.lstrip())
-                if not (kw in ("const", "let", "var") and indent >= 4 and not sym.startswith("use") and not sym[0].isupper()):
+                if not (kw in ("const", "let", "var") and indent > 0 and not trimmed.startswith("export ") and not sym.startswith("use") and not sym[0].isupper()):
                     kind = "composable" if ("Composable" in prev_ann and kw in ("fun", "function")) else kw
                     name = sym
             elif gm:
@@ -153,7 +163,31 @@ def extract_symbols(rel_path, text):
             sig = (("@Composable " if "Composable" in prev_ann else "") + trimmed)[:110]
             out.append((rel_path, name, kind, sig, lno, end_l))
         prev_ann = ""
-    return out[:400]
+    return out[:4000]
+
+
+def resolve_import_path(from_path, spec, known_set):
+    if spec.startswith("@/"):
+        base = "src/" + spec[2:]
+    else:
+        parts = from_path.split("/")[:-1]
+        for seg in spec.split("/"):
+            if not seg or seg == ".":
+                continue
+            elif seg == "..":
+                if parts:
+                    parts.pop()
+            else:
+                parts.append(seg)
+        base = "/".join(parts)
+    for cand in (
+        base, base + ".tsx", base + ".ts", base + ".jsx", base + ".js",
+        base + ".json", base + ".css",
+        base + "/index.tsx", base + "/index.ts", base + "/index.jsx", base + "/index.js",
+    ):
+        if cand in known_set:
+            return cand
+    return None
 
 
 def iter_source_files():
@@ -171,7 +205,7 @@ def iter_source_files():
             rel = os.path.relpath(full, APP_ROOT).replace("\\", "/")
             try:
                 st = os.stat(full)
-                if st.st_size > 1_600_000:
+                if st.st_size > 2_000_000:
                     continue
                 yield rel, full, int(st.st_mtime), int(st.st_size)
             except OSError:
@@ -180,10 +214,11 @@ def iter_source_files():
 
 def sync_index(conn):
     existing = {row[0]: (row[1], row[2]) for row in conn.execute("SELECT path, mtime, size FROM files")}
-    seen = set()
+    all_entries = list(iter_source_files())
+    seen = {rel for rel, _, _, _ in all_entries}
     updated = 0
-    for rel, full, mtime, size in iter_source_files():
-        seen.add(rel)
+    pending_imports = []
+    for rel, full, mtime, size in all_entries:
         prev = existing.get(rel)
         if prev == (mtime, size):
             continue
@@ -192,6 +227,7 @@ def sync_index(conn):
                 text = f.read()
         except OSError:
             continue
+        total_lines = len(text.splitlines())
         syms = extract_symbols(rel, text)
         conn.execute("DELETE FROM symbols WHERE path = ?", (rel,))
         if syms:
@@ -199,11 +235,35 @@ def sync_index(conn):
                 "INSERT INTO symbols(path, name, kind, signature, start_line, end_line) VALUES (?, ?, ?, ?, ?, ?)",
                 syms,
             )
-        conn.execute("INSERT OR REPLACE INTO files(path, mtime, size) VALUES (?, ?, ?)", (rel, mtime, size))
+        conn.execute("DELETE FROM routes WHERE path = ?", (rel,))
+        rts = list(dict.fromkeys(m.group(1) for m in API_ROUTE_RE.finditer(text)))
+        if rts:
+            conn.executemany("INSERT INTO routes(path, route) VALUES (?, ?)", [(rel, r) for r in rts[:30]])
+        specs = []
+        for m in IMPORT_RE.finditer(text):
+            sp = (m.group(1) or m.group(2) or m.group(3) or "").strip()
+            if sp.startswith(".") or sp.startswith("@/"):
+                specs.append(sp)
+        pending_imports.append((rel, specs))
+        conn.execute(
+            "INSERT OR REPLACE INTO files(path, mtime, size, total_lines) VALUES (?, ?, ?, ?)",
+            (rel, mtime, size, total_lines),
+        )
         updated += 1
+    for rel, specs in pending_imports:
+        conn.execute("DELETE FROM deps WHERE src_path = ?", (rel,))
+        edges = []
+        for sp in specs:
+            dst = resolve_import_path(rel, sp, seen)
+            if dst and dst != rel:
+                edges.append((rel, dst))
+        if edges:
+            conn.executemany("INSERT INTO deps(src_path, dst_path) VALUES (?, ?)", list(dict.fromkeys(edges)))
     removed = [p for p in existing if p not in seen]
     for p in removed:
         conn.execute("DELETE FROM symbols WHERE path = ?", (p,))
+        conn.execute("DELETE FROM deps WHERE src_path = ? OR dst_path = ?", (p, p))
+        conn.execute("DELETE FROM routes WHERE path = ?", (p,))
         conn.execute("DELETE FROM files WHERE path = ?", (p,))
     conn.commit()
     return len(seen), updated
@@ -357,7 +417,112 @@ def handle_outline(payload):
         lbl = f"L{s}-L{e}: {sig}" if e > s else f"L{s}: {sig}"
         if not q or q in lbl.lower() or q in name.lower():
             out.append(lbl)
-    print(json.dumps({"ok": True, "path": rel, "totalLines": len(text.splitlines()), "symbols": out[:180]}, ensure_ascii=False))
+    print(json.dumps({"ok": True, "path": rel, "totalLines": len(text.splitlines()), "symbols": out[:300]}, ensure_ascii=False))
+
+
+def handle_read_symbol(payload):
+    rel = (payload.get("path") or "").strip().lstrip("/")
+    sym_q = (payload.get("symbolName") or "").strip()
+    ctx = max(0, min(30, int(payload.get("contextLines", 6) or 6)))
+    full = os.path.join(APP_ROOT, rel)
+    if not os.path.isfile(full):
+        print(json.dumps({"ok": False, "error": f"File tidak ditemukan di VM: {rel}"}))
+        return
+    with open(full, "r", encoding="utf-8", errors="ignore") as f:
+        text = f.read()
+    lines = text.splitlines()
+    syms = extract_symbols(rel, text)
+    ql = sym_q.lower()
+    matched = next((s for s in syms if s[1].lower() == ql), None)
+    if matched is None:
+        matched = next((s for s in syms if s[1].lower().startswith(ql)), None)
+    if matched is None:
+        matched = next((s for s in syms if ql in s[1].lower() or ql in s[3].lower()), None)
+    if matched is None:
+        print(json.dumps({"ok": False, "error": f"Simbol '{sym_q}' tidak ditemukan di {rel}", "availableSymbols": [f"{s[1]}@L{s[4]}-{s[5]}" for s in syms[:30]]}, ensure_ascii=False))
+        return
+    s_line = max(1, matched[4] - ctx)
+    e_line = min(len(lines), matched[5] + ctx)
+    width = max(3, len(str(len(lines))))
+    slice_lines = [f"{str(i + 1).rjust(width)}| {lines[i]}" for i in range(s_line - 1, e_line)]
+    body = "\n".join(slice_lines)[:90000]
+    imports_hdr = "\n".join(f"{i + 1}| {ln}" for i, ln in enumerate(lines[:40]) if ln.lstrip().startswith(("import ", "from ", "package ")))
+    print(json.dumps({
+        "ok": True,
+        "path": rel,
+        "symbol": matched[1],
+        "kind": matched[2],
+        "symbolStartLine": matched[4],
+        "symbolEndLine": matched[5],
+        "startLine": s_line,
+        "endLine": e_line,
+        "totalLines": len(lines),
+        "importsHeader": imports_hdr if s_line > 15 else "",
+        "content": body,
+    }, ensure_ascii=False))
+
+
+def handle_trace(payload):
+    conn = ensure_db()
+    total_files, _ = sync_index(conn)
+    query = (payload.get("query") or "").strip()
+    entry_path = (payload.get("entryPath") or "").strip().lstrip("/")
+    depth = max(1, min(3, int(payload.get("depth", 2) or 2)))
+    toks = [t.lower() for t in re.findall(r"[A-Za-z0-9_/-]{3,}", query)]
+    seeds = {}
+    if entry_path:
+        row = conn.execute("SELECT path FROM files WHERE path = ?", (entry_path,)).fetchone()
+        if row:
+            seeds[entry_path] = 500
+    all_files = conn.execute("SELECT path, total_lines FROM files").fetchall()
+    tlines = {p: (tl or 0) for p, tl in all_files}
+    for (p, _) in all_files:
+        sc = seeds.get(p, 0)
+        pl = p.lower()
+        for t in toks:
+            if t in pl:
+                sc += 70
+        if sc > 0:
+            seeds[p] = sc
+    for t in toks[:6]:
+        for (p, nm, s, e) in conn.execute(
+            "SELECT path, name, start_line, end_line FROM symbols WHERE LOWER(name) LIKE ? LIMIT 30", (f"%{t}%",)
+        ):
+            seeds[p] = seeds.get(p, 0) + (110 if nm.lower() == t else 50)
+        for (p, rt) in conn.execute("SELECT path, route FROM routes WHERE LOWER(route) LIKE ? LIMIT 20", (f"%{t}%",)):
+            seeds[p] = seeds.get(p, 0) + 75
+    ordered = [p for p, _ in sorted(seeds.items(), key=lambda x: -x[1])[:6]]
+    visited = {p: 0 for p in ordered}
+    roles = {p: "primary" for p in ordered}
+    q = [(p, 0) for p in ordered]
+    while q and len(visited) < 18:
+        cur, hop = q.pop(0)
+        if hop >= depth:
+            continue
+        for (dst,) in conn.execute("SELECT dst_path FROM deps WHERE src_path = ?", (cur,)):
+            if dst not in visited and len(visited) < 18:
+                visited[dst] = hop + 1
+                roles[dst] = "dependency"
+                q.append((dst, hop + 1))
+        for (src,) in conn.execute("SELECT src_path FROM deps WHERE dst_path = ?", (cur,)):
+            if src not in visited and len(visited) < 18:
+                visited[src] = hop + 1
+                roles[src] = "dependent"
+                q.append((src, hop + 1))
+    nodes = []
+    for p, hop in visited.items():
+        syms = [
+            {"name": r[0], "kind": r[1], "signature": r[2], "startLine": r[3], "endLine": r[4]}
+            for r in conn.execute("SELECT name, kind, signature, start_line, end_line FROM symbols WHERE path = ? LIMIT 25", (p,))
+        ]
+        imps = [r[0] for r in conn.execute("SELECT dst_path FROM deps WHERE src_path = ?", (p,))]
+        imp_by = [r[0] for r in conn.execute("SELECT src_path FROM deps WHERE dst_path = ?", (p,))]
+        rts = [r[0] for r in conn.execute("SELECT route FROM routes WHERE path = ?", (p,))]
+        nodes.append({
+            "path": p, "role": roles[p], "hop": hop, "totalLines": tlines.get(p, 0),
+            "symbols": syms, "imports": imps, "importedBy": imp_by, "apiEndpoints": rts,
+        })
+    print(json.dumps({"ok": True, "indexedFiles": total_files, "entryFiles": ordered, "nodes": nodes}, ensure_ascii=False))
 
 
 if __name__ == "__main__":
@@ -372,6 +537,12 @@ if __name__ == "__main__":
     elif mode == "outline":
         data = json.loads(base64.b64decode(sys.argv[2]).decode("utf-8"))
         handle_outline(data)
+    elif mode == "read_symbol":
+        data = json.loads(base64.b64decode(sys.argv[2]).decode("utf-8"))
+        handle_read_symbol(data)
+    elif mode == "trace":
+        data = json.loads(base64.b64decode(sys.argv[2]).decode("utf-8"))
+        handle_trace(data)
 """.trimIndent()
 
 private fun normalizePrettyPwd(rawPwd: String, fallback: String): String {
@@ -966,5 +1137,61 @@ internal suspend fun DaytonaClient.outlineFileInSandboxImpl(
         apiUrl = apiUrl,
     )
     if (res.exitCode != 0) error(res.output.ifBlank { "Gagal outline file di VM" })
+    res.output.trim()
+}
+
+internal suspend fun DaytonaClient.readSymbolInSandboxImpl(
+    sandboxId: String,
+    toolboxBaseUrl: String? = null,
+    filePath: String,
+    symbolName: String,
+    contextLines: Int = 6,
+    apiKey: String,
+    apiUrl: String? = null,
+): Result<String> = suspendRunCatching {
+    val tb = ensureCodeIntelScript(sandboxId, toolboxBaseUrl, apiKey, apiUrl)
+    val payloadJson = JSONObject()
+        .put("path", filePath)
+        .put("symbolName", symbolName)
+        .put("contextLines", contextLines)
+        .toString()
+    val payloadB64 = toB64(payloadJson)
+    val res = execCommand(
+        sandboxId = sandboxId,
+        toolboxBaseUrl = tb,
+        command = "python3 /tmp/.adam_code_intel.py read_symbol '$payloadB64'",
+        timeoutSec = 25,
+        apiKey = apiKey,
+        apiUrl = apiUrl,
+    )
+    if (res.exitCode != 0) error(res.output.ifBlank { "Gagal read_symbol di VM" })
+    res.output.trim()
+}
+
+internal suspend fun DaytonaClient.traceFeatureInSandboxImpl(
+    sandboxId: String,
+    toolboxBaseUrl: String? = null,
+    query: String,
+    entryPath: String = "",
+    depth: Int = 2,
+    apiKey: String,
+    apiUrl: String? = null,
+): Result<String> = suspendRunCatching {
+    val tb = ensureCodeIntelScript(sandboxId, toolboxBaseUrl, apiKey, apiUrl)
+    val payloadJson = JSONObject()
+        .put("query", query)
+        .put("entryPath", entryPath)
+        .put("depth", depth)
+        .toString()
+    val payloadB64 = toB64(payloadJson)
+    val res = execCommand(
+        sandboxId = sandboxId,
+        toolboxBaseUrl = tb,
+        command = "python3 /tmp/.adam_code_intel.py trace '$payloadB64'",
+        timeoutSec = 25,
+        apiKey = apiKey,
+        apiUrl = apiUrl,
+    )
+    if (res.exitCode != 0) error(res.output.ifBlank { "Gagal trace feature di VM" })
     res.output.trim()
 }
