@@ -299,6 +299,7 @@ class GeminiEngine(
                 workingContents = workingContents,
                 toolTurnIndexPairs = toolTurnIndexPairs,
                 keepRecentToolRounds = 2,
+                keepRecentInlineDataRounds = 1,
                 systemInstruction = sysPrompt,
             )
             val roundTools = if (clarificationEmitted || !declarationsEnabled) null else activeDeclarations
@@ -729,6 +730,7 @@ class GeminiEngine(
         workingContents: JSONArray,
         toolTurnIndexPairs: List<Pair<Int, Int>>,
         keepRecentToolRounds: Int = 2,
+        keepRecentInlineDataRounds: Int = keepRecentToolRounds,
         systemInstruction: String = "",
         maxContextTokensBudget: Int = 120_000,
     ) {
@@ -737,6 +739,7 @@ class GeminiEngine(
             toolTurnIndexPairs = toolTurnIndexPairs,
             systemInstruction = systemInstruction,
             keepRecentToolRounds = keepRecentToolRounds,
+            keepRecentInlineDataRounds = keepRecentInlineDataRounds,
             maxContextTokensBudget = maxContextTokensBudget,
         )
     }

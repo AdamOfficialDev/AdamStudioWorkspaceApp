@@ -528,31 +528,28 @@ internal suspend fun DaytonaClient.execShellWithCwdStreamingImpl(
     val startedMs = System.currentTimeMillis()
     val maxWaitMs = timeoutSec.coerceIn(30, 600) * 1000L
     var lastEmitted = ""
+    var lastByteOffset = 0L
+    val rollingLog = StringBuilder()
     var finalExitCode = 1
-    var finalOutput = ""
     var nextCwd = currentCwd
     var pollIndex = 0
 
     try {
         while (System.currentTimeMillis() - startedMs < maxWaitMs) {
             val pollDelayMs = when (pollIndex) {
-                0 -> 250L
-                1 -> 550L
-                2 -> 1000L
-                else -> 1500L
+                0 -> 350L
+                1 -> 700L
+                2 -> 1400L
+                else -> 2400L
             }
             delay(pollDelayMs)
             pollIndex += 1
-            val pollCmd = """
-                if [ -f "$ecFile" ]; then
-                  echo "__ADAM_DONE__=$(cat "$ecFile" 2>/dev/null)"
-                  echo "__ADAM_PWD__=$(cat "$pwdFile" 2>/dev/null)"
-                else
-                  echo "__ADAM_RUN__"
-                fi
-                echo "__ADAM_LOG_START__"
-                if [ -f "$logFile" ]; then tail -n 140 "$logFile" 2>/dev/null; fi
-            """.trimIndent()
+            val pollCmd = buildStreamingPollCommand(
+                ecFile = ecFile,
+                pwdFile = pwdFile,
+                logFile = logFile,
+                lastByteOffset = lastByteOffset,
+            )
             val pollRes = execCommand(
                 sandboxId = sandboxId,
                 toolboxBaseUrl = tb,
@@ -562,22 +559,25 @@ internal suspend fun DaytonaClient.execShellWithCwdStreamingImpl(
                 apiUrl = apiUrl,
             )
             tb = pollRes.toolboxBaseUrl
-            val rawOut = pollRes.output
-            val splitIdx = rawOut.indexOf("__ADAM_LOG_START__\n")
-            val header = if (splitIdx >= 0) rawOut.substring(0, splitIdx) else rawOut
-            val logChunk = if (splitIdx >= 0) rawOut.substring(splitIdx + "__ADAM_LOG_START__\n".length).trimEnd('\n', '\r') else ""
-            if (logChunk.isNotBlank() && logChunk != lastEmitted) {
-                lastEmitted = logChunk
-                onProgressOutput(logChunk)
+            val parsed = parseStreamingPollOutput(
+                rawOut = pollRes.output,
+                currentOffset = lastByteOffset,
+                rollingLog = rollingLog,
+                fallbackCwd = currentCwd,
+            )
+            lastByteOffset = parsed.nextOffset
+            if (parsed.visibleTail.isNotBlank() && parsed.visibleTail != lastEmitted) {
+                lastEmitted = parsed.visibleTail
+                onProgressOutput(parsed.visibleTail)
             }
-            val doneLine = header.lineSequence().firstOrNull { it.startsWith("__ADAM_DONE__=") }
-            if (doneLine != null) {
-                finalExitCode = doneLine.removePrefix("__ADAM_DONE__=").trim().toIntOrNull() ?: 0
-                val rawPwd = header.lineSequence().firstOrNull { it.startsWith("__ADAM_PWD__=") }
-                    ?.removePrefix("__ADAM_PWD__=")?.trim().orEmpty()
-                nextCwd = normalizePrettyPwd(rawPwd, currentCwd)
-                finalOutput = logChunk
-                return DaytonaExecResult(exitCode = finalExitCode, output = finalOutput, toolboxBaseUrl = tb) to nextCwd
+            if (parsed.doneExitCode != null) {
+                finalExitCode = parsed.doneExitCode
+                nextCwd = parsed.nextCwd
+                return DaytonaExecResult(
+                    exitCode = finalExitCode,
+                    output = parsed.visibleTail,
+                    toolboxBaseUrl = tb,
+                ) to nextCwd
             }
         }
         return DaytonaExecResult(
@@ -599,6 +599,149 @@ internal suspend fun DaytonaClient.execShellWithCwdStreamingImpl(
             }
         }
     }
+}
+
+internal fun buildStreamingPollCommand(
+    ecFile: String,
+    pwdFile: String,
+    logFile: String,
+    lastByteOffset: Long,
+): String {
+    val safeOffset = lastByteOffset.coerceAtLeast(0L)
+    val tailStartByte = safeOffset + 1L
+    return """
+        DONE_FLAG=0
+        if [ -f "$ecFile" ]; then
+          DONE_FLAG=1
+          echo "__ADAM_DONE__=$(cat "$ecFile" 2>/dev/null)"
+          echo "__ADAM_PWD__=$(cat "$pwdFile" 2>/dev/null)"
+        else
+          echo "__ADAM_RUN__"
+        fi
+        if [ -f "$logFile" ]; then
+          CUR_SIZE=${'$'}(wc -c < "$logFile" 2>/dev/null | tr -d ' ' || echo 0)
+          if [ "${'$'}CUR_SIZE" -gt "$safeOffset" ]; then
+            DELTA_BYTES=${'$'}((CUR_SIZE - $safeOffset))
+            if [ "${'$'}DONE_FLAG" -eq 1 ] && [ "${'$'}DELTA_BYTES" -gt 24576 ]; then
+              echo "__ADAM_OFFSET__=${'$'}CUR_SIZE"
+              echo "__ADAM_LOG_RESET__"
+              tail -n 140 "$logFile" 2>/dev/null
+            elif [ "${'$'}DELTA_BYTES" -gt 24576 ]; then
+              NEXT_OFF=${'$'}(($safeOffset + 24576))
+              echo "__ADAM_OFFSET__=${'$'}NEXT_OFF"
+              echo "__ADAM_LOG_DELTA__"
+              tail -c +$tailStartByte "$logFile" 2>/dev/null | head -c 24576
+            else
+              echo "__ADAM_OFFSET__=${'$'}CUR_SIZE"
+              echo "__ADAM_LOG_DELTA__"
+              tail -c +$tailStartByte "$logFile" 2>/dev/null
+            fi
+          elif [ "${'$'}CUR_SIZE" -lt "$safeOffset" ] && [ "${'$'}CUR_SIZE" -gt 0 ]; then
+            echo "__ADAM_OFFSET__=${'$'}CUR_SIZE"
+            echo "__ADAM_LOG_RESET__"
+            tail -n 140 "$logFile" 2>/dev/null
+          else
+            echo "__ADAM_OFFSET__=${'$'}CUR_SIZE"
+            echo "__ADAM_NO_CHANGE__"
+          fi
+        else
+          echo "__ADAM_OFFSET__=0"
+          echo "__ADAM_NO_CHANGE__"
+        fi
+    """.trimIndent()
+}
+
+internal data class StreamingPollUpdate(
+    val nextOffset: Long,
+    val visibleTail: String,
+    val doneExitCode: Int?,
+    val nextCwd: String,
+)
+
+internal fun parseStreamingPollOutput(
+    rawOut: String,
+    currentOffset: Long,
+    rollingLog: StringBuilder,
+    fallbackCwd: String,
+): StreamingPollUpdate {
+    val resetMarker = "__ADAM_LOG_RESET__\n"
+    val deltaMarker = "__ADAM_LOG_DELTA__\n"
+    val legacyMarker = "__ADAM_LOG_START__\n"
+    val noChangeMarker = "__ADAM_NO_CHANGE__"
+
+    val header: String
+    val mode: String
+    val payload: String
+    when {
+        rawOut.contains(resetMarker) -> {
+            val idx = rawOut.indexOf(resetMarker)
+            header = rawOut.substring(0, idx)
+            mode = "reset"
+            payload = rawOut.substring(idx + resetMarker.length)
+        }
+        rawOut.contains(deltaMarker) -> {
+            val idx = rawOut.indexOf(deltaMarker)
+            header = rawOut.substring(0, idx)
+            mode = "delta"
+            payload = rawOut.substring(idx + deltaMarker.length)
+        }
+        rawOut.contains(noChangeMarker) -> {
+            val idx = rawOut.indexOf(noChangeMarker)
+            header = rawOut.substring(0, idx)
+            mode = "none"
+            payload = ""
+        }
+        rawOut.contains(legacyMarker) -> {
+            val idx = rawOut.indexOf(legacyMarker)
+            header = rawOut.substring(0, idx)
+            mode = "reset"
+            payload = rawOut.substring(idx + legacyMarker.length)
+        }
+        else -> {
+            header = rawOut
+            mode = "none"
+            payload = ""
+        }
+    }
+
+    val nextOffset = header.lineSequence()
+        .firstOrNull { it.startsWith("__ADAM_OFFSET__=") }
+        ?.removePrefix("__ADAM_OFFSET__=")
+        ?.trim()
+        ?.toLongOrNull()
+        ?: currentOffset
+
+    when (mode) {
+        "reset" -> {
+            rollingLog.clear()
+            rollingLog.append(payload)
+        }
+        "delta" -> {
+            rollingLog.append(payload)
+            if (rollingLog.length > 36_000) {
+                val trimStart = rollingLog.length - 28_000
+                rollingLog.delete(0, trimStart)
+            }
+        }
+    }
+
+    val lines = rollingLog.toString().trimEnd('\n', '\r').lines()
+    val tailText = if (lines.size > 140) lines.takeLast(140).joinToString("\n") else rollingLog.toString().trimEnd('\n', '\r')
+    val doneLine = header.lineSequence().firstOrNull { it.startsWith("__ADAM_DONE__=") }
+    val doneExit = doneLine?.removePrefix("__ADAM_DONE__=")?.trim()?.toIntOrNull()
+    val rawPwd = header.lineSequence()
+        .firstOrNull { it.startsWith("__ADAM_PWD__=") }
+        ?.removePrefix("__ADAM_PWD__=")
+        ?.trim()
+        .orEmpty()
+    val nextCwd = if (doneLine != null) normalizePrettyPwd(rawPwd, fallbackCwd) else fallbackCwd
+
+    return StreamingPollUpdate(
+        nextOffset = nextOffset,
+        visibleTail = tailText,
+        doneExitCode = doneExit,
+        nextCwd = nextCwd,
+    )
 }
 
 internal suspend fun DaytonaClient.inspectVmTelemetryImpl(

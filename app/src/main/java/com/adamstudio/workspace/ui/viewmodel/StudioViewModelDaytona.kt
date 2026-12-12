@@ -338,9 +338,13 @@ internal fun StudioViewModel.pullFilesFromDaytonaImpl() {
     viewModelScope.launch {
         val started = System.currentTimeMillis()
         try {
+            val knownHashes = ws.files.entries.associate { (path, file) ->
+                WorkspaceEngine.normalizeWorkspacePath(path) to daytonaClient.contentSha256Hex(file.content)
+            }
             val res = daytonaClient.pullTreeAndFiles(
                 sandboxId = sbId,
                 maxFiles = 500,
+                knownFileHashes = knownHashes,
                 apiKey = cfg.daytonaApiKey,
                 apiUrl = cfg.daytonaApiUrl,
             )

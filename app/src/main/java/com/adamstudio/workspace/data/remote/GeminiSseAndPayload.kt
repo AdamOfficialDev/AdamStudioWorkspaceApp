@@ -312,7 +312,9 @@ internal suspend fun GeminiEngine.streamSingleRound(
 
 internal fun buildGeminiContents(messages: List<ChatMessage>, continueFrom: String?): JSONArray {
     val arr = JSONArray()
-    for (m in messages) {
+    val lastUserMsgIdx = messages.indexOfLast { it.role == "user" }
+    messages.forEachIndexed { idx, m ->
+        val isLatestUserTurn = m.role != "assistant" && idx == lastUserMsgIdx
         val parts = JSONArray()
         if (m.content.isNotBlank()) parts.put(JSONObject().put("text", m.content))
         m.visualTarget?.let { vt ->
@@ -320,14 +322,36 @@ internal fun buildGeminiContents(messages: List<ChatMessage>, continueFrom: Stri
         }
         m.attachments.orEmpty().forEach { att ->
             if (att.kind == "text" && !att.textContent.isNullOrBlank()) {
-                parts.put(JSONObject().put("text", "\n\n[Attached File: ${att.name}]\n```\n${att.textContent}\n```"))
+                val textBody = if (isLatestUserTurn || att.textContent.length <= 1600) {
+                    att.textContent
+                } else {
+                    "${att.textContent.take(600)}\n...[lampiran ${att.name} (${att.textContent.length} kar.) dari giliran sebelumnya diringkas]"
+                }
+                parts.put(JSONObject().put("text", "\n\n[Attached File: ${att.name}]\n```\n$textBody\n```"))
             } else if (att.mimeType.isNotBlank()) {
-                val b64 = att.data?.takeIf { it.isNotBlank() } ?: StudioRepository.readAttachmentBase64(att)
-                if (!b64.isNullOrBlank()) {
+                if (isLatestUserTurn) {
+                    val b64 = att.data?.takeIf { it.isNotBlank() } ?: StudioRepository.readAttachmentBase64(att)
+                    if (!b64.isNullOrBlank()) {
+                        parts.put(
+                            JSONObject().put(
+                                "inlineData",
+                                JSONObject().put("mimeType", att.mimeType).put("data", b64),
+                            )
+                        )
+                    }
+                } else {
+                    val kbLabel = if (att.size > 0L) "${maxOf(1L, att.size / 1024L)} KB" else "tersimpan"
+                    val metaBits = listOfNotNull(
+                        att.badgeLabel?.takeIf { it.isNotBlank() },
+                        att.viewport?.takeIf { it.isNotBlank() },
+                        att.qaTarget?.takeIf { it.isNotBlank() },
+                        att.mimeType,
+                        kbLabel,
+                    ).joinToString(", ")
                     parts.put(
                         JSONObject().put(
-                            "inlineData",
-                            JSONObject().put("mimeType", att.mimeType).put("data", b64),
+                            "text",
+                            "\n\n[Riwayat Media: ${att.name} ($metaBits) — sudah dievaluasi pada giliran sebelumnya]",
                         )
                     )
                 }

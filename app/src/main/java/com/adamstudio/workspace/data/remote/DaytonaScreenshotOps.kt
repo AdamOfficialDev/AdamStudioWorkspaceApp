@@ -329,7 +329,7 @@ async function resolveActionLocator(page, sel, txt) {
   const specMap = {
     desktop: { width: 1440, height: 900, isMobile: false, hasTouch: false, deviceScaleFactor: 1 },
     tablet: { width: 768, height: 1024, isMobile: true, hasTouch: true, deviceScaleFactor: 1 },
-    mobile: { width: 390, height: 844, isMobile: true, hasTouch: true, deviceScaleFactor: 2 },
+    mobile: { width: 390, height: 844, isMobile: true, hasTouch: true, deviceScaleFactor: 1 },
   };
   const captures = [];
 
@@ -575,21 +575,24 @@ async function resolveActionLocator(page, sel, txt) {
 
       if (captureScope === 'fullpage') {
         captureMode = 'full_page';
-        buf = await page.screenshot({ type: 'jpeg', quality: 88, fullPage: true });
+        buf = await page.screenshot({ type: 'jpeg', quality: 74, fullPage: true });
+        if (buf && buf.length > 360000) {
+          buf = await page.screenshot({ type: 'jpeg', quality: 58, fullPage: true });
+        }
       } else if (useElementLocator) {
         captureMode = 'element';
         buf = await page.locator('[data-adam-qa-target="1"]').first().screenshot({
           type: 'jpeg',
-          quality: 90,
+          quality: 76,
         }).catch(async () => {
           captureMode = 'scrolled_viewport';
-          return await page.screenshot({ type: 'jpeg', quality: 88, fullPage: false });
+          return await page.screenshot({ type: 'jpeg', quality: 74, fullPage: false });
         });
       } else {
         if (targetResolution.matchedLabel || metrics.scrollY > 0) {
           captureMode = 'scrolled_viewport';
         }
-        buf = await page.screenshot({ type: 'jpeg', quality: 88, fullPage: false });
+        buf = await page.screenshot({ type: 'jpeg', quality: 74, fullPage: false });
       }
       await page.evaluate(() => {
         document.querySelectorAll('[data-adam-qa-target]').forEach((n) => n.removeAttribute('data-adam-qa-target'));

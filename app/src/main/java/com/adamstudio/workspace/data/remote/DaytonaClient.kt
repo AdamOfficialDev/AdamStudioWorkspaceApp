@@ -54,6 +54,14 @@ class DaytonaClient(
         return digest.joinToString("") { "%02x".format(it) }
     }
 
+    private fun isProtectedVmRuntimePath(cleanPath: String): Boolean {
+        val name = cleanPath.substringAfterLast('/')
+        return name == ".env" ||
+            name.startsWith(".env.") ||
+            name.startsWith(".adam-") ||
+            name in setOf("package-lock.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb")
+    }
+
     internal fun computeDeltaSyncPlan(
         sandboxId: String,
         projectId: String,
@@ -80,7 +88,7 @@ class DaytonaClient(
 
         val prevMap = prev.second
         val changedFiles = normalizedFiles.filter { (clean, _) -> prevMap[clean] != nextHashes[clean] }
-        val removedFiles = prevMap.keys.filter { it !in nextHashes }
+        val removedFiles = prevMap.keys.filter { it !in nextHashes && !isProtectedVmRuntimePath(it) }
         val allDeletes = (explicitDeletes + removedFiles).distinct()
         return Triple(changedFiles, allDeletes, nextHashes)
     }
@@ -94,6 +102,20 @@ class DaytonaClient(
             }
         }
         syncedFileHashes[sandboxId] = projectId to hashes
+    }
+
+    internal fun updateSyncedFileHash(sandboxId: String, projectId: String, path: String, content: String) {
+        val clean = path.replace('\\', '/').trimStart('/')
+        if (clean.isBlank() || clean.contains("..")) return
+        val existing = syncedFileHashes[sandboxId]
+        val baseMap = if (existing != null && (projectId.isBlank() || existing.first == projectId)) {
+            LinkedHashMap(existing.second)
+        } else {
+            LinkedHashMap()
+        }
+        baseMap[clean] = contentSha256Hex(content)
+        val effectivePid = projectId.ifBlank { existing?.first.orEmpty() }
+        syncedFileHashes[sandboxId] = effectivePid to baseMap
     }
 
     internal val json = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -415,10 +437,11 @@ class DaytonaClient(
         sandboxId: String,
         toolboxBaseUrl: String? = null,
         maxFiles: Int = 500,
+        knownFileHashes: Map<String, String> = emptyMap(),
         apiKey: String,
         apiUrl: String? = null,
     ): Result<Pair<List<String>, List<Pair<String, String>>>> =
-        pullTreeAndFilesImpl(sandboxId, toolboxBaseUrl, maxFiles, apiKey, apiUrl)
+        pullTreeAndFilesImpl(sandboxId, toolboxBaseUrl, maxFiles, knownFileHashes, apiKey, apiUrl)
 
     suspend fun pullWorkspaceFiles(
         sandboxId: String,

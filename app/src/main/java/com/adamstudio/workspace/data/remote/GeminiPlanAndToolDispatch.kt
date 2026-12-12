@@ -992,11 +992,15 @@ echo "__ADAM_VERIFY_BUILD_OK__"
             val exec = daytonaClient.execCommand(sbId, tb, cmd, cwd = "\$HOME/adam-app", apiKey = settings.daytonaApiKey, apiUrl = settings.daytonaApiUrl)
             var nextWs = ws.copy(daytonaSandboxId = sbId, vmBacked = true)
             var pulledCount = 0
-            if (exec.exitCode == 0) {
+            if (exec.exitCode == 0 && !isReadOnlySandboxCommand(cmd)) {
+                val knownHashes = nextWs.files.entries.associate { (path, file) ->
+                    WorkspaceEngine.normalizeWorkspacePath(path) to daytonaClient.contentSha256Hex(file.content)
+                }
                 daytonaClient.pullTreeAndFiles(
                     sandboxId = sbId,
                     toolboxBaseUrl = exec.toolboxBaseUrl,
                     maxFiles = 500,
+                    knownFileHashes = knownHashes,
                     apiKey = settings.daytonaApiKey,
                     apiUrl = settings.daytonaApiUrl,
                 ).onSuccess { (allPaths, pulledFiles) ->
@@ -1005,6 +1009,7 @@ echo "__ADAM_VERIFY_BUILD_OK__"
                         val clean = WorkspaceEngine.normalizeWorkspacePath(p)
                         if (clean.isNotBlank() && nextWs.files[clean]?.content != content) {
                             nextWs = WorkspaceEngine.upsertWorkspaceFile(nextWs, clean, content)
+                            daytonaClient.updateSyncedFileHash(sbId, nextWs.projectId.orEmpty(), clean, content)
                             pulledCount += 1
                         }
                     }

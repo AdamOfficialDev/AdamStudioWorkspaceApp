@@ -1,12 +1,17 @@
 package com.adamstudio.workspace.data.remote
 
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.util.Base64
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
 import kotlin.coroutines.coroutineContext
 
 private val skipSyncPrefixes = listOf(".adam-")
@@ -32,6 +37,104 @@ private fun isSyncableTextPath(path: String): Boolean {
     return ext !in binaryExtensions
 }
 
+internal fun gzipCompressToBase64(bytes: ByteArray): String {
+    val baos = ByteArrayOutputStream()
+    GZIPOutputStream(baos).use { it.write(bytes) }
+    return Base64.getEncoder().encodeToString(baos.toByteArray())
+}
+
+internal fun gunzipFromBase64(b64: String): ByteArray {
+    val compressed = Base64.getMimeDecoder().decode(b64.replace(Regex("\\s+"), ""))
+    return GZIPInputStream(ByteArrayInputStream(compressed)).use { it.readBytes() }
+}
+
+private suspend fun DaytonaClient.warmSyncedFileHashesFromVm(
+    sandboxId: String,
+    toolboxBaseUrl: String?,
+    appDir: String,
+    projectId: String,
+    candidatePaths: List<String>,
+    apiKey: String,
+    apiUrl: String?,
+): Pair<Boolean, String?> {
+    val cleanCandidates = candidatePaths
+        .map { it.replace('\\', '/').trimStart('/') }
+        .filter { it.isNotBlank() && !it.contains("..") }
+        .distinct()
+    if (cleanCandidates.isEmpty()) return false to toolboxBaseUrl
+
+    val pidB64 = toB64(projectId)
+    val candidatesGzB64 = gzipCompressToBase64(JSONArray(cleanCandidates).toString().toByteArray(StandardCharsets.UTF_8))
+    val pyScript = """
+import base64, gzip, hashlib, json, os
+app_dir = os.path.expanduser(${JSONObject.quote(appDir.replace("\$HOME", "~"))})
+expected_pid = base64.b64decode('$pidB64').decode('utf-8')
+if not os.path.isdir(app_dir):
+    print('__ADAM_HASH_NOAPP__')
+    raise SystemExit(0)
+pid_file = os.path.join(app_dir, '.adam-project-id')
+old_pid = ''
+if os.path.isfile(pid_file):
+    try:
+        old_pid = open(pid_file, 'r', encoding='utf-8', errors='ignore').read().strip()
+    except Exception:
+        pass
+if expected_pid and old_pid and old_pid != expected_pid:
+    print('__ADAM_HASH_MISMATCH__')
+    raise SystemExit(0)
+if expected_pid and not old_pid:
+    try:
+        with open(pid_file, 'w', encoding='utf-8') as pf:
+            pf.write(expected_pid)
+    except Exception:
+        pass
+candidates = json.loads(gzip.decompress(base64.b64decode('$candidatesGzB64')).decode('utf-8'))
+hashes = {}
+for rel in candidates:
+    rel = (rel or '').replace('\\\\', '/').lstrip('/')
+    if not rel or '..' in rel.split('/'):
+        continue
+    full = os.path.join(app_dir, rel)
+    if not os.path.isfile(full):
+        continue
+    try:
+        if os.path.getsize(full) > 500000:
+            continue
+        with open(full, 'rb') as f:
+            hashes[rel] = hashlib.sha256(f.read()).hexdigest()
+    except Exception:
+        pass
+raw_gz = gzip.compress(json.dumps(hashes, separators=(',', ':')).encode('utf-8'))
+print('__ADAM_HASHES_START__')
+print(base64.b64encode(raw_gz).decode('ascii'))
+print('__ADAM_HASHES_END__')
+""".trimIndent()
+    val cmd = "command -v python3 >/dev/null 2>&1 || exit 127; printf '%s' '${toB64(pyScript)}' | base64 -d | python3 -"
+    val res = runCatching {
+        execCommand(sandboxId, toolboxBaseUrl, cmd, timeoutSec = 30, apiKey = apiKey, apiUrl = apiUrl)
+    }.getOrNull() ?: return false to toolboxBaseUrl
+    val nextTb = res.toolboxBaseUrl
+    if (res.exitCode != 0 || !res.output.contains("__ADAM_HASHES_START__")) {
+        return false to nextTb
+    }
+    val b64 = res.output
+        .substringAfter("__ADAM_HASHES_START__")
+        .substringBefore("__ADAM_HASHES_END__")
+        .trim()
+    val decoded = runCatching {
+        val obj = JSONObject(String(gunzipFromBase64(b64), StandardCharsets.UTF_8))
+        val map = LinkedHashMap<String, String>(obj.length())
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            map[k] = obj.optString(k)
+        }
+        map
+    }.getOrNull() ?: return false to nextTb
+    syncedFileHashes[sandboxId] = projectId to decoded
+    return true to nextTb
+}
+
 internal suspend fun DaytonaClient.syncFilesImpl(
     sandboxId: String,
     toolboxBaseUrl: String? = null,
@@ -49,6 +152,20 @@ internal suspend fun DaytonaClient.syncFilesImpl(
         throw IllegalStateException("Tidak ada file untuk disinkronkan ke Daytona.")
     }
 
+    var lastTb = toolboxBaseUrl
+    if (!forceFull && syncedFileHashes[sandboxId] == null && files.size >= 2) {
+        val (_, warmedTb) = warmSyncedFileHashesFromVm(
+            sandboxId = sandboxId,
+            toolboxBaseUrl = lastTb,
+            appDir = appDir,
+            projectId = projectId,
+            candidatePaths = files.map { it.first },
+            apiKey = apiKey,
+            apiUrl = apiUrl,
+        )
+        if (!warmedTb.isNullOrBlank()) lastTb = warmedTb
+    }
+
     val (deltaFiles, delClean, nextHashes) = computeDeltaSyncPlan(
         sandboxId = sandboxId,
         projectId = projectId,
@@ -58,7 +175,7 @@ internal suspend fun DaytonaClient.syncFilesImpl(
     )
     if (deltaFiles.isEmpty() && delClean.isEmpty()) {
         syncedFileHashes[sandboxId] = projectId to nextHashes
-        return toolboxBaseUrl ?: resolveToolboxBaseUrl(sandboxId, apiKey, apiUrl)
+        return lastTb ?: resolveToolboxBaseUrl(sandboxId, apiKey, apiUrl)
     }
 
     val needPrep = forceFull || syncedFileHashes[sandboxId]?.first != projectId
@@ -82,36 +199,128 @@ internal suspend fun DaytonaClient.syncFilesImpl(
     }
 
     delClean.forEach { cmds.add("rm -f \"$appDir/\"${shellQuote(it)}") }
-    for ((cleanPath, content) in deltaFiles) {
-        val ext = cleanPath.substringAfterLast('.', "").lowercase()
-        val b64 = if (ext in setOf("png", "jpg", "jpeg", "webp", "gif") &&
-            content.startsWith("data:image/", ignoreCase = true) &&
-            content.contains(";base64,", ignoreCase = true)
-        ) {
-            content.substringAfter(";base64,", "").replace(Regex("\\s+"), "")
-        } else {
-            toB64(content)
+
+    val totalDeltaChars = deltaFiles.sumOf { it.second.length }
+    var compressedSucceeded = false
+    if (deltaFiles.size >= 2 || totalDeltaChars > 1200) {
+        if (cmds.isNotEmpty()) {
+            val prepRes = execCommand(sandboxId, lastTb, cmds.joinToString(" && "), apiKey = apiKey, apiUrl = apiUrl)
+            lastTb = prepRes.toolboxBaseUrl
+            if (prepRes.exitCode != 0) throw IllegalStateException("Gagal sync ke Daytona: ${prepRes.output}")
+            cmds.clear()
         }
-        val targetExpr = "\"$appDir/\"${shellQuote(cleanPath)}"
-        val relDir = if (cleanPath.contains('/')) cleanPath.substringBeforeLast('/') else ""
-        val dirExpr = if (relDir.isNotBlank()) "\"$appDir/\"${shellQuote(relDir)}" else "\"$appDir\""
-        if (b64.length <= 20_000) {
-            cmds.add("mkdir -p $dirExpr && printf '%s' '$b64' | base64 -d > $targetExpr")
-        } else {
-            val tmp = "/tmp/adam-up-${(10000..99999).random()}.b64"
-            cmds.add("mkdir -p $dirExpr && rm -f $tmp")
-            var off = 0
-            while (off < b64.length) {
-                val chunk = b64.substring(off, minOf(b64.length, off + 18_000))
-                cmds.add("printf '%s' '$chunk' >> $tmp")
-                off += 18_000
+        val expandedAppDir = appDir.replace("\$HOME", "~")
+        val bundleChunks = mutableListOf<JSONArray>()
+        var currentArr = JSONArray()
+        var currentChunkChars = 0
+        for ((cleanPath, content) in deltaFiles) {
+            val ext = cleanPath.substringAfterLast('.', "").lowercase()
+            val entry = JSONObject().put("p", cleanPath)
+            val estChars: Int
+            if (ext in setOf("png", "jpg", "jpeg", "webp", "gif") &&
+                content.startsWith("data:image/", ignoreCase = true) &&
+                content.contains(";base64,", ignoreCase = true)
+            ) {
+                val rawB64 = content.substringAfter(";base64,", "").replace(Regex("\\s+"), "")
+                entry.put("b", rawB64)
+                estChars = rawB64.length + cleanPath.length + 16
+            } else {
+                entry.put("c", content)
+                estChars = content.length + cleanPath.length + 16
             }
-            cmds.add("base64 -d $tmp > $targetExpr && rm -f $tmp")
+            if (currentArr.length() > 0 && (currentArr.length() >= 30 || currentChunkChars + estChars > 120_000)) {
+                bundleChunks.add(currentArr)
+                currentArr = JSONArray()
+                currentChunkChars = 0
+            }
+            currentArr.put(entry)
+            currentChunkChars += estChars
+        }
+        if (currentArr.length() > 0) bundleChunks.add(currentArr)
+
+        val pyApplyScript = """
+import base64, gzip, json, os, sys
+app_dir = os.path.expanduser(${JSONObject.quote(expandedAppDir)})
+items = json.loads(gzip.decompress(base64.b64decode(sys.stdin.read().strip())).decode('utf-8'))
+for it in items:
+    rel = it['p'].replace('\\\\', '/').lstrip('/')
+    if not rel or '..' in rel.split('/'):
+        continue
+    target = os.path.join(app_dir, rel)
+    os.makedirs(os.path.dirname(target) or app_dir, exist_ok=True)
+    if 'b' in it:
+        data = base64.b64decode(it['b'])
+    else:
+        data = it['c'].encode('utf-8')
+    with open(target, 'wb') as f:
+        f.write(data)
+""".trimIndent()
+        val pyApplyB64 = toB64(pyApplyScript)
+        compressedSucceeded = true
+        for (chunkArr in bundleChunks) {
+            coroutineContext.ensureActive()
+            val gzB64 = gzipCompressToBase64(chunkArr.toString().toByteArray(StandardCharsets.UTF_8))
+            val uploadCmd = if (gzB64.length <= 22_000) {
+                "command -v python3 >/dev/null 2>&1 || exit 127; printf '%s' '$pyApplyB64' | base64 -d > /tmp/adam-apply.py && printf '%s' '$gzB64' | python3 /tmp/adam-apply.py && rm -f /tmp/adam-apply.py"
+            } else {
+                val tmpGz = "/tmp/adam-up-${(10000..99999).random()}.gz.b64"
+                val parts = mutableListOf<String>()
+                parts.add("command -v python3 >/dev/null 2>&1 || exit 127")
+                parts.add("rm -f $tmpGz")
+                var off = 0
+                while (off < gzB64.length) {
+                    val piece = gzB64.substring(off, minOf(gzB64.length, off + 18_000))
+                    parts.add("printf '%s' '$piece' >> $tmpGz")
+                    off += 18_000
+                }
+                parts.add("printf '%s' '$pyApplyB64' | base64 -d > /tmp/adam-apply.py")
+                parts.add("python3 /tmp/adam-apply.py < $tmpGz")
+                parts.add("rm -f $tmpGz /tmp/adam-apply.py")
+                parts.joinToString(" && ")
+            }
+            val res = execCommand(sandboxId, lastTb, uploadCmd, apiKey = apiKey, apiUrl = apiUrl)
+            lastTb = res.toolboxBaseUrl
+            if (res.exitCode == 127) {
+                compressedSucceeded = false
+                break
+            }
+            if (res.exitCode != 0) {
+                throw IllegalStateException("Gagal sync ke Daytona: ${res.output}")
+            }
+        }
+    }
+
+    if (!compressedSucceeded) {
+        for ((cleanPath, content) in deltaFiles) {
+            val ext = cleanPath.substringAfterLast('.', "").lowercase()
+            val b64 = if (ext in setOf("png", "jpg", "jpeg", "webp", "gif") &&
+                content.startsWith("data:image/", ignoreCase = true) &&
+                content.contains(";base64,", ignoreCase = true)
+            ) {
+                content.substringAfter(";base64,", "").replace(Regex("\\s+"), "")
+            } else {
+                toB64(content)
+            }
+            val targetExpr = "\"$appDir/\"${shellQuote(cleanPath)}"
+            val relDir = if (cleanPath.contains('/')) cleanPath.substringBeforeLast('/') else ""
+            val dirExpr = if (relDir.isNotBlank()) "\"$appDir/\"${shellQuote(relDir)}" else "\"$appDir\""
+            if (b64.length <= 20_000) {
+                cmds.add("mkdir -p $dirExpr && printf '%s' '$b64' | base64 -d > $targetExpr")
+            } else {
+                val tmp = "/tmp/adam-up-${(10000..99999).random()}.b64"
+                cmds.add("mkdir -p $dirExpr && rm -f $tmp")
+                var off = 0
+                while (off < b64.length) {
+                    val chunk = b64.substring(off, minOf(b64.length, off + 18_000))
+                    cmds.add("printf '%s' '$chunk' >> $tmp")
+                    off += 18_000
+                }
+                cmds.add("base64 -d $tmp > $targetExpr && rm -f $tmp")
+            }
         }
     }
 
     var currentBatch = StringBuilder()
-    var lastTb = toolboxBaseUrl
     for (cmd in cmds) {
         coroutineContext.ensureActive()
         if (currentBatch.isNotEmpty() && currentBatch.length + cmd.length > 26_000) {
@@ -353,27 +562,34 @@ private suspend fun DaytonaClient.pullFilesBatchFromVm(
     sandboxId: String,
     toolboxBaseUrl: String?,
     paths: List<String>,
+    knownFileHashes: Map<String, String> = emptyMap(),
     apiKey: String,
     apiUrl: String?,
 ): Pair<List<Pair<String, String>>, String> {
     if (paths.isEmpty()) return emptyList<Pair<String, String>>() to (toolboxBaseUrl ?: "")
     var curTb = toolboxBaseUrl ?: resolveToolboxBaseUrl(sandboxId, apiKey, apiUrl)
     val out = mutableListOf<Pair<String, String>>()
+    val chunkSize = if (knownFileHashes.isNotEmpty()) 120 else 45
 
-    for (chunk in paths.chunked(40)) {
+    for (chunk in paths.chunked(chunkSize)) {
         coroutineContext.ensureActive()
-        val pathsJson = org.json.JSONArray(chunk).toString()
-        val pathsB64 = toB64(pathsJson)
+        val specsJson = JSONArray().apply {
+            chunk.forEach { p ->
+                put(JSONObject().put("p", p).put("h", knownFileHashes[p] ?: ""))
+            }
+        }.toString()
+        val specsGzB64 = gzipCompressToBase64(specsJson.toByteArray(StandardCharsets.UTF_8))
         val pyScript = """
-import base64, json, os
+import base64, gzip, hashlib, json, os
 app_dir = os.path.expanduser('~/adam-app')
-paths = json.loads(base64.b64decode('$pathsB64').decode('utf-8'))
-print('__ADAM_BATCH_START__')
-for rel in paths:
-    clean = rel.replace('\\\\', '/').lstrip('/')
-    if not clean or '..' in clean.split('/'):
+specs = json.loads(gzip.decompress(base64.b64decode('$specsGzB64')).decode('utf-8'))
+changed = []
+for item in specs:
+    rel = (item.get('p') or '').replace('\\\\', '/').lstrip('/')
+    known_h = item.get('h') or ''
+    if not rel or '..' in rel.split('/'):
         continue
-    full = os.path.join(app_dir, clean)
+    full = os.path.join(app_dir, rel)
     if not os.path.isfile(full):
         continue
     try:
@@ -384,10 +600,18 @@ for rel in paths:
             raw = f.read()
         if b'\x00' in raw[:2048]:
             continue
-        print(json.dumps({'p': clean, 'b': base64.b64encode(raw).decode('ascii')}))
+        if known_h and hashlib.sha256(raw).hexdigest() == known_h:
+            continue
+        changed.append({'p': rel, 'b': base64.b64encode(raw).decode('ascii')})
     except Exception:
         pass
-print('__ADAM_BATCH_END__')
+if not changed:
+    print('__ADAM_BATCH_EMPTY__')
+else:
+    gz = gzip.compress(json.dumps(changed, separators=(',', ':')).encode('utf-8'))
+    print('__ADAM_BATCH_GZ_START__')
+    print(base64.b64encode(gz).decode('ascii'))
+    print('__ADAM_BATCH_GZ_END__')
 """.trimIndent()
         val pyB64 = toB64(pyScript)
         val cmd = "command -v python3 >/dev/null 2>&1 || exit 127; printf '%s' '$pyB64' | base64 -d | python3 -"
@@ -395,7 +619,27 @@ print('__ADAM_BATCH_END__')
             execCommand(sandboxId, curTb, cmd, timeoutSec = 90, apiKey = apiKey, apiUrl = apiUrl)
         }.getOrNull()
 
-        if (res != null && res.exitCode == 0 && res.output.contains("__ADAM_BATCH_START__")) {
+        if (res != null && res.exitCode == 0 && res.output.contains("__ADAM_BATCH_EMPTY__")) {
+            curTb = res.toolboxBaseUrl
+        } else if (res != null && res.exitCode == 0 && res.output.contains("__ADAM_BATCH_GZ_START__")) {
+            curTb = res.toolboxBaseUrl
+            val bodyB64 = res.output
+                .substringAfter("__ADAM_BATCH_GZ_START__")
+                .substringBefore("__ADAM_BATCH_GZ_END__")
+                .trim()
+            runCatching {
+                val arr = JSONArray(String(gunzipFromBase64(bodyB64), StandardCharsets.UTF_8))
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val p = obj.optString("p")
+                    val b = obj.optString("b")
+                    if (p.isNotBlank()) {
+                        val decoded = if (b.isBlank()) "" else String(Base64.getMimeDecoder().decode(b), StandardCharsets.UTF_8)
+                        out.add(p to decoded)
+                    }
+                }
+            }
+        } else if (res != null && res.exitCode == 0 && res.output.contains("__ADAM_BATCH_START__")) {
             curTb = res.toolboxBaseUrl
             val body = res.output
                 .substringAfter("__ADAM_BATCH_START__")
@@ -417,7 +661,12 @@ print('__ADAM_BATCH_END__')
             for (p in chunk) {
                 coroutineContext.ensureActive()
                 val content = readFile(sandboxId, curTb, p, apiKey = apiKey, apiUrl = apiUrl).getOrNull()?.first ?: continue
-                if (content.length <= 200_000) out.add(p to content)
+                if (content.length <= 200_000) {
+                    val expectedH = knownFileHashes[p]
+                    if (expectedH.isNullOrBlank() || contentSha256Hex(content) != expectedH) {
+                        out.add(p to content)
+                    }
+                }
             }
         }
     }
@@ -428,6 +677,7 @@ internal suspend fun DaytonaClient.pullTreeAndFilesImpl(
     sandboxId: String,
     toolboxBaseUrl: String? = null,
     maxFiles: Int = 500,
+    knownFileHashes: Map<String, String> = emptyMap(),
     apiKey: String,
     apiUrl: String? = null,
 ): Result<Pair<List<String>, List<Pair<String, String>>>> = suspendRunCatching {
@@ -437,7 +687,7 @@ internal suspend fun DaytonaClient.pullTreeAndFilesImpl(
         .filter(::isSyncableTextPath)
         .sortedWith(compareBy<String> { if (prioritySyncRegex.containsMatchIn(it)) 0 else 1 }.thenBy { it })
     val targets = if (maxFiles > 0) syncable.take(maxFiles) else syncable
-    val (pulled, _) = pullFilesBatchFromVm(sandboxId, nextTb, targets, apiKey, apiUrl)
+    val (pulled, _) = pullFilesBatchFromVm(sandboxId, nextTb, targets, knownFileHashes, apiKey, apiUrl)
     paths to pulled
 }
 
@@ -674,6 +924,42 @@ internal fun buildVmTreeFindCommand(root: String, appDir: String): String {
     return "find $root -type f $excludes 2>/dev/null | sed 's|^'\"$appDir\"'/||' | sort | head -n 2000"
 }
 
+internal fun isReadOnlySandboxCommand(command: String): Boolean {
+    val clean = command.trim()
+    if (clean.isEmpty()) return true
+    if (clean.contains('\n')) return false
+    val strippedQuotes = clean
+        .replace(Regex("'[^']*'"), "''")
+        .replace(Regex("\"[^\"]*\""), "\"\"")
+    val noBenignRedirs = strippedQuotes
+        .replace(Regex("(?:^|(?<=\\s))[012]?>&[012](?=\\s|$|;|&|\\|)"), "")
+        .replace(Regex("(?:^|(?<=\\s))[012]?>\\s*/dev/null(?=\\s|$|;|&|\\|)"), "")
+    if (Regex(">|\\|\\s*tee\\b|\\$\\(|`").containsMatchIn(noBenignRedirs)) {
+        return false
+    }
+    val segments = clean.split(Regex("(?:&&|\\|\\||;|\\|)+"))
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+    if (segments.isEmpty()) return false
+
+    val readOnlyPatterns = listOf(
+        Regex("^(?:ls|ll|la|pwd|echo|printf|cat|head|tail|wc|file|stat|which|whereis|type|env|printenv|whoami|id|uname|date|ps|ss|netstat|lsof|df|du|free|uptime|grep|egrep|fgrep|rg|ag|tree|true|false)\\b"),
+        Regex("^command\\s+-v\\b"),
+        Regex("^find\\b(?!.*-(?:exec|execdir|delete|ok|okdir)\\b)"),
+        Regex("^cd\\s+[^\\n]*$"),
+        Regex("^(?:node|npm|npx|yarn|pnpm|bun|python|python3|git|tsc|eslint)\\s+(?:-v|-V|--version)\\b"),
+        Regex("^git\\s+(?:status|log|diff|show|branch|tag|rev-parse|remote\\s+-v)\\b"),
+        Regex("^npm\\s+(?:ls|list|outdated|view|info|audit|test|run\\s+(?:lint|typecheck|check|test))\\b"),
+        Regex("^npx\\s+(?:--no-install\\s+)?(?:tsc\\s+--noEmit|eslint\\b|vitest\\s+run\\b|jest\\b|prettier\\s+--check\\b)"),
+        Regex("^\\./node_modules/\\.bin/(?:tsc\\s+--noEmit|eslint\\b|vitest\\s+run\\b|jest\\b)"),
+        Regex("^curl\\b(?!.*(?:-o\\s|--output\\b|-O\\b))"),
+    )
+    return segments.all { seg ->
+        val cmdPart = seg.replace(Regex("^(?:[A-Za-z_][A-Za-z0-9_]*=\\S+\\s+)+"), "").trim()
+        readOnlyPatterns.any { it.containsMatchIn(cmdPart) }
+    }
+}
+
 internal suspend fun DaytonaClient.cloneGitHubIntoSandboxImpl(
     sandboxId: String?,
     projectId: String = "",
@@ -716,7 +1002,7 @@ internal suspend fun DaytonaClient.cloneGitHubIntoSandboxImpl(
             .filter(::isSyncableTextPath)
             .sortedWith(compareBy<String> { if (prioritySyncRegex.containsMatchIn(it)) 0 else 1 }.thenBy { it })
         val pickedPaths = if (maxWorkspaceFiles > 0) syncablePaths.take(maxWorkspaceFiles) else syncablePaths
-        val (loaded, nextTb) = pullFilesBatchFromVm(sbId, tb, pickedPaths, apiKey, apiUrl)
+        val (loaded, nextTb) = pullFilesBatchFromVm(sbId, tb, pickedPaths, apiKey = apiKey, apiUrl = apiUrl)
         tb = nextTb
         markSyncedFiles(sbId, projectId, loaded)
         // Build SQLite symbol index in VM immediately after clone so huge repos are instantly searchable

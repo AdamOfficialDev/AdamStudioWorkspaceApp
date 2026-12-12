@@ -203,6 +203,7 @@ internal object GeminiContextCompactor {
         toolTurnIndexPairs: List<Pair<Int, Int>>,
         systemInstruction: String = "",
         keepRecentToolRounds: Int = 2,
+        keepRecentInlineDataRounds: Int = keepRecentToolRounds,
         maxContextTokensBudget: Int = 120_000,
     ): TokenCompactionStats {
         val beforeTokens = estimateRequestTokens(systemInstruction, workingContents)
@@ -210,6 +211,7 @@ internal object GeminiContextCompactor {
             workingContents = workingContents,
             toolTurnIndexPairs = toolTurnIndexPairs,
             keepRecentToolRounds = keepRecentToolRounds,
+            keepRecentInlineDataRounds = keepRecentInlineDataRounds,
             maxResponseStringChars = 900,
         )
 
@@ -220,6 +222,7 @@ internal object GeminiContextCompactor {
                 workingContents = workingContents,
                 toolTurnIndexPairs = toolTurnIndexPairs,
                 keepRecentToolRounds = 1,
+                keepRecentInlineDataRounds = 1,
                 maxResponseStringChars = 280,
             )
             currentTokens = estimateRequestTokens(systemInstruction, workingContents)
@@ -270,37 +273,42 @@ internal object GeminiContextCompactor {
         workingContents: JSONArray,
         toolTurnIndexPairs: List<Pair<Int, Int>>,
         keepRecentToolRounds: Int,
+        keepRecentInlineDataRounds: Int = keepRecentToolRounds,
         maxResponseStringChars: Int,
     ): Int {
-        val cutoff = toolTurnIndexPairs.size - keepRecentToolRounds
-        if (cutoff <= 0) return 0
+        val argCutoff = (toolTurnIndexPairs.size - keepRecentToolRounds).coerceAtLeast(0)
+        val inlineCutoff = (toolTurnIndexPairs.size - keepRecentInlineDataRounds.coerceAtLeast(1)).coerceAtLeast(0)
+        val loopLimit = maxOf(argCutoff, inlineCutoff)
+        if (loopLimit <= 0) return 0
         var compactedCount = 0
 
-        for (i in 0 until cutoff) {
+        for (i in 0 until loopLimit) {
             val (modelIdx, userIdx) = toolTurnIndexPairs[i]
-            val modelTurn = workingContents.optJSONObject(modelIdx)
-            val modelParts = modelTurn?.optJSONArray("parts")
-            if (modelParts != null) {
-                for (pIdx in 0 until modelParts.length()) {
-                    val fc = modelParts.optJSONObject(pIdx)?.optJSONObject("functionCall") ?: continue
-                    val fnName = fc.optString("name")
-                    val args = fc.optJSONObject("args") ?: continue
-                    if (fnName == "workspace_write_file" && args.has("content")) {
-                        val content = args.optString("content")
-                        if (content.length > 300 && !content.startsWith("[pruned:")) {
-                            val lines = content.count { it == '\n' } + 1
-                            args.put("content", "[pruned: $lines baris, ${content.length} kar. — baca ulang via code_read_lines]")
-                            compactedCount += 1
-                        }
-                    } else if (fnName == "workspace_write_files") {
-                        val arr = args.optJSONArray("files") ?: continue
-                        for (fIdx in 0 until arr.length()) {
-                            val item = arr.optJSONObject(fIdx) ?: continue
-                            val content = item.optString("content")
+            if (i < argCutoff) {
+                val modelTurn = workingContents.optJSONObject(modelIdx)
+                val modelParts = modelTurn?.optJSONArray("parts")
+                if (modelParts != null) {
+                    for (pIdx in 0 until modelParts.length()) {
+                        val fc = modelParts.optJSONObject(pIdx)?.optJSONObject("functionCall") ?: continue
+                        val fnName = fc.optString("name")
+                        val args = fc.optJSONObject("args") ?: continue
+                        if (fnName == "workspace_write_file" && args.has("content")) {
+                            val content = args.optString("content")
                             if (content.length > 300 && !content.startsWith("[pruned:")) {
                                 val lines = content.count { it == '\n' } + 1
-                                item.put("content", "[pruned: $lines baris, ${content.length} kar.]")
+                                args.put("content", "[pruned: $lines baris, ${content.length} kar. — baca ulang via code_read_lines]")
                                 compactedCount += 1
+                            }
+                        } else if (fnName == "workspace_write_files") {
+                            val arr = args.optJSONArray("files") ?: continue
+                            for (fIdx in 0 until arr.length()) {
+                                val item = arr.optJSONObject(fIdx) ?: continue
+                                val content = item.optString("content")
+                                if (content.length > 300 && !content.startsWith("[pruned:")) {
+                                    val lines = content.count { it == '\n' } + 1
+                                    item.put("content", "[pruned: $lines baris, ${content.length} kar.]")
+                                    compactedCount += 1
+                                }
                             }
                         }
                     }
@@ -315,13 +323,19 @@ internal object GeminiContextCompactor {
                     for (pIdx in 0 until userParts.length()) {
                         val part = userParts.optJSONObject(pIdx) ?: continue
                         if (part.has("inlineData")) {
-                            keptParts.put(JSONObject().put("text", "[Gambar screenshot WebP telah dievaluasi pada putaran sebelumnya]"))
-                            compactedCount += 1
+                            if (i < inlineCutoff) {
+                                keptParts.put(JSONObject().put("text", "[Gambar screenshot telah dievaluasi pada putaran sebelumnya]"))
+                                compactedCount += 1
+                            } else {
+                                keptParts.put(part)
+                            }
                         } else {
-                            val fnResp = part.optJSONObject("functionResponse")
-                            val resultObj = fnResp?.optJSONObject("response")?.optJSONObject("result")
-                            if (resultObj != null) {
-                                compactedCount += compactVerboseResultJson(resultObj, maxResponseStringChars)
+                            if (i < argCutoff) {
+                                val fnResp = part.optJSONObject("functionResponse")
+                                val resultObj = fnResp?.optJSONObject("response")?.optJSONObject("result")
+                                if (resultObj != null) {
+                                    compactedCount += compactVerboseResultJson(resultObj, maxResponseStringChars)
+                                }
                             }
                             keptParts.put(part)
                         }
