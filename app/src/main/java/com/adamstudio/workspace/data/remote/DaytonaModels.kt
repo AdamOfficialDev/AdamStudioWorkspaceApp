@@ -146,6 +146,9 @@ data class DaytonaScreenshotCapture(
     val loadTimeMs: Long = 0L,
     val domNodeCount: Int = 0,
     val heavyAssetCount: Int = 0,
+    val wcagContrastIssueCount: Int = 0,
+    val wcagContrastDetails: List<String> = emptyList(),
+    val placeholderTextCount: Int = 0,
     val interactiveProbeNote: String? = null,
     val domAuditWarnings: List<String> = emptyList(),
 )
@@ -225,6 +228,8 @@ data class DaytonaE2eResult(
     val horizontalOverflowPx: Int = 0,
     val clsScore: Double = 0.0,
     val loadTimeMs: Long = 0L,
+    val wcagContrastIssueCount: Int = 0,
+    val placeholderTextCount: Int = 0,
     val domAuditWarnings: List<String> = emptyList(),
     val serverLogTail: String? = null,
     val message: String? = null,

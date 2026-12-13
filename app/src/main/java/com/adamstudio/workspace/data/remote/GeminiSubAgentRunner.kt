@@ -30,6 +30,7 @@ internal object GeminiSubAgentRunner {
         "security_auditor",
         "architect_planner",
         "qa_reviewer",
+        "worker_implementer",
     )
 
     val SUBAGENT_ALLOWED_TOOLS = setOf(
@@ -53,25 +54,61 @@ internal object GeminiSubAgentRunner {
         "web_fetch_url",
     )
 
+    val QA_VERIFY_TOOLS = setOf("workspace_verify_project", "sandbox_check_project")
+    val WORKER_WRITE_TOOLS = setOf("workspace_write_file", "workspace_patch_file", "workspace_verify_project")
+
+    fun allowedToolsForRole(role: String, daytonaActive: Boolean = false): Set<String> = when (role.trim().lowercase()) {
+        "qa_reviewer", "architect_planner" ->
+            SUBAGENT_ALLOWED_TOOLS + setOf("workspace_verify_project") + if (daytonaActive) setOf("sandbox_check_project") else emptySet()
+        "worker_implementer" ->
+            SUBAGENT_ALLOWED_TOOLS + WORKER_WRITE_TOOLS
+        else -> SUBAGENT_ALLOWED_TOOLS
+    }
+
     fun buildSubAgentAllowedDeclarations(
         hasGitHubTools: Boolean,
         hasDaytonaLogs: Boolean,
+    ): JSONArray = buildSubAgentAllowedDeclarationsForRole(
+        role = "code_explorer",
+        hasGitHubTools = hasGitHubTools,
+        hasDaytonaLogs = hasDaytonaLogs,
+        daytonaActive = hasDaytonaLogs,
+    )
+
+    fun buildSubAgentAllowedDeclarationsForRole(
+        role: String,
+        hasGitHubTools: Boolean,
+        hasDaytonaLogs: Boolean,
+        daytonaActive: Boolean = hasDaytonaLogs,
     ): JSONArray {
+        val allowedSet = allowedToolsForRole(role, daytonaActive)
         val allowedDecls = buildList {
             addAll(buildCodeIntelDeclarations())
-            addAll(buildWorkspaceDeclarations())
+            addAll(buildWorkspaceDeclarations(daytonaActive = daytonaActive))
             addAll(buildWebResearchDeclarations())
             if (hasGitHubTools) addAll(buildGitHubDeclarations())
-            if (hasDaytonaLogs) addAll(buildDaytonaDeclarations())
+            if (hasDaytonaLogs || daytonaActive) addAll(buildDaytonaDeclarations())
         }.filter { decl ->
-            decl.optString("name") in SUBAGENT_ALLOWED_TOOLS
+            decl.optString("name") in allowedSet
         }
         return JSONArray().apply {
             allowedDecls.forEach { put(it) }
         }
     }
 
-    internal fun buildRoleSystemPrompt(role: String): String {
+    internal fun isPathWithinScope(rawPath: String, cleanScope: List<String>): Boolean {
+        if (cleanScope.isEmpty()) return false
+        val norm = WorkspaceEngine.normalizeWorkspacePath(rawPath)
+        if (norm.isBlank() || norm.split('/').contains("..")) return false
+        return cleanScope.any { scope ->
+            val sc = scope.trimEnd('/')
+            sc.isNotBlank() && (norm == sc || norm.startsWith("$sc/"))
+        }
+    }
+
+    internal fun buildRoleSystemPrompt(role: String, cleanScope: List<String> = emptyList()): String {
+        val isWorker = role == "worker_implementer"
+        val isQaOrArch = role == "qa_reviewer" || role == "architect_planner"
         val roleDirective = when (role) {
             "code_explorer" ->
                 "Kamu adalah Sub-Agent Specialist: CODE EXPLORER. Fokus memetakan arsitektur, entry point, definisi simbol (file:baris), serta alur data antar modul secara cepat dan presisi."
@@ -79,15 +116,28 @@ internal object GeminiSubAgentRunner {
                 "Kamu adalah Sub-Agent Specialist: SECURITY AUDITOR. Audit ketat terhadap secret hardcoded, SSRF/URL injection, XSS/HTML injection, path traversal, autentikasi/otorisasi terlewati, dan validasi input."
             "architect_planner" ->
                 "Kamu adalah Sub-Agent Specialist: ARCHITECT PLANNER. Evaluasi struktur modul, kontrak tipe/API, ketergantungan antar file, dan rancang daftar langkah refactoring/implementasi yang bersih."
+            "worker_implementer" ->
+                "Kamu adalah Sub-Agent Specialist: WORKER IMPLEMENTER. Implementasikan perubahan kode secara tuntas dan bersih HANYA di dalam `scopePaths` yang diberikan (${cleanScope.joinToString(", ")}), lalu verifikasi dengan `workspace_verify_project`."
             else ->
-                "Kamu adalah Sub-Agent Specialist: QA REVIEWER. Periksa celah edge-case, konsistensi kontrak (workspace_self_review), modul orphan, error/loading state UI, serta usulkan langkah uji E2E yang konkret."
+                "Kamu adalah Sub-Agent Specialist: QA REVIEWER. Periksa celah edge-case, konsistensi kontrak (workspace_self_review & workspace_verify_project), modul orphan, error/loading state UI, serta usulkan langkah uji E2E yang konkret."
         }
-        return listOf(
-            roleDirective,
-            "BATASAN KETAT SUB-AGENT:",
-            "- Kamu berjalan di konteks terisolasi READ-ONLY. Dilarang mengubah file, dilarang mengarang isi kode atau nomor baris yang belum kamu baca.",
-            "- Gunakan tool inspeksi secara efisien (maksimal 2-5 putaran), lalu berikan laporan terstruktur ringkas dengan rujukan `path:Lstart-Lend`, temuan prioritas (Critical/Warning/Info), dan rekomendasi aksi konkret untuk agent utama.",
-        ).joinToString("\n")
+        val boundaryLines = if (isWorker) {
+            listOf(
+                "- Kamu hanya diizinkan menulis/mem-patch file di dalam `scopePaths`: ${cleanScope.joinToString(", ")}.",
+                "- Dilarang memanggil `delegate_subagent` atau mengarang isi kode/baris yang belum dibaca.",
+                "- Selesaikan perubahan seefisien mungkin, verifikasi, lalu rangkum file yang diubah beserta hasil verifikasi.",
+            )
+        } else {
+            listOf(
+                if (isQaOrArch) {
+                    "- Kamu berjalan di konteks terisolasi READ-ONLY (boleh menjalankan `workspace_verify_project` / `sandbox_check_project`, dilarang mengubah file). Dilarang mengarang isi kode atau nomor baris yang belum dibaca."
+                } else {
+                    "- Kamu berjalan di konteks terisolasi READ-ONLY. Dilarang mengubah file, dilarang mengarang isi kode atau nomor baris yang belum kamu baca."
+                },
+                "- Gunakan tool inspeksi secara efisien (maksimal 2-5 putaran), lalu berikan laporan terstruktur ringkas dengan rujukan `path:Lstart-Lend`, temuan prioritas (Critical/Warning/Info), dan rekomendasi aksi konkret untuk agent utama.",
+            )
+        }
+        return (listOf(roleDirective, "BATASAN KETAT SUB-AGENT:") + boundaryLines).joinToString("\n")
     }
 }
 
@@ -104,6 +154,8 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
     latestUserPrompt: String,
     onUsage: (TokenUsage) -> Unit,
     onStatus: (String) -> Unit,
+    onWorkspaceUpdate: (VirtualWorkspace) -> Unit = {},
+    onToolEvent: (ToolTraceItem) -> Unit = {},
 ): AgentToolResult {
     val normRole = role.trim().lowercase()
     if (normRole !in GeminiSubAgentRunner.VALID_ROLES) {
@@ -130,6 +182,22 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
         )
     }
 
+    val cleanScope = scopePaths
+        .map { WorkspaceEngine.normalizeWorkspacePath(it) }
+        .filter { it.isNotBlank() && !it.split('/').contains("..") }
+        .distinct()
+        .take(15)
+
+    if (normRole == "worker_implementer" && cleanScope.isEmpty()) {
+        return AgentToolResult(
+            false,
+            JSONObject()
+                .put("ok", false)
+                .put("error", "Sub-agent role 'worker_implementer' wajib menyertakan 'scopePaths' agar modifikasi file tetap terisolasi aman.")
+                .put("summary", "scopePaths wajib untuk worker_implementer"),
+        )
+    }
+
     val apiKeys = StudioFormatUtils.parseUniqueApiKeys(settings.apiKey)
     if (apiKeys.isEmpty()) {
         return AgentToolResult(
@@ -141,33 +209,33 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
         )
     }
 
-    val isolatedWs = workspace.copy()
+    var subWorkingWs = workspace.copy()
+    val stagedFiles = linkedSetOf<String>()
+    val isWorkerRole = normRole == "worker_implementer"
     val hasGitHubTools = githubProject != null && githubProject.agenticToolsEnabled
-    val hasDaytonaLogs = settings.daytonaApiKey.isNotBlank() && !isolatedWs.daytonaSandboxId.isNullOrBlank()
-    val declarations = GeminiSubAgentRunner.buildSubAgentAllowedDeclarations(
+    val daytonaActive = settings.daytonaApiKey.isNotBlank()
+    val hasDaytonaLogs = daytonaActive && !subWorkingWs.daytonaSandboxId.isNullOrBlank()
+    val allowedToolSet = GeminiSubAgentRunner.allowedToolsForRole(normRole, daytonaActive = daytonaActive)
+    val declarations = GeminiSubAgentRunner.buildSubAgentAllowedDeclarationsForRole(
+        role = normRole,
         hasGitHubTools = hasGitHubTools,
         hasDaytonaLogs = hasDaytonaLogs,
+        daytonaActive = daytonaActive,
     )
 
     val boundedMaxRounds = maxRounds.coerceIn(2, 8)
-    val cleanScope = scopePaths
-        .map { WorkspaceEngine.normalizeWorkspacePath(it) }
-        .filter { it.isNotBlank() && !it.split('/').contains("..") }
-        .distinct()
-        .take(15)
-
-    val workspaceInventory = (isolatedWs.files.keys + isolatedWs.vmFileTree)
+    val workspaceInventory = (subWorkingWs.files.keys + subWorkingWs.vmFileTree)
         .distinct()
         .sorted()
         .take(80)
         .joinToString(", ")
 
     val subSystemPrompt = buildString {
-        appendLine(GeminiSubAgentRunner.buildRoleSystemPrompt(normRole))
+        appendLine(GeminiSubAgentRunner.buildRoleSystemPrompt(normRole, cleanScope))
         if (workspaceInventory.isNotBlank()) {
-            appendLine("\nFile Workspace (${isolatedWs.files.size} tersimpan): $workspaceInventory")
+            appendLine("\nFile Workspace (${subWorkingWs.files.size} tersimpan): $workspaceInventory")
         }
-        isolatedWs.plan?.let { p ->
+        subWorkingWs.plan?.let { p ->
             appendLine("\nPlan Aktif: ${p.title} (${p.status})")
             if (p.filesContract.isNotEmpty()) {
                 appendLine("Files Contract: ${p.filesContract.joinToString(", ")}")
@@ -196,16 +264,26 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
     val citedFiles = linkedSetOf<String>()
     val toolFindings = mutableListOf<String>()
     val readCache = HashMap<String, JSONObject>()
-    val doomLoopTracker = AgentDoomLoopTracker(mutatingTools = emptySet())
+    val subMutatingTools = if (isWorkerRole) setOf("workspace_write_file", "workspace_patch_file") else emptySet()
+    val doomLoopTracker = AgentDoomLoopTracker(mutatingTools = subMutatingTools)
     val toolTurnIndexPairs = mutableListOf<Pair<Int, Int>>()
     val reportBuffer = StringBuilder()
     val roundDeltaBuffer = StringBuilder()
     var lastCleanRoundReport = ""
-    var activeModel = preferredModel.ifBlank { ModelCatalog.DEFAULT_MODEL_ID }
+    val routingTask = if (normRole == "code_explorer") {
+        ModelCatalog.HarnessModelTask.SUBAGENT_EXPLORATION
+    } else {
+        ModelCatalog.HarnessModelTask.SUBAGENT_REVIEW
+    }
+    var activeModel = ModelCatalog.resolveTieredModel(
+        primaryModel = preferredModel.ifBlank { ModelCatalog.DEFAULT_MODEL_ID },
+        task = routingTask,
+        geminiBaseUrl = settings.geminiBaseUrl,
+    )
     var roundsUsed = 0
     var lastError: String? = null
     val desiredRoleThinking = when (normRole) {
-        "security_auditor", "architect_planner" -> ThinkingLevel.MEDIUM
+        "security_auditor", "architect_planner", "worker_implementer" -> ThinkingLevel.MEDIUM
         else -> ThinkingLevel.LOW
     }
 
@@ -232,7 +310,7 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
         }
     }
 
-    onStatus("Menjalankan sub-agent spesialis `$normRole` (maks $boundedMaxRounds putaran)…")
+    onStatus("Menjalankan sub-agent spesialis `$normRole` (model: $activeModel, maks $boundedMaxRounds putaran)…")
 
     val totalLoopLimit = boundedMaxRounds + 1 // +1 final synthesis turn without tools if needed
     for (round in 0 until totalLoopLimit) {
@@ -306,55 +384,82 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
 
         val batchPreps = result.functionCalls.map { fc ->
             coroutineContext.ensureActive()
-            val blocked = fc.name !in GeminiSubAgentRunner.SUBAGENT_ALLOWED_TOOLS
+            val blockedByRole = fc.name !in allowedToolSet
+            val scopeError: String? = if (!blockedByRole && isWorkerRole && fc.name in setOf("workspace_write_file", "workspace_patch_file")) {
+                val targetPath = WorkspaceEngine.normalizeWorkspacePath(fc.args.optString("path"))
+                if (!GeminiSubAgentRunner.isPathWithinScope(targetPath, cleanScope)) {
+                    "Sub-agent worker_implementer diblokir: path '$targetPath' berada di luar scopePaths (${cleanScope.joinToString(", ")})."
+                } else {
+                    null
+                }
+            } else {
+                null
+            }
+            val blocked = blockedByRole || scopeError != null
             if (!blocked) collectCitedPathsFromArgs(fc.args, citedFiles)
             val preDoom = if (blocked) null else doomLoopTracker.checkBeforeExecution(fc.name, fc.args)
             val cacheKey = "${fc.name}::${fc.args}"
-            Triple(fc, preDoom, cacheKey)
+            val startedAt = System.currentTimeMillis()
+            val trace = ToolTraceItem(
+                id = "sub-$normRole-${StudioFormatUtils.generateId()}",
+                name = "[$normRole] ${fc.name}",
+                argsSummary = summarizeToolArgs(fc.name, fc.args),
+                status = "running",
+                startedAt = startedAt,
+            )
+            onToolEvent(trace)
+            SubBatchPrep(fc, preDoom, cacheKey, scopeError, trace, startedAt)
         }
 
-        val batchResults = coroutineScope {
-            batchPreps.map { (fc, preDoom, cacheKey) ->
-                async(Dispatchers.IO) {
-                    when {
-                        preDoom == null -> {
-                            AgentToolResult(
-                                false,
-                                JSONObject().put("ok", false).put("error", "Sub-agent bersifat read-only: tool '${fc.name}' diblokir."),
-                            )
-                        }
-                        preDoom.action == DoomLoopAction.ABORT || preDoom.action == DoomLoopAction.FORCE_PIVOT -> {
-                            AgentToolResult(false, JSONObject().put("ok", false).put("error", preDoom.reason))
-                        }
-                        readCache.containsKey(cacheKey) -> {
-                            AgentToolResult(true, readCache[cacheKey]!!)
-                        }
-                        else -> {
-                            executeAgentTool(
-                                name = fc.name,
-                                args = fc.args,
-                                workspace = isolatedWs,
-                                githubProject = githubProject,
-                                attachmentFiles = attachmentFiles,
-                                settings = settings,
-                                latestUserPrompt = latestUserPrompt,
-                                isResumeTurn = false,
-                                explicitResetRequested = false,
-                                preferredModel = activeModel,
-                                checkpointStore = null,
-                                onUsage = onUsage,
-                                onWorkspaceUpdate = { /* Sub-agent is strictly isolated read-only */ },
-                                onClarification = { /* Sub-agent never emits clarifications */ },
-                                onPlan = { /* Sub-agent never mutates plan */ },
-                                onStatus = { msg -> onStatus("Sub-agent [$normRole]: $msg") },
-                            )
-                        }
+        val wsSnapshotForTurn = subWorkingWs
+        val batchResults = if (isWorkerRole) {
+            // Execute worker calls sequentially so writes mutate subWorkingWs deterministically
+            batchPreps.map { prep ->
+                executeSubAgentCall(
+                    prep = prep,
+                    normRole = normRole,
+                    isWorkerRole = true,
+                    stagedFiles = stagedFiles,
+                    readCache = readCache,
+                    activeModel = activeModel,
+                    currentSubWsProvider = { subWorkingWs },
+                    updateSubWs = { next -> subWorkingWs = next },
+                    githubProject = githubProject,
+                    attachmentFiles = attachmentFiles,
+                    settings = settings,
+                    latestUserPrompt = latestUserPrompt,
+                    onUsage = onUsage,
+                    onStatus = onStatus,
+                )
+            }
+        } else {
+            coroutineScope {
+                batchPreps.map { prep ->
+                    async(Dispatchers.IO) {
+                        executeSubAgentCall(
+                            prep = prep,
+                            normRole = normRole,
+                            isWorkerRole = false,
+                            stagedFiles = stagedFiles,
+                            readCache = readCache,
+                            activeModel = activeModel,
+                            currentSubWsProvider = { wsSnapshotForTurn },
+                            updateSubWs = {},
+                            githubProject = githubProject,
+                            attachmentFiles = attachmentFiles,
+                            settings = settings,
+                            latestUserPrompt = latestUserPrompt,
+                            onUsage = onUsage,
+                            onStatus = onStatus,
+                        )
                     }
-                }
-            }.awaitAll()
+                }.awaitAll()
+            }
         }
 
-        batchPreps.forEachIndexed { idx, (fc, preDoom, cacheKey) ->
+        batchPreps.forEachIndexed { idx, prep ->
+            val fc = prep.fc
+            val preDoom = prep.preDoom
             val execOut = batchResults[idx]
             if (preDoom?.action == DoomLoopAction.ABORT) {
                 abortedByDoomLoop = true
@@ -364,7 +469,9 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
                     abortedByDoomLoop = true
                 }
                 if (execOut.ok) {
-                    readCache[cacheKey] = execOut.json
+                    if (fc.name !in subMutatingTools) {
+                        readCache[prep.cacheKey] = execOut.json
+                    }
                     collectCitedPathsFromResult(execOut.json, citedFiles)
                     val sum = execOut.json.optString("summary").take(140)
                     if (sum.isNotBlank() && toolFindings.size < 14) {
@@ -372,6 +479,16 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
                     }
                 }
             }
+
+            onToolEvent(
+                prep.trace.copy(
+                    status = if (execOut.ok) "done" else "error",
+                    resultSummary = execOut.json.optString("summary")
+                        .ifBlank { if (execOut.ok) "Selesai" else execOut.json.optString("error", "Diblokir/Gagal") }
+                        .take(140),
+                    durationMs = System.currentTimeMillis() - prep.startedAt,
+                ),
+            )
 
             responseParts.put(
                 JSONObject().put(
@@ -394,11 +511,19 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
         if (abortedByDoomLoop) break
     }
 
+    if (isWorkerRole && stagedFiles.isNotEmpty()) {
+        onWorkspaceUpdate(subWorkingWs)
+    }
+
     val rawReportText = lastCleanRoundReport.ifBlank { reportBuffer.toString().trim() }
-    val synthesizedFallback = if (rawReportText.isBlank() && (citedFiles.isNotEmpty() || toolFindings.isNotEmpty())) {
+    val synthesizedFallback = if (rawReportText.isBlank() && (citedFiles.isNotEmpty() || toolFindings.isNotEmpty() || stagedFiles.isNotEmpty())) {
         buildString {
             appendLine("## Ringkasan Otomatis Sub-Agent [$normRole]")
-            appendLine("Sub-agent mencapai batas $roundsUsed putaran sebelum menyusun narasi penuh. Berikut temuan terverifikasi dari tool inspeksi:")
+            appendLine("Sub-agent mencapai batas $roundsUsed putaran sebelum menyusun narasi penuh. Berikut temuan terverifikasi dari tool:")
+            if (stagedFiles.isNotEmpty()) {
+                appendLine("\n### File Diubah (Scope-Protected)")
+                stagedFiles.forEach { appendLine("- `$it`") }
+            }
             if (citedFiles.isNotEmpty()) {
                 appendLine("\n### File Dirujuk")
                 citedFiles.take(15).forEach { appendLine("- `$it`") }
@@ -415,13 +540,17 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
         ""
     }
     val reportText = rawReportText.ifBlank { synthesizedFallback }
-    val ok = reportText.isNotBlank()
+    val ok = reportText.isNotBlank() || (isWorkerRole && stagedFiles.isNotEmpty())
     val citedList = citedFiles.take(30)
+    val stagedList = stagedFiles.toList()
     val respJson = JSONObject()
         .put("ok", ok)
         .put("role", normRole)
+        .put("usedModel", activeModel)
         .put("roundsUsed", roundsUsed)
         .put("citedFiles", JSONArray(citedList))
+        .put("stagedFiles", JSONArray(stagedList))
+        .put("stagedFileCount", stagedList.size)
         .put("report", reportText)
         .apply {
             if (!lastError.isNullOrBlank()) put("error", lastError)
@@ -430,12 +559,94 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
         .put(
             "summary",
             if (ok) {
-                "Sub-agent [$normRole] selesai ($roundsUsed putaran, ${citedList.size} file dirujuk)"
+                if (stagedList.isNotEmpty()) {
+                    "Sub-agent [$normRole] selesai ($roundsUsed putaran, ${stagedList.size} file ditulis)"
+                } else {
+                    "Sub-agent [$normRole] selesai ($roundsUsed putaran, ${citedList.size} file dirujuk)"
+                }
             } else {
                 lastError ?: "Sub-agent [$normRole] tidak menghasilkan laporan"
             },
         )
     return AgentToolResult(ok, respJson)
+}
+
+private data class SubBatchPrep(
+    val fc: FunctionCallItem,
+    val preDoom: DoomLoopDecision?,
+    val cacheKey: String,
+    val scopeError: String?,
+    val trace: ToolTraceItem,
+    val startedAt: Long,
+)
+
+private suspend fun GeminiEngine.executeSubAgentCall(
+    prep: SubBatchPrep,
+    normRole: String,
+    isWorkerRole: Boolean,
+    stagedFiles: MutableSet<String>,
+    readCache: HashMap<String, JSONObject>,
+    activeModel: String,
+    currentSubWsProvider: () -> VirtualWorkspace,
+    updateSubWs: (VirtualWorkspace) -> Unit,
+    githubProject: GitHubProjectContext?,
+    attachmentFiles: Map<String, String>,
+    settings: AppSettings,
+    latestUserPrompt: String,
+    onUsage: (TokenUsage) -> Unit,
+    onStatus: (String) -> Unit,
+): AgentToolResult {
+    val fc = prep.fc
+    val preDoom = prep.preDoom
+    return when {
+        prep.scopeError != null -> {
+            AgentToolResult(false, JSONObject().put("ok", false).put("error", prep.scopeError))
+        }
+        preDoom == null -> {
+            AgentToolResult(
+                false,
+                JSONObject().put("ok", false).put("error", "Sub-agent bersifat read-only: tool '${fc.name}' diblokir."),
+            )
+        }
+        preDoom.action == DoomLoopAction.ABORT || preDoom.action == DoomLoopAction.FORCE_PIVOT -> {
+            AgentToolResult(false, JSONObject().put("ok", false).put("error", preDoom.reason))
+        }
+        readCache.containsKey(prep.cacheKey) -> {
+            AgentToolResult(true, readCache[prep.cacheKey]!!)
+        }
+        else -> {
+            val res = executeAgentTool(
+                name = fc.name,
+                args = fc.args,
+                workspace = currentSubWsProvider(),
+                githubProject = githubProject,
+                attachmentFiles = attachmentFiles,
+                settings = settings,
+                latestUserPrompt = latestUserPrompt,
+                isResumeTurn = false,
+                explicitResetRequested = false,
+                preferredModel = activeModel,
+                checkpointStore = null,
+                onUsage = onUsage,
+                onWorkspaceUpdate = { nextWs ->
+                    if (isWorkerRole) {
+                        updateSubWs(nextWs)
+                    }
+                },
+                onClarification = { /* Sub-agent never emits clarifications */ },
+                onPlan = { /* Sub-agent never mutates plan */ },
+                onStatus = { msg -> onStatus("Sub-agent [$normRole]: $msg") },
+            )
+            if (isWorkerRole && res.ok && fc.name in setOf("workspace_write_file", "workspace_patch_file")) {
+                val p = WorkspaceEngine.normalizeWorkspacePath(fc.args.optString("path"))
+                if (p.isNotBlank()) {
+                    stagedFiles.add(p)
+                    readCache.clear()
+                }
+            }
+            res
+        }
+    }
 }
 
 private fun collectCitedPathsFromArgs(args: JSONObject, out: MutableSet<String>) {

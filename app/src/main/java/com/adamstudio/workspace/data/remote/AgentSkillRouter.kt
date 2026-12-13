@@ -135,7 +135,7 @@ internal object AgentSkillRouter {
             "- Hierarki, Tipografi & Kontras WCAG AA: Pilih karakter visual sesuai domain nyata (UMKM/kuliner: hangat & ramah konversi; SaaS/Fintech: bersih, padat metrik, kontras tajam; Editorial/Portofolio: tipografi display+body ekspresif via Google Fonts `preconnect` + ruang napas lega). Jaga rasio kontras teks >= 4.5:1 dan ritme spacing kelipatan 4/8px.",
             "- Kelengkapan 4 State UI: Setiap alur interaktif (fetch data, filter, pencarian, form, keranjang/CRUD) wajib memiliki state **Loading** (skeleton/indikator), **Empty** (pesan jelas + tombol aksi), **Error** (banner + retry), dan **Success**.",
             "- Responsif Mobile-First & Micro-UX: Nol overflow horizontal pada 360px–430px maupun 1440px (navigasi/drawer mobile harus benar-benar bisa dibuka-tutup, tabel responsif, target sentuh minimal 44px, serta hindari teks terpotong di tombol/kartu).",
-            "- Web Performance & Anti-CLS Media: Beri `width`/`height` atau kelas `aspect-*` pada semua `<img>`/media agar CLS mendekati 0; pasang `loading=\"lazy\"` untuk gambar di bawah lipatan; sertakan `<title>` spesifik dan `<meta name=\"description\">`.",
+            "- Web Performance & Anti-CLS Media: Beri `width`/`height` atau kelas `aspect-*` pada semua `<img>`/media agar CLS mendekati 0; pasang `loading=\"lazy\"` untuk gambar di bawah lipatan; sertakan `<title>` spesifik dan `<meta name=\"description\">`. Gunakan `generate_web_asset` untuk menghasilkan ilustrasi hero, logo/monogram, favicon, avatar, atau pattern SVG berlapis secara instan tanpa tautan gambar mati.",
             chatArtifactNote,
         ).joinToString("\n")
     }

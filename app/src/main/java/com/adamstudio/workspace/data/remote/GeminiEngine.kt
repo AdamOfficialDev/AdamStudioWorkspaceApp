@@ -105,10 +105,10 @@ class GeminiEngine(
         "   - LEWATI Langkah 0 jika user baru saja menjawab klarifikasi, memberi spesifikasi file-level detail, meminta perbaikan bug/error, atau berkata \"langsung buat / pakai rekomendasi AI\".",
         "1. PLANNING & KONTRAK ARSITEKTUR: Di awal pembangunan/perubahan kode BARU (ketika belum ada `[ACTIVE EMERGENT BUILD PLAN]`), panggil `emergent_set_plan` dengan mengisi `filesContract` (daftar path file target), `architectureNotes` (tipe data bersama & struktur modul), `designContract` (palet warna hex/token, font pairing, & gaya visual bila ada UI), serta `apiContract` (endpoint & skema JSON bila ada API/data) agar konsisten di seluruh putaran. Jika `[ACTIVE EMERGENT BUILD PLAN]` sudah ada dengan task belum `completed`, DILARANG membuat ulang plan dari nol—langsung lanjutkan task tersisa via `emergent_update_task`.",
         "2. SCAFFOLD SEKALI (DILARANG MENULIS CONFIG SATU PER SATU):",
-        "   - Untuk proyek/website baru dari nol (atau workspace belum punya `package.json`/`requirements.txt`/config), WAJIB panggil `workspace_init_project` 1x di awal dengan memilih template tepat (`vite-react-ts`, `vite-vanilla-ts`, `nextjs-app`, `fullstack-vite-express`, `node-express-api`, `python-fastapi`, atau `static-html`), mengisi `projectTitle`, serta memasang `extraDependencies` sekaligus.",
+        "   - Untuk proyek/website baru dari nol (atau workspace belum punya `package.json`/`requirements.txt`/config), WAJIB panggil `workspace_init_project` 1x di awal dengan memilih template tepat (`vite-react-ts`, `vite-vanilla-ts`, `nextjs-app`, `fullstack-vite-express`, `fullstack-vite-sqlite`, `node-express-api`, `python-fastapi`, atau `static-html`), mengisi `projectTitle`, serta memasang `extraDependencies` sekaligus.",
         "   - DILARANG menulis `package.json`, `vite.config.*`, `tsconfig.json`, `tailwind.config.*`, `postcss.config.*`, `requirements.txt`, atau `index.html` standar satu per satu. Gunakan `overwrite: true` hanya jika ingin mereset bersih workspace saat berganti stack.",
         "3. INSPECT PINTAR TANPA BUTA KONTEKS: Mulai dengan `code_trace_feature(featureQuery)` (1x panggilan melacak grafik import/caller/API route + cuplikan simbol lintas file secara lengkap!), atau `code_locate` + `code_outline` + `code_read_symbol` (untuk fungsi besar di file ribuan baris) + `workspace_read_files` (baca hingga 16 file paralel). File <1.500 baris bisa langsung dibaca penuh dalam 1x panggil.",
-        "4. BUILD & MULTI-FILE PATCH PRESISI: Gunakan `workspace_write_files` (hingga 16 file paralel dalam 1 putaran) untuk membuat modul/komponen baru, `workspace_patch_file` (multi-hunk) untuk mengedit 1 file, dan `workspace_patch_files` untuk mem-patch hingga 16 file sekaligus secara atomik agar seluruh file pemanggil yang terhubung diperbarui serempak! Untuk app React baru gunakan entry src/App.tsx dan pecah komponen/types/hooks ke modul terpisah. Jika respons tool mengembalikan `callerUsages`, `impactedFiles`, atau `qaTargets`, periksa dan perbarui file pemanggil terkait serta fokuskan QA pada target terdampak.",
+        "4. BUILD & MULTI-FILE PATCH PRESISI: Gunakan `workspace_write_files` (hingga 16 file paralel dalam 1 putaran) untuk membuat modul/komponen baru, `workspace_patch_file` (multi-hunk) untuk mengedit 1 file, dan `workspace_patch_files` untuk mem-patch hingga 16 file sekaligus secara atomik agar seluruh file pemanggil yang terhubung diperbarui serempak! Untuk app React baru gunakan entry src/App.tsx dan pecah komponen/types/hooks ke modul terpisah. Untuk ilustrasi hero, logo, ikon, avatar, favicon, atau pattern, panggil `generate_web_asset` alih-alih menulis URL eksternal rapuh atau `<svg>` kosong. Jika respons tool mengembalikan `callerUsages`, `impactedFiles`, atau `qaTargets`, periksa dan perbarui file pemanggil terkait serta fokuskan QA pada target terdampak.",
         "5. PROGRESS TRACKING: Update progres setiap task via `emergent_update_task`.",
         "6. HARD VERIFICATION & THE KING OF WEB BUILDER QA:",
         "   - WAJIB panggil `workspace_verify_project` setelah seluruh perubahan kode selesai (memeriksa import lokal, export, SEO `<html lang>`/`<meta description>`, A11y `<img alt>`/label, anti-CLS, keamanan secret, anti-monolith, serta `tsc`/ESLint/`npm run build` + audit ukuran bundle JS/CSS di VM). Perhatikan array `warnings` dan `bundleStats` (jika chunk JS utama > 350 KB, pecah dengan `React.lazy`). Jika proyek memiliki script test di `package.json`, jalankan `sandbox_check_project(checkType=\"test\")`.",
@@ -192,7 +192,7 @@ class GeminiEngine(
             listOf(
                 "[MODE PREVIEW WEBVIEW LOKAL — DAYTONA VM TIDAK AKTIF]",
                 "- Karena Daytona VM belum aktif, Live Preview berjalan di WebView browser lokal Android.",
-                "- DILARANG mengimpor library npm eksternal selain paket inti yang sudah tersedia (`react`, `react-dom`, `lucide-react`, `framer-motion`, `clsx`, `tailwind-merge`, `class-variance-authority`). Untuk grafik/animasi/utility lain, bangun dengan SVG/Canvas/CSS/React murni agar preview lokal langsung berjalan tanpa error.",
+                "- Paket inti tersedia instan (`react`, `react-dom`, `lucide-react`, `framer-motion`, `clsx`, `tailwind-merge`, `class-variance-authority`). Paket client-side npm lain (mis. `recharts`, `zustand`, `zod`, `date-fns`) juga dapat dimuat otomatis secara dinamis melalui ESM CDN (`esm.sh`), sedangkan paket backend/native (`express`, `better-sqlite3`, `prisma`, `pg`) membutuhkan Daytona VM.",
                 "- Jika user meminta screenshot Chromium Desktop/Mobile di VM, jelaskan bahwa fitur tersebut membutuhkan `DAYTONA_API_KEY` diisi di Settings > Koneksi.",
             ).joinToString("\n")
         } else {
@@ -397,16 +397,17 @@ class GeminiEngine(
             finalFinishReason = result.finishReason
 
             if (result.functionCalls.isEmpty()) {
+                val maxVerifyGateRetries = if (daytonaActive) 3 else 2
                 val missingReqs = verificationTracker.missingGateRequirements(daytonaActive, currentWorkspace)
                 val shouldEnforceVerifyGate = isEmergent &&
                     !clarificationEmitted &&
                     missingReqs.isNotEmpty() &&
                     !finalFinishReason.equals("MAX_TOKENS", ignoreCase = true) &&
-                    verifyGateRetries < 2 &&
+                    verifyGateRetries < maxVerifyGateRetries &&
                     round < maxRounds - 1
                 if (shouldEnforceVerifyGate) {
                     verifyGateRetries += 1
-                    callbacks.onStatus("Gerbang verifikasi otomatis aktif — memeriksa build & QA sebelum selesai ($verifyGateRetries/2)…")
+                    callbacks.onStatus("Gerbang verifikasi otomatis aktif — memeriksa build & QA sebelum selesai ($verifyGateRetries/$maxVerifyGateRetries)…")
                     val modelTurnParts = if (result.modelPartsJson.length() > 0) {
                         result.modelPartsJson
                     } else {
@@ -422,7 +423,7 @@ class GeminiEngine(
                         ?: lastVerifyFailureHint?.let { " Kegagalan verifikasi terakhir: $it." }
                         ?: ""
                     val gateInstruction = buildString {
-                        append("[HARNESS VERIFICATION GATE — PERCOBAAN $verifyGateRetries/2] ")
+                        append("[HARNESS VERIFICATION GATE — PERCOBAAN $verifyGateRetries/$maxVerifyGateRetries] ")
                         append("Kamu baru saja mengubah kode workspace tetapi belum memenuhi syarat verifikasi akhir:")
                         missingReqs.forEachIndexed { idx, req ->
                             append(" (${idx + 1}) $req;")
@@ -464,7 +465,9 @@ class GeminiEngine(
             // Partition functionCalls into contiguous segments so batches of >=2 read-only tools execute in parallel
             val segments = mutableListOf<Pair<Boolean, List<FunctionCallItem>>>()
             for (fc in result.functionCalls) {
-                val isParallelRead = fc.name in parallelizableReadOnlyTools
+                val isWorkerDelegate = fc.name == "delegate_subagent" &&
+                    fc.args.optString("role").equals("worker_implementer", ignoreCase = true)
+                val isParallelRead = fc.name in parallelizableReadOnlyTools && !isWorkerDelegate
                 val lastSeg = segments.lastOrNull()
                 if (lastSeg != null && lastSeg.first && isParallelRead) {
                     segments[segments.lastIndex] = true to (lastSeg.second + fc)
@@ -550,6 +553,7 @@ class GeminiEngine(
                                                 onClarification = {},
                                                 onPlan = {},
                                                 onStatus = { msg -> callbacks.onStatus(msg) },
+                                                onToolEvent = { subTrace -> callbacks.onToolEvent(subTrace) },
                                             )
                                         }
                                     }
@@ -742,6 +746,7 @@ class GeminiEngine(
                                         )
                                     },
                                     onStatus = { msg -> callbacks.onStatus(msg) },
+                                    onToolEvent = { subTrace -> callbacks.onToolEvent(subTrace) },
                                 )
                             }
                         }
@@ -784,7 +789,8 @@ class GeminiEngine(
                     if (readOnlyTools.contains(fc.name) && execOutput.ok) {
                         readCache[cacheKey] = execOutput.json
                     }
-                    if (mutatingTools.contains(fc.name) || fc.name == "project_memory_update") {
+                    val subAgentStaged = fc.name == "delegate_subagent" && execOutput.json.optInt("stagedFileCount", 0) > 0
+                    if (mutatingTools.contains(fc.name) || fc.name == "project_memory_update" || fc.name == "generate_web_asset" || subAgentStaged) {
                         val mutatedPaths = GranularReadCacheHelper.extractMutatedPaths(fc.name, fc.args, execOutput)
                         GranularReadCacheHelper.invalidate(readCache, mutatedPaths)
                     }

@@ -466,6 +466,336 @@ app.listen(apiPort, '0.0.0.0', () => {
             templateFiles[".gitignore"] = DEFAULT_NODE_GITIGNORE
         }
 
+        "fullstack-vite-sqlite" -> {
+            val deps = org.json.JSONObject()
+                .put("react", "^18.3.1")
+                .put("react-dom", "^18.3.1")
+                .put("lucide-react", "^0.469.0")
+                .put("clsx", "^2.1.1")
+                .put("tailwind-merge", "^2.5.4")
+                .put("express", "^4.21.1")
+                .put("cors", "^2.8.5")
+                .put("better-sqlite3", "^11.7.0")
+            extraDependencies.forEach { raw ->
+                val (name, ver) = WorkspaceEngine.parseNpmPackageSpec(raw)
+                if (name.isNotBlank()) deps.put(name, ver)
+            }
+            val pkg = org.json.JSONObject()
+                .put("name", slug)
+                .put("private", true)
+                .put("version", "0.1.0")
+                .put("type", "module")
+                .put(
+                    "scripts",
+                    org.json.JSONObject()
+                        .put("dev", "concurrently -k -n api,web \"npm:dev:api\" \"npm:dev:web\"")
+                        .put("dev:web", "vite --host 0.0.0.0 --port $safePort")
+                        .put("dev:api", "tsx watch server/index.ts")
+                        .put("build", "tsc --noEmit && vite build")
+                        .put("test", "vitest run")
+                        .put("start", "node --loader tsx server/index.ts"),
+                )
+                .put("dependencies", deps)
+                .put(
+                    "devDependencies",
+                    org.json.JSONObject()
+                        .put("@types/better-sqlite3", "^7.6.12")
+                        .put("@types/cors", "^2.8.17")
+                        .put("@types/express", "^5.0.0")
+                        .put("@types/node", "^22.9.0")
+                        .put("@types/react", "^18.3.12")
+                        .put("@types/react-dom", "^18.3.1")
+                        .put("@vitejs/plugin-react", "^4.3.4")
+                        .put("autoprefixer", "^10.4.20")
+                        .put("concurrently", "^9.1.0")
+                        .put("postcss", "^8.4.49")
+                        .put("tailwindcss", "^3.4.15")
+                        .put("tsx", "^4.19.2")
+                        .put("typescript", "^5.6.3")
+                        .put("vite", "^5.4.14")
+                        .put("vitest", "^2.1.8"),
+                )
+            templateFiles["package.json"] = pkg.toString(2) + "\n"
+            templateFiles["vite.config.ts"] = """import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+import path from 'path';
+
+export default defineConfig({
+  plugins: [react()],
+  resolve: {
+    alias: {
+      '@': path.resolve(__dirname, './src'),
+    },
+  },
+  server: {
+    host: '0.0.0.0',
+    port: $safePort,
+    allowedHosts: true,
+    proxy: {
+      '/api': {
+        target: 'http://127.0.0.1:$safeApiPort',
+        changeOrigin: true,
+      },
+    },
+  },
+  preview: {
+    host: '0.0.0.0',
+    port: $safePort,
+    allowedHosts: true,
+  },
+});
+"""
+            templateFiles["tsconfig.json"] = """{
+  "compilerOptions": {
+    "target": "ES2022",
+    "useDefineForClassFields": true,
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "skipLibCheck": true,
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "noEmit": true,
+    "jsx": "react-jsx",
+    "strict": false,
+    "baseUrl": ".",
+    "paths": {
+      "@/*": ["./src/*"]
+    }
+  },
+  "include": ["src", "server"]
+}
+"""
+            templateFiles["tailwind.config.js"] = """/** @type {import('tailwindcss').Config} */
+export default {
+  content: ['./index.html', './src/**/*.{js,ts,jsx,tsx}'],
+  theme: { extend: {} },
+  plugins: [],
+};
+"""
+            templateFiles["postcss.config.js"] = """export default {
+  plugins: { tailwindcss: {}, autoprefixer: {} },
+};
+"""
+            templateFiles["index.html"] = """<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="$title — full-stack React + Express + SQLite persisten siap produksi." />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <title>$title</title>
+  </head>
+  <body class="antialiased">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+"""
+            templateFiles["src/index.css"] = """@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+${semanticCssRoot()}
+
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  font-family: 'Plus Jakarta Sans', Inter, system-ui, sans-serif;
+  background-color: var(--bg);
+  color: var(--ink);
+  -webkit-font-smoothing: antialiased;
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+}
+"""
+            templateFiles["src/main.tsx"] = """import React from 'react';
+import ReactDOM from 'react-dom/client';
+import './index.css';
+import App from './App';
+
+ReactDOM.createRoot(document.getElementById('root')!).render(
+  <React.StrictMode>
+    <App />
+  </React.StrictMode>,
+);
+"""
+            templateFiles["src/App.tsx"] = """import React, { useEffect, useState } from 'react';
+
+interface WorkspaceItem {
+  id: number;
+  title: string;
+  createdAt: string;
+}
+
+export default function App() {
+  const [items, setItems] = useState<WorkspaceItem[]>([]);
+  const [titleInput, setTitleInput] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  async function loadItems() {
+    try {
+      setLoading(true);
+      const res = await fetch('/api/items');
+      if (!res.ok) throw new Error('Gagal memuat data API');
+      const data = await res.json();
+      setItems(Array.isArray(data.items) ? data.items : []);
+      setError(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Terjadi kesalahan');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    void loadItems();
+  }, []);
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    const clean = titleInput.trim();
+    if (!clean) return;
+    const res = await fetch('/api/items', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: clean }),
+    });
+    if (res.ok) {
+      setTitleInput('');
+      await loadItems();
+    }
+  }
+
+  return (
+    <main className="min-h-screen bg-[var(--bg)] text-[var(--ink)] p-6 flex justify-center">
+      <div className="w-full max-w-xl space-y-5">
+        <header>
+          <h1 className="text-3xl font-bold tracking-tight">$title</h1>
+          <p className="text-sm text-[var(--ink-muted)] mt-1">Express + SQLite persistent storage ready.</p>
+        </header>
+        <form onSubmit={handleSubmit} className="flex gap-2">
+          <input
+            aria-label="Judul item baru"
+            value={titleInput}
+            onChange={(e) => setTitleInput(e.target.value)}
+            placeholder="Tambah item baru..."
+            className="flex-1 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm"
+          />
+          <button type="submit" className="rounded-xl bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-white">
+            Simpan
+          </button>
+        </form>
+        {loading && <p className="text-sm text-[var(--ink-muted)]">Memuat data…</p>}
+        {error && <p className="text-sm text-rose-500">{error}</p>}
+        <ul className="space-y-2">
+          {items.map((item) => (
+            <li key={item.id} className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-sm">
+              {item.title}
+            </li>
+          ))}
+        </ul>
+      </div>
+    </main>
+  );
+}
+"""
+            templateFiles["server/db.ts"] = """import Database from 'better-sqlite3';
+import fs from 'node:fs';
+import path from 'node:path';
+
+export interface ItemRecord {
+  id: number;
+  title: string;
+  createdAt: string;
+}
+
+export function createItemStore(dbFile = path.resolve(process.cwd(), 'data/app.db')) {
+  if (dbFile !== ':memory:') {
+    fs.mkdirSync(path.dirname(dbFile), { recursive: true });
+  }
+  const db = new Database(dbFile);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      title TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )
+  `);
+
+  return {
+    list(): ItemRecord[] {
+      return db.prepare('SELECT id, title, created_at AS createdAt FROM items ORDER BY id DESC').all() as ItemRecord[];
+    },
+    insert(title: string): ItemRecord {
+      const now = new Date().toISOString();
+      const info = db.prepare('INSERT INTO items (title, created_at) VALUES (?, ?)').run(title, now);
+      return { id: Number(info.lastInsertRowid), title, createdAt: now };
+    },
+    close() {
+      db.close();
+    },
+  };
+}
+"""
+            templateFiles["server/index.ts"] = """import express from 'express';
+import cors from 'cors';
+import { createItemStore } from './db';
+
+const app = express();
+const apiPort = Number(process.env.API_PORT || $safeApiPort);
+const store = createItemStore();
+
+app.use(cors());
+app.use(express.json({ limit: '2mb' }));
+
+app.get('/api/health', (_req, res) => {
+  res.json({ ok: true, service: '$slug', database: 'sqlite', port: apiPort });
+});
+
+app.get('/api/items', (_req, res) => {
+  res.json({ ok: true, items: store.list() });
+});
+
+app.post('/api/items', (req, res) => {
+  const title = String(req.body?.title || '').trim();
+  if (!title) return res.status(400).json({ ok: false, error: 'Title wajib diisi' });
+  const created = store.insert(title.slice(0, 140));
+  return res.status(201).json({ ok: true, item: created });
+});
+
+app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  const message = err instanceof Error ? err.message : 'Internal server error';
+  res.status(500).json({ ok: false, error: message });
+});
+
+app.listen(apiPort, '0.0.0.0', () => {
+  console.log('SQLite API server listening on http://0.0.0.0:' + apiPort);
+});
+"""
+            templateFiles["server/app.test.ts"] = """import { describe, expect, it } from 'vitest';
+import { createItemStore } from './db';
+
+describe('SQLite ItemStore', () => {
+  it('inserts and lists records cleanly', () => {
+    const store = createItemStore(':memory:');
+    const created = store.insert('First task');
+    expect(created.title).toBe('First task');
+    const all = store.list();
+    expect(all).toHaveLength(1);
+    expect(all[0].title).toBe('First task');
+    store.close();
+  });
+});
+"""
+            templateFiles[".gitignore"] = DEFAULT_NODE_GITIGNORE + "data/\n*.db\n"
+        }
+
         "node-express-api" -> {
             val deps = org.json.JSONObject()
                 .put("express", "^4.21.1")
@@ -684,13 +1014,25 @@ export default function App() {
 }
 
 private fun semanticCssRoot(): String = """:root {
-  --bg: #0b0d12;
-  --surface: #121621;
-  --surface-elevated: #1a2030;
-  --ink: #f4f6fb;
-  --ink-muted: #9aa4b8;
-  --accent: #38bdf8;
-  --border: rgba(255, 255, 255, 0.1);
+  --bg: #f8fafc;
+  --surface: #ffffff;
+  --surface-elevated: #f1f5f9;
+  --ink: #0f172a;
+  --ink-muted: #475569;
+  --accent: #0284c7;
+  --border: rgba(15, 23, 42, 0.1);
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0b0d12;
+    --surface: #121621;
+    --surface-elevated: #1a2030;
+    --ink: #f4f6fb;
+    --ink-muted: #9aa4b8;
+    --accent: #38bdf8;
+    --border: rgba(255, 255, 255, 0.1);
+  }
 }"""
 
 private const val DEFAULT_NODE_GITIGNORE = """node_modules/

@@ -104,6 +104,151 @@ async function resolveActionLocator(page, sel, txt) {
 }
 """
 
+internal const val JS_ACQUIRE_WARM_BROWSER: String = """
+async function acquireWarmBrowser(pw, launchOpts) {
+  const cp = require('child_process');
+  const statePath = '/tmp/.adam-pw-ws.json';
+  const daemonPath = '/tmp/.adam-pw-daemon.cjs';
+  try {
+    if (fs.existsSync(statePath)) {
+      const info = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+      if (info && info.wsEndpoint && (!info.expiresAt || info.expiresAt > Date.now())) {
+        const b = await pw.chromium.connect(info.wsEndpoint, { timeout: 3500 }).catch(() => null);
+        if (b) return { browser: b, isWarmDaemon: true };
+      }
+      try { fs.unlinkSync(statePath); } catch {}
+    }
+  } catch {}
+
+  if (typeof pw.chromium.launchServer === 'function') {
+    try {
+      const pwModulePath = (() => {
+        try { return require.resolve('/tmp/adam-pw/node_modules/playwright'); } catch {}
+        try { return require.resolve('playwright'); } catch {}
+        return require.resolve('/tmp/adam-pw/node_modules/playwright-core');
+      })();
+      const daemonScript = [
+        "const fs = require('fs');",
+        "const pw = require(" + JSON.stringify(pwModulePath) + ");",
+        "const statePath = " + JSON.stringify(statePath) + ";",
+        "(async () => {",
+        "  const server = await pw.chromium.launchServer(" + JSON.stringify(launchOpts) + ");",
+        "  const wsEndpoint = server.wsEndpoint();",
+        "  fs.writeFileSync(statePath, JSON.stringify({ wsEndpoint, pid: process.pid, expiresAt: Date.now() + 8 * 60 * 1000 }));",
+        "  setTimeout(async () => { try { fs.unlinkSync(statePath); } catch {}; await server.close().catch(() => {}); process.exit(0); }, 8 * 60 * 1000);",
+        "})().catch(() => process.exit(1));",
+      ].join('\n');
+      fs.writeFileSync(daemonPath, daemonScript);
+      const child = cp.spawn(process.execPath, [daemonPath], {
+        detached: true,
+        stdio: 'ignore',
+      });
+      child.unref();
+      for (let i = 0; i < 25; i++) {
+        await new Promise((r) => setTimeout(r, 150));
+        if (fs.existsSync(statePath)) {
+          const info = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+          if (info && info.wsEndpoint) {
+            const b = await pw.chromium.connect(info.wsEndpoint, { timeout: 3500 }).catch(() => null);
+            if (b) return { browser: b, isWarmDaemon: true };
+          }
+        }
+      }
+    } catch {}
+  }
+
+  const fallbackBrowser = await pw.chromium.launch(launchOpts);
+  return { browser: fallbackBrowser, isWarmDaemon: false };
+}
+"""
+
+internal const val JS_DOM_CONTRAST_AND_PLACEHOLDER: String = """
+function auditWcagAndPlaceholders() {
+  function parseColor(raw) {
+    if (!raw) return null;
+    const m = String(raw).match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+    if (!m) return null;
+    return {
+      r: Number(m[1]),
+      g: Number(m[2]),
+      b: Number(m[3]),
+      a: m[4] !== undefined ? Number(m[4]) : 1,
+    };
+  }
+  function compositeOver(fg, bg) {
+    const a = fg.a;
+    return {
+      r: Math.round(fg.r * a + bg.r * (1 - a)),
+      g: Math.round(fg.g * a + bg.g * (1 - a)),
+      b: Math.round(fg.b * a + bg.b * (1 - a)),
+      a: 1,
+    };
+  }
+  function effectiveBg(el) {
+    const layers = [];
+    let cur = el;
+    while (cur && cur.nodeType === 1) {
+      const c = parseColor(window.getComputedStyle(cur).backgroundColor);
+      if (c && c.a > 0.01) layers.push(c);
+      cur = cur.parentElement;
+    }
+    let acc = { r: 255, g: 255, b: 255, a: 1 };
+    for (let i = layers.length - 1; i >= 0; i--) {
+      acc = compositeOver(layers[i], acc);
+    }
+    return acc;
+  }
+  function relLum(c) {
+    const f = (v) => {
+      const s = v / 255;
+      return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+    };
+    return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b);
+  }
+  function contrastRatio(c1, c2) {
+    const l1 = relLum(c1);
+    const l2 = relLum(c2);
+    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+  }
+
+  let wcagContrastIssueCount = 0;
+  const wcagContrastDetails = [];
+  const textEls = Array.from(document.querySelectorAll('h1,h2,h3,h4,p,a,button,label,span,li,td,th')).slice(0, 120);
+  for (const el of textEls) {
+    const st = window.getComputedStyle(el);
+    if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) < 0.25) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) continue;
+    const directText = Array.from(el.childNodes)
+      .filter((n) => n.nodeType === 3)
+      .map((n) => n.textContent || '')
+      .join(' ')
+      .trim()
+      .replace(/\s+/g, ' ');
+    if (directText.length < 2) continue;
+    const fg = parseColor(st.color);
+    if (!fg || fg.a < 0.25) continue;
+    const bg = effectiveBg(el);
+    const effFg = fg.a < 0.99 ? compositeOver(fg, bg) : fg;
+    const ratio = contrastRatio(effFg, bg);
+    const fontSize = parseFloat(st.fontSize) || 14;
+    const weight = parseInt(st.fontWeight, 10) || 400;
+    const isLarge = fontSize >= 24 || (fontSize >= 18.66 && weight >= 700);
+    const hardMin = isLarge ? 2.4 : 3.0;
+    if (ratio < hardMin) {
+      wcagContrastIssueCount += 1;
+      if (wcagContrastDetails.length < 5) {
+        wcagContrastDetails.push(el.tagName.toLowerCase() + '("' + directText.slice(0, 22) + '") ratio=' + ratio.toFixed(2));
+      }
+    }
+  }
+
+  const bodyText = ((document.body && document.body.innerText) || '').replace(/\s+/g, ' ');
+  const phMatches = bodyText.match(/(?:lorem ipsum|dolor sit amet|consectetur adipiscing|\[insert [a-z0-9 _-]{2,28}\])/gi) || [];
+  return { wcagContrastIssueCount, wcagContrastDetails, placeholderTextCount: phMatches.length };
+}
+"""
+
 internal fun sanitizeLocalApiPath(rawPath: String): String? {
     val trimmed = rawPath.trim()
     if (!trimmed.startsWith("/") || trimmed.startsWith("//")) return null
@@ -600,6 +745,8 @@ node /tmp/adam-e2e-runner.cjs
         val brokenImageCount = parsed.optInt("brokenImageCount", 0)
         val clippedElementCount = parsed.optInt("clippedElementCount", 0)
         val horizontalOverflowPx = parsed.optInt("horizontalOverflowPx", 0)
+        val wcagContrastIssueCount = parsed.optInt("wcagContrastIssueCount", 0)
+        val placeholderTextCount = parsed.optInt("placeholderTextCount", 0)
         val rawCls = parsed.optDouble("clsScore", 0.0)
         val clsScore = if (rawCls.isNaN()) 0.0 else rawCls
         val loadTimeMs = parsed.optLong("loadTimeMs", 0L)
@@ -626,7 +773,7 @@ node /tmp/adam-e2e-runner.cjs
         val failedApi = checkResults.count { it.kind == "api" && !it.passed }
         val hasBrowserErrors = consoleErrors.isNotEmpty() || pageErrors.isNotEmpty() || httpErrors.isNotEmpty()
         val hasDomFailures = browserActuallyRan && failOnDomIssues &&
-            (brokenImageCount > 0 || horizontalOverflowPx > 0 || clsScore > 0.25)
+            (brokenImageCount > 0 || horizontalOverflowPx > 0 || clsScore > 0.25 || wcagContrastIssueCount > 0 || placeholderTextCount > 0)
         val overallOk = failedAssertions == 0 &&
             failedApi == 0 &&
             actionErrors.isEmpty() &&
@@ -647,7 +794,7 @@ node /tmp/adam-e2e-runner.cjs
             if (browserActuallyRan && hasBrowserErrors) {
                 append(", browserErr=${consoleErrors.size + pageErrors.size + httpErrors.size}")
             }
-            if (browserActuallyRan && (brokenImageCount > 0 || horizontalOverflowPx > 0 || clsScore > 0.25)) {
+            if (browserActuallyRan && (brokenImageCount > 0 || horizontalOverflowPx > 0 || clsScore > 0.25 || wcagContrastIssueCount > 0 || placeholderTextCount > 0)) {
                 append(" | overflow=${horizontalOverflowPx}px brokenImg=$brokenImageCount CLS=$clsScore")
             }
         }
@@ -673,6 +820,8 @@ node /tmp/adam-e2e-runner.cjs
             horizontalOverflowPx = horizontalOverflowPx,
             clsScore = clsScore,
             loadTimeMs = loadTimeMs,
+            wcagContrastIssueCount = wcagContrastIssueCount,
+            placeholderTextCount = placeholderTextCount,
             domAuditWarnings = domAuditWarnings,
             message = summaryMsg,
         )
@@ -701,6 +850,8 @@ const path = require('path');
 $JS_FIND_EXISTING_CHROME
 
 $JS_RESOLVE_ACTION_LOCATOR
+
+$JS_ACQUIRE_WARM_BROWSER
 
 function getDotPath(obj, dotPath) {
   if (obj == null || !dotPath) return undefined;
@@ -775,6 +926,8 @@ function checkElementCountMatch(actual, expectedStr) {
   let maxOverflow = 0;
   let maxCls = 0;
   let maxLoadMs = 0;
+  let maxWcagIssues = 0;
+  let maxPlaceholderIssues = 0;
   const allDomWarnings = [];
   const viewportsTested = [];
 
@@ -803,7 +956,8 @@ function checkElementCountMatch(actual, expectedStr) {
       mobile: { width: 390, height: 844, isMobile: true, hasTouch: true, deviceScaleFactor: 1 },
     };
     const multiVp = Array.isArray(viewports) && viewports.length > 1;
-    const browser = await pw.chromium.launch(launchOpts);
+    const acquired = await acquireWarmBrowser(pw, launchOpts);
+    const browser = acquired.browser;
 
     try {
       for (const vpName of (Array.isArray(viewports) && viewports.length ? viewports : ['desktop'])) {
@@ -1028,6 +1182,7 @@ function checkElementCountMatch(actual, expectedStr) {
         }
 
         const evalRes = await page.evaluate(() => {
+          $JS_DOM_CONTRAST_AND_PLACEHOLDER
           const textPreview = ((document.body && document.body.innerText) || '').trim().replace(/\s+/g, ' ').slice(0, 420);
           const docEl = document.documentElement;
           const horizontalOverflowPx = Math.max(0, Math.round((docEl ? docEl.scrollWidth : 0) - window.innerWidth));
@@ -1055,12 +1210,25 @@ function checkElementCountMatch(actual, expectedStr) {
             if (nav && nav.duration > 0) loadTimeMs = Math.round(nav.duration);
           } catch {}
           const clsScore = Number(((window.__adamCls || 0)).toFixed(3));
+          const wcag = auditWcagAndPlaceholders();
           const domAuditWarnings = [];
           if (horizontalOverflowPx > 0) domAuditWarnings.push('Overflow horizontal ' + horizontalOverflowPx + 'px');
           if (brokenImageCount > 0) domAuditWarnings.push(brokenImageCount + ' gambar rusak');
           if (clippedElementCount > 0) domAuditWarnings.push(clippedElementCount + ' elemen terpotong');
           if (clsScore > 0.25) domAuditWarnings.push('CLS tinggi (' + clsScore + ')');
-          return { textPreview, brokenImageCount, clippedElementCount, horizontalOverflowPx, clsScore, loadTimeMs, domAuditWarnings };
+          if (wcag.wcagContrastIssueCount > 0) domAuditWarnings.push(wcag.wcagContrastIssueCount + ' teks kontras WCAG rendah (' + wcag.wcagContrastDetails.join(', ') + ')');
+          if (wcag.placeholderTextCount > 0) domAuditWarnings.push(wcag.placeholderTextCount + ' teks placeholder (Lorem/Insert)');
+          return {
+            textPreview,
+            brokenImageCount,
+            clippedElementCount,
+            horizontalOverflowPx,
+            clsScore,
+            loadTimeMs,
+            wcagContrastIssueCount: wcag.wcagContrastIssueCount,
+            placeholderTextCount: wcag.placeholderTextCount,
+            domAuditWarnings,
+          };
         }).catch(() => null);
         if (evalRes) {
           if (!pageTextPreview && evalRes.textPreview) pageTextPreview = evalRes.textPreview;
@@ -1069,6 +1237,8 @@ function checkElementCountMatch(actual, expectedStr) {
           maxOverflow = Math.max(maxOverflow, evalRes.horizontalOverflowPx || 0);
           maxCls = Math.max(maxCls, evalRes.clsScore || 0);
           maxLoadMs = Math.max(maxLoadMs, evalRes.loadTimeMs || 0);
+          maxWcagIssues = Math.max(maxWcagIssues, evalRes.wcagContrastIssueCount || 0);
+          maxPlaceholderIssues = Math.max(maxPlaceholderIssues, evalRes.placeholderTextCount || 0);
           for (const w of (evalRes.domAuditWarnings || [])) {
             allDomWarnings.push(vpPrefix + w);
           }
@@ -1076,7 +1246,7 @@ function checkElementCountMatch(actual, expectedStr) {
         await context.close();
       }
     } finally {
-      await browser.close();
+      await browser.close().catch(() => {});
     }
   }
 
@@ -1184,6 +1354,8 @@ function checkElementCountMatch(actual, expectedStr) {
     horizontalOverflowPx: maxOverflow,
     clsScore: maxCls,
     loadTimeMs: maxLoadMs,
+    wcagContrastIssueCount: maxWcagIssues,
+    placeholderTextCount: maxPlaceholderIssues,
     domAuditWarnings: allDomWarnings,
   }));
   console.log('__ADAM_E2E_END__');

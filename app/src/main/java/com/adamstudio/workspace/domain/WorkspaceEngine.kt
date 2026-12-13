@@ -379,13 +379,25 @@ export default {
 @tailwind utilities;
 
 :root {
-  --bg: #0b0d12;
-  --surface: #121621;
-  --surface-elevated: #1a2030;
-  --ink: #f4f6fb;
-  --ink-muted: #9aa4b8;
-  --accent: #38bdf8;
-  --border: rgba(255, 255, 255, 0.1);
+  --bg: #f8fafc;
+  --surface: #ffffff;
+  --surface-elevated: #f1f5f9;
+  --ink: #0f172a;
+  --ink-muted: #475569;
+  --accent: #0284c7;
+  --border: rgba(15, 23, 42, 0.1);
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0b0d12;
+    --surface: #121621;
+    --surface-elevated: #1a2030;
+    --ink: #f4f6fb;
+    --ink-muted: #9aa4b8;
+    --accent: #38bdf8;
+    --border: rgba(255, 255, 255, 0.1);
+  }
 }
 
 html {
@@ -516,6 +528,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
     internal fun normalizeTemplateId(raw: String): String = when (raw.trim().lowercase()) {
         "vite-vanilla-ts", "vite-ts", "vanilla-ts" -> "vite-vanilla-ts"
         "nextjs-app", "nextjs", "next", "next-app" -> "nextjs-app"
+        "fullstack-vite-sqlite", "fullstack-sqlite", "sqlite-fullstack", "vite-express-sqlite" -> "fullstack-vite-sqlite"
         "fullstack-vite-express", "fullstack", "vite-express", "react-express", "fullstack-ts" -> "fullstack-vite-express"
         "node-express-api", "express", "node-api", "express-api", "node" -> "node-express-api"
         "python-fastapi", "fastapi", "python", "py-fastapi", "py" -> "python-fastapi"

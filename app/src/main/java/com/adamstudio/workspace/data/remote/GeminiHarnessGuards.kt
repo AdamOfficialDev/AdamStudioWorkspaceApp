@@ -480,6 +480,35 @@ internal object GeminiContextCompactor {
         return compactedCount
     }
 
+    internal fun compactSemantically(raw: String, maxChars: Int): String {
+        if (raw.length <= maxChars || raw.startsWith("[compacted:")) return raw
+        val lines = raw.lineSequence().toList()
+        val diagnosticRx = Regex(
+            """(?i)(error|fail(?:ed|ure)?|ts\d{4}|exception|typeerror|syntaxerror|referenceerror|httpErrors|consoleErrors|wcag|blocked|at\s+\S+:\d+|\b(?:src|server|app|tests?)/[\w./-]+\.(?:tsx?|jsx?|py|css|json|mjs))""",
+        )
+        val importantLines = lines.asSequence()
+            .map { it.trim() }
+            .filter { it.isNotBlank() && diagnosticRx.containsMatchIn(it) }
+            .distinct()
+            .take(10)
+            .toList()
+        val importantBlock = importantLines.joinToString("\n")
+        val remainingBudget = (maxChars - importantBlock.length - 48).coerceAtLeast(120)
+        val head = raw.take((remainingBudget * 3) / 5)
+        val tail = raw.takeLast((remainingBudget * 2) / 5)
+        return buildString {
+            append("[compacted: ${raw.length} kar. — semantic] ")
+            if (importantBlock.isNotBlank()) {
+                append("Key diagnostics:\n")
+                append(importantBlock.take((maxChars * 2) / 3))
+                append("\n---\n")
+            }
+            append(head)
+            append(" … ")
+            append(tail)
+        }
+    }
+
     private fun compactVerboseResultJson(
         resultObj: JSONObject,
         maxChars: Int,
@@ -490,9 +519,7 @@ internal object GeminiContextCompactor {
             if (!resultObj.has(key)) continue
             val valStr = resultObj.optString(key)
             if (valStr.length > maxChars && !valStr.startsWith("[compacted:")) {
-                val head = valStr.take((maxChars / 2).coerceAtLeast(100))
-                val tail = valStr.takeLast((maxChars / 3).coerceAtLeast(80))
-                resultObj.put(key, "[compacted: ${valStr.length} kar.] $head … $tail")
+                resultObj.put(key, compactSemantically(valStr, maxChars))
                 hits += 1
             }
         }
@@ -519,7 +546,7 @@ internal object GeminiContextCompactor {
             for (k in keys) {
                 val v = extraLogsObj.optString(k)
                 if (v.length > extraCap && !v.startsWith("[compacted:")) {
-                    extraLogsObj.put(k, "[compacted: ${v.length} kar.] … ${v.takeLast(extraCap)}")
+                    extraLogsObj.put(k, compactSemantically(v, extraCap))
                     hits += 1
                 }
             }
@@ -728,6 +755,27 @@ internal class AgentWorkingScratchpad {
             "workspace_self_review" -> {
                 result.json.optInt("readinessScore", -1).takeIf { it >= 0 }?.let { lastSelfReviewScore = it }
             }
+            "generate_web_asset" -> {
+                if (result.ok) {
+                    val p = com.adamstudio.workspace.domain.WorkspaceEngine.normalizeWorkspacePath(
+                        result.json.optString("path").ifBlank { args.optString("targetPath") },
+                    )
+                    val fmt = result.json.optString("format", "svg")
+                    if (p.isNotBlank()) touchedFiles[p] = "asset ($fmt)"
+                }
+            }
+            "delegate_subagent" -> {
+                if (result.ok) {
+                    val role = result.json.optString("role", args.optString("role"))
+                    val staged = result.json.optJSONArray("stagedFiles")
+                    if (staged != null) {
+                        for (i in 0 until staged.length()) {
+                            val p = com.adamstudio.workspace.domain.WorkspaceEngine.normalizeWorkspacePath(staged.optString(i))
+                            if (p.isNotBlank()) touchedFiles[p] = "subagent[$role]"
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -786,7 +834,13 @@ internal class BehavioralVerificationTracker {
         private set
     var wroteUiFilesInRun: Boolean = false
         private set
+    var wroteInteractiveCodeInRun: Boolean = false
+        private set
     var staticOrBuildVerified: Boolean = false
+        private set
+    var selfReviewRunInRun: Boolean = false
+        private set
+    var hasSelfReviewBlockers: Boolean = false
         private set
     var testPassedInRun: Boolean = false
         private set
@@ -800,6 +854,10 @@ internal class BehavioralVerificationTracker {
         private set
 
     private val uiFileRegex = Regex("""\.(tsx|jsx|html|css|scss|vue|svelte)$""", RegexOption.IGNORE_CASE)
+    private val interactiveContentRegex = Regex(
+        """(<form\b|onSubmit=|handleSubmit\b|fetch\(|/api/|express\(|FastAPI\(|sqlite|prisma|drizzle|auth/)""",
+        RegexOption.IGNORE_CASE,
+    )
 
     private fun touchesUiFiles(toolName: String, args: JSONObject, result: AgentToolResult): Boolean {
         return when (toolName) {
@@ -835,6 +893,22 @@ internal class BehavioralVerificationTracker {
         }
     }
 
+    private fun touchesInteractiveFlow(toolName: String, args: JSONObject): Boolean {
+        return when (toolName) {
+            "workspace_write_file" -> interactiveContentRegex.containsMatchIn(args.optString("content"))
+            "workspace_patch_file" -> interactiveContentRegex.containsMatchIn(args.optString("replace"))
+            "workspace_write_files" -> {
+                val arr = args.optJSONArray("files") ?: return false
+                (0 until arr.length()).any { i -> interactiveContentRegex.containsMatchIn(arr.optJSONObject(i)?.optString("content").orEmpty()) }
+            }
+            "workspace_patch_files" -> {
+                val arr = args.optJSONArray("files") ?: return false
+                (0 until arr.length()).any { i -> interactiveContentRegex.containsMatchIn(arr.optJSONObject(i)?.optString("replace").orEmpty()) }
+            }
+            else -> false
+        }
+    }
+
     fun recordToolOutcome(
         toolName: String,
         args: JSONObject,
@@ -842,31 +916,57 @@ internal class BehavioralVerificationTracker {
         mutatingTools: Set<String>,
     ) {
         val ok = result.ok
+        val stagedArr = result.json.optJSONArray("stagedFiles")
+        val subAgentWroteFiles = ok && toolName == "delegate_subagent" && (stagedArr?.length() ?: 0) > 0
         if (ok && (
                 toolName in setOf("workspace_init_project", "workspace_write_file", "workspace_write_files", "workspace_patch_file", "workspace_patch_files") ||
-                    (toolName == "workspace_rollback" && result.json.optBoolean("changed", false))
+                    (toolName == "workspace_rollback" && result.json.optBoolean("changed", false)) ||
+                    subAgentWroteFiles
                 )
         ) {
             wroteFilesInRun = true
         }
-        val touchedUi = ok && touchesUiFiles(toolName, args, result)
+        val touchedUi = (ok && touchesUiFiles(toolName, args, result)) || (
+            subAgentWroteFiles && stagedArr != null && (0 until stagedArr.length()).any { idx ->
+                uiFileRegex.containsMatchIn(stagedArr.optString(idx))
+            }
+            )
         if (touchedUi) {
             wroteUiFilesInRun = true
             browserQaPassedInRun = false
         }
-        staticOrBuildVerified = updateVerifiedStateAfterTool(
-            currentVerified = staticOrBuildVerified,
-            toolName = toolName,
-            args = args,
-            ok = ok,
-            mutatingTools = mutatingTools,
-        )
-        if (ok && toolName in mutatingTools) {
+        if (ok && touchesInteractiveFlow(toolName, args)) {
+            wroteInteractiveCodeInRun = true
+        }
+        staticOrBuildVerified = if (subAgentWroteFiles) {
+            false
+        } else {
+            updateVerifiedStateAfterTool(
+                currentVerified = staticOrBuildVerified,
+                toolName = toolName,
+                args = args,
+                ok = ok,
+                mutatingTools = mutatingTools,
+            )
+        }
+        if (ok && (toolName in mutatingTools || subAgentWroteFiles)) {
             testPassedInRun = false
             e2ePassedInRun = false
+            hasSelfReviewBlockers = false
             // Visual issue from an earlier screenshot stays pending until re-verified or cleaned
         }
         when (toolName) {
+            "workspace_self_review" -> {
+                selfReviewRunInRun = true
+                hasSelfReviewBlockers = (result.json.optJSONArray("blockers")?.length() ?: 0) > 0
+            }
+            "workspace_verify_project" -> {
+                val srObj = result.json.optJSONObject("selfReview")
+                if (srObj != null) {
+                    selfReviewRunInRun = true
+                    hasSelfReviewBlockers = (srObj.optJSONArray("blockers")?.length() ?: 0) > 0
+                }
+            }
             "sandbox_check_project" -> {
                 val ct = args.optString("checkType", "all").trim().lowercase()
                 if (ct == "test") {
@@ -882,7 +982,9 @@ internal class BehavioralVerificationTracker {
                         visualIssuesPendingInRun = false
                         val domClean = result.json.optInt("brokenImageCount", 0) == 0 &&
                             result.json.optInt("horizontalOverflowPx", 0) == 0 &&
-                            result.json.optInt("clippedElementCount", 0) == 0
+                            result.json.optInt("clippedElementCount", 0) == 0 &&
+                            result.json.optInt("wcagContrastIssueCount", 0) == 0 &&
+                            result.json.optInt("placeholderTextCount", 0) == 0
                         if (domClean) {
                             browserQaPassedInRun = true
                         }
@@ -921,11 +1023,17 @@ internal class BehavioralVerificationTracker {
         if (!staticOrBuildVerified) {
             missing.add("Jalankan `workspace_verify_project` hingga `ok=true` setelah perubahan kode terakhir")
         }
+        if (selfReviewRunInRun && hasSelfReviewBlockers) {
+            missing.add("Perbaiki temuan blocker dari `workspace_self_review` (kontrak file/API/dependensi) lalu verifikasi ulang")
+        }
         if (daytonaActive && hasRealTestScript(workspace) && !testPassedInRun) {
             missing.add("Jalankan `sandbox_check_project(checkType=\"test\")` karena proyek memiliki script `test` di `package.json`")
         }
         if (e2eFailedInRun && !e2ePassedInRun) {
             missing.add("Perbaiki kegagalan E2E/API dan jalankan ulang `sandbox_e2e_verify` hingga lolos")
+        }
+        if (daytonaActive && wroteInteractiveCodeInRun && !e2ePassedInRun && !e2eFailedInRun) {
+            missing.add("Jalankan `sandbox_e2e_verify` untuk memverifikasi form/alur interaktif atau endpoint API yang baru ditulis")
         }
         if (visualIssuesPendingInRun) {
             missing.add("Perbaiki temuan visual/console/DOM pada screenshot terakhir, verifikasi build, lalu ambil ulang `sandbox_capture_screenshot(..., phase=\"after\")`")
@@ -962,6 +1070,22 @@ internal object GranularReadCacheHelper {
             "workspace_write_file", "workspace_patch_file", "workspace_delete_file" -> {
                 val p = com.adamstudio.workspace.domain.WorkspaceEngine.normalizeWorkspacePath(args.optString("path"))
                 if (p.isNotBlank()) setOf(p) else null
+            }
+            "generate_web_asset" -> {
+                val p = com.adamstudio.workspace.domain.WorkspaceEngine.normalizeWorkspacePath(
+                    result.json.optString("path").ifBlank { args.optString("targetPath") },
+                )
+                if (p.isNotBlank()) setOf(p) else null
+            }
+            "delegate_subagent" -> {
+                val out = linkedSetOf<String>()
+                result.json.optJSONArray("stagedFiles")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val p = com.adamstudio.workspace.domain.WorkspaceEngine.normalizeWorkspacePath(arr.optString(i))
+                        if (p.isNotBlank()) out.add(p)
+                    }
+                }
+                out
             }
             "workspace_write_files", "workspace_patch_files" -> {
                 val out = linkedSetOf<String>()

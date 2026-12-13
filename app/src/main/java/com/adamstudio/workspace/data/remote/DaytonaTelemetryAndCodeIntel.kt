@@ -13,6 +13,383 @@ import org.json.JSONObject
 import java.net.URLEncoder
 
 internal const val CODE_INTEL_VERSION = "v2"
+internal const val TS_INTEL_VERSION = "ts-v1"
+
+internal val adamTsIntelJs = """
+const fs = require('fs');
+const path = require('path');
+
+const APP_ROOT = path.join(process.env.HOME || '/root', 'adam-app');
+const SKIP_DIRS = new Set(['.git', 'node_modules', 'dist', 'build', '.next', '.nuxt', '.coverage', 'out']);
+const TS_EXTS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mts', '.cts', '.mjs', '.cjs']);
+
+function loadTs() {
+  const candidates = [
+    path.join(APP_ROOT, 'node_modules', 'typescript'),
+    '/tmp/adam-ts/node_modules/typescript',
+    '/usr/local/lib/node_modules/typescript',
+    '/usr/lib/node_modules/typescript',
+    'typescript',
+  ];
+  for (const c of candidates) {
+    try {
+      return require(c);
+    } catch {}
+  }
+  return null;
+}
+
+function collectTsFiles(dirFilter) {
+  const root = dirFilter ? path.join(APP_ROOT, dirFilter.replace(/^\/+/, '')) : APP_ROOT;
+  if (!fs.existsSync(root)) return [];
+  const out = [];
+  const walk = (cur) => {
+    let entries;
+    try { entries = fs.readdirSync(cur, { withFileTypes: true }); } catch { return; }
+    for (const ent of entries) {
+      if (ent.isDirectory()) {
+        if (SKIP_DIRS.has(ent.name)) continue;
+        walk(path.join(cur, ent.name));
+      } else if (ent.isFile()) {
+        const ext = path.extname(ent.name).toLowerCase();
+        if (!TS_EXTS.has(ext)) continue;
+        const full = path.join(cur, ent.name);
+        try {
+          const st = fs.statSync(full);
+          if (st.size > 1500000) continue;
+          const rel = path.relative(APP_ROOT, full).replace(/\\/g, '/');
+          out.push({ rel, full });
+        } catch {}
+      }
+    }
+  };
+  walk(root);
+  return out;
+}
+
+function resolveRelImport(fromRel, spec, fileSet) {
+  let base;
+  if (spec.startsWith('@/')) {
+    base = 'src/' + spec.slice(2);
+  } else {
+    const dir = fromRel.includes('/') ? fromRel.slice(0, fromRel.lastIndexOf('/')) : '';
+    const joined = path.posix.normalize((dir ? dir + '/' : '') + spec);
+    base = joined.replace(/^\.\//, '');
+  }
+  const cands = [
+    base, base + '.tsx', base + '.ts', base + '.jsx', base + '.js',
+    base + '.json', base + '.css',
+    base + '/index.tsx', base + '/index.ts', base + '/index.jsx', base + '/index.js',
+  ];
+  return cands.find((c) => fileSet.has(c)) || null;
+}
+
+function extractAstInfo(ts, relPath, text) {
+  const ext = path.extname(relPath).toLowerCase();
+  const kindMap = {
+    '.ts': ts.ScriptKind.TS,
+    '.mts': ts.ScriptKind.TS,
+    '.cts': ts.ScriptKind.TS,
+    '.tsx': ts.ScriptKind.TSX,
+    '.js': ts.ScriptKind.JS,
+    '.mjs': ts.ScriptKind.JS,
+    '.cjs': ts.ScriptKind.JS,
+    '.jsx': ts.ScriptKind.JSX,
+  };
+  const sf = ts.createSourceFile(relPath, text, ts.ScriptTarget.Latest, true, kindMap[ext] || ts.ScriptKind.TSX);
+  const symbols = [];
+  const imports = [];
+  const lines = text.split(/\r?\n/);
+
+  const lineOf = (pos) => sf.getLineAndCharacterOfPosition(pos).line + 1;
+  const hasExportMod = (node) => Boolean(node.modifiers && node.modifiers.some((m) => m.kind === ts.SyntaxKind.ExportKeyword));
+  const sigAt = (startLine, fallbackName) => {
+    const raw = (lines[startLine - 1] || fallbackName || '').trim();
+    return raw.slice(0, 120);
+  };
+
+  function pushSym(name, symKind, node) {
+    if (!name) return;
+    const s = lineOf(node.getStart(sf));
+    const e = Math.max(s, lineOf(node.getEnd()));
+    symbols.push({
+      path: relPath,
+      name,
+      kind: symKind,
+      signature: sigAt(s, name),
+      startLine: s,
+      endLine: e,
+      exported: hasExportMod(node),
+    });
+  }
+
+  function visit(node, depth) {
+    if (ts.isImportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
+      imports.push(node.moduleSpecifier.text);
+    } else if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
+      imports.push(node.moduleSpecifier.text);
+    } else if (ts.isFunctionDeclaration(node) && node.name) {
+      const nm = node.name.text;
+      const symKind = nm.startsWith('use') && nm.length > 3 ? 'hook' : (/^[A-Z]/.test(nm) ? 'component' : 'function');
+      pushSym(nm, symKind, node);
+    } else if (ts.isClassDeclaration(node) && node.name) {
+      pushSym(node.name.text, 'class', node);
+    } else if (ts.isInterfaceDeclaration(node) && node.name) {
+      pushSym(node.name.text, 'interface', node);
+    } else if (ts.isTypeAliasDeclaration(node) && node.name) {
+      pushSym(node.name.text, 'type', node);
+    } else if (ts.isEnumDeclaration(node) && node.name) {
+      pushSym(node.name.text, 'enum', node);
+    } else if (ts.isVariableStatement(node) && (depth <= 2 || hasExportMod(node))) {
+      for (const decl of node.declarationList.declarations) {
+        if (ts.isIdentifier(decl.name) && decl.initializer) {
+          const nm = decl.name.text;
+          const init = decl.initializer;
+          if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) {
+            const symKind = nm.startsWith('use') && nm.length > 3 ? 'hook' : (/^[A-Z]/.test(nm) ? 'component' : 'function');
+            pushSym(nm, symKind, node);
+          } else if (hasExportMod(node) || /^[A-Z]/.test(nm)) {
+            pushSym(nm, 'const', node);
+          }
+        }
+      }
+    } else if ((ts.isMethodDeclaration(node) || ts.isMethodSignature(node)) && node.name && ts.isIdentifier(node.name)) {
+      pushSym(node.name.text, 'method', node);
+    }
+    ts.forEachChild(node, (ch) => visit(ch, depth + 1));
+  }
+  visit(sf, 0);
+  symbols.sort((a, b) => a.startLine - b.startLine);
+  return { symbols: symbols.slice(0, 4000), imports, totalLines: lines.length, lines };
+}
+
+function handleQuery(ts, payload) {
+  const query = String(payload.query || '').trim();
+  const dirFilter = String(payload.dir || '').trim().replace(/^\/+/, '');
+  const kind = String(payload.kind || 'all').trim().toLowerCase();
+  const isRegex = Boolean(payload.isRegex);
+  const includeSnippet = payload.includeSnippet !== false;
+  const files = collectTsFiles(dirFilter);
+  const qLow = query.toLowerCase();
+  const rx = isRegex ? new RegExp(query, 'i') : null;
+
+  const symbolHits = [];
+  const lineHits = [];
+  const fileHits = [];
+  for (const f of files) {
+    if (query && f.rel.toLowerCase().includes(qLow) && fileHits.length < 20) {
+      fileHits.push(f.rel);
+    }
+    let text;
+    try { text = fs.readFileSync(f.full, 'utf8'); } catch { continue; }
+    const info = extractAstInfo(ts, f.rel, text);
+    if (query && (kind === 'all' || kind === 'symbol' || kind === 'reference')) {
+      for (const s of info.symbols) {
+        if (symbolHits.length >= 24) break;
+        if (s.name.toLowerCase().includes(qLow) || s.signature.toLowerCase().includes(qLow)) {
+          symbolHits.push(s);
+        }
+      }
+    }
+    if (query && (kind === 'all' || kind === 'text' || kind === 'reference')) {
+      let perFile = 0;
+      for (let i = 0; i < info.lines.length; i++) {
+        if (lineHits.length >= 24 || perFile >= 6) break;
+        const ln = info.lines[i];
+        const ok = rx ? rx.test(ln) : ln.toLowerCase().includes(qLow);
+        if (ok) {
+          const lno = i + 1;
+          const enc = info.symbols
+            .filter((s) => s.startLine <= lno && s.endLine >= lno)
+            .sort((a, b) => (a.endLine - a.startLine) - (b.endLine - b.startLine))[0];
+          const hit = {
+            path: f.rel,
+            line: lno,
+            enclosingSymbol: enc ? (enc.name + ' (L' + enc.startLine + '-L' + enc.endLine + ')') : null,
+          };
+          if (includeSnippet) {
+            const st = Math.max(0, lno - 3);
+            const en = Math.min(info.lines.length, lno + 2);
+            hit.snippet = info.lines.slice(st, en).map((t, k) => ((st + k + 1) === lno ? '>' : ' ') + (st + k + 1) + '| ' + t.slice(0, 160)).join('\n');
+          }
+          lineHits.push(hit);
+          perFile += 1;
+        }
+      }
+    }
+  }
+  console.log(JSON.stringify({
+    ok: true,
+    engine: 'typescript-ast',
+    indexedFiles: files.length,
+    symbolHits,
+    lineHits,
+    fileHits,
+  }));
+}
+
+function handleOutline(ts, payload) {
+  const rel = String(payload.path || '').trim().replace(/^\/+/, '');
+  const q = String(payload.query || '').trim().toLowerCase();
+  const full = path.join(APP_ROOT, rel);
+  if (!fs.existsSync(full) || !fs.statSync(full).isFile()) {
+    console.log(JSON.stringify({ ok: false, fallback: true }));
+    return;
+  }
+  const text = fs.readFileSync(full, 'utf8');
+  const info = extractAstInfo(ts, rel, text);
+  const out = [];
+  for (const s of info.symbols) {
+    const tag = '[' + s.kind + (s.exported ? ':export' : '') + '] ';
+    const lbl = (s.endLine > s.startLine ? ('L' + s.startLine + '-L' + s.endLine) : ('L' + s.startLine)) + ': ' + tag + s.signature;
+    if (!q || lbl.toLowerCase().includes(q) || s.name.toLowerCase().includes(q)) {
+      out.push(lbl);
+    }
+  }
+  console.log(JSON.stringify({ ok: true, engine: 'typescript-ast', path: rel, totalLines: info.totalLines, symbols: out.slice(0, 300) }));
+}
+
+function handleReadSymbol(ts, payload) {
+  const rel = String(payload.path || '').trim().replace(/^\/+/, '');
+  const symQ = String(payload.symbolName || '').trim();
+  const ctx = Math.max(0, Math.min(30, Number(payload.contextLines || 6)));
+  const full = path.join(APP_ROOT, rel);
+  if (!fs.existsSync(full) || !fs.statSync(full).isFile()) {
+    console.log(JSON.stringify({ ok: false, fallback: true }));
+    return;
+  }
+  const text = fs.readFileSync(full, 'utf8');
+  const info = extractAstInfo(ts, rel, text);
+  const ql = symQ.toLowerCase();
+  let matched = info.symbols.find((s) => s.name.toLowerCase() === ql) ||
+    info.symbols.find((s) => s.name.toLowerCase().startsWith(ql)) ||
+    info.symbols.find((s) => s.name.toLowerCase().includes(ql) || s.signature.toLowerCase().includes(ql));
+  if (!matched) {
+    console.log(JSON.stringify({ ok: false, error: "Simbol '" + symQ + "' tidak ditemukan di " + rel, availableSymbols: info.symbols.slice(0, 30).map((s) => s.name + '@L' + s.startLine + '-' + s.endLine) }));
+    return;
+  }
+  const sLine = Math.max(1, matched.startLine - ctx);
+  const eLine = Math.min(info.totalLines, matched.endLine + ctx);
+  const w = Math.max(3, String(info.totalLines).length);
+  const body = info.lines.slice(sLine - 1, eLine).map((ln, idx) => String(sLine + idx).padStart(w, ' ') + '| ' + ln).join('\n').slice(0, 90000);
+  const importsHeader = sLine > 15 ? info.lines.slice(0, 40).map((ln, idx) => ({ ln, n: idx + 1 })).filter((x) => /^\s*(import|export)\s+/.test(x.ln)).map((x) => x.n + '| ' + x.ln).join('\n') : '';
+  console.log(JSON.stringify({
+    ok: true,
+    engine: 'typescript-ast',
+    path: rel,
+    symbol: matched.name,
+    kind: matched.kind,
+    symbolStartLine: matched.startLine,
+    symbolEndLine: matched.endLine,
+    startLine: sLine,
+    endLine: eLine,
+    totalLines: info.totalLines,
+    importsHeader,
+    content: body,
+  }));
+}
+
+function handleTrace(ts, payload) {
+  const query = String(payload.query || '').trim();
+  const entryPath = String(payload.entryPath || '').trim().replace(/^\/+/, '');
+  const depth = Math.max(1, Math.min(3, Number(payload.depth || 2)));
+  const files = collectTsFiles('');
+  const fileSet = new Set(files.map((f) => f.rel));
+  const infoMap = new Map();
+  const fwd = new Map();
+  const rev = new Map();
+  for (const f of files) {
+    try {
+      const text = fs.readFileSync(f.full, 'utf8');
+      const info = extractAstInfo(ts, f.rel, text);
+      infoMap.set(f.rel, info);
+      const imps = [];
+      for (const sp of info.imports) {
+        if (sp.startsWith('.') || sp.startsWith('@/')) {
+          const dst = resolveRelImport(f.rel, sp, fileSet);
+          if (dst && dst !== f.rel && !imps.includes(dst)) imps.push(dst);
+        }
+      }
+      fwd.set(f.rel, imps);
+      for (const dst of imps) {
+        if (!rev.has(dst)) rev.set(dst, []);
+        rev.get(dst).push(f.rel);
+      }
+    } catch {}
+  }
+  const toks = (query.match(/[A-Za-z0-9_/-]{3,}/g) || []).map((t) => t.toLowerCase());
+  const seeds = new Map();
+  if (entryPath && fileSet.has(entryPath)) seeds.set(entryPath, 500);
+  for (const f of files) {
+    let sc = seeds.get(f.rel) || 0;
+    const pl = f.rel.toLowerCase();
+    for (const t of toks) if (pl.includes(t)) sc += 70;
+    const info = infoMap.get(f.rel);
+    if (info) {
+      for (const s of info.symbols) {
+        const nl = s.name.toLowerCase();
+        for (const t of toks) {
+          if (nl === t) sc += 110;
+          else if (nl.includes(t)) sc += 50;
+        }
+      }
+    }
+    if (sc > 0) seeds.set(f.rel, sc);
+  }
+  const ordered = Array.from(seeds.entries()).sort((a, b) => b[1] - a[1]).slice(0, 6).map((x) => x[0]);
+  const visited = new Map(ordered.map((p) => [p, 0]));
+  const roles = new Map(ordered.map((p) => [p, 'primary']));
+  const q = ordered.map((p) => [p, 0]);
+  while (q.length > 0 && visited.size < 18) {
+    const [cur, hop] = q.shift();
+    if (hop >= depth) continue;
+    for (const dst of (fwd.get(cur) || [])) {
+      if (!visited.has(dst) && visited.size < 18) {
+        visited.set(dst, hop + 1);
+        roles.set(dst, 'dependency');
+        q.push([dst, hop + 1]);
+      }
+    }
+    for (const src of (rev.get(cur) || [])) {
+      if (!visited.has(src) && visited.size < 18) {
+        visited.set(src, hop + 1);
+        roles.set(src, 'dependent');
+        q.push([src, hop + 1]);
+      }
+    }
+  }
+  const nodes = [];
+  for (const [p, hop] of visited.entries()) {
+    const info = infoMap.get(p);
+    nodes.push({
+      path: p,
+      role: roles.get(p) || 'related',
+      hop,
+      totalLines: info ? info.totalLines : 0,
+      symbols: (info ? info.symbols : []).slice(0, 25).map((s) => ({ name: s.name, kind: s.kind, signature: s.signature, startLine: s.startLine, endLine: s.endLine })),
+      imports: fwd.get(p) || [],
+      importedBy: rev.get(p) || [],
+    });
+  }
+  console.log(JSON.stringify({ ok: true, engine: 'typescript-ast', query, entryFiles: ordered, nodes }));
+}
+
+(function main() {
+  const mode = process.argv[2] || '';
+  const payloadB64 = process.argv[3] || '';
+  const ts = loadTs();
+  if (!ts) {
+    console.log(JSON.stringify({ ok: false, fallback: true, reason: 'typescript_not_found' }));
+    return;
+  }
+  const payload = payloadB64 ? JSON.parse(Buffer.from(payloadB64, 'base64').toString('utf8')) : {};
+  if (mode === 'query') handleQuery(ts, payload);
+  else if (mode === 'outline') handleOutline(ts, payload);
+  else if (mode === 'read_symbol') handleReadSymbol(ts, payload);
+  else if (mode === 'trace') handleTrace(ts, payload);
+  else console.log(JSON.stringify({ ok: false, fallback: true }));
+})();
+""".trimIndent()
 
 private val adamCodeIntelPy = """
 import ast, base64, json, os, re, shutil, sqlite3, subprocess, sys
@@ -1098,11 +1475,17 @@ internal suspend fun DaytonaClient.ensureCodeIntelScript(
 ): String {
     val tb = toolboxBaseUrl ?: resolveToolboxBaseUrl(sandboxId, apiKey, apiUrl)
     val scriptB64 = toB64(adamCodeIntelPy)
+    val tsScriptB64 = toB64(adamTsIntelJs)
     val cmd = """
 if [ -f /tmp/.adam_code_intel.py ] && [ "${'$'}(cat /tmp/.adam_code_intel.ver 2>/dev/null || echo '')" = "$CODE_INTEL_VERSION" ]; then
   echo "OK"
 else
   printf '%s' '$scriptB64' | base64 -d > /tmp/.adam_code_intel.py && printf '%s' '$CODE_INTEL_VERSION' > /tmp/.adam_code_intel.ver && echo "INSTALLED"
+fi
+if [ -f /tmp/.adam_ts_intel.cjs ] && [ "${'$'}(cat /tmp/.adam_ts_intel.ver 2>/dev/null || echo '')" = "$TS_INTEL_VERSION" ]; then
+  echo "TS_OK"
+else
+  printf '%s' '$tsScriptB64' | base64 -d > /tmp/.adam_ts_intel.cjs && printf '%s' '$TS_INTEL_VERSION' > /tmp/.adam_ts_intel.ver && echo "TS_INSTALLED"
 fi
 """.trimIndent()
     val res = execCommand(sandboxId, tb, cmd, timeoutSec = 25, apiKey = apiKey, apiUrl = apiUrl)
@@ -1119,6 +1502,24 @@ internal suspend fun DaytonaClient.indexWorkspaceCodeImpl(
     val res = execCommand(sandboxId, tb, "python3 /tmp/.adam_code_intel.py index", timeoutSec = 30, apiKey = apiKey, apiUrl = apiUrl)
     if (res.exitCode != 0) error(res.output.ifBlank { "Gagal indexing Python di VM" })
     res.output
+}
+
+private fun buildHybridCodeIntelCmd(mode: String, payloadB64: String, preferTsAst: Boolean): String {
+    val pyFallback = "python3 /tmp/.adam_code_intel.py $mode '$payloadB64'"
+    if (!preferTsAst) return pyFallback
+    return """
+$DAYTONA_PATH_BOOTSTRAP
+if command -v node >/dev/null 2>&1 && [ -f /tmp/.adam_ts_intel.cjs ]; then
+  TS_OUT="${'$'}(node /tmp/.adam_ts_intel.cjs $mode '$payloadB64' 2>/dev/null || true)"
+  case "${'$'}TS_OUT" in
+    *'"ok":true'*)
+      printf '%s\n' "${'$'}TS_OUT"
+      exit 0
+      ;;
+  esac
+fi
+$pyFallback
+""".trimIndent()
 }
 
 internal suspend fun DaytonaClient.locateCodeInSandboxImpl(
@@ -1144,12 +1545,12 @@ internal suspend fun DaytonaClient.locateCodeInSandboxImpl(
     val res = execCommand(
         sandboxId = sandboxId,
         toolboxBaseUrl = tb,
-        command = "python3 /tmp/.adam_code_intel.py query '$payloadB64'",
+        command = buildHybridCodeIntelCmd("query", payloadB64, preferTsAst = true),
         timeoutSec = 25,
         apiKey = apiKey,
         apiUrl = apiUrl,
     )
-    if (res.exitCode != 0) error(res.output.ifBlank { "Gagal query Python indexer di VM" })
+    if (res.exitCode != 0) error(res.output.ifBlank { "Gagal query code intel di VM" })
     res.output.trim()
 }
 
@@ -1167,10 +1568,11 @@ internal suspend fun DaytonaClient.outlineFileInSandboxImpl(
         .put("query", query)
         .toString()
     val payloadB64 = toB64(payloadJson)
+    val isTsLike = Regex("""\.(tsx?|jsx?|mts|cts|mjs|cjs)$""", RegexOption.IGNORE_CASE).containsMatchIn(filePath)
     val res = execCommand(
         sandboxId = sandboxId,
         toolboxBaseUrl = tb,
-        command = "python3 /tmp/.adam_code_intel.py outline '$payloadB64'",
+        command = buildHybridCodeIntelCmd("outline", payloadB64, preferTsAst = isTsLike),
         timeoutSec = 20,
         apiKey = apiKey,
         apiUrl = apiUrl,
@@ -1195,10 +1597,11 @@ internal suspend fun DaytonaClient.readSymbolInSandboxImpl(
         .put("contextLines", contextLines)
         .toString()
     val payloadB64 = toB64(payloadJson)
+    val isTsLike = Regex("""\.(tsx?|jsx?|mts|cts|mjs|cjs)$""", RegexOption.IGNORE_CASE).containsMatchIn(filePath)
     val res = execCommand(
         sandboxId = sandboxId,
         toolboxBaseUrl = tb,
-        command = "python3 /tmp/.adam_code_intel.py read_symbol '$payloadB64'",
+        command = buildHybridCodeIntelCmd("read_symbol", payloadB64, preferTsAst = isTsLike),
         timeoutSec = 25,
         apiKey = apiKey,
         apiUrl = apiUrl,
@@ -1226,7 +1629,7 @@ internal suspend fun DaytonaClient.traceFeatureInSandboxImpl(
     val res = execCommand(
         sandboxId = sandboxId,
         toolboxBaseUrl = tb,
-        command = "python3 /tmp/.adam_code_intel.py trace '$payloadB64'",
+        command = buildHybridCodeIntelCmd("trace", payloadB64, preferTsAst = true),
         timeoutSec = 25,
         apiKey = apiKey,
         apiUrl = apiUrl,

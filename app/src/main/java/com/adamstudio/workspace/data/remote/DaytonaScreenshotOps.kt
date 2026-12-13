@@ -170,6 +170,7 @@ fi
             val actErrors = obj.optStrList("actionErrors")
             val brokenImgUrls = obj.optStrList("brokenImageUrls")
             val clippedList = obj.optStrList("clippedDetails")
+            val wcagDetails = obj.optStrList("wcagContrastDetails")
             val domWarnings = obj.optStrList("domAuditWarnings")
             val rawCls = obj.optDouble("clsScore", 0.0)
             DaytonaScreenshotCapture(
@@ -202,6 +203,9 @@ fi
                 loadTimeMs = obj.optLong("loadTimeMs", 0L),
                 domNodeCount = obj.optInt("domNodeCount", 0),
                 heavyAssetCount = obj.optInt("heavyAssetCount", 0),
+                wcagContrastIssueCount = obj.optInt("wcagContrastIssueCount", wcagDetails.size),
+                wcagContrastDetails = wcagDetails,
+                placeholderTextCount = obj.optInt("placeholderTextCount", 0),
                 interactiveProbeNote = obj.optString("interactiveProbeNote", "").takeIf { it.isNotBlank() },
                 domAuditWarnings = domWarnings,
             )
@@ -251,6 +255,8 @@ $JS_FIND_EXISTING_CHROME
 
 $JS_RESOLVE_ACTION_LOCATOR
 
+$JS_ACQUIRE_WARM_BROWSER
+
 (async () => {
   let pw;
   try {
@@ -270,7 +276,8 @@ $JS_RESOLVE_ACTION_LOCATOR
   };
   if (exePath) launchOpts.executablePath = exePath;
 
-  const browser = await pw.chromium.launch(launchOpts);
+  const acquired = await acquireWarmBrowser(pw, launchOpts);
+  const browser = acquired.browser;
   const viewports = $vpJson;
   const captureScope = ${JSONObject.quote(captureScope)};
   const targetSelector = $selectorLiteral;
@@ -652,6 +659,8 @@ $JS_RESOLVE_ACTION_LOCATOR
 
         const domNodeCount = document.querySelectorAll('*').length;
         const clsScore = Number(((window.__adamCls || 0)).toFixed(3));
+        $JS_DOM_CONTRAST_AND_PLACEHOLDER
+        const wcag = auditWcagAndPlaceholders();
         const domAuditWarnings = [];
         if (brokenImgUrls.length > 0) domAuditWarnings.push(brokenImgUrls.length + ' gambar rusak/gagal dimuat');
         if (emptySvgCount > 0) domAuditWarnings.push(emptySvgCount + ' SVG kosong/0px');
@@ -660,6 +669,8 @@ $JS_RESOLVE_ACTION_LOCATOR
         if (clsScore > 0.25) domAuditWarnings.push('CLS tinggi (' + clsScore + ' > 0.25)');
         if (deadControlCount >= 2) domAuditWarnings.push(deadControlCount + ' kontrol/tautan placeholder (#)');
         if (missingLabelCount > 0) domAuditWarnings.push(missingLabelCount + ' input form tanpa label A11y');
+        if (wcag.wcagContrastIssueCount > 0) domAuditWarnings.push(wcag.wcagContrastIssueCount + ' teks kontras WCAG rendah (' + wcag.wcagContrastDetails.join(', ') + ')');
+        if (wcag.placeholderTextCount > 0) domAuditWarnings.push(wcag.placeholderTextCount + ' teks placeholder (Lorem/Insert)');
 
         return {
           title: document.title || '',
@@ -679,6 +690,9 @@ $JS_RESOLVE_ACTION_LOCATOR
           loadTimeMs,
           domNodeCount,
           heavyAssetCount,
+          wcagContrastIssueCount: wcag.wcagContrastIssueCount,
+          wcagContrastDetails: wcag.wcagContrastDetails,
+          placeholderTextCount: wcag.placeholderTextCount,
           domAuditWarnings,
         };
       });
@@ -746,13 +760,16 @@ $JS_RESOLVE_ACTION_LOCATOR
         loadTimeMs: metrics.loadTimeMs,
         domNodeCount: metrics.domNodeCount,
         heavyAssetCount: metrics.heavyAssetCount,
+        wcagContrastIssueCount: metrics.wcagContrastIssueCount,
+        wcagContrastDetails: metrics.wcagContrastDetails,
+        placeholderTextCount: metrics.placeholderTextCount,
         interactiveProbeNote,
         domAuditWarnings: metrics.domAuditWarnings,
       });
       await context.close();
     }
   } finally {
-    await browser.close();
+    await browser.close().catch(() => {});
   }
 
   console.log('__ADAM_SS_START__');

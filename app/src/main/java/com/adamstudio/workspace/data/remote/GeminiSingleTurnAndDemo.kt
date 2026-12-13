@@ -290,6 +290,74 @@ ${chunks[i]}
     return Result.success(runningSummary)
 }
 
+internal suspend fun GeminiEngine.generateRasterImageImpl(
+    prompt: String,
+    aspectRatio: String,
+    rawApiKeys: String,
+    geminiBaseUrl: String = AppSettings.DEFAULT_GEMINI_BASE_URL,
+): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
+    val keys = StudioFormatUtils.parseUniqueApiKeys(rawApiKeys)
+    if (keys.isEmpty()) return@withContext Result.failure(IllegalStateException("API Key belum diisi."))
+    val baseUrl = StudioFormatUtils.normalizeGeminiBaseUrl(geminiBaseUrl)
+    val imageModels = listOf("gemini-2.5-flash-image", "gemini-2.0-flash-exp-image-generation")
+    var lastErr = "Model generator gambar tidak tersedia."
+    for (m in imageModels) {
+        val candidates = keyPoolManager.buildOrderedCandidates(keys, targetModel = m)
+        val endpoint = "$baseUrl/v1beta/models/${URLEncoder.encode(m, "UTF-8")}:generateContent"
+        for (cand in candidates.take(2)) {
+            val payload = JSONObject()
+                .put(
+                    "contents",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("role", "user")
+                            .put("parts", JSONArray().put(JSONObject().put("text", prompt))),
+                    ),
+                )
+                .put(
+                    "generationConfig",
+                    JSONObject()
+                        .put("responseModalities", JSONArray().put("IMAGE"))
+                        .put("imageConfig", JSONObject().put("aspectRatio", aspectRatio.ifBlank { "16:9" })),
+                )
+                .toString()
+            val req = Request.Builder()
+                .url(endpoint)
+                .addHeader("Content-Type", "application/json")
+                .addHeader("x-goog-api-key", cand.key)
+                .post(payload.toRequestBody(mediaJson))
+                .build()
+            val imgPair = suspendRunCatching {
+                quickClient.newCall(req).executeCancellable(activeCalls) { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    if (resp.isSuccessful) {
+                        val parts = JSONObject(raw).optJSONArray("candidates")?.optJSONObject(0)
+                            ?.optJSONObject("content")?.optJSONArray("parts")
+                        var found: Pair<String, String>? = null
+                        if (parts != null) {
+                            for (i in 0 until parts.length()) {
+                                val inline = parts.optJSONObject(i)?.optJSONObject("inlineData") ?: continue
+                                val mime = inline.optString("mimeType", "image/png")
+                                val data = inline.optString("data", "")
+                                if (data.isNotBlank() && mime.startsWith("image/", ignoreCase = true)) {
+                                    found = mime to data
+                                    break
+                                }
+                            }
+                        }
+                        found
+                    } else {
+                        lastErr = extractGeminiErrorMessage(raw, resp.code)
+                        null
+                    }
+                }
+            }.onFailure { lastErr = it.message ?: lastErr }.getOrNull()
+            if (imgPair != null) return@withContext Result.success(imgPair)
+        }
+    }
+    Result.failure(IllegalStateException(lastErr))
+}
+
 internal fun splitWhitespacePreservingTokens(text: String): List<String> {
     if (text.isEmpty()) return emptyList()
     val tokens = ArrayList<String>(text.length / 5 + 4)

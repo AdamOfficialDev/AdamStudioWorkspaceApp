@@ -23,6 +23,7 @@ internal suspend fun GeminiEngine.executeWave2HarnessTool(
     onWorkspaceUpdate: (VirtualWorkspace) -> Unit,
     onUsage: (TokenUsage) -> Unit,
     onStatus: (String) -> Unit,
+    onToolEvent: (com.adamstudio.workspace.data.model.ToolTraceItem) -> Unit = {},
 ): AgentToolResult? = when (name) {
     "workspace_checkpoint" -> {
         val store = checkpointStore
@@ -145,6 +146,74 @@ internal suspend fun GeminiEngine.executeWave2HarnessTool(
         AgentToolResult(report.ok, report.toJson())
     }
 
+    "generate_web_asset" -> {
+        val kind = args.optString("kind", "illustration").trim().lowercase().ifBlank { "illustration" }
+        val prompt = args.optString("prompt", "").trim().ifBlank { latestUserPrompt.take(120) }
+        val title = args.optString("title", ws.plan?.title.orEmpty()).trim()
+        val format = args.optString("format", "svg").trim().lowercase().ifBlank { "svg" }
+        val rawTarget = args.optString("targetPath", "").trim()
+        val primaryColor = args.optString("primaryColor", "").trim().takeIf { it.isNotBlank() }
+        val secondaryColor = args.optString("secondaryColor", "").trim().takeIf { it.isNotBlank() }
+        val bgColor = args.optString("bgColor", "").trim().takeIf { it.isNotBlank() }
+        val aspectRatio = args.optString("aspectRatio", if (kind in setOf("logo", "icon", "favicon", "avatar")) "1:1" else "16:9")
+
+        var resolvedFormat = "svg"
+        var finalContent: String
+        var rasterFallbackNote: String? = null
+
+        if (format == "raster" && !settings.demoMode && settings.apiKey.isNotBlank()) {
+            onStatus("Menghasilkan aset gambar raster ($kind)…")
+            val rasterRes = generateRasterImageImpl(
+                prompt = prompt,
+                aspectRatio = aspectRatio,
+                rawApiKeys = settings.apiKey,
+                geminiBaseUrl = settings.geminiBaseUrl,
+            )
+            if (rasterRes.isSuccess) {
+                val (mime, b64) = rasterRes.getOrThrow()
+                resolvedFormat = if (mime.contains("webp", ignoreCase = true)) "webp" else "png"
+                finalContent = "data:$mime;base64,$b64"
+            } else {
+                rasterFallbackNote = "Fallback ke SVG berlapis (${rasterRes.exceptionOrNull()?.message?.take(70) ?: "model gambar tidak tersedia"})"
+                finalContent = com.adamstudio.workspace.domain.WebAssetGenerator.buildBespokeSvg(
+                    kind = kind,
+                    prompt = prompt,
+                    title = title,
+                    primaryColor = primaryColor,
+                    secondaryColor = secondaryColor,
+                    bgColor = bgColor,
+                    aspectRatio = aspectRatio,
+                )
+            }
+        } else {
+            onStatus("Merancang aset vektor SVG ($kind)…")
+            finalContent = com.adamstudio.workspace.domain.WebAssetGenerator.buildBespokeSvg(
+                kind = kind,
+                prompt = prompt,
+                title = title,
+                primaryColor = primaryColor,
+                secondaryColor = secondaryColor,
+                bgColor = bgColor,
+                aspectRatio = aspectRatio,
+            )
+        }
+
+        val actualPath = com.adamstudio.workspace.domain.WebAssetGenerator.normalizeAssetPath(rawTarget, kind, resolvedFormat)
+        val nextWs = com.adamstudio.workspace.domain.WorkspaceEngine.upsertWorkspaceFile(ws, actualPath, finalContent)
+        onWorkspaceUpdate(nextWs)
+        val publicUrl = if (actualPath.startsWith("public/")) "/" + actualPath.removePrefix("public/") else "/$actualPath"
+        val out = JSONObject()
+            .put("ok", true)
+            .put("path", actualPath)
+            .put("publicUrl", publicUrl)
+            .put("kind", kind)
+            .put("format", resolvedFormat)
+            .put("bytes", finalContent.length)
+            .put("summary", "Generated $resolvedFormat asset at $actualPath")
+        if (rasterFallbackNote != null) out.put("note", rasterFallbackNote)
+        AgentToolResult(true, out)
+    }
+
     "delegate_subagent" -> {
         val role = args.optString("role", "")
         val goal = args.optString("goal", "")
@@ -167,6 +236,8 @@ internal suspend fun GeminiEngine.executeWave2HarnessTool(
             latestUserPrompt = latestUserPrompt,
             onUsage = onUsage,
             onStatus = onStatus,
+            onWorkspaceUpdate = onWorkspaceUpdate,
+            onToolEvent = onToolEvent,
         )
     }
 

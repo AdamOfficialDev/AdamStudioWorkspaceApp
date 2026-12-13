@@ -976,13 +976,25 @@ cat > src/index.css <<'EOF'
 @tailwind utilities;
 
 :root {
-  --bg: #0b0d12;
-  --surface: #121621;
-  --surface-elevated: #1a2030;
-  --ink: #f4f6fb;
-  --ink-muted: #9aa4b8;
-  --accent: #38bdf8;
-  --border: rgba(255, 255, 255, 0.1);
+  color-scheme: light dark;
+  --bg: #f8fafc;
+  --surface: #ffffff;
+  --surface-elevated: #f1f5f9;
+  --ink: #0f172a;
+  --ink-muted: #475569;
+  --accent: #0284c7;
+  --border: rgba(15, 23, 42, 0.12);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0b0d12;
+    --surface: #121621;
+    --surface-elevated: #1a2030;
+    --ink: #f4f6fb;
+    --ink-muted: #9aa4b8;
+    --accent: #38bdf8;
+    --border: rgba(255, 255, 255, 0.1);
+  }
 }
 EOF
 mkdir -p server
@@ -996,6 +1008,156 @@ app.use(cors());
 app.use(express.json({ limit: '2mb' }));
 app.get('/api/health', (_req, res) => res.json({ ok: true, service: '$slug', port: apiPort }));
 app.listen(apiPort, '0.0.0.0', () => console.log('API listening on :' + apiPort));
+EOF
+printf '%s' '$patchViteHtmlB64' | base64 -d > index.html
+printf '%s' '$gitignoreB64' | base64 -d > .gitignore
+$npmInstallSnippet
+$finalizeStage
+""".trimIndent()
+
+            "fullstack-vite-sqlite" -> """
+$commonHeader
+npx --yes create-vite@5.5.5 "${'$'}STAGE_DIR" --template react-ts </dev/null
+cd "${'$'}STAGE_DIR"
+node -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));pkg.scripts=Object.assign({},pkg.scripts,{dev:'concurrently -k -n api,web \"npm:dev:api\" \"npm:dev:web\"','dev:web':'vite --host 0.0.0.0 --port $safePort','dev:api':'tsx watch server/index.ts',test:'vitest run',build:'tsc -p tsconfig.app.json --noEmit && vite build'});pkg.dependencies=Object.assign({},pkg.dependencies||{},{'lucide-react':'^0.469.0',clsx:'^2.1.1','tailwind-merge':'^2.5.4',express:'^4.21.1',cors:'^2.8.5','better-sqlite3':'^11.7.0'});pkg.devDependencies=Object.assign({},pkg.devDependencies||{},{'@types/node':'^22.9.0','@types/express':'^5.0.0','@types/cors':'^2.8.17','@types/better-sqlite3':'^7.6.12',concurrently:'^9.1.0',tsx:'^4.19.2',vitest:'^2.1.8',tailwindcss:'^3.4.15',postcss:'^8.4.49',autoprefixer:'^10.4.20'});fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
+printf '%s' '$patchPkgB64' | base64 -d | node -
+printf '%s' '$patchTsAliasB64' | base64 -d | node -
+cat > vite.config.ts <<'EOF'
+import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+import path from 'path';
+
+export default defineConfig({
+  plugins: [react()],
+  resolve: { alias: { '@': path.resolve(__dirname, './src') } },
+  server: {
+    host: '0.0.0.0',
+    port: $safePort,
+    allowedHosts: true,
+    proxy: { '/api': { target: 'http://127.0.0.1:$safeApiPort', changeOrigin: true } },
+  },
+  preview: { host: '0.0.0.0', port: $safePort, allowedHosts: true },
+});
+EOF
+cat > tailwind.config.js <<'EOF'
+/** @type {import('tailwindcss').Config} */
+export default {
+  content: ['./index.html', './src/**/*.{js,ts,jsx,tsx}'],
+  theme: { extend: {} },
+  plugins: [],
+};
+EOF
+cat > postcss.config.js <<'EOF'
+export default {
+  plugins: { tailwindcss: {}, autoprefixer: {} },
+};
+EOF
+cat > src/index.css <<'EOF'
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: light dark;
+  --bg: #f8fafc;
+  --surface: #ffffff;
+  --surface-elevated: #f1f5f9;
+  --ink: #0f172a;
+  --ink-muted: #475569;
+  --accent: #0284c7;
+  --border: rgba(15, 23, 42, 0.12);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0b0d12;
+    --surface: #121621;
+    --surface-elevated: #1a2030;
+    --ink: #f4f6fb;
+    --ink-muted: #9aa4b8;
+    --accent: #38bdf8;
+    --border: rgba(255, 255, 255, 0.1);
+  }
+}
+EOF
+mkdir -p server
+cat > server/db.ts <<'EOF'
+import Database from 'better-sqlite3';
+import path from 'path';
+
+export interface ItemRow {
+  id: number;
+  title: string;
+  done: number;
+  created_at: string;
+}
+
+export function createDb(dbPath = process.env.SQLITE_PATH || path.join(process.cwd(), 'data.sqlite')) {
+  const db = new Database(dbPath);
+  db.pragma('journal_mode = WAL');
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      title TEXT NOT NULL,
+      done INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
+  return db;
+}
+EOF
+cat > server/index.ts <<'EOF'
+import express from 'express';
+import cors from 'cors';
+import { createDb, ItemRow } from './db';
+
+export function buildApp(dbPath?: string) {
+  const db = createDb(dbPath);
+  const app = express();
+  app.use(cors());
+  app.use(express.json({ limit: '2mb' }));
+
+  app.get('/api/health', (_req, res) => res.json({ ok: true, service: '$slug', db: 'sqlite' }));
+  app.get('/api/items', (_req, res) => {
+    const items = db.prepare('SELECT id, title, done, created_at FROM items ORDER BY id DESC').all() as ItemRow[];
+    res.json({ items });
+  });
+  app.post('/api/items', (req, res) => {
+    const title = String(req.body?.title || '').trim();
+    if (!title) return res.status(400).json({ error: 'Title wajib diisi' });
+    const info = db.prepare('INSERT INTO items (title) VALUES (?)').run(title);
+    const created = db.prepare('SELECT id, title, done, created_at FROM items WHERE id = ?').get(info.lastInsertRowid) as ItemRow;
+    res.status(201).json({ item: created });
+  });
+  app.delete('/api/items/:id', (req, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isFinite(id)) return res.status(400).json({ error: 'ID tidak valid' });
+    db.prepare('DELETE FROM items WHERE id = ?').run(id);
+    res.json({ ok: true, id });
+  });
+  return { app, db };
+}
+
+const isMain = process.argv[1]?.endsWith('index.ts') || process.argv[1]?.endsWith('index.js');
+if (isMain) {
+  const apiPort = Number(process.env.API_PORT || $safeApiPort);
+  const { app } = buildApp();
+  app.listen(apiPort, '0.0.0.0', () => console.log('SQLite API listening on :' + apiPort));
+}
+EOF
+cat > server/app.test.ts <<'EOF'
+import { describe, it, expect } from 'vitest';
+import { buildApp } from './index';
+
+describe('SQLite DB CRUD', () => {
+  it('creates and lists items in memory sqlite', () => {
+    const { db } = buildApp(':memory:');
+    db.prepare('INSERT INTO items (title) VALUES (?)').run('Smoke test item');
+    const rows = db.prepare('SELECT title FROM items').all() as Array<{ title: string }>;
+    expect(rows.length).toBe(1);
+    expect(rows[0].title).toBe('Smoke test item');
+    db.close();
+  });
+});
 EOF
 printf '%s' '$patchViteHtmlB64' | base64 -d > index.html
 printf '%s' '$gitignoreB64' | base64 -d > .gitignore
@@ -1126,13 +1288,25 @@ cat > src/index.css <<'EOF'
 @tailwind utilities;
 
 :root {
-  --bg: #0b0d12;
-  --surface: #121621;
-  --surface-elevated: #1a2030;
-  --ink: #f4f6fb;
-  --ink-muted: #9aa4b8;
-  --accent: #38bdf8;
-  --border: rgba(255, 255, 255, 0.1);
+  color-scheme: light dark;
+  --bg: #f8fafc;
+  --surface: #ffffff;
+  --surface-elevated: #f1f5f9;
+  --ink: #0f172a;
+  --ink-muted: #475569;
+  --accent: #0284c7;
+  --border: rgba(15, 23, 42, 0.12);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0b0d12;
+    --surface: #121621;
+    --surface-elevated: #1a2030;
+    --ink: #f4f6fb;
+    --ink-muted: #9aa4b8;
+    --accent: #38bdf8;
+    --border: rgba(255, 255, 255, 0.1);
+  }
 }
 
 html { scroll-behavior: smooth; }

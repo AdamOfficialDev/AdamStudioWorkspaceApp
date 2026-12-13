@@ -253,4 +253,39 @@ object ModelCatalog {
         if (cost <= 0.0) return null
         return if (cost < 0.0001) "<$0.0001" else "$${"%.4f".format(cost)}"
     }
+
+    enum class HarnessModelTask {
+        PRIMARY,
+        SUBAGENT_EXPLORATION,
+        SUBAGENT_REVIEW,
+        CONTEXT_COMPACTION,
+    }
+
+    fun resolveTieredModel(
+        primaryModel: String,
+        task: HarnessModelTask,
+        geminiBaseUrl: String = AppSettings.DEFAULT_GEMINI_BASE_URL,
+    ): String {
+        val base = primaryModel.trim().ifBlank { DEFAULT_MODEL_ID }
+        val normalizedUrl = geminiBaseUrl.trim()
+        val isOfficialGoogleEndpoint = normalizedUrl.isEmpty() ||
+            normalizedUrl.contains("generativelanguage.googleapis.com", ignoreCase = true)
+        if (!isOfficialGoogleEndpoint) return base
+
+        return when (task) {
+            HarnessModelTask.PRIMARY,
+            HarnessModelTask.SUBAGENT_REVIEW -> base
+            HarnessModelTask.SUBAGENT_EXPLORATION,
+            HarnessModelTask.CONTEXT_COMPACTION -> {
+                val lower = base.lowercase()
+                if (lower.contains("flash") || lower.contains("lite") || lower.contains("gemini-2.0")) {
+                    base
+                } else if (lower.contains("hydrogen") || lower.contains("gemini-3") || lower.contains("gemini-4")) {
+                    "gemini-3.8-flash"
+                } else {
+                    "gemini-2.5-flash"
+                }
+            }
+        }
+    }
 }

@@ -78,6 +78,11 @@ internal fun summarizeToolArgs(name: String, a: JSONObject): String = when {
     name == "project_memory_read" -> "ADAM.md / memory.json"
     name == "project_memory_update" -> a.optString("category", "conventions").ifBlank { "conventions" }
     name == "workspace_self_review" -> "kontrak & dep audit"
+    name == "generate_web_asset" -> {
+        val kind = a.optString("kind", "illustration").ifBlank { "illustration" }
+        val target = WorkspaceEngine.normalizeWorkspacePath(a.optString("targetPath")).ifBlank { "public/assets/$kind.svg" }
+        "$kind: $target"
+    }
     name == "delegate_subagent" -> "${a.optString("role", "code_explorer")}: ${a.optString("goal").take(32)}"
     else -> a.optString("path").ifBlank { a.optString("title") }.ifBlank { name }
 }
@@ -112,12 +117,12 @@ internal fun buildCodeIntelDeclarations(): List<JSONObject> = listOf(
 
 internal fun buildWorkspaceDeclarations(daytonaActive: Boolean = true): List<JSONObject> {
     val initTemplateEnum = if (daytonaActive) {
-        """["vite-react-ts","vite-vanilla-ts","nextjs-app","fullstack-vite-express","node-express-api","python-fastapi","static-html"]"""
+        """["vite-react-ts","vite-vanilla-ts","nextjs-app","fullstack-vite-express","fullstack-vite-sqlite","node-express-api","python-fastapi","static-html"]"""
     } else {
         """["vite-react-ts","vite-vanilla-ts","static-html"]"""
     }
     val initDesc = if (daytonaActive) {
-        "Scaffold proyek baru sekaligus dalam 1 langkah via CLI resmi di Daytona (npm/pip) atau template instan. Mendukung SPA (`vite-react-ts`, `vite-vanilla-ts`, `static-html`), SSR (`nextjs-app`), fullstack (`fullstack-vite-express`), dan backend API (`node-express-api`, `python-fastapi`). Gunakan ini daripada menulis package.json/vite.config/tsconfig/requirements.txt satu per satu."
+        "Scaffold proyek baru sekaligus dalam 1 langkah via CLI resmi di Daytona (npm/pip) atau template instan. Mendukung SPA (`vite-react-ts`, `vite-vanilla-ts`, `static-html`), SSR (`nextjs-app`), fullstack (`fullstack-vite-express`, `fullstack-vite-sqlite` dengan DB SQLite persisten + Vitest), dan backend API (`node-express-api`, `python-fastapi`). Gunakan ini daripada menulis package.json/vite.config/tsconfig/requirements.txt satu per satu."
     } else {
         "Scaffold proyek client-side baru sekaligus dalam 1 langkah (template instan WebView lokal: `vite-react-ts`, `vite-vanilla-ts`, `static-html`; template fullstack/Next.js/backend butuh DAYTONA_API_KEY). Gunakan ini daripada menulis package.json/vite.config/tsconfig satu per satu."
     }
@@ -131,8 +136,8 @@ internal fun buildWorkspaceDeclarations(daytonaActive: Boolean = true): List<JSO
         toolDecl("emergent_update_task", "Update status satu task di Emergent Plan Card.", """{"type":"OBJECT","properties":{"taskId":{"type":"STRING"},"status":{"type":"STRING","enum":["pending","in_progress","completed","failed"]},"planStatus":{"type":"STRING","enum":["planning","building","verifying","ready","error"]},"detail":{"type":"STRING"}},"required":["taskId","status"]}"""),
         toolDecl("workspace_init_project", initDesc, """{"type":"OBJECT","properties":{"template":{"type":"STRING","enum":$initTemplateEnum,"description":"Pilih template sesuai arsitektur proyek."},"projectTitle":{"type":"STRING","description":"Judul proyek untuk <title>, SEO, dan metadata."},"extraDependencies":{"type":"ARRAY","items":{"type":"STRING"},"description":"Daftar paket tambahan npm/pip yang dipasang otomatis saat scaffold (mis. ['recharts','zustand'] atau ['pydantic','sqlalchemy'])."},"installDeps":{"type":"BOOLEAN","description":"Default true: jalankan npm/pip install di Daytona VM saat init."},"overwrite":{"type":"BOOLEAN","description":"Default false: hanya isi file yang belum ada. Set true untuk reset bersih file proyek saat ganti stack/template (mempertahankan ADAM.md/.adam)."}},"required":["template"]}"""),
     toolDecl("workspace_list_files", "Daftar file di Emergent Virtual Workspace.", """{"type":"OBJECT","properties":{"dir":{"type":"STRING"},"query":{"type":"STRING"}}}"""),
-    toolDecl("workspace_file_outline", "Ekstrak daftar simbol & rentang nomor baris (Lstart-Lend) dari file (termasuk file VM & GitHub).", """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"query":{"type":"STRING"}},"required":["path"]}"""),
-    toolDecl("workspace_read_file", "Membaca file utuh (hingga 1.500 baris sekaligus) atau rentang startLine/endLine spesifik dengan nomor baris.", """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"startLine":{"type":"INTEGER"},"endLine":{"type":"INTEGER"}},"required":["path"]}"""),
+    toolDecl("workspace_file_outline", "Alias kompatibilitas (utamakan `code_outline`): ekstrak daftar simbol & rentang baris dari file.", """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"query":{"type":"STRING"}},"required":["path"]}"""),
+    toolDecl("workspace_read_file", "Alias kompatibilitas (utamakan `code_read_lines` atau `code_read_symbol`): baca file atau rentang baris.", """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"startLine":{"type":"INTEGER"},"endLine":{"type":"INTEGER"}},"required":["path"]}"""),
     toolDecl("workspace_read_files", "Membaca hingga 16 file sekaligus dalam 1 batch paralel (mendukung rentang startLine/endLine per file).", """{"type":"OBJECT","properties":{"files":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"path":{"type":"STRING"},"startLine":{"type":"INTEGER"},"endLine":{"type":"INTEGER"}},"required":["path"]}}},"required":["files"]}"""),
     toolDecl("workspace_write_file", "Menulis atau membuat satu file fitur/komponen lengkap tanpa placeholder.", """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"content":{"type":"STRING"}},"required":["path","content"]}"""),
     toolDecl(
@@ -152,7 +157,7 @@ internal fun buildWorkspaceDeclarations(daytonaActive: Boolean = true): List<JSO
     ),
     toolDecl("workspace_delete_file", "Menghapus file dari workspace.", """{"type":"OBJECT","properties":{"path":{"type":"STRING"}},"required":["path"]}"""),
     toolDecl("workspace_verify_project", "Memvalidasi import/export, kelengkapan kode, keamanan secret, anti-monolith, dan menjalankan typecheck/eslint/build (jika Daytona aktif).", """{"type":"OBJECT","properties":{}}"""),
-    toolDecl("workspace_search", "Mencari simbol, teks/regex + enclosing symbol & snippet di workspace dan Daytona VM.", """{"type":"OBJECT","properties":{"pattern":{"type":"STRING"},"dir":{"type":"STRING"},"isRegex":{"type":"BOOLEAN"}},"required":["pattern"]}"""),
+    toolDecl("workspace_search", "Alias kompatibilitas (utamakan `code_locate` / `code_trace_feature`): cari simbol atau teks di workspace & VM.", """{"type":"OBJECT","properties":{"pattern":{"type":"STRING"},"dir":{"type":"STRING"},"isRegex":{"type":"BOOLEAN"}},"required":["pattern"]}"""),
     toolDecl(
         "workspace_checkpoint",
         "Simpan snapshot checkpoint in-memory sebelum melakukan refactor besar atau perubahan berisiko agar bisa dibandingkan (diff) atau di-rollback jika rusak.",
@@ -182,6 +187,11 @@ internal fun buildWorkspaceDeclarations(daytonaActive: Boolean = true): List<JSO
             "workspace_self_review",
             "Audit kesiapan pra-delivery (skor 0-100): kelengkapan filesContract, ketercakupan apiContract, dependensi di package.json, modul orphan/belum terhubung, serta higiene state error/loading UI.",
             """{"type":"OBJECT","properties":{}}""",
+        ),
+        toolDecl(
+            "generate_web_asset",
+            "Buat aset visual web bersih & siap pakai (ilustrasi hero, logo/monogram, favicon, avatar, ikon, atau pattern SVG berlapis; atau gambar raster AI jika format='raster') dan simpan langsung ke workspace (`public/assets/...` atau `src/assets/...`) untuk mencegah broken <img> dan SVG kosong.",
+            """{"type":"OBJECT","properties":{"targetPath":{"type":"STRING","description":"Path file aset tujuan, mis. 'public/assets/hero-illustration.svg' atau 'public/favicon.svg'."},"kind":{"type":"STRING","enum":["illustration","hero","logo","icon","avatar","favicon","pattern"],"description":"Jenis aset visual yang dibuat."},"prompt":{"type":"STRING","description":"Deskripsi konsep visual/domain untuk aset tersebut."},"format":{"type":"STRING","enum":["svg","raster"],"description":"Default 'svg' (tajam, responsif, 0 network failure). Set 'raster' untuk mencoba generasi gambar PNG AI dengan fallback SVG otomatis."},"title":{"type":"STRING","description":"Nama brand/label aksesibel SVG."},"primaryColor":{"type":"STRING","description":"Warna aksen utama hex (mis. '#0EA5E9')."},"secondaryColor":{"type":"STRING","description":"Warna aksen sekunder hex."},"bgColor":{"type":"STRING","description":"Warna latar hex."},"aspectRatio":{"type":"STRING","enum":["1:1","16:9","4:3","3:2"]}},"required":["kind","prompt"]}""",
         ),
     )
 }
@@ -238,8 +248,8 @@ internal fun buildWebResearchDeclarations(): List<JSONObject> = listOf(
 internal fun buildSubAgentDeclarations(): List<JSONObject> = listOf(
     toolDecl(
         "delegate_subagent",
-        "Delegasikan tugas inspeksi, audit keamanan, perencanaan modul, atau review QA ke sub-agent spesialis read-only di context window terisolasi tanpa memenuhi konteks utama.",
-        """{"type":"OBJECT","properties":{"role":{"type":"STRING","enum":["code_explorer","security_auditor","architect_planner","qa_reviewer"],"description":"Peran spesialis sub-agent."},"goal":{"type":"STRING","description":"Tujuan spesifik yang harus diaudit/dianalisis sub-agent."},"scopePaths":{"type":"ARRAY","items":{"type":"STRING"},"description":"Opsional: daftar file/folder prioritas yang perlu difokuskan."},"maxRounds":{"type":"INTEGER","description":"Batas putaran inspeksi sub-agent (2-6, default 5)."}},"required":["role","goal"]}""",
+        "Delegasikan tugas inspeksi, audit keamanan, perencanaan modul, QA verify, atau implementasi modul terisolasi (`worker_implementer` dengan scopePaths) ke sub-agent spesialis di context window terpisah.",
+        """{"type":"OBJECT","properties":{"role":{"type":"STRING","enum":["code_explorer","security_auditor","architect_planner","qa_reviewer","worker_implementer"],"description":"Peran spesialis sub-agent. Role read-only: code_explorer, security_auditor, architect_planner, qa_reviewer. Role tulis terisolasi: worker_implementer (WAJIB isi scopePaths)."},"goal":{"type":"STRING","description":"Tujuan spesifik yang harus diaudit/dianalisis/dikerjakan sub-agent."},"scopePaths":{"type":"ARRAY","items":{"type":"STRING"},"description":"Daftar file/folder prioritas (wajib diisi jika role='worker_implementer')."},"maxRounds":{"type":"INTEGER","description":"Batas putaran eksekusi sub-agent (2-8, default 5)."}},"required":["role","goal"]}""",
     ),
 )
 

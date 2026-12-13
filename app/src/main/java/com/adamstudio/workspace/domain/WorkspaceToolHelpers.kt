@@ -984,6 +984,18 @@ object WorkspaceToolHelpers {
         "tailwindcss",
     )
 
+    private val dynamicEsmClientPackages = setOf(
+        "zod", "zustand", "recharts", "date-fns", "sonner",
+        "react-hook-form", "@tanstack/react-query", "@tanstack/react-table",
+        "canvas-confetti", "nanoid",
+    )
+
+    private val serverOnlyPackages = setOf(
+        "express", "fastify", "hono", "koa", "better-sqlite3", "sqlite3",
+        "prisma", "@prisma/client", "pg", "mysql2", "mongoose", "cors",
+        "jsonwebtoken", "bcryptjs", "nodemailer", "dotenv", "multer",
+    )
+
     internal val nodeBuiltinModules = setOf(
         "fs", "path", "os", "url", "http", "https", "crypto", "stream", "util",
         "events", "buffer", "child_process", "process", "assert", "zlib", "net", "tls",
@@ -1554,6 +1566,10 @@ object WorkspaceToolHelpers {
                     }
                 }
 
+                val isToolingConfigFile = Regex(
+                    """^(?:vite|vitest|tailwind|postcss|next|eslint)\.config\.(?:ts|js|mts|cts|mjs|cjs)$""",
+                    RegexOption.IGNORE_CASE,
+                ).containsMatchIn(path)
                 importSpecifierRegex.findAll(file.content).forEach { m ->
                     val spec = m.groupValues[1].ifBlank { m.groupValues[2] }.ifBlank { m.groupValues[3] }.trim()
                     if (spec.isBlank()) return@forEach
@@ -1562,13 +1578,19 @@ object WorkspaceToolHelpers {
                         if (resolved == null) {
                             issues.add("$path mengimpor modul lokal '$spec' yang tidak ada di workspace.")
                         }
-                    } else if (!spec.startsWith("http://") && !spec.startsWith("https://") && !spec.startsWith("node:")) {
+                    } else if (!isToolingConfigFile && !spec.startsWith("http://") && !spec.startsWith("https://") && !spec.startsWith("node:")) {
                         val pkg = extractPackageName(spec)
                         if (pkg !in nodeBuiltinModules) {
                             if (!daytonaActive && pkg !in offlinePreviewSupportedPackages) {
-                                issues.add(
-                                    "$path mengimpor paket '$pkg' yang tidak didukung oleh Preview WebView Lokal (tanpa Daytona VM). Gunakan paket inti atau aktifkan Daytona VM.",
-                                )
+                                if (pkg in dynamicEsmClientPackages) {
+                                    warnings.add(
+                                        "$path mengimpor paket '$pkg' — Preview WebView Lokal akan memuatnya dinamis via esm.sh saat online.",
+                                    )
+                                } else {
+                                    issues.add(
+                                        "$path mengimpor paket '$pkg' yang tidak tersedia di bundle inti Preview WebView Lokal (aktifkan Daytona VM atau pasang via package.json/VM untuk dukungan penuh).",
+                                    )
+                                }
                             } else if (daytonaActive && declaredPkgDeps.isNotEmpty() && pkg !in declaredPkgDeps) {
                                 warnings.add("$path mengimpor '$pkg' yang belum tercantum di package.json — pastikan sudah di-install.")
                             }
