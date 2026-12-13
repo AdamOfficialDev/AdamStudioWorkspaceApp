@@ -279,6 +279,10 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
         primaryModel = preferredModel.ifBlank { ModelCatalog.DEFAULT_MODEL_ID },
         task = routingTask,
         geminiBaseUrl = settings.geminiBaseUrl,
+        enableTieredRouting = settings.enableTieredModelRouting,
+        fastModelOverride = settings.tieredFastModel,
+        reviewModelOverride = settings.tieredWorkerModel,
+        fallbackModel = settings.fallbackModel,
     )
     var roundsUsed = 0
     var lastError: String? = null

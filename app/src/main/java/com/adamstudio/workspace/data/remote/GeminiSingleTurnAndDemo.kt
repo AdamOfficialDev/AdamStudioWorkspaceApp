@@ -90,7 +90,8 @@ internal suspend fun GeminiEngine.generateSingleTurnTextImpl(
     val keys = StudioFormatUtils.parseUniqueApiKeys(rawApiKeys)
     if (keys.isEmpty()) return@withContext Result.failure(IllegalStateException("API Key belum diisi."))
     val baseUrl = StudioFormatUtils.normalizeGeminiBaseUrl(geminiBaseUrl)
-    val models = listOf(preferredModel, "gemini-2.5-flash", "gemini-3.8-flash")
+    val models = listOf(preferredModel, ModelCatalog.DEFAULT_FAST_MODEL_ID, ModelCatalog.DEFAULT_MODEL_ID)
+        .map { ModelCatalog.normalizeModelIdInput(it) }
         .distinct()
         .filter { it.isNotBlank() }
     var lastErr = "Gagal memanggil Gemini."
@@ -199,7 +200,8 @@ internal suspend fun GeminiEngine.transcribeWavAudioImpl(
         if (keys.isEmpty()) return@withContext Result.failure(IllegalStateException("API Key belum diisi."))
         val baseUrl = StudioFormatUtils.normalizeGeminiBaseUrl(geminiBaseUrl)
         val b64 = Base64.encodeToString(wavBytes, Base64.NO_WRAP)
-        val fallbackModels = listOf(model, "gemini-2.5-flash", "gemini-3.8-flash")
+        val fallbackModels = listOf(model, ModelCatalog.DEFAULT_FAST_MODEL_ID, ModelCatalog.DEFAULT_MODEL_ID)
+            .map { ModelCatalog.normalizeModelIdInput(it) }
             .distinct()
             .filter { it.isNotBlank() }
         val parts = JSONArray()
@@ -295,11 +297,16 @@ internal suspend fun GeminiEngine.generateRasterImageImpl(
     aspectRatio: String,
     rawApiKeys: String,
     geminiBaseUrl: String = AppSettings.DEFAULT_GEMINI_BASE_URL,
+    preferredImageModel: String = "",
 ): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
     val keys = StudioFormatUtils.parseUniqueApiKeys(rawApiKeys)
     if (keys.isEmpty()) return@withContext Result.failure(IllegalStateException("API Key belum diisi."))
     val baseUrl = StudioFormatUtils.normalizeGeminiBaseUrl(geminiBaseUrl)
-    val imageModels = listOf("gemini-2.5-flash-image", "gemini-2.0-flash-exp-image-generation")
+    val imageModels = listOfNotNull(
+        ModelCatalog.normalizeModelIdInput(preferredImageModel).takeIf { it.isNotBlank() },
+        ModelCatalog.DEFAULT_FAST_MODEL_ID,
+        ModelCatalog.DEFAULT_MODEL_ID,
+    ).distinct()
     var lastErr = "Model generator gambar tidak tersedia."
     for (m in imageModels) {
         val candidates = keyPoolManager.buildOrderedCandidates(keys, targetModel = m)

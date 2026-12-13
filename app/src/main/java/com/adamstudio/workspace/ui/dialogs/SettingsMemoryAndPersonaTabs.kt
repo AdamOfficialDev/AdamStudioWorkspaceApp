@@ -15,6 +15,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Layers
@@ -331,10 +332,61 @@ internal fun SettingsPersonaTab(
                 value = draft.fallbackModel,
                 onValueChange = { onDraftChange(draft.copy(fallbackModel = it)) },
                 label = "Model Fallback",
-                placeholder = "gemini-2.5-flash",
+                placeholder = ModelCatalog.DEFAULT_FAST_MODEL_ID,
                 leadingIcon = Icons.Filled.Memory,
                 monospace = true,
                 showClearButton = true,
+                helperText = "Dipakai otomatis saat model utama overload atau rate-limit.",
+                accent = colors.emerald,
+            )
+        }
+        StudioPremiumSwitchRow(
+            title = "Tiered Model Routing (Sub-Agent)",
+            subtitle = "Gunakan model khusus untuk eksplorasi repo, worker/reviewer, dan AI compaction",
+            checked = draft.enableTieredModelRouting,
+            onCheckedChange = { onDraftChange(draft.copy(enableTieredModelRouting = it)) },
+        )
+        if (draft.enableTieredModelRouting) {
+            val effectiveFast = ModelCatalog.resolveTieredModel(
+                primaryModel = activeModelId,
+                task = ModelCatalog.HarnessModelTask.SUBAGENT_EXPLORATION,
+                geminiBaseUrl = draft.geminiBaseUrl,
+                enableTieredRouting = true,
+                fastModelOverride = draft.tieredFastModel,
+                reviewModelOverride = draft.tieredWorkerModel,
+                fallbackModel = draft.fallbackModel,
+            )
+            val effectiveWorker = ModelCatalog.resolveTieredModel(
+                primaryModel = activeModelId,
+                task = ModelCatalog.HarnessModelTask.SUBAGENT_REVIEW,
+                geminiBaseUrl = draft.geminiBaseUrl,
+                enableTieredRouting = true,
+                fastModelOverride = draft.tieredFastModel,
+                reviewModelOverride = draft.tieredWorkerModel,
+                fallbackModel = draft.fallbackModel,
+            )
+            StudioInputField(
+                value = draft.tieredFastModel,
+                onValueChange = { onDraftChange(draft.copy(tieredFastModel = it)) },
+                label = "Model Explorer & Compaction (Fast Tier)",
+                placeholder = draft.fallbackModel.ifBlank { ModelCatalog.DEFAULT_FAST_MODEL_ID },
+                leadingIcon = Icons.Filled.Bolt,
+                monospace = true,
+                showClearButton = true,
+                inputTestTag = "settings_tiered_fast_model_input",
+                helperText = "Aktif: $effectiveFast (kosongkan untuk otomatis ikuti Model Fallback).",
+                accent = colors.emerald,
+            )
+            StudioInputField(
+                value = draft.tieredWorkerModel,
+                onValueChange = { onDraftChange(draft.copy(tieredWorkerModel = it)) },
+                label = "Model Worker & Reviewer (Pro Tier)",
+                placeholder = activeModelId,
+                leadingIcon = Icons.Filled.Memory,
+                monospace = true,
+                showClearButton = true,
+                inputTestTag = "settings_tiered_worker_model_input",
+                helperText = "Aktif: $effectiveWorker (untuk worker_implementer, architect_planner, security_auditor, qa_reviewer).",
                 accent = colors.emerald,
             )
         }

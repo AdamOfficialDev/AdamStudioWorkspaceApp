@@ -72,7 +72,16 @@ class SettingsStore(
     }
 
     suspend fun saveSettings(settings: AppSettings) {
+        val cleanCustomModels = settings.customSavedModels
+            .map { ModelCatalog.normalizeModelIdInput(it) }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(12)
         val sanitized = settings.copy(
+            fallbackModel = ModelCatalog.normalizeModelIdInput(settings.fallbackModel),
+            tieredFastModel = ModelCatalog.normalizeModelIdInput(settings.tieredFastModel),
+            tieredWorkerModel = ModelCatalog.normalizeModelIdInput(settings.tieredWorkerModel),
+            customSavedModels = cleanCustomModels,
             contextRecentMessages = settings.contextRecentMessages.coerceIn(1, 500),
             contextCompactBatchSize = settings.contextCompactBatchSize.coerceIn(2, 100),
             contextKeepCodeBlocks = settings.contextKeepCodeBlocks.coerceIn(0, 20),
@@ -100,8 +109,9 @@ class SettingsStore(
     }
 
     suspend fun saveActiveModelId(modelId: String) {
+        val clean = ModelCatalog.normalizeModelIdInput(modelId).ifBlank { ModelCatalog.DEFAULT_MODEL_ID }
         context.studioDataStore.edit { prefs ->
-            prefs[KEY_ACTIVE_MODEL_ID] = modelId.ifBlank { ModelCatalog.DEFAULT_MODEL_ID }
+            prefs[KEY_ACTIVE_MODEL_ID] = clean
         }
     }
 

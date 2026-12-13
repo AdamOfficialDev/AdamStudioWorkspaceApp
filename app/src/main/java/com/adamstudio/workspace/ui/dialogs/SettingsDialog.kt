@@ -203,6 +203,9 @@ fun SettingsDialog(
                         onSaveSettings(
                             draft.copy(
                                 geminiBaseUrl = StudioFormatUtils.normalizeGeminiBaseUrl(draft.geminiBaseUrl),
+                                fallbackModel = com.adamstudio.workspace.data.model.ModelCatalog.normalizeModelIdInput(draft.fallbackModel),
+                                tieredFastModel = com.adamstudio.workspace.data.model.ModelCatalog.normalizeModelIdInput(draft.tieredFastModel),
+                                tieredWorkerModel = com.adamstudio.workspace.data.model.ModelCatalog.normalizeModelIdInput(draft.tieredWorkerModel),
                             )
                         )
                         onDismiss()
@@ -224,6 +227,7 @@ fun SettingsDialog(
                             githubToken = draft.githubToken,
                             daytonaApiKey = draft.daytonaApiKey,
                             daytonaApiUrl = draft.daytonaApiUrl,
+                            customSavedModels = draft.customSavedModels,
                         )
                     }
                     .padding(horizontal = 10.dp, vertical = 4.dp),

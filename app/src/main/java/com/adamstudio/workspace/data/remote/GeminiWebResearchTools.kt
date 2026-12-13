@@ -434,9 +434,11 @@ internal object GeminiWebResearchTools {
         val baseUrl = StudioFormatUtils.normalizeGeminiBaseUrl(settings.geminiBaseUrl)
         val modelCandidates = listOf(
             preferredModel.takeIf { it.isNotBlank() && !it.contains("image", ignoreCase = true) },
-            "gemini-2.5-flash",
+            settings.tieredFastModel.takeIf { it.isNotBlank() && !it.contains("image", ignoreCase = true) },
+            settings.fallbackModel.takeIf { it.isNotBlank() && !it.contains("image", ignoreCase = true) },
+            ModelCatalog.DEFAULT_FAST_MODEL_ID,
             ModelCatalog.DEFAULT_MODEL_ID,
-        ).filterNotNull().distinct()
+        ).mapNotNull { it?.let(ModelCatalog::normalizeModelIdInput)?.takeIf(String::isNotBlank) }.distinct()
 
         val searchPrompt = buildString {
             appendLine("Cari dokumentasi resmi, release notes, atau referensi teknis terkini untuk query berikut:")

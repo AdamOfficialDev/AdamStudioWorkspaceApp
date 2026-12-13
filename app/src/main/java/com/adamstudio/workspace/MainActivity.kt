@@ -685,7 +685,9 @@ private fun AdamStudioRootScreen(
         when (val dlg = activeDialog) {
             StudioDialog.ModelSelector -> ModelSelectorDialog(
                 activeModelId = effectiveModelId,
+                customSavedModels = settings.customSavedModels,
                 onSelectModel = viewModel::selectModel,
+                onRemoveCustomModel = viewModel::removeCustomModel,
                 onDismiss = { viewModel.openDialog(null) },
             )
 

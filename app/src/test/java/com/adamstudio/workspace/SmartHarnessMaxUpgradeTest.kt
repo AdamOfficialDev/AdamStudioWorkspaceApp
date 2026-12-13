@@ -166,30 +166,49 @@ class SmartHarnessMaxUpgradeTest {
 
     @Test
     fun modelCatalogTieredRoutingRoutesExplorationToFlashAndPreservesReviewAndCustomEndpoints() {
+        // Preset catalog must no longer ship deprecated Gemini 2.5 models
+        assertFalse(ModelCatalog.PRESET_MODELS.any { it.id.contains("gemini-2.5", ignoreCase = true) })
+        assertEquals("gemini-4-hydrogen", ModelCatalog.normalizeModelIdInput("  models/gemini-4-hydrogen  "))
+
+        // Default fast tier uses DEFAULT_FAST_MODEL_ID (gemini-3.8-flash), never hardcoded 2.5
         assertEquals(
-            "gemini-2.5-flash",
+            ModelCatalog.DEFAULT_FAST_MODEL_ID,
             ModelCatalog.resolveTieredModel(
-                primaryModel = "gemini-2.5-pro",
+                primaryModel = "gemini-4-hydrogen",
                 task = ModelCatalog.HarnessModelTask.SUBAGENT_EXPLORATION,
                 geminiBaseUrl = AppSettings.DEFAULT_GEMINI_BASE_URL,
             ),
         )
+        // Custom user overrides apply to exploration/compaction & review/worker tiers
         assertEquals(
-            "gemini-3.8-flash",
+            "gemini-4-mini-fast",
             ModelCatalog.resolveTieredModel(
-                primaryModel = "gemini-3.1-pro-preview",
+                primaryModel = "gemini-4-hydrogen",
                 task = ModelCatalog.HarnessModelTask.CONTEXT_COMPACTION,
                 geminiBaseUrl = AppSettings.DEFAULT_GEMINI_BASE_URL,
+                fastModelOverride = "models/gemini-4-mini-fast",
             ),
         )
         assertEquals(
-            "gemini-2.5-pro",
+            "gemini-4-pro-coder",
             ModelCatalog.resolveTieredModel(
-                primaryModel = "gemini-2.5-pro",
+                primaryModel = "gemini-4-hydrogen",
                 task = ModelCatalog.HarnessModelTask.SUBAGENT_REVIEW,
                 geminiBaseUrl = AppSettings.DEFAULT_GEMINI_BASE_URL,
+                reviewModelOverride = "gemini-4-pro-coder",
             ),
         )
+        // Disabling tiered routing keeps primaryModel for all roles
+        assertEquals(
+            "gemini-4-hydrogen",
+            ModelCatalog.resolveTieredModel(
+                primaryModel = "gemini-4-hydrogen",
+                task = ModelCatalog.HarnessModelTask.SUBAGENT_EXPLORATION,
+                enableTieredRouting = false,
+                fastModelOverride = "gemini-4-mini-fast",
+            ),
+        )
+        // Custom endpoints preserve user's model when no explicit override is set
         assertEquals(
             "custom-reasoning-v1",
             ModelCatalog.resolveTieredModel(
@@ -245,6 +264,12 @@ class SmartHarnessMaxUpgradeTest {
         var ws = WorkspaceEngine.createEmptyWorkspace()
         val liveTraces = CopyOnWriteArrayList<ToolTraceItem>()
 
+        val customCfg = AppSettings(
+            apiKey = "test-key",
+            tieredFastModel = "gemini-custom-explorer",
+            tieredWorkerModel = "gemini-custom-worker",
+        )
+
         // Missing scopePaths should immediately fail for worker_implementer
         val missingScopeRes = runBlocking {
             engine.runIsolatedSubAgent(
@@ -252,11 +277,11 @@ class SmartHarnessMaxUpgradeTest {
                 goal = "Create Badge component",
                 scopePaths = emptyList(),
                 maxRounds = 3,
-                preferredModel = "gemini-2.5-pro",
+                preferredModel = "gemini-4-hydrogen",
                 workspace = ws,
                 githubProject = null,
                 attachmentFiles = emptyMap(),
-                settings = AppSettings(apiKey = "test-key"),
+                settings = customCfg,
                 latestUserPrompt = "Buat komponen Badge",
                 onUsage = {},
                 onStatus = {},
@@ -274,11 +299,11 @@ class SmartHarnessMaxUpgradeTest {
                 goal = "Create Badge component inside src/components",
                 scopePaths = listOf("src/components"),
                 maxRounds = 4,
-                preferredModel = "gemini-2.5-pro",
+                preferredModel = "gemini-4-hydrogen",
                 workspace = ws,
                 githubProject = null,
                 attachmentFiles = emptyMap(),
-                settings = AppSettings(apiKey = "test-key"),
+                settings = customCfg,
                 latestUserPrompt = "Buat komponen Badge",
                 onUsage = {},
                 onStatus = {},
@@ -294,7 +319,7 @@ class SmartHarnessMaxUpgradeTest {
         }.orEmpty()
         assertEquals(listOf("src/components/Badge.tsx"), stagedList)
         assertTrue("worker_implementer should emit live telemetry traces", liveTraces.any { it.name.startsWith("[worker_implementer]") })
-        assertTrue("worker_implementer should preserve Pro reasoning model", capturedModels.any { it.contains("gemini-2.5-pro") })
+        assertTrue("worker_implementer should use user custom worker model", capturedModels.any { it.contains("gemini-custom-worker") })
 
         val explorerCalls = CopyOnWriteArrayList<String>()
         val explorerHttp = OkHttpClient.Builder()
@@ -323,18 +348,18 @@ class SmartHarnessMaxUpgradeTest {
                 goal = "Find Badge usage",
                 scopePaths = emptyList(),
                 maxRounds = 2,
-                preferredModel = "gemini-2.5-pro",
+                preferredModel = "gemini-4-hydrogen",
                 workspace = ws,
                 githubProject = null,
                 attachmentFiles = emptyMap(),
-                settings = AppSettings(apiKey = "test-key"),
+                settings = customCfg,
                 latestUserPrompt = "Cari Badge",
                 onUsage = {},
                 onStatus = {},
             )
         }
         assertTrue(exploreRes.ok)
-        assertTrue("code_explorer should route to Flash tier", explorerCalls.any { it.contains("gemini-2.5-flash") })
+        assertTrue("code_explorer should route to user custom fast model", explorerCalls.any { it.contains("gemini-custom-explorer") })
     }
 
     @Test

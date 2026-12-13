@@ -795,16 +795,39 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun selectModel(modelId: String) {
-        val clean = modelId.trim().ifBlank { ModelCatalog.DEFAULT_MODEL_ID }
+        val clean = ModelCatalog.normalizeModelIdInput(modelId).ifBlank { ModelCatalog.DEFAULT_MODEL_ID }
         viewModelScope.launch {
             settingsStore.saveActiveModelId(clean)
             activeConversation.value?.let { conv ->
                 repository.saveConversation(conv.copy(model = clean, updatedAt = System.currentTimeMillis()))
             }
             val currentCfg = settings.value
+            val isPreset = ModelCatalog.PRESET_MODELS.any { it.id.equals(clean, ignoreCase = true) }
+            val updatedCustomModels = if (!isPreset) {
+                (listOf(clean) + currentCfg.customSavedModels.filterNot { it.equals(clean, ignoreCase = true) }).take(12)
+            } else {
+                currentCfg.customSavedModels
+            }
             val validLevel = ModelCatalog.resolveValidThinkingLevel(clean, currentCfg.thinkingLevel)
-            if (validLevel != currentCfg.thinkingLevel) {
-                settingsStore.saveSettings(currentCfg.copy(thinkingLevel = validLevel))
+            if (validLevel != currentCfg.thinkingLevel || updatedCustomModels != currentCfg.customSavedModels) {
+                settingsStore.saveSettings(
+                    currentCfg.copy(
+                        thinkingLevel = validLevel,
+                        customSavedModels = updatedCustomModels,
+                    ),
+                )
+            }
+        }
+    }
+
+    fun removeCustomModel(modelId: String) {
+        val clean = ModelCatalog.normalizeModelIdInput(modelId)
+        if (clean.isBlank()) return
+        viewModelScope.launch {
+            val currentCfg = settings.value
+            val next = currentCfg.customSavedModels.filterNot { it.equals(clean, ignoreCase = true) }
+            if (next != currentCfg.customSavedModels) {
+                settingsStore.saveSettings(currentCfg.copy(customSavedModels = next))
             }
         }
     }

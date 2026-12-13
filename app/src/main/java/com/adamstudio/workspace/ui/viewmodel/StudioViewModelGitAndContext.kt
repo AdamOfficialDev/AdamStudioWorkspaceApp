@@ -425,12 +425,22 @@ internal fun StudioViewModel.compactActiveContextWithAiImpl(keepRecentCount: Int
     setContextCompactingFor(targetConvId, true, "Memadatkan konteks sesi…")
     viewModelScope.launch {
         try {
+            val cfg = settings.value
+            val compactionModel = com.adamstudio.workspace.data.model.ModelCatalog.resolveTieredModel(
+                primaryModel = conv.model,
+                task = com.adamstudio.workspace.data.model.ModelCatalog.HarnessModelTask.CONTEXT_COMPACTION,
+                geminiBaseUrl = cfg.geminiBaseUrl,
+                enableTieredRouting = cfg.enableTieredModelRouting,
+                fastModelOverride = cfg.tieredFastModel,
+                reviewModelOverride = cfg.tieredWorkerModel,
+                fallbackModel = cfg.fallbackModel,
+            )
             val res = geminiEngine.compactContextIncremental(
                 messagesToCompact = conv.messages.take(splitIdx),
                 existingSummary = conv.compactedContext?.summaryPrefix,
-                model = conv.model,
-                rawApiKeys = settings.value.apiKey,
-                geminiBaseUrl = settings.value.geminiBaseUrl,
+                model = compactionModel,
+                rawApiKeys = cfg.apiKey,
+                geminiBaseUrl = cfg.geminiBaseUrl,
                 onProgress = { progress ->
                     if (sessionRegistry.isContextCompacting(targetConvId)) {
                         setContextCompactingFor(targetConvId, true, progress)

@@ -37,6 +37,16 @@ data class ModelInfo(
 
 object ModelCatalog {
     const val DEFAULT_MODEL_ID = "gemini-4-hydrogen"
+    const val DEFAULT_FAST_MODEL_ID = "gemini-3.8-flash"
+
+    fun normalizeModelIdInput(raw: String): String {
+        val trimmed = raw.trim()
+        return if (trimmed.startsWith("models/", ignoreCase = true)) {
+            trimmed.substringAfter('/').trim()
+        } else {
+            trimmed
+        }
+    }
 
     val THINKING_LEVEL_META: Map<ThinkingLevel, ThinkingLevelMeta> = mapOf(
         ThinkingLevel.OFF to ThinkingLevelMeta(ThinkingLevel.OFF, "Off", "Tanpa reasoning tambahan", "OFF"),
@@ -50,7 +60,7 @@ object ModelCatalog {
         ModelInfo(
             id = "gemini-4-hydrogen",
             name = "Gemini 4 Hydrogen",
-            description = "An efficient model with cutting-edge intelligence for fast, dependable execution across coding, agentic workflows, and multimodal knowledge work.",
+            description = "Model flagship generasi terbaru untuk eksekusi cepat, arsitektur web kompleks, agentic workflow, dan multimodal.",
             inputPricePerMillion = 1.5,
             outputPricePerMillion = 7.5,
             contextLimit = 1_000_000,
@@ -69,7 +79,7 @@ object ModelCatalog {
         ModelInfo(
             id = "gemini-3.8-flash",
             name = "Gemini 3.8 Flash",
-            description = "Model Flash generasi terbaru berlatensi rendah untuk chat real-time, transkripsi audio, dan ringkasan konteks cepat.",
+            description = "Model Flash generasi terbaru berlatensi rendah untuk eksplorasi repo, ringkasan konteks cepat, dan transkripsi audio.",
             inputPricePerMillion = 0.15,
             outputPricePerMillion = 0.6,
             contextLimit = 1_000_000,
@@ -88,47 +98,6 @@ object ModelCatalog {
                 ),
                 defaultLevel = ThinkingLevel.MEDIUM,
                 note = "Seri Flash mendukung penuh Off, Minimal, Low, Medium, dan High.",
-            ),
-        ),
-        ModelInfo(
-            id = "gemini-2.5-flash",
-            name = "Gemini 2.5 Flash",
-            description = "Model resmi Google Gemini berkecepatan tinggi dengan reasoning adaptif untuk chat, multimodal, dan agentic coding.",
-            inputPricePerMillion = 0.30,
-            outputPricePerMillion = 2.50,
-            contextLimit = 1_000_000,
-            contextLabel = "1M context",
-            releaseDate = "2025",
-            categories = listOf(ModelCategory.FEATURED, ModelCategory.GEMINI),
-            thinking = ThinkingCapabilities(
-                supported = true,
-                canDisable = true,
-                supportedLevels = listOf(
-                    ThinkingLevel.OFF,
-                    ThinkingLevel.LOW,
-                    ThinkingLevel.MEDIUM,
-                    ThinkingLevel.HIGH,
-                ),
-                defaultLevel = ThinkingLevel.MEDIUM,
-                note = "Seri Gemini 2.5 Flash mendukung Off, Low, Medium, dan High.",
-            ),
-        ),
-        ModelInfo(
-            id = "gemini-2.5-pro",
-            name = "Gemini 2.5 Pro",
-            description = "Model flagship resmi Google Gemini 2.5 untuk arsitektur kompleks, debugging mendalam, dan coding agent.",
-            inputPricePerMillion = 1.25,
-            outputPricePerMillion = 10.0,
-            contextLimit = 1_000_000,
-            contextLabel = "1M context",
-            releaseDate = "2025",
-            categories = listOf(ModelCategory.GEMINI),
-            thinking = ThinkingCapabilities(
-                supported = true,
-                canDisable = false,
-                supportedLevels = listOf(ThinkingLevel.LOW, ThinkingLevel.MEDIUM, ThinkingLevel.HIGH),
-                defaultLevel = ThinkingLevel.MEDIUM,
-                note = "Gemini 2.5 Pro mewajibkan thinking aktif (Low / Medium / High).",
             ),
         ),
     )
@@ -265,25 +234,36 @@ object ModelCatalog {
         primaryModel: String,
         task: HarnessModelTask,
         geminiBaseUrl: String = AppSettings.DEFAULT_GEMINI_BASE_URL,
+        enableTieredRouting: Boolean = true,
+        fastModelOverride: String = "",
+        reviewModelOverride: String = "",
+        fallbackModel: String = DEFAULT_FAST_MODEL_ID,
     ): String {
-        val base = primaryModel.trim().ifBlank { DEFAULT_MODEL_ID }
+        val base = normalizeModelIdInput(primaryModel).ifBlank { DEFAULT_MODEL_ID }
+        if (task == HarnessModelTask.PRIMARY || !enableTieredRouting) return base
+
+        val explicitFast = normalizeModelIdInput(fastModelOverride)
+        val explicitReview = normalizeModelIdInput(reviewModelOverride)
         val normalizedUrl = geminiBaseUrl.trim()
         val isOfficialGoogleEndpoint = normalizedUrl.isEmpty() ||
             normalizedUrl.contains("generativelanguage.googleapis.com", ignoreCase = true)
-        if (!isOfficialGoogleEndpoint) return base
 
         return when (task) {
-            HarnessModelTask.PRIMARY,
-            HarnessModelTask.SUBAGENT_REVIEW -> base
+            HarnessModelTask.PRIMARY -> base
+            HarnessModelTask.SUBAGENT_REVIEW -> explicitReview.ifBlank { base }
             HarnessModelTask.SUBAGENT_EXPLORATION,
             HarnessModelTask.CONTEXT_COMPACTION -> {
-                val lower = base.lowercase()
-                if (lower.contains("flash") || lower.contains("lite") || lower.contains("gemini-2.0")) {
+                if (explicitFast.isNotBlank()) {
+                    explicitFast
+                } else if (!isOfficialGoogleEndpoint) {
                     base
-                } else if (lower.contains("hydrogen") || lower.contains("gemini-3") || lower.contains("gemini-4")) {
-                    "gemini-3.8-flash"
                 } else {
-                    "gemini-2.5-flash"
+                    val lower = base.lowercase()
+                    if (lower.contains("flash") || lower.contains("lite")) {
+                        base
+                    } else {
+                        normalizeModelIdInput(fallbackModel).ifBlank { DEFAULT_FAST_MODEL_ID }
+                    }
                 }
             }
         }

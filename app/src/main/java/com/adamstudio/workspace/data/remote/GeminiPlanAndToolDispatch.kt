@@ -257,7 +257,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
     isResumeTurn: Boolean,
     explicitResetRequested: Boolean,
     qaComparisonGroupOverride: String? = null,
-    preferredModel: String = "gemini-2.5-flash",
+    preferredModel: String = com.adamstudio.workspace.data.model.ModelCatalog.DEFAULT_FAST_MODEL_ID,
     checkpointStore: WorkspaceCheckpointStore? = null,
     onUsage: (TokenUsage) -> Unit = {},
     onWorkspaceUpdate: (VirtualWorkspace) -> Unit,

@@ -160,10 +160,11 @@ object StudioFormatUtils {
 
     fun shortModelTag(modelId: String): String = when (modelId) {
         "gemini-4-hydrogen" -> "H4"
-        "gemini-2.5-pro" -> "2.5P"
-        "gemini-2.5-flash" -> "2.5F"
         "gemini-3.8-flash" -> "3.8F"
-        else -> modelId.replace(Regex("^gemini-", RegexOption.IGNORE_CASE), "").take(8)
+        else -> modelId
+            .replace(Regex("^models/", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("^gemini-", RegexOption.IGNORE_CASE), "")
+            .take(8)
     }
 
     fun formatCompactTokens(tokens: Int): String = when {

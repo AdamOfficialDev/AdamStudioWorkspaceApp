@@ -23,10 +23,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -60,11 +62,20 @@ import com.adamstudio.workspace.ui.theme.LocalStudioColors
 @Composable
 fun ModelSelectorDialog(
     activeModelId: String,
+    customSavedModels: List<String> = emptyList(),
     onSelectModel: (String) -> Unit,
+    onRemoveCustomModel: (String) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val colors = LocalStudioColors.current
-    var selectedCategory by remember { mutableStateOf(ModelCategory.FEATURED) }
+    val initialTab = remember(activeModelId) {
+        if (ModelCatalog.PRESET_MODELS.none { it.id.equals(activeModelId, ignoreCase = true) }) {
+            ModelCategory.CUSTOM
+        } else {
+            ModelCategory.FEATURED
+        }
+    }
+    var selectedCategory by remember { mutableStateOf(initialTab) }
     var customModelInput by remember(activeModelId) { mutableStateOf(activeModelId) }
 
     val tabItems = remember {
@@ -91,7 +102,7 @@ fun ModelSelectorDialog(
         StudioDialogHeader(
             icon = Icons.Filled.AutoAwesome,
             title = "Pilih Model Gemini",
-            subtitle = "Model flagship, penalaran mendalam, flash ultra-cepat, atau custom ID.",
+            subtitle = "Model flagship, flash ultra-cepat, atau masukkan ID model Gemini sendiri.",
             badgeText = StudioFormatUtils.shortModelTag(activeModelId),
             accent = colors.primary,
             onDismiss = onDismiss,
@@ -117,9 +128,10 @@ fun ModelSelectorDialog(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (selectedCategory == ModelCategory.CUSTOM) {
+                val normalizedPreview = ModelCatalog.normalizeModelIdInput(customModelInput)
                 StudioSectionSurface(accent = colors.primary) {
                     Text(
-                        text = "Masukkan ID model Gemini apa saja (misalnya gemini-2.5-pro, gemini-2.5-flash, gemini-4-hydrogen) untuk diteruskan ke endpoint SSE.",
+                        text = "Masukkan ID model Gemini apa saja (misalnya ${ModelCatalog.DEFAULT_MODEL_ID}, ${ModelCatalog.DEFAULT_FAST_MODEL_ID}, atau ID model terbaru dari Google AI Studio). Prefix \"models/\" akan dirapikan otomatis.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.mutedForeground,
                     )
@@ -127,25 +139,97 @@ fun ModelSelectorDialog(
                         value = customModelInput,
                         onValueChange = { customModelInput = it },
                         label = "Custom Model ID",
-                        placeholder = "gemini-2.5-pro",
+                        placeholder = ModelCatalog.DEFAULT_MODEL_ID,
                         leadingIcon = Icons.Filled.Tune,
                         monospace = true,
                         singleLine = true,
+                        showClearButton = true,
                         inputTestTag = "custom_model_input",
+                        helperText = if (normalizedPreview.isNotBlank() && normalizedPreview != customModelInput.trim()) {
+                            "Akan dikirim sebagai: $normalizedPreview"
+                        } else {
+                            null
+                        },
                         accent = colors.primary,
                     )
                     StudioPrimaryButton(
                         text = "Terapkan Model Kustom",
                         icon = Icons.Filled.CheckCircle,
-                        enabled = customModelInput.isNotBlank(),
+                        enabled = normalizedPreview.isNotBlank(),
                         onClick = {
-                            if (customModelInput.isNotBlank()) {
-                                onSelectModel(customModelInput.trim())
+                            if (normalizedPreview.isNotBlank()) {
+                                onSelectModel(normalizedPreview)
                                 onDismiss()
                             }
                         },
                         modifier = Modifier.testTag("custom_model_apply_button"),
                     )
+                }
+
+                if (customSavedModels.isNotEmpty()) {
+                    StudioSectionSurface(accent = colors.primary) {
+                        Text(
+                            text = "Model Kustom Tersimpan",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.foreground,
+                        )
+                        customSavedModels.forEach { savedId ->
+                            val isSelected = savedId.equals(activeModelId, ignoreCase = true)
+                            StudioInteractiveSurface(
+                                onClick = {
+                                    onSelectModel(savedId)
+                                    onDismiss()
+                                },
+                                shape = RoundedCornerShape(13.dp),
+                                color = if (isSelected) colors.primary.copy(alpha = 0.13f) else colors.background.copy(alpha = 0.72f),
+                                borderColor = if (isSelected) colors.primary else colors.border,
+                                borderWidth = if (isSelected) 1.5.dp else 1.dp,
+                                pressedScale = 0.975f,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("saved_custom_model_$savedId"),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isSelected) Icons.Filled.CheckCircle else Icons.Filled.Memory,
+                                            contentDescription = null,
+                                            tint = if (isSelected) colors.primary else colors.mutedForeground,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Text(
+                                            text = savedId,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            color = if (isSelected) colors.primary else colors.foreground,
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onRemoveCustomModel(savedId) },
+                                        modifier = Modifier.size(48.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Close,
+                                            contentDescription = "Hapus model kustom $savedId",
+                                            tint = colors.mutedForeground,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             } else {
                 val models = ModelCatalog.PRESET_MODELS.filter { it.categories.contains(selectedCategory) }
