@@ -20,13 +20,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
 import com.adamstudio.workspace.data.model.VirtualWorkspace
+import com.adamstudio.workspace.data.remote.DaytonaCreateSandboxRequest
 import com.adamstudio.workspace.data.remote.DaytonaSandboxSummary
 import com.adamstudio.workspace.data.remote.DaytonaVmTelemetry
 import com.adamstudio.workspace.ui.components.EmergentPlanCard
 import com.adamstudio.workspace.ui.components.studioVerticalScrollbar
+import com.adamstudio.workspace.ui.dialogs.DaytonaCustomSandboxDialog
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import kotlinx.coroutines.launch
 
 @Composable
@@ -53,8 +60,22 @@ fun WorkspaceVmControlTab(
     onDeleteSandbox: suspend (String) -> Boolean,
     onReadVmEnv: suspend () -> Result<String>,
     onSaveVmEnv: suspend (String) -> Result<Unit>,
+    onDeployProductionHost: (Int, Boolean, Boolean, Boolean) -> Unit = { port, _, _, _ -> onDeployPreview(port) },
+    onRestartHostingService: (Int) -> Unit = {},
+    onStartQuickTunnel: (Int) -> Unit = {},
+    onUpdateAutoStop: (Int) -> Unit = {},
+    onUpdateAutoArchive: (Int) -> Unit = {},
+    onUpdateAutoDelete: (Int) -> Unit = {},
+    onUpdateSandboxPublic: (Boolean) -> Unit = {},
+    onRestartSandbox: () -> Unit = {},
+    onArchiveSandbox: () -> Unit = {},
+    onGenerateSignedUrl: suspend (Int) -> Result<Pair<String, String?>> = { Result.failure(UnsupportedOperationException("Belum tersedia")) },
+    onResolvePortUrl: suspend (Int) -> Result<String> = { Result.failure(UnsupportedOperationException("Belum tersedia")) },
+    onCreateCustomSandbox: suspend (DaytonaCreateSandboxRequest) -> Result<String> = { Result.failure(UnsupportedOperationException("Belum tersedia")) },
 ) {
     val colors = LocalStudioColors.current
+    val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
     val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
     val hasVmActive = !workspace.daytonaSandboxId.isNullOrBlank()
@@ -63,6 +84,10 @@ fun WorkspaceVmControlTab(
     var loadingSandboxes by remember { mutableStateOf(false) }
     var sandboxesLoadedOnce by remember(hasDaytonaKey) { mutableStateOf(false) }
     var confirmDeleteSandbox by remember { mutableStateOf<String?>(null) }
+
+    var showCustomVmDialog by remember { mutableStateOf(false) }
+    var creatingCustomVm by remember { mutableStateOf(false) }
+    var createCustomVmError by remember { mutableStateOf<String?>(null) }
 
     var showEnvEditor by remember(workspace.daytonaSandboxId) { mutableStateOf(false) }
     var envText by remember(workspace.daytonaSandboxId) { mutableStateOf("") }
@@ -94,6 +119,26 @@ fun WorkspaceVmControlTab(
         if (!hasDaytonaKey) {
             DaytonaUnconfiguredBanner(onOpenDaytonaSettings = onOpenDaytonaSettings)
         } else {
+            DaytonaHostingAndControlCard(
+                workspace = workspace,
+                hasVmActive = hasVmActive,
+                vmTelemetry = vmTelemetry,
+                daytonaBusy = daytonaBusy,
+                selectedPort = selectedPort,
+                onDeployProductionHost = onDeployProductionHost,
+                onDeployDevPreview = onDeployPreview,
+                onRestartHostingService = onRestartHostingService,
+                onStartQuickTunnel = onStartQuickTunnel,
+                onUpdateAutoStop = onUpdateAutoStop,
+                onUpdateAutoArchive = onUpdateAutoArchive,
+                onUpdateAutoDelete = onUpdateAutoDelete,
+                onUpdateSandboxPublic = onUpdateSandboxPublic,
+                onRestartSandbox = onRestartSandbox,
+                onArchiveSandbox = onArchiveSandbox,
+                onStopSandbox = onStopSandbox,
+                onGenerateSignedUrl = onGenerateSignedUrl,
+            )
+
             DaytonaTelemetryDashboardCard(
                 workspace = workspace,
                 hasVmActive = hasVmActive,
@@ -138,6 +183,21 @@ fun WorkspaceVmControlTab(
                         }
                     }
                 },
+                onCopyPortUrl = { port ->
+                    scope.launch {
+                        onResolvePortUrl(port).onSuccess { url ->
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("daytona-port-$port", url))
+                        }
+                    }
+                },
+                onOpenPortUrl = { port ->
+                    scope.launch {
+                        onResolvePortUrl(port).onSuccess { url ->
+                            runCatching { uriHandler.openUri(url) }
+                        }
+                    }
+                },
             )
 
             DaytonaVmFleetCard(
@@ -165,6 +225,10 @@ fun WorkspaceVmControlTab(
                 },
                 onAttachSandbox = onAttachSandbox,
                 onRequestDeleteSandbox = { confirmDeleteSandbox = it },
+                onOpenCreateCustomSandbox = {
+                    createCustomVmError = null
+                    showCustomVmDialog = true
+                },
             )
         }
 
@@ -195,6 +259,30 @@ fun WorkspaceVmControlTab(
             totalLines = totalLines,
         )
     }
+
+    DaytonaCustomSandboxDialog(
+        visible = showCustomVmDialog,
+        creating = creatingCustomVm,
+        errorMessage = createCustomVmError,
+        onDismiss = { if (!creatingCustomVm) showCustomVmDialog = false },
+        onCreate = { req ->
+            if (!creatingCustomVm) {
+                scope.launch {
+                    creatingCustomVm = true
+                    createCustomVmError = null
+                    onCreateCustomSandbox(req)
+                        .onSuccess {
+                            showCustomVmDialog = false
+                            sandboxes = runCatching { onListSandboxes() }.getOrDefault(sandboxes)
+                        }
+                        .onFailure { err ->
+                            createCustomVmError = err.message ?: "Gagal membuat Daytona VM custom."
+                        }
+                    creatingCustomVm = false
+                }
+            }
+        },
+    )
 
     ConfirmDeleteSandboxDialog(
         targetId = confirmDeleteSandbox,

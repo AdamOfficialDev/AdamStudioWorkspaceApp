@@ -664,6 +664,18 @@ private fun AdamStudioRootScreen(
                     onReadVmEnv = viewModel::readDaytonaEnv,
                     onSaveVmEnv = viewModel::saveDaytonaEnv,
                     onAttachVisualTarget = { target -> viewModel.attachVisualTarget(target, wsSheetKey) },
+                    onDeployProductionHost = viewModel::deployProductionHost,
+                    onRestartHostingService = viewModel::restartHostingService,
+                    onStartQuickTunnel = viewModel::startQuickTunnel,
+                    onUpdateAutoStop = viewModel::updateSandboxAutoStop,
+                    onUpdateAutoArchive = viewModel::updateSandboxAutoArchive,
+                    onUpdateAutoDelete = viewModel::updateSandboxAutoDelete,
+                    onUpdateSandboxPublic = viewModel::updateSandboxPublic,
+                    onRestartSandbox = viewModel::restartActiveSandbox,
+                    onArchiveSandbox = viewModel::archiveActiveSandbox,
+                    onGenerateSignedUrl = { port -> viewModel.generateSignedPreviewUrl(port) },
+                    onResolvePortUrl = viewModel::resolveDaytonaPortUrl,
+                    onCreateCustomSandbox = viewModel::createCustomDaytonaSandbox,
                 )
             }
         }

@@ -443,6 +443,9 @@ internal fun WorkspaceCloudUrlBar(
     uriHandler: UriHandler,
     onCopiedUrl: () -> Unit,
     onOpenVmTab: () -> Unit,
+    hostingMode: String = "dev",
+    hostingAlwaysOn: Boolean = false,
+    hostingTunnelUrl: String? = null,
 ) {
     val colors = LocalStudioColors.current
     AnimatedVisibility(visible = visible && cloudUrlWithToken != null) {
@@ -456,8 +459,40 @@ internal fun WorkspaceCloudUrlBar(
         ) {
             PulsingStatusDot(color = colors.emerald, size = 6.dp)
             Icon(Icons.Filled.Link, null, tint = colors.primary, modifier = Modifier.size(14.dp))
+            if (hostingMode.equals("production", ignoreCase = true)) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = colors.emerald.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, colors.emerald.copy(alpha = 0.45f)),
+                ) {
+                    Text(
+                        text = "PROD",
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.emerald,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                    )
+                }
+            }
+            if (hostingAlwaysOn) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = colors.primary.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.4f)),
+                ) {
+                    Text(
+                        text = "ALWAYS-ON",
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.primary,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                    )
+                }
+            }
             Text(
-                text = displayUrl,
+                text = hostingTunnelUrl ?: displayUrl,
                 fontFamily = JetBrainsMonoFontFamily,
                 fontSize = 11.sp,
                 color = colors.mutedForeground,
@@ -470,8 +505,9 @@ internal fun WorkspaceCloudUrlBar(
                 idleLabel = "URL",
                 copiedLabel = "Copied",
                 onClick = {
+                    val copyTarget = hostingTunnelUrl ?: cloudUrlWithToken.orEmpty()
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    cm.setPrimaryClip(ClipData.newPlainText("daytona-preview-url", cloudUrlWithToken.orEmpty()))
+                    cm.setPrimaryClip(ClipData.newPlainText("daytona-preview-url", copyTarget))
                     onCopiedUrl()
                 },
             )

@@ -1344,33 +1344,92 @@ echo "__ADAM_VERIFY_BUILD_OK__"
         "sandbox_start_preview" -> {
             if (settings.daytonaApiKey.isBlank()) return AgentToolResult(false, JSONObject().put("error", "DAYTONA_API_KEY belum diisi."))
             val port = args.optInt("port", ws.selectedPort).coerceIn(1024, 65535)
-            onStatus("Menjalankan Daytona Live Preview port $port…")
+            val mode = args.optString("mode", "dev").trim().lowercase().ifBlank { "dev" }
             val filesToDeploy = WorkspaceEngine.scaffoldRunnableProjectFiles(ws.files, ws.plan?.title, port = port)
-            val out = daytonaClient.deployAndPreview(
-                sandboxId = ws.daytonaSandboxId,
-                projectId = ws.projectId.orEmpty(),
-                files = filesToDeploy,
-                deletedPaths = ws.deletedPaths,
-                port = port,
-                apiKey = settings.daytonaApiKey,
-                apiUrl = settings.daytonaApiUrl,
-            )
-            if (out.ok && !out.previewUrl.isNullOrBlank()) {
-                onWorkspaceUpdate(
-                    ws.copy(
-                        daytonaSandboxId = out.sandboxId,
-                        daytonaPreviewUrl = out.previewUrl,
-                        daytonaPreviewToken = out.previewToken,
-                        selectedPort = port,
-                        deployNonce = ws.deployNonce + 1,
-                        vmBacked = true,
+            if (mode == "production") {
+                val alwaysOn = args.optBoolean("alwaysOn", true)
+                val makePublic = args.optBoolean("makePublic", true)
+                val startTunnel = args.optBoolean("startTunnel", false)
+                onStatus("Menjalankan Direct Production Hosting Daytona port $port…")
+                val status = daytonaClient.deployProductionHost(
+                    sandboxId = ws.daytonaSandboxId,
+                    projectId = ws.projectId.orEmpty(),
+                    files = filesToDeploy,
+                    deletedPaths = ws.deletedPaths,
+                    port = port,
+                    alwaysOn = alwaysOn,
+                    makePublic = makePublic,
+                    startTunnel = startTunnel,
+                    apiKey = settings.daytonaApiKey,
+                    apiUrl = settings.daytonaApiUrl,
+                )
+                if (status.ok && !status.hostingUrl.isNullOrBlank()) {
+                    onWorkspaceUpdate(
+                        ws.copy(
+                            daytonaSandboxId = status.sandboxId,
+                            daytonaPreviewUrl = status.hostingUrl,
+                            daytonaPreviewToken = status.previewToken,
+                            selectedPort = port,
+                            deployNonce = ws.deployNonce + 1,
+                            vmBacked = true,
+                            deletedPaths = emptyList(),
+                            hostingMode = "production",
+                            hostingAlwaysOn = alwaysOn,
+                            hostingPublic = makePublic,
+                            hostingTunnelUrl = status.tunnelUrl ?: ws.hostingTunnelUrl,
+                        )
                     )
+                }
+                AgentToolResult(
+                    status.ok,
+                    JSONObject()
+                        .put("ok", status.ok)
+                        .put("mode", "production")
+                        .put("previewUrl", status.hostingUrl)
+                        .put("hostingUrl", status.hostingUrl)
+                        .put("tunnelUrl", status.tunnelUrl)
+                        .put("supervisorAlive", status.supervisorAlive)
+                        .put("alwaysOn", status.alwaysOnEnabled)
+                        .put("isPublic", status.isPublic)
+                        .put("stackSummary", status.stackSummary)
+                        .put("output", status.output?.takeLast(4000))
+                        .put("summary", status.message ?: "Production Host"),
+                )
+            } else {
+                onStatus("Menjalankan Daytona Live Preview port $port…")
+                val out = daytonaClient.deployAndPreview(
+                    sandboxId = ws.daytonaSandboxId,
+                    projectId = ws.projectId.orEmpty(),
+                    files = filesToDeploy,
+                    deletedPaths = ws.deletedPaths,
+                    port = port,
+                    apiKey = settings.daytonaApiKey,
+                    apiUrl = settings.daytonaApiUrl,
+                )
+                if (out.ok && !out.previewUrl.isNullOrBlank()) {
+                    onWorkspaceUpdate(
+                        ws.copy(
+                            daytonaSandboxId = out.sandboxId,
+                            daytonaPreviewUrl = out.previewUrl,
+                            daytonaPreviewToken = out.previewToken,
+                            selectedPort = port,
+                            deployNonce = ws.deployNonce + 1,
+                            vmBacked = true,
+                            deletedPaths = emptyList(),
+                            hostingMode = "dev",
+                        )
+                    )
+                }
+                AgentToolResult(
+                    out.ok,
+                    JSONObject()
+                        .put("ok", out.ok)
+                        .put("mode", "dev")
+                        .put("previewUrl", out.previewUrl)
+                        .put("output", out.output?.takeLast(4000))
+                        .put("summary", out.message ?: "Preview"),
                 )
             }
-            AgentToolResult(
-                out.ok,
-                JSONObject().put("ok", out.ok).put("previewUrl", out.previewUrl).put("output", out.output?.takeLast(4000)).put("summary", out.message ?: "Preview"),
-            )
         }
 
         "sandbox_check_project" -> {

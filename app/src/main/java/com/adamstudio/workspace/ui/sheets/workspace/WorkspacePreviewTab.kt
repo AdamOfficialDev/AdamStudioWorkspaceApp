@@ -223,6 +223,9 @@ fun WorkspacePreviewTab(
             uriHandler = uriHandler,
             onCopiedUrl = { copiedPreviewUrl = true },
             onOpenVmTab = onOpenVmTab,
+            hostingMode = workspace.hostingMode,
+            hostingAlwaysOn = workspace.hostingAlwaysOn,
+            hostingTunnelUrl = workspace.hostingTunnelUrl,
         )
 
         WorkspaceBuildErrorBanner(

@@ -26,6 +26,7 @@ import com.adamstudio.workspace.data.model.PersonaCatalog
 import com.adamstudio.workspace.data.model.ThemeSkin
 import com.adamstudio.workspace.data.model.VisualTarget
 import com.adamstudio.workspace.data.remote.DaytonaClient
+import com.adamstudio.workspace.data.remote.DaytonaCreateSandboxRequest
 import com.adamstudio.workspace.data.remote.DaytonaSandboxSummary
 import com.adamstudio.workspace.data.remote.DaytonaVmTelemetry
 import com.adamstudio.workspace.data.remote.GeminiEngine
@@ -1072,6 +1073,27 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     suspend fun startDaytonaSandboxById(sandboxId: String): Boolean = startDaytonaSandboxByIdImpl(sandboxId)
     suspend fun readDaytonaEnv(): Result<String> = readDaytonaEnvImpl()
     suspend fun saveDaytonaEnv(content: String): Result<Unit> = saveDaytonaEnvImpl(content)
+    fun deployProductionHost(
+        port: Int = 5173,
+        alwaysOn: Boolean = true,
+        makePublic: Boolean = true,
+        startTunnel: Boolean = false,
+    ) = deployProductionHostImpl(port, alwaysOn, makePublic, startTunnel)
+    fun restartHostingService(port: Int = 5173) = restartHostingServiceImpl(port)
+    fun startQuickTunnel(port: Int = 5173) = startQuickTunnelImpl(port)
+    fun updateSandboxAutoStop(intervalMinutes: Int) = updateSandboxAutoStopImpl(intervalMinutes)
+    fun updateSandboxAutoArchive(intervalMinutes: Int) = updateSandboxAutoArchiveImpl(intervalMinutes)
+    fun updateSandboxAutoDelete(intervalMinutes: Int) = updateSandboxAutoDeleteImpl(intervalMinutes)
+    fun updateSandboxPublic(isPublic: Boolean) = updateSandboxPublicImpl(isPublic)
+    fun restartActiveSandbox() = restartActiveSandboxImpl()
+    fun archiveActiveSandbox() = archiveActiveSandboxImpl()
+    suspend fun createCustomDaytonaSandbox(request: DaytonaCreateSandboxRequest): Result<String> =
+        createCustomDaytonaSandboxImpl(request)
+    suspend fun generateSignedPreviewUrl(
+        port: Int = 5173,
+        expiresInSeconds: Int = 3600,
+    ): Result<Pair<String, String?>> = generateSignedPreviewUrlImpl(port, expiresInSeconds)
+    suspend fun resolveDaytonaPortUrl(port: Int): Result<String> = resolveDaytonaPortUrlImpl(port)
 
     // GitHub Connector & Smart Diff Push
     suspend fun listUserGitHubRepos(): Result<List<GitHubRepoSummary>> =

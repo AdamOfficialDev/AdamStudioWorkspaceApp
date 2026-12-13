@@ -16,7 +16,15 @@ internal fun summarizeToolArgs(name: String, a: JSONObject): String = when {
     name == "sandbox_e2e_verify" -> a.optString("route", "/").ifBlank { "/" }
     name == "web_search_docs" -> "\"${a.optString("query").take(45)}\""
     name == "web_fetch_url" -> a.optString("url").take(50).ifBlank { name }
-    name.startsWith("sandbox_") -> a.optString("command").ifBlank { if (name == "sandbox_start_preview") "port ${a.optInt("port", 5173)}" else name }
+    name.startsWith("sandbox_") -> a.optString("command").ifBlank {
+        if (name == "sandbox_start_preview") {
+            val mode = a.optString("mode", "dev").ifBlank { "dev" }
+            val port = a.optInt("port", 5173)
+            if (mode == "production") "prod :$port" else "port $port"
+        } else {
+            name
+        }
+    }
     name == "workspace_init_project" -> a.optString("template", "vite-react-ts").ifBlank { "vite-react-ts" }
     name == "code_locate" || name == "workspace_search" -> {
         val q = a.optString("query").ifBlank { a.optString("pattern") }
@@ -192,7 +200,11 @@ internal fun buildDaytonaDeclarations(): List<JSONObject> = listOf(
         "Jalankan typecheck (tsc --noEmit), ESLint (bila tersedia), production build (npm run build), atau test suite di Daytona VM lalu kembalikan daftar diagnostik terstruktur (file, line, column, code, message).",
         """{"type":"OBJECT","properties":{"checkType":{"type":"STRING","enum":["all","typecheck","lint","build","test"],"description":"Default 'all' (typecheck + eslint jika ada + build). Gunakan 'lint' untuk ESLint saja atau 'test' untuk npm test."},"command":{"type":"STRING","description":"Opsional: command custom pengganti."}},"required":[]}""",
     ),
-    toolDecl("sandbox_start_preview", "Start dev server & preview URL di Daytona VM.", """{"type":"OBJECT","properties":{"port":{"type":"INTEGER"}}}"""),
+    toolDecl(
+        "sandbox_start_preview",
+        "Start dev server / Live Preview atau Deploy Direct Production Hosting (multi-stack frontend+backend unified reverse proxy + auto-restart supervisor + optional Always-On & Cloudflare Quick Tunnel) di Daytona VM.",
+        """{"type":"OBJECT","properties":{"port":{"type":"INTEGER","description":"Port server (default 5173)."},"mode":{"type":"STRING","enum":["dev","production"],"description":"Gunakan 'dev' untuk Live HMR preview atau 'production' untuk build + reverse proxy terpadu + auto-restart supervisor."},"alwaysOn":{"type":"BOOLEAN","description":"Jika mode='production', set true agar Daytona VM diatur ke Always-On (autoStopInterval=0). Default true untuk production."},"makePublic":{"type":"BOOLEAN","description":"Set true agar URL preview Daytona dapat diakses publik (tanpa header token wajib)."},"startTunnel":{"type":"BOOLEAN","description":"Set true untuk sekaligus membuka Cloudflare Quick Tunnel (*.trycloudflare.com)."}},"required":[]}""",
+    ),
     toolDecl(
         "sandbox_capture_screenshot",
         "Tangkap screenshot visual asli di Daytona VM (default Desktop 1440x900 & Mobile 390x844) ke WebP ringan plus cek console/pageerror/httpErrors, horizontal overflow, dan peta section halaman (`discoveredSections`). Bisa men-scroll & membidik section/komponen/tab/modal tertentu. Panggil HANYA jika ada pembangunan/perubahan UI web, investigasi bug visual, atau permintaan screenshot/audit tampilan dari user (lewati untuk tugas backend/logika/tanya-jawab non-UI). Hindari memanggil berulang-ulang di setiap langkah kecil: cukup before (1x sebelum ubah UI), audit seperlunya bila ada bug, dan after (1x hasil akhir).",

@@ -380,67 +380,26 @@ internal suspend fun DaytonaClient.deployAndPreviewImpl(
             tb = syncFiles(sbId, tb, files, deletedPaths, allowEmpty = deletedPaths.isNotEmpty(), projectId = projectId, apiKey = apiKey, apiUrl = apiUrl)
         }
         val appDir = "\$HOME/adam-app"
+        val spec = detectWorkspaceTopology(files)
         val pkgContent = files.firstOrNull { it.first == "package.json" }?.second.orEmpty()
-        val reqContent = files.firstOrNull { it.first == "requirements.txt" }?.second.orEmpty()
-        val isPythonProject = pkgContent.isBlank() && (reqContent.isNotBlank() || files.any { it.first.endsWith(".py", ignoreCase = true) })
-        val isStaticOnly = !isPythonProject && (
-            pkgContent.contains("\"npx -y serve") ||
-                pkgContent.contains("\"npx serve") ||
-                (!pkgContent.contains("vite") && !pkgContent.contains("next") && !pkgContent.contains("astro") && !pkgContent.contains("react") && !pkgContent.contains("express") && files.any { it.first.endsWith(".html") })
+        val normPaths = files.map { it.first.replace('\\', '/').trimStart('/') }.toSet()
+        val apiPort = if (port == 3001) 3002 else 3001
+
+        val (instOk, installOutput) = installDependenciesForTopology(sbId, tb, spec, files, apiKey, apiUrl)
+        if (!instOk) {
+            return DaytonaDeployResult(
+                ok = false,
+                sandboxId = sbId,
+                message = "Install dependencies gagal di Daytona (${spec.summary}).",
+                output = installOutput,
             )
-
-        val pathBootstrap = "export PATH=\"/usr/local/bin:\${'$'}HOME/.local/bin:\${'$'}PATH\"; " +
-            "if ! command -v node >/dev/null 2>&1 && [ -s \"\${'$'}HOME/.nvm/nvm.sh\" ]; then . \"\${'$'}HOME/.nvm/nvm.sh\" >/dev/null 2>&1 || true; fi"
-
-        var installOutput = ""
-        if (isPythonProject && reqContent.isNotBlank()) {
-            val pyInstCmd = """
-$pathBootstrap
-cd $appDir
-NEW_HASH="$(sha256sum requirements.txt 2>/dev/null | awk '{print $1}')"
-OLD_HASH="$(cat .adam-req-hash 2>/dev/null || echo '')"
-if [ ! -d .venv ] || [ "${'$'}NEW_HASH" != "${'$'}OLD_HASH" ]; then
-  if command -v python3 >/dev/null 2>&1; then
-    (python3 -m venv .venv && .venv/bin/pip install --no-cache-dir -r requirements.txt 2>&1) || pip3 install --no-cache-dir -r requirements.txt 2>&1 || exit 1
-    printf '%s' "${'$'}NEW_HASH" > .adam-req-hash
-  else
-    echo "python3 tidak ditemukan di Daytona VM" && exit 1
-  fi
-fi
-""".trimIndent()
-            val instRes = execCommand(sbId, tb, pyInstCmd, timeoutSec = 240, apiKey = apiKey, apiUrl = apiUrl)
-            tb = instRes.toolboxBaseUrl
-            installOutput = instRes.output
-            if (instRes.exitCode != 0) {
-                return DaytonaDeployResult(false, sbId, message = "Install Python dependencies gagal di Daytona.", output = instRes.output)
-            }
-        } else if (pkgContent.isNotBlank() && !isStaticOnly) {
-            val installCmd = """
-$pathBootstrap
-cd $appDir
-if [ -f package.json ]; then
-  NEW_HASH="$(sha256sum package.json 2>/dev/null | awk '{print $1}')"
-  OLD_HASH="$(cat .adam-pkg-hash 2>/dev/null || echo '')"
-  if [ ! -d node_modules ] || [ "${'$'}NEW_HASH" != "${'$'}OLD_HASH" ]; then
-    (npm install --no-audit --no-fund --prefer-offline 2>&1 || npm install --no-audit --no-fund --legacy-peer-deps 2>&1) || exit 1
-    printf '%s' "${'$'}NEW_HASH" > .adam-pkg-hash
-  else
-    echo "Dependencies sudah up-to-date (node_modules cache)."
-  fi
-fi
-""".trimIndent()
-            val instRes = execCommand(sbId, tb, installCmd, timeoutSec = 240, apiKey = apiKey, apiUrl = apiUrl)
-            tb = instRes.toolboxBaseUrl
-            installOutput = instRes.output
-            if (instRes.exitCode != 0) {
-                return DaytonaDeployResult(false, sbId, message = "Install dependencies gagal di Daytona.", output = instRes.output)
-            }
         }
 
-        val isViteProject = pkgContent.contains("vite") && !pkgContent.contains("concurrently")
+        val pathBootstrap = VM_PATH_BOOTSTRAP
+        val isViteSpaOnly = spec.topology == WorkspaceRuntimeTopology.VITE_SPA
         var usePreviewBundleServer = false
         var buildNote = ""
-        if (isViteProject && preferBundle) {
+        if (isViteSpaOnly && preferBundle) {
             val srcSignature = contentSha256Hex(
                 files.sortedBy { it.first }.joinToString("\n") { "${it.first}:${contentSha256Hex(it.second)}" }
             )
@@ -485,39 +444,73 @@ fi
             "const s = await createServer({ server: { host: '0.0.0.0', port: $port, strictPort: true, allowedHosts: true } }); " +
             "await s.listen(); s.printUrls?.();"
 
-        val runExpr = when {
-            isPythonProject -> {
-                val pyModule = if (files.any { it.first == "app/main.py" }) "app.main:app" else "main:app"
+        val feDirExpr = if (spec.frontendDir == ".") appDir else "$appDir/${spec.frontendDir}"
+        val beDirExpr = when (val b = spec.backendDir) {
+            null, "." -> appDir
+            else -> "$appDir/$b"
+        }
+        val beEntry = spec.backendEntry ?: "server/index.js"
+        val beStartDev = when {
+            spec.isPolyglotPythonBackend ->
+                "cd $beDirExpr && if [ -x ./.venv/bin/uvicorn ]; then exec ./.venv/bin/uvicorn $beEntry --host 127.0.0.1 --port $apiPort --reload; " +
+                    "else exec python3 -m uvicorn $beEntry --host 127.0.0.1 --port $apiPort --reload; fi"
+            beEntry.endsWith(".ts", ignoreCase = true) || beEntry.endsWith(".mts", ignoreCase = true) ->
+                "cd $beDirExpr && PORT=$apiPort API_PORT=$apiPort exec npx tsx $beEntry"
+            else -> {
+                val bePkgPath = if (spec.backendDir == null || spec.backendDir == ".") "package.json" else "${spec.backendDir}/package.json"
+                val bePkg = files.firstOrNull { it.first == bePkgPath }?.second.orEmpty()
+                if (bePkg.contains("\"dev\"") && spec.backendDir != null && spec.backendDir != ".") {
+                    "cd $beDirExpr && PORT=$apiPort API_PORT=$apiPort exec npm run dev"
+                } else {
+                    "cd $beDirExpr && PORT=$apiPort API_PORT=$apiPort exec node $beEntry"
+                }
+            }
+        }
+        val feDevCmd = "cd $feDirExpr && API_PORT=$apiPort VITE_API_URL=http://127.0.0.1:$apiPort " +
+            "if [ -f ./node_modules/vite/dist/node/index.js ]; then exec node --input-type=module -e ${shellQuote(viteDevNodeRunner)}; " +
+            "elif [ -x ./node_modules/.bin/vite ]; then exec ./node_modules/.bin/vite --host 0.0.0.0 --port $port --strictPort; " +
+            "else exec npx vite --host 0.0.0.0 --port $port; fi"
+
+        val runExpr = when (spec.topology) {
+            WorkspaceRuntimeTopology.PYTHON_FASTAPI -> {
+                val pyModule = if ("app/main.py" in normPaths) "app.main:app" else "main:app"
                 "if [ -x ./.venv/bin/uvicorn ]; then exec ./.venv/bin/uvicorn $pyModule --host 0.0.0.0 --port $port; " +
                     "else exec python3 -m uvicorn $pyModule --host 0.0.0.0 --port $port; fi"
             }
-            isStaticOnly ->
+            WorkspaceRuntimeTopology.STATIC ->
                 "if command -v python3 >/dev/null 2>&1; then exec python3 -m http.server $port --bind 0.0.0.0; else exec npx -y serve -l tcp://0.0.0.0:$port .; fi"
-            isViteProject && usePreviewBundleServer ->
+            WorkspaceRuntimeTopology.VITE_SPA -> if (usePreviewBundleServer) {
                 "if [ -f ./node_modules/vite/dist/node/index.js ]; then exec node --input-type=module -e ${shellQuote(vitePreviewNodeRunner)}; " +
                     "elif [ -x ./node_modules/.bin/vite ]; then exec ./node_modules/.bin/vite preview --host 0.0.0.0 --port $port --strictPort; " +
                     "elif [ -d dist ] && command -v python3 >/dev/null 2>&1; then exec python3 -m http.server $port -d dist --bind 0.0.0.0; " +
                     "else exec npx vite preview --host 0.0.0.0 --port $port --strictPort; fi"
-            isViteProject ->
+            } else {
                 "if [ -f ./node_modules/vite/dist/node/index.js ]; then exec node --input-type=module -e ${shellQuote(viteDevNodeRunner)}; " +
                     "elif [ -x ./node_modules/.bin/vite ]; then exec ./node_modules/.bin/vite --host 0.0.0.0 --port $port --strictPort; " +
                     "else exec npx vite --host 0.0.0.0 --port $port; fi"
-            pkgContent.contains("\"next\"") ->
+            }
+            WorkspaceRuntimeTopology.NEXTJS ->
                 "exec npx next dev -H 0.0.0.0 -p $port"
-            pkgContent.contains("\"astro\"") ->
+            WorkspaceRuntimeTopology.ASTRO ->
                 "exec npx astro dev --host 0.0.0.0 --port $port"
-            else ->
-                "PORT=$port HOST=0.0.0.0 API_PORT=${if (port == 3001) 3002 else 3001} exec npm run dev"
+            WorkspaceRuntimeTopology.FULLSTACK_VITE_EXPRESS -> if (pkgContent.contains("concurrently") && pkgContent.contains("\"dev\"")) {
+                "PORT=$port HOST=0.0.0.0 API_PORT=$apiPort exec npm run dev"
+            } else {
+                "($beStartDev) & BE_PID=\$!; ($feDevCmd) & FE_PID=\$!; trap 'kill \$BE_PID \$FE_PID >/dev/null 2>&1 || true' TERM INT; wait -n \$BE_PID \$FE_PID; EC=\$?; kill \$BE_PID \$FE_PID >/dev/null 2>&1 || true; exit \$EC"
+            }
+            WorkspaceRuntimeTopology.MULTI_FOLDER_FULLSTACK ->
+                "($beStartDev) & BE_PID=\$!; ($feDevCmd) & FE_PID=\$!; trap 'kill \$BE_PID \$FE_PID >/dev/null 2>&1 || true' TERM INT; wait -n \$BE_PID \$FE_PID; EC=\$?; kill \$BE_PID \$FE_PID >/dev/null 2>&1 || true; exit \$EC"
+            WorkspaceRuntimeTopology.NODE_API -> if (pkgContent.contains("\"dev\"")) {
+                "PORT=$port HOST=0.0.0.0 API_PORT=$port exec npm run dev"
+            } else if (beEntry.endsWith(".ts", ignoreCase = true) || beEntry.endsWith(".mts", ignoreCase = true)) {
+                "PORT=$port HOST=0.0.0.0 exec npx tsx $beEntry"
+            } else {
+                "PORT=$port HOST=0.0.0.0 exec node $beEntry"
+            }
         }
 
-        val probeExpr = "if command -v curl >/dev/null 2>&1; then " +
-            "ST=\"\$(curl -sS -m 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:$port 2>/dev/null || echo 000)\"; " +
-            "[ \"\$ST\" != \"000\" ] && [ \"\$ST\" -lt 500 ]; " +
-            "elif command -v wget >/dev/null 2>&1; then wget -qO- http://127.0.0.1:$port >/dev/null 2>&1; " +
-            "elif command -v node >/dev/null 2>&1; then node -e \"fetch('http://127.0.0.1:$port').then(r=>process.exit(r.ok||r.status<500?0:1)).catch(()=>process.exit(1))\"; " +
-            "else python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:$port')\"; fi"
-
-        val warmupExpr = if (isViteProject && !usePreviewBundleServer) {
+        val probeExpr = buildLocalHttpProbe(port)
+        val warmupExpr = if (isViteSpaOnly && !usePreviewBundleServer) {
             "if command -v curl >/dev/null 2>&1; then curl -fsS -m 10 http://127.0.0.1:$port/src/main.tsx >/dev/null 2>&1 || curl -fsS -m 10 http://127.0.0.1:$port/src/main.jsx >/dev/null 2>&1 || true; fi"
         } else {
             ":"
@@ -526,12 +519,20 @@ fi
         val startCmd = """
 $pathBootstrap
 cd $appDir
-if [ -f /tmp/adam-dev.pid ]; then
-  OLD_PID="$(cat /tmp/adam-dev.pid 2>/dev/null || true)"
-  if [ -n "${'$'}OLD_PID" ]; then kill "${'$'}OLD_PID" >/dev/null 2>&1 || true; sleep 0.2; kill -9 "${'$'}OLD_PID" >/dev/null 2>&1 || true; fi
-  rm -f /tmp/adam-dev.pid
+mkdir -p $appDir/.adam-host
+touch $appDir/.adam-host/stop.flag
+echo "dev" > $appDir/.adam-host/mode
+for pf in $appDir/.adam-host/supervisor.pid $appDir/.adam-host/app.pid /tmp/adam-dev.pid; do
+  if [ -f "${'$'}pf" ]; then
+    OLD_PID="$(cat "${'$'}pf" 2>/dev/null || true)"
+    if [ -n "${'$'}OLD_PID" ]; then kill "${'$'}OLD_PID" >/dev/null 2>&1 || true; sleep 0.2; kill -9 "${'$'}OLD_PID" >/dev/null 2>&1 || true; fi
+    rm -f "${'$'}pf"
+  fi
+done
+if command -v fuser >/dev/null 2>&1; then
+  fuser -k $port/tcp >/dev/null 2>&1 || true
+  ${if (spec.hasBackend && spec.hasFrontend) "fuser -k $apiPort/tcp >/dev/null 2>&1 || true" else ""}
 fi
-if command -v fuser >/dev/null 2>&1; then fuser -k $port/tcp >/dev/null 2>&1 || true; fi
 rm -f /tmp/adam-dev.log
 if command -v setsid >/dev/null 2>&1; then
   setsid nohup bash -lc ${shellQuote(runExpr)} > /tmp/adam-dev.log 2>&1 < /dev/null &
@@ -543,7 +544,7 @@ echo "${'$'}DEV_PID" > /tmp/adam-dev.pid
 for i in $(seq 1 75); do
   if ($probeExpr) >/dev/null 2>&1; then
     $warmupExpr
-    echo "READY port=$port pid=${'$'}DEV_PID mode=${if (usePreviewBundleServer) "bundle" else "dev"}"
+    echo "READY port=$port pid=${'$'}DEV_PID stack=${spec.summary} mode=${if (usePreviewBundleServer) "bundle" else "dev"}"
     tail -n 12 /tmp/adam-dev.log 2>/dev/null || true
     exit 0
   fi
@@ -563,7 +564,7 @@ exit 1
             return DaytonaDeployResult(
                 ok = false,
                 sandboxId = sbId,
-                message = "Dev server gagal start di port $port.",
+                message = "Dev server gagal start di port $port (${spec.summary}).",
                 output = listOf(installOutput, buildNote, startRes.output).filter { it.isNotBlank() }.joinToString("\n"),
             )
         }
@@ -573,7 +574,11 @@ exit 1
             sandboxId = sbId,
             previewUrl = previewUrl,
             previewToken = previewToken,
-            message = if (usePreviewBundleServer) "Daytona Fast Bundle aktif di :$port" else "Daytona Live Dev aktif di :$port",
+            message = if (usePreviewBundleServer) {
+                "Daytona Fast Bundle aktif di :$port (${spec.summary})"
+            } else {
+                "Daytona Live Dev aktif di :$port (${spec.summary})"
+            },
             output = listOf(installOutput, buildNote, startRes.output).filter { it.isNotBlank() }.joinToString("\n"),
         )
     }.getOrElse { e ->

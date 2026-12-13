@@ -4,6 +4,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
@@ -926,12 +927,20 @@ internal suspend fun DaytonaClient.inspectVmTelemetryImpl(
     val base = normalizeBaseUrl(apiUrl)
     var sandboxState = "started"
     var metaMemGb: Int? = null
+    var metaPublic = true
+    var metaAutoStop: Int? = null
+    var metaAutoArchive: Int? = null
+    var metaAutoDelete: Int? = null
     suspendRunCatching {
         val (code, raw) = daytonaRequest("$base/sandbox/${URLEncoder.encode(sandboxId, "UTF-8")}", apiKey)
         if (code in 200..299) {
             val obj = json.parseToJsonElement(raw).jsonObject
             sandboxState = obj["state"]?.jsonPrimitive?.contentOrNull ?: "started"
             metaMemGb = obj["memory"]?.jsonPrimitive?.intOrNull
+            metaPublic = obj["public"]?.jsonPrimitive?.booleanOrNull ?: true
+            metaAutoStop = obj["autoStopInterval"]?.jsonPrimitive?.intOrNull
+            metaAutoArchive = obj["autoArchiveInterval"]?.jsonPrimitive?.intOrNull
+            metaAutoDelete = obj["autoDeleteInterval"]?.jsonPrimitive?.intOrNull
         }
     }
     val probeCmd = """
@@ -954,6 +963,17 @@ DISK_LINE="${'$'}(df -Ph "${'$'}APP_DIR" 2>/dev/null | tail -n 1 | awk '{printf 
 DEV_PID="${'$'}(cat /tmp/adam-dev.pid 2>/dev/null || echo '')"
 DEV_ALIVE="0"
 if [ -n "${'$'}DEV_PID" ] && kill -0 "${'$'}DEV_PID" 2>/dev/null; then DEV_ALIVE="1"; fi
+HOST_DIR="${'$'}APP_DIR/.adam-host"
+HOST_MODE="${'$'}(cat "${'$'}HOST_DIR/mode" 2>/dev/null || echo '')"
+SUP_PID="${'$'}(cat "${'$'}HOST_DIR/supervisor.pid" 2>/dev/null || echo '')"
+SUP_ALIVE="0"
+if [ -n "${'$'}SUP_PID" ] && kill -0 "${'$'}SUP_PID" 2>/dev/null; then SUP_ALIVE="1"; fi
+HOST_RESTARTS="${'$'}(cat "${'$'}HOST_DIR/restarts.count" 2>/dev/null || echo '0')"
+TUNNEL_URL="${'$'}(cat "${'$'}HOST_DIR/tunnel.url" 2>/dev/null || echo '')"
+if [ -n "${'$'}TUNNEL_URL" ] && [ -f /tmp/adam-tunnel.pid ]; then
+  TP="${'$'}(cat /tmp/adam-tunnel.pid 2>/dev/null || echo '')"
+  if [ -z "${'$'}TP" ] || ! kill -0 "${'$'}TP" 2>/dev/null; then TUNNEL_URL=""; fi
+fi
 PORTS="${'$'}(ss -tln 2>/dev/null | awk 'NR>1 {print ${'$'}4}' | sed -E 's/.*:([0-9]+)$/\1/' | sort -nu | tr '\n' ',')"
 if [ -z "${'$'}PORTS" ] && command -v netstat >/dev/null 2>&1; then
   PORTS="${'$'}(netstat -tln 2>/dev/null | awk 'NR>2 {print ${'$'}4}' | sed -E 's/.*:([0-9]+)$/\1/' | sort -nu | tr '\n' ',')"
@@ -973,6 +993,11 @@ echo "MEM=${'$'}MEM_LINE"
 echo "DISK=${'$'}DISK_LINE"
 echo "DEVPID=${'$'}DEV_PID"
 echo "DEVALIVE=${'$'}DEV_ALIVE"
+echo "HOSTMODE=${'$'}HOST_MODE"
+echo "SUPALIVE=${'$'}SUP_ALIVE"
+echo "SUPPID=${'$'}SUP_PID"
+echo "HOSTRESTARTS=${'$'}HOST_RESTARTS"
+echo "TUNNELURL=${'$'}TUNNEL_URL"
 echo "PORTS=${'$'}PORTS"
 echo "FCOUNT=${'$'}FCOUNT"
 echo "GBRANCH=${'$'}GBRANCH"
@@ -1003,8 +1028,11 @@ echo "GDIRTY=${'$'}GDIRTY"
         .distinct()
         .sorted()
     val pidAlive = map["DEVALIVE"] == "1"
+    val supAlive = map["SUPALIVE"] == "1"
     val portAlive = ports.contains(targetPort)
-    val serverRunning = pidAlive || portAlive
+    val serverRunning = pidAlive || supAlive || portAlive
+    val effectivePid = map["DEVPID"]?.takeIf { it.isNotBlank() && pidAlive }
+        ?: map["SUPPID"]?.takeIf { it.isNotBlank() && supAlive }
 
     DaytonaVmTelemetry(
         sandboxId = sandboxId,
@@ -1020,11 +1048,19 @@ echo "GDIRTY=${'$'}GDIRTY"
         diskUsedPct = diskPct.coerceIn(0, 100),
         diskSummary = diskSum,
         devServerRunning = serverRunning,
-        devServerPid = map["DEVPID"]?.takeIf { it.isNotBlank() && pidAlive },
+        devServerPid = effectivePid,
         listeningPorts = ports,
         workspaceFileCount = map["FCOUNT"]?.toIntOrNull() ?: 0,
         gitBranch = map["GBRANCH"]?.takeIf { it.isNotBlank() },
         gitDirtyCount = map["GDIRTY"]?.toIntOrNull() ?: 0,
+        isPublic = metaPublic,
+        autoStopInterval = metaAutoStop,
+        autoArchiveInterval = metaAutoArchive,
+        autoDeleteInterval = metaAutoDelete,
+        hostingMode = map["HOSTMODE"]?.takeIf { it.isNotBlank() },
+        hostingSupervisorAlive = supAlive,
+        hostingRestartCount = map["HOSTRESTARTS"]?.toIntOrNull() ?: 0,
+        hostingTunnelUrl = map["TUNNELURL"]?.takeIf { it.isNotBlank() },
     )
 }
 

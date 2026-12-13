@@ -182,6 +182,7 @@ class GeminiEngine(
             listOf(
                 "[DAYTONA CLOUD SANDBOX AKTIF — MODE FULL-STACK VM]",
                 "- Tool `sandbox_run_command`, `sandbox_check_project`, `sandbox_start_preview`, `sandbox_read_logs`, `sandbox_e2e_verify`, `sandbox_clone_github`, dan `sandbox_capture_screenshot` tersedia.",
+                "- Untuk men-hosting proyek siap-pakai (baik SPA, Fullstack Frontend+Backend, multi-folder `frontend/`+`backend/`, Next.js, Node API, atau Python FastAPI), panggil `sandbox_start_preview(mode=\"production\", alwaysOn=true, makePublic=true, startTunnel=...)` — otomatis membangun production bundle, mengaktifkan unified `/api` reverse proxy + crash-recovery supervisor, Always-On VM, dan opsional Cloudflare Quick Tunnel.",
                 "- Kamu bebas memasang paket npm melalui `workspace_init_project(extraDependencies=...)` atau `sandbox_run_command(\"npm install ...\")`.",
                 "- `workspace_verify_project` dan `sandbox_check_project` menjalankan cek TypeScript (`tsc --noEmit`), ESLint (bila terkonfigurasi), `npm run build`, atau test di dalam Daytona VM dengan output diagnostik terstruktur.",
                 "- Gunakan `sandbox_e2e_verify` untuk uji klik/form/navigasi/persistensi (`reload`, `goto`, `wait_for`, `elementCount`, `viewports`), serta smoke-test API berantai (`apiChecks` dengan `headers`, `jsonHasKeys`, `jsonContains`, `extract` -> `{{var}}`, atau `mode=\"api_only\"` untuk backend murni). Log server otomatis dilampirkan jika E2E gagal pada API/500.",

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Memory
@@ -25,6 +26,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -48,6 +50,7 @@ internal fun DaytonaVmFleetCard(
     onStartSandbox: (String) -> Unit,
     onAttachSandbox: (String, Int) -> Unit,
     onRequestDeleteSandbox: (String) -> Unit,
+    onOpenCreateCustomSandbox: () -> Unit = {},
 ) {
     val colors = LocalStudioColors.current
     Surface(
@@ -79,33 +82,60 @@ internal fun DaytonaVmFleetCard(
                             color = colors.foreground,
                         )
                     }
-                    StudioInteractiveSurface(
-                        onClick = onRefreshSandboxes,
-                        shape = RoundedCornerShape(9.dp),
-                        color = colors.primary.copy(alpha = 0.14f),
-                        borderColor = colors.primary.copy(alpha = 0.4f),
-                        pressedScale = 0.94f,
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        StudioInteractiveSurface(
+                            onClick = onOpenCreateCustomSandbox,
+                            shape = RoundedCornerShape(9.dp),
+                            color = colors.emerald.copy(alpha = 0.14f),
+                            borderColor = colors.emerald.copy(alpha = 0.42f),
+                            pressedScale = 0.94f,
+                            modifier = Modifier.testTag("fleet_create_custom_vm_button"),
                         ) {
-                            if (loadingSandboxes) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(12.dp),
-                                    strokeWidth = 1.8.dp,
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(Icons.Filled.Add, null, modifier = Modifier.size(13.dp), tint = colors.emerald)
+                                Text(
+                                    text = "VM Custom",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.emerald,
+                                )
+                            }
+                        }
+                        StudioInteractiveSurface(
+                            onClick = onRefreshSandboxes,
+                            shape = RoundedCornerShape(9.dp),
+                            color = colors.primary.copy(alpha = 0.14f),
+                            borderColor = colors.primary.copy(alpha = 0.4f),
+                            pressedScale = 0.94f,
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                if (loadingSandboxes) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(12.dp),
+                                        strokeWidth = 1.8.dp,
+                                        color = colors.primary,
+                                    )
+                                } else {
+                                    Icon(Icons.Filled.Refresh, null, modifier = Modifier.size(13.dp), tint = colors.primary)
+                                }
+                                Text(
+                                    text = if (sandboxesLoadedOnce) "Refresh VM" else "Muat Daftar VM",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
                                     color = colors.primary,
                                 )
-                            } else {
-                                Icon(Icons.Filled.Refresh, null, modifier = Modifier.size(13.dp), tint = colors.primary)
                             }
-                            Text(
-                                text = if (sandboxesLoadedOnce) "Refresh VM" else "Muat Daftar VM",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.primary,
-                            )
                         }
                     }
                 }
@@ -153,7 +183,7 @@ internal fun DaytonaVmFleetCard(
                                         verticalArrangement = Arrangement.spacedBy(2.dp),
                                     ) {
                                         Text(
-                                            text = sb.id,
+                                            text = sb.name?.takeIf { it.isNotBlank() }?.let { "$it (${sb.id})" } ?: sb.id,
                                             fontFamily = JetBrainsMonoFontFamily,
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.SemiBold,
@@ -161,8 +191,13 @@ internal fun DaytonaVmFleetCard(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
+                                        val autoStopLabel = sb.autoStopInterval?.let {
+                                            if (it == 0) "Always-On" else "${it}m stop"
+                                        }
                                         val spec = listOfNotNull(
                                             sb.state.uppercase(),
+                                            if (sb.isPublic) "PUBLIC" else "PRIVATE",
+                                            autoStopLabel,
                                             sb.cpu?.let { "${it} vCPU" },
                                             sb.memory?.let { "${it} GB" },
                                             sb.disk?.let { "${it} GB Disk" },

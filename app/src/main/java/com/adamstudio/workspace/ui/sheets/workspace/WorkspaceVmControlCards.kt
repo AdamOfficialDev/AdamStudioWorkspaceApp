@@ -143,6 +143,8 @@ internal fun DaytonaTelemetryDashboardCard(
     onToggleEnvEditor: () -> Unit,
     onEnvTextChange: (String) -> Unit,
     onSaveEnv: () -> Unit,
+    onCopyPortUrl: (Int) -> Unit = {},
+    onOpenPortUrl: (Int) -> Unit = {},
 ) {
     val colors = LocalStudioColors.current
     Surface(
@@ -450,32 +452,70 @@ internal fun DaytonaTelemetryDashboardCard(
                         }
 
                         if (vmTelemetry.listeningPorts.isNotEmpty()) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Text(
-                                    text = "Listening Ports:",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.mutedForeground,
-                                )
-                                vmTelemetry.listeningPorts.forEach { port ->
-                                    val isSelected = port == selectedPort
-                                    Surface(
-                                        onClick = { onSelectPort(port) },
-                                        shape = RoundedCornerShape(7.dp),
-                                        color = if (isSelected) colors.emerald.copy(alpha = 0.16f) else colors.secondary,
-                                        border = BorderStroke(1.dp, if (isSelected) colors.emerald.copy(alpha = 0.45f) else colors.border),
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = "Listening Ports:",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.mutedForeground,
+                                    )
+                                    vmTelemetry.listeningPorts.forEach { port ->
+                                        val isSelected = port == selectedPort
+                                        Surface(
+                                            onClick = { onSelectPort(port) },
+                                            shape = RoundedCornerShape(7.dp),
+                                            color = if (isSelected) colors.emerald.copy(alpha = 0.16f) else colors.secondary,
+                                            border = BorderStroke(1.dp, if (isSelected) colors.emerald.copy(alpha = 0.45f) else colors.border),
+                                        ) {
+                                            Text(
+                                                text = ":$port",
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (isSelected) colors.emerald else colors.foreground,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    StudioInteractiveSurface(
+                                        onClick = { onCopyPortUrl(selectedPort) },
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = colors.secondary,
+                                        borderColor = colors.border,
+                                        pressedScale = 0.94f,
                                     ) {
                                         Text(
-                                            text = ":$port",
+                                            text = "Salin URL :$selectedPort",
                                             fontFamily = JetBrainsMonoFontFamily,
-                                            fontSize = 10.5.sp,
+                                            fontSize = 10.sp,
+                                            color = colors.foreground,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        )
+                                    }
+                                    StudioInteractiveSurface(
+                                        onClick = { onOpenPortUrl(selectedPort) },
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = colors.primary.copy(alpha = 0.14f),
+                                        borderColor = colors.primary.copy(alpha = 0.4f),
+                                        pressedScale = 0.94f,
+                                    ) {
+                                        Text(
+                                            text = "Buka Preview :$selectedPort",
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            fontSize = 10.sp,
                                             fontWeight = FontWeight.SemiBold,
-                                            color = if (isSelected) colors.emerald else colors.foreground,
+                                            color = colors.primary,
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                         )
                                     }

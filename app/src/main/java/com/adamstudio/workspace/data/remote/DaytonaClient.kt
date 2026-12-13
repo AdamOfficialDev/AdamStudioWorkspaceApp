@@ -222,38 +222,19 @@ class DaytonaClient(
         }
 
         if (existingId == null) {
-            val labelsJson = buildJsonObject {
-                put("app", "adam-studio")
-                put("source", "adam-studio")
-                if (projectId.isNotBlank()) put("adamProjectId", projectId)
-            }
-            val candidates = listOf(
-                buildJsonObject {
-                    put("snapshot", "daytona-large")
-                    put("public", true)
-                    put("autoStopInterval", 15)
-                    put("labels", labelsJson)
-                },
-                buildJsonObject {
-                    put("language", "typescript")
-                    put("public", true)
-                    put("autoStopInterval", 15)
-                    put("labels", labelsJson)
-                },
+            existingId = createCustomSandboxInternal(
+                request = DaytonaCreateSandboxRequest(
+                    snapshot = "daytona-large",
+                    language = "typescript",
+                    isPublic = true,
+                    autoStopInterval = 15,
+                    autoDeleteInterval = -1,
+                ),
+                projectId = projectId,
+                apiKey = apiKey,
+                apiUrl = apiUrl,
+                pollUntilStarted = false,
             )
-            var createdId: String? = null
-            var lastErr = "Gagal membuat Daytona sandbox."
-            for (cand in candidates) {
-                val (code, raw) = daytonaRequest("$base/sandbox", apiKey, method = "POST", bodyJson = cand.toString())
-                if (code in 200..299) {
-                    createdId = json.parseToJsonElement(raw).jsonObject["id"]?.jsonPrimitive?.contentOrNull
-                    if (!createdId.isNullOrBlank()) break
-                } else {
-                    lastErr = extractErrorMessage(raw, code)
-                    if (code != 400 && code != 422) error(lastErr)
-                }
-            }
-            existingId = createdId ?: error(lastErr)
         } else if (existingState.lowercase() in setOf("stopped", "archived", "stopping")) {
             val (code, raw) = daytonaRequest(
                 "$base/sandbox/${URLEncoder.encode(existingId, "UTF-8")}/start",
@@ -276,6 +257,103 @@ class DaytonaClient(
             delay(1500)
         }
         error("Timeout menunggu Daytona sandbox aktif.")
+    }
+
+    private suspend fun createCustomSandboxInternal(
+        request: DaytonaCreateSandboxRequest,
+        projectId: String = "",
+        apiKey: String,
+        apiUrl: String? = null,
+        pollUntilStarted: Boolean = true,
+    ): String {
+        val base = normalizeBaseUrl(apiUrl)
+        val labelsJson = buildJsonObject {
+            put("app", "adam-studio")
+            put("source", "adam-studio")
+            if (projectId.isNotBlank()) put("adamProjectId", projectId)
+            request.labels.forEach { (k, v) ->
+                if (k.isNotBlank() && v.isNotBlank()) put(k.trim(), v.trim())
+            }
+        }
+        val safeAutoStop = request.autoStopInterval.coerceAtLeast(0)
+        val snapshotName = request.snapshot?.trim()?.takeIf { it.isNotBlank() }
+        val languageName = request.language?.trim()?.takeIf { it.isNotBlank() } ?: "typescript"
+        val cleanName = request.name?.trim()?.takeIf { it.isNotBlank() }
+        val hasResources = (request.cpu != null && request.cpu > 0) ||
+            (request.memory != null && request.memory > 0) ||
+            (request.disk != null && request.disk > 0)
+
+        fun buildPayload(useSnapshot: Boolean, includeResources: Boolean): JsonObject = buildJsonObject {
+            if (cleanName != null) put("name", cleanName)
+            if (useSnapshot && snapshotName != null) {
+                put("snapshot", snapshotName)
+            } else {
+                put("language", languageName)
+            }
+            put("public", request.isPublic)
+            put("autoStopInterval", safeAutoStop)
+            request.autoArchiveInterval?.let { put("autoArchiveInterval", it.coerceAtLeast(0)) }
+            request.autoDeleteInterval?.let { put("autoDeleteInterval", it) }
+            if (includeResources) {
+                request.cpu?.takeIf { it > 0 }?.let { put("cpu", it) }
+                request.memory?.takeIf { it > 0 }?.let { put("memory", it) }
+                request.disk?.takeIf { it > 0 }?.let { put("disk", it) }
+            }
+            put("labels", labelsJson)
+        }
+
+        val candidates = buildList {
+            if (snapshotName != null) {
+                if (hasResources) add(buildPayload(useSnapshot = true, includeResources = true))
+                add(buildPayload(useSnapshot = true, includeResources = false))
+            }
+            if (hasResources) add(buildPayload(useSnapshot = false, includeResources = true))
+            add(buildPayload(useSnapshot = false, includeResources = false))
+        }.distinct()
+
+        var createdId: String? = null
+        var lastErr = "Gagal membuat Daytona sandbox."
+        for (cand in candidates) {
+            val (code, raw) = daytonaRequest("$base/sandbox", apiKey, method = "POST", bodyJson = cand.toString())
+            if (code in 200..299) {
+                createdId = json.parseToJsonElement(raw).jsonObject["id"]?.jsonPrimitive?.contentOrNull
+                if (!createdId.isNullOrBlank()) break
+            } else {
+                lastErr = extractErrorMessage(raw, code)
+                if (code != 400 && code != 422) error(lastErr)
+            }
+        }
+        val finalId = createdId ?: error(lastErr)
+        if (!pollUntilStarted) return finalId
+
+        repeat(60) {
+            val (code, raw) = daytonaRequest("$base/sandbox/${URLEncoder.encode(finalId, "UTF-8")}", apiKey)
+            if (code in 200..299) {
+                val st = json.parseToJsonElement(raw).jsonObject["state"]?.jsonPrimitive?.contentOrNull.orEmpty().lowercase()
+                if (st == "started" || st == "running") {
+                    verifiedActiveSandboxAt[finalId] = System.currentTimeMillis()
+                    return finalId
+                }
+                if (st == "error" || st == "destroyed" || st == "build_failed") error("Daytona sandbox state: $st")
+            }
+            delay(1500)
+        }
+        error("Timeout menunggu Daytona sandbox aktif.")
+    }
+
+    suspend fun createCustomSandbox(
+        request: DaytonaCreateSandboxRequest,
+        projectId: String = "",
+        apiKey: String,
+        apiUrl: String? = null,
+    ): Result<String> = suspendRunCatching {
+        createCustomSandboxInternal(
+            request = request,
+            projectId = projectId,
+            apiKey = apiKey,
+            apiUrl = apiUrl,
+            pollUntilStarted = true,
+        )
     }
 
     suspend fun resolveToolboxBaseUrl(
@@ -377,6 +455,14 @@ class DaytonaClient(
     suspend fun getPreviewUrl(sandboxId: String, port: Int = 5173, apiKey: String, apiUrl: String? = null): Pair<String, String?> =
         getPreviewUrlImpl(sandboxId, port, apiKey, apiUrl)
 
+    suspend fun getSignedPreviewUrl(
+        sandboxId: String,
+        port: Int = 5173,
+        expiresInSeconds: Int = 3600,
+        apiKey: String,
+        apiUrl: String? = null,
+    ): Result<Pair<String, String?>> = getSignedPreviewUrlImpl(sandboxId, port, expiresInSeconds, apiKey, apiUrl)
+
     suspend fun deployAndPreview(
         sandboxId: String?,
         projectId: String = "",
@@ -387,6 +473,46 @@ class DaytonaClient(
         apiKey: String,
         apiUrl: String? = null,
     ): DaytonaDeployResult = deployAndPreviewImpl(sandboxId, projectId, files, deletedPaths, port, preferBundle, apiKey, apiUrl)
+
+    suspend fun deployProductionHost(
+        sandboxId: String?,
+        projectId: String = "",
+        files: List<Pair<String, String>>,
+        deletedPaths: List<String> = emptyList(),
+        port: Int = 5173,
+        apiPort: Int? = null,
+        alwaysOn: Boolean = true,
+        makePublic: Boolean = true,
+        startTunnel: Boolean = false,
+        apiKey: String,
+        apiUrl: String? = null,
+    ): DaytonaHostingStatus = deployProductionHostImpl(
+        sandboxId = sandboxId,
+        projectId = projectId,
+        files = files,
+        deletedPaths = deletedPaths,
+        port = port,
+        apiPort = apiPort,
+        alwaysOn = alwaysOn,
+        makePublic = makePublic,
+        startTunnel = startTunnel,
+        apiKey = apiKey,
+        apiUrl = apiUrl,
+    )
+
+    suspend fun restartHostingService(
+        sandboxId: String,
+        port: Int = 5173,
+        apiKey: String,
+        apiUrl: String? = null,
+    ): DaytonaHostingStatus = restartHostingServiceImpl(sandboxId, port, apiKey, apiUrl)
+
+    suspend fun startQuickTunnel(
+        sandboxId: String,
+        port: Int = 5173,
+        apiKey: String,
+        apiUrl: String? = null,
+    ): Result<String> = startQuickTunnelImpl(sandboxId, port, apiKey, apiUrl)
 
     suspend fun readDevLogs(
         sandboxId: String,
@@ -505,33 +631,110 @@ class DaytonaClient(
         apiUrl: String? = null,
     ): Result<Pair<String, Int>> = readFileImpl(sandboxId, toolboxBaseUrl, filePath, startLine, endLine, apiKey, apiUrl)
 
+    private fun parseSandboxSummary(obj: JsonObject): DaytonaSandboxSummary? {
+        val id = obj["id"]?.jsonPrimitive?.contentOrNull ?: return null
+        val labelsMap = (obj["labels"] as? JsonObject)
+            ?.mapNotNull { (k, v) -> v.jsonPrimitive.contentOrNull?.let { k to it } }
+            ?.toMap()
+            ?: emptyMap()
+        return DaytonaSandboxSummary(
+            id = id,
+            state = obj["state"]?.jsonPrimitive?.contentOrNull ?: "unknown",
+            name = obj["name"]?.jsonPrimitive?.contentOrNull ?: labelsMap["name"],
+            cpu = obj["cpu"]?.jsonPrimitive?.intOrNull,
+            memory = obj["memory"]?.jsonPrimitive?.intOrNull,
+            disk = obj["disk"]?.jsonPrimitive?.intOrNull,
+            snapshot = obj["snapshot"]?.jsonPrimitive?.contentOrNull
+                ?: obj["snapshotName"]?.jsonPrimitive?.contentOrNull,
+            isPublic = obj["public"]?.jsonPrimitive?.booleanOrNull ?: false,
+            autoStopInterval = obj["autoStopInterval"]?.jsonPrimitive?.intOrNull,
+            autoArchiveInterval = obj["autoArchiveInterval"]?.jsonPrimitive?.intOrNull,
+            autoDeleteInterval = obj["autoDeleteInterval"]?.jsonPrimitive?.intOrNull,
+            createdAt = obj["createdAt"]?.jsonPrimitive?.contentOrNull,
+            labels = labelsMap,
+        )
+    }
+
     suspend fun listSandboxes(apiKey: String, apiUrl: String? = null): List<DaytonaSandboxSummary> {
         val base = normalizeBaseUrl(apiUrl)
         val (code, raw) = daytonaRequest("$base/sandbox", apiKey)
         if (code !in 200..299) return emptyList()
         return runCatching {
             val arr = json.parseToJsonElement(raw).jsonArray
-            arr.mapNotNull { el ->
-                val obj = el as? JsonObject ?: return@mapNotNull null
-                val labelsMap = (obj["labels"] as? JsonObject)
-                    ?.mapNotNull { (k, v) -> v.jsonPrimitive.contentOrNull?.let { k to it } }
-                    ?.toMap()
-                    ?: emptyMap()
-                DaytonaSandboxSummary(
-                    id = obj["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null,
-                    state = obj["state"]?.jsonPrimitive?.contentOrNull ?: "unknown",
-                    cpu = obj["cpu"]?.jsonPrimitive?.intOrNull,
-                    memory = obj["memory"]?.jsonPrimitive?.intOrNull,
-                    disk = obj["disk"]?.jsonPrimitive?.intOrNull,
-                    snapshot = obj["snapshot"]?.jsonPrimitive?.contentOrNull
-                        ?: obj["snapshotName"]?.jsonPrimitive?.contentOrNull,
-                    isPublic = obj["public"]?.jsonPrimitive?.booleanOrNull ?: false,
-                    autoStopInterval = obj["autoStopInterval"]?.jsonPrimitive?.intOrNull,
-                    createdAt = obj["createdAt"]?.jsonPrimitive?.contentOrNull,
-                    labels = labelsMap,
-                )
-            }
+            arr.mapNotNull { el -> (el as? JsonObject)?.let(::parseSandboxSummary) }
         }.getOrDefault(emptyList())
+    }
+
+    suspend fun getSandboxSummary(sandboxId: String, apiKey: String, apiUrl: String? = null): Result<DaytonaSandboxSummary> =
+        suspendRunCatching {
+            val base = normalizeBaseUrl(apiUrl)
+            val (code, raw) = daytonaRequest("$base/sandbox/${URLEncoder.encode(sandboxId, "UTF-8")}", apiKey)
+            if (code !in 200..299) error(extractErrorMessage(raw, code))
+            val obj = json.parseToJsonElement(raw).jsonObject
+            parseSandboxSummary(obj) ?: error("Format respons sandbox Daytona tidak valid.")
+        }
+
+    suspend fun setAutoStopInterval(
+        sandboxId: String,
+        intervalMinutes: Int,
+        apiKey: String,
+        apiUrl: String? = null,
+    ): Result<Unit> = suspendRunCatching {
+        val base = normalizeBaseUrl(apiUrl)
+        val safeInterval = intervalMinutes.coerceAtLeast(0)
+        val (code, raw) = daytonaRequest(
+            "$base/sandbox/${URLEncoder.encode(sandboxId, "UTF-8")}/autostop/$safeInterval",
+            apiKey,
+            method = "POST",
+        )
+        if (code !in 200..299) error(extractErrorMessage(raw, code))
+    }
+
+    suspend fun setAutoArchiveInterval(
+        sandboxId: String,
+        intervalMinutes: Int,
+        apiKey: String,
+        apiUrl: String? = null,
+    ): Result<Unit> = suspendRunCatching {
+        val base = normalizeBaseUrl(apiUrl)
+        val safeInterval = intervalMinutes.coerceAtLeast(0)
+        val (code, raw) = daytonaRequest(
+            "$base/sandbox/${URLEncoder.encode(sandboxId, "UTF-8")}/autoarchive/$safeInterval",
+            apiKey,
+            method = "POST",
+        )
+        if (code !in 200..299) error(extractErrorMessage(raw, code))
+    }
+
+    suspend fun setAutoDeleteInterval(
+        sandboxId: String,
+        intervalMinutes: Int,
+        apiKey: String,
+        apiUrl: String? = null,
+    ): Result<Unit> = suspendRunCatching {
+        val base = normalizeBaseUrl(apiUrl)
+        val safeInterval = if (intervalMinutes < 0) -1 else intervalMinutes
+        val (code, raw) = daytonaRequest(
+            "$base/sandbox/${URLEncoder.encode(sandboxId, "UTF-8")}/autodelete/$safeInterval",
+            apiKey,
+            method = "POST",
+        )
+        if (code !in 200..299) error(extractErrorMessage(raw, code))
+    }
+
+    suspend fun setSandboxPublic(
+        sandboxId: String,
+        isPublic: Boolean,
+        apiKey: String,
+        apiUrl: String? = null,
+    ): Result<Unit> = suspendRunCatching {
+        val base = normalizeBaseUrl(apiUrl)
+        val (code, raw) = daytonaRequest(
+            "$base/sandbox/${URLEncoder.encode(sandboxId, "UTF-8")}/public/$isPublic",
+            apiKey,
+            method = "POST",
+        )
+        if (code !in 200..299) error(extractErrorMessage(raw, code))
     }
 
     suspend fun startSandbox(sandboxId: String, apiKey: String, apiUrl: String? = null): Boolean {
@@ -546,6 +749,50 @@ class DaytonaClient(
         val base = normalizeBaseUrl(apiUrl)
         val (code, _) = daytonaRequest("$base/sandbox/${URLEncoder.encode(sandboxId, "UTF-8")}/stop", apiKey, method = "POST")
         return code in 200..299
+    }
+
+    suspend fun archiveSandbox(sandboxId: String, apiKey: String, apiUrl: String? = null): Boolean {
+        invalidateSandboxCache(sandboxId)
+        val base = normalizeBaseUrl(apiUrl)
+        val (code, _) = daytonaRequest("$base/sandbox/${URLEncoder.encode(sandboxId, "UTF-8")}/archive", apiKey, method = "POST")
+        return code in 200..299
+    }
+
+    suspend fun restartSandboxAndResumeHosting(
+        sandboxId: String,
+        port: Int = 5173,
+        apiKey: String,
+        apiUrl: String? = null,
+    ): Result<Boolean> = suspendRunCatching {
+        val base = normalizeBaseUrl(apiUrl)
+        val encId = URLEncoder.encode(sandboxId, "UTF-8")
+        invalidateSandboxCache(sandboxId)
+        daytonaRequest("$base/sandbox/$encId/stop", apiKey, method = "POST")
+        repeat(20) {
+            val (code, raw) = daytonaRequest("$base/sandbox/$encId", apiKey)
+            if (code in 200..299) {
+                val st = json.parseToJsonElement(raw).jsonObject["state"]?.jsonPrimitive?.contentOrNull.orEmpty().lowercase()
+                if (st in setOf("stopped", "archived")) return@repeat
+            }
+            delay(1000)
+        }
+        val (startCode, startRaw) = daytonaRequest("$base/sandbox/$encId/start", apiKey, method = "POST")
+        if (startCode !in 200..299) error(extractErrorMessage(startRaw, startCode))
+        var active = false
+        repeat(45) {
+            val (code, raw) = daytonaRequest("$base/sandbox/$encId", apiKey)
+            if (code in 200..299) {
+                val st = json.parseToJsonElement(raw).jsonObject["state"]?.jsonPrimitive?.contentOrNull.orEmpty().lowercase()
+                if (st == "started" || st == "running") {
+                    verifiedActiveSandboxAt[sandboxId] = System.currentTimeMillis()
+                    active = true
+                    return@repeat
+                }
+            }
+            delay(1500)
+        }
+        if (!active) error("Timeout menunggu sandbox menyala kembali setelah restart.")
+        resumeHostingOnBootIfConfiguredImpl(sandboxId, port, apiKey, apiUrl)
     }
 
     suspend fun deleteSandbox(sandboxId: String, apiKey: String, apiUrl: String? = null): Boolean {

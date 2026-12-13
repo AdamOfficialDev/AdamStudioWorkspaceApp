@@ -236,6 +236,10 @@ data class VirtualWorkspace(
     val deletedPaths: List<String> = emptyList(),
     val selectedPort: Int = 5173,
     val deployNonce: Int = 0,
+    val hostingMode: String = "dev",
+    val hostingAlwaysOn: Boolean = false,
+    val hostingPublic: Boolean = true,
+    val hostingTunnelUrl: String? = null,
     val persistedCheckpoints: List<PersistedWorkspaceCheckpoint> = emptyList(),
     val updatedAt: Long = System.currentTimeMillis(),
 )

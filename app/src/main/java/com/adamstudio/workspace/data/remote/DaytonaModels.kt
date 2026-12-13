@@ -30,14 +30,52 @@ data class DaytonaCloneResult(
 data class DaytonaSandboxSummary(
     val id: String,
     val state: String,
+    val name: String? = null,
     val cpu: Int? = null,
     val memory: Int? = null,
     val disk: Int? = null,
     val snapshot: String? = null,
     val isPublic: Boolean = false,
     val autoStopInterval: Int? = null,
+    val autoArchiveInterval: Int? = null,
+    val autoDeleteInterval: Int? = null,
     val createdAt: String? = null,
     val labels: Map<String, String> = emptyMap(),
+)
+
+data class DaytonaCreateSandboxRequest(
+    val name: String? = null,
+    val snapshot: String? = "daytona-large",
+    val language: String? = "typescript",
+    val isPublic: Boolean = true,
+    val autoStopInterval: Int = 15,
+    val autoArchiveInterval: Int? = null,
+    val autoDeleteInterval: Int? = -1,
+    val cpu: Int? = null,
+    val memory: Int? = null,
+    val disk: Int? = null,
+    val labels: Map<String, String> = emptyMap(),
+)
+
+data class DaytonaHostingStatus(
+    val ok: Boolean,
+    val sandboxId: String? = null,
+    val mode: String = "dev", // dev | production
+    val port: Int = 5173,
+    val apiPort: Int? = null,
+    val hostingUrl: String? = null,
+    val previewToken: String? = null,
+    val tunnelUrl: String? = null,
+    val supervisorAlive: Boolean = false,
+    val pid: String? = null,
+    val restartCount: Int = 0,
+    val stackSummary: String = "",
+    val listeningPorts: List<Int> = emptyList(),
+    val autoStartOnBoot: Boolean = false,
+    val alwaysOnEnabled: Boolean = false,
+    val isPublic: Boolean = true,
+    val message: String? = null,
+    val output: String? = null,
 )
 
 data class DaytonaVmTelemetry(
@@ -59,6 +97,14 @@ data class DaytonaVmTelemetry(
     val workspaceFileCount: Int = 0,
     val gitBranch: String? = null,
     val gitDirtyCount: Int = 0,
+    val isPublic: Boolean = true,
+    val autoStopInterval: Int? = null,
+    val autoArchiveInterval: Int? = null,
+    val autoDeleteInterval: Int? = null,
+    val hostingMode: String? = null,
+    val hostingSupervisorAlive: Boolean = false,
+    val hostingRestartCount: Int = 0,
+    val hostingTunnelUrl: String? = null,
     val probedAt: Long = System.currentTimeMillis(),
 )
 

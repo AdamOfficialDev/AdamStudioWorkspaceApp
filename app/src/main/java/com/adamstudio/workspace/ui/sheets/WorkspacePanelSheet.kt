@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.adamstudio.workspace.data.model.VirtualWorkspace
 import com.adamstudio.workspace.data.model.VisualTarget
+import com.adamstudio.workspace.data.remote.DaytonaCreateSandboxRequest
 import com.adamstudio.workspace.data.remote.DaytonaSandboxSummary
 import com.adamstudio.workspace.data.remote.DaytonaVmTelemetry
 import com.adamstudio.workspace.domain.LocalGitCommitInfo
@@ -123,6 +124,18 @@ fun WorkspacePanelSheet(
     onReadVmEnv: suspend () -> Result<String> = { Result.success("") },
     onSaveVmEnv: suspend (String) -> Result<Unit> = { Result.success(Unit) },
     onAttachVisualTarget: (VisualTarget) -> Unit = {},
+    onDeployProductionHost: (Int, Boolean, Boolean, Boolean) -> Unit = { port, _, _, _ -> onDeployPreview(port) },
+    onRestartHostingService: (Int) -> Unit = {},
+    onStartQuickTunnel: (Int) -> Unit = {},
+    onUpdateAutoStop: (Int) -> Unit = {},
+    onUpdateAutoArchive: (Int) -> Unit = {},
+    onUpdateAutoDelete: (Int) -> Unit = {},
+    onUpdateSandboxPublic: (Boolean) -> Unit = {},
+    onRestartSandbox: () -> Unit = {},
+    onArchiveSandbox: () -> Unit = {},
+    onGenerateSignedUrl: suspend (Int) -> Result<Pair<String, String?>> = { Result.failure(UnsupportedOperationException("Belum tersedia")) },
+    onResolvePortUrl: suspend (Int) -> Result<String> = { Result.failure(UnsupportedOperationException("Belum tersedia")) },
+    onCreateCustomSandbox: suspend (DaytonaCreateSandboxRequest) -> Result<String> = { Result.failure(UnsupportedOperationException("Belum tersedia")) },
 ) {
     BackHandler { onClose() }
 
@@ -543,6 +556,18 @@ fun WorkspacePanelSheet(
                                     onDeleteSandbox = onDeleteSandbox,
                                     onReadVmEnv = onReadVmEnv,
                                     onSaveVmEnv = onSaveVmEnv,
+                                    onDeployProductionHost = onDeployProductionHost,
+                                    onRestartHostingService = onRestartHostingService,
+                                    onStartQuickTunnel = onStartQuickTunnel,
+                                    onUpdateAutoStop = onUpdateAutoStop,
+                                    onUpdateAutoArchive = onUpdateAutoArchive,
+                                    onUpdateAutoDelete = onUpdateAutoDelete,
+                                    onUpdateSandboxPublic = onUpdateSandboxPublic,
+                                    onRestartSandbox = onRestartSandbox,
+                                    onArchiveSandbox = onArchiveSandbox,
+                                    onGenerateSignedUrl = onGenerateSignedUrl,
+                                    onResolvePortUrl = onResolvePortUrl,
+                                    onCreateCustomSandbox = onCreateCustomSandbox,
                                 )
                             }
                         }
