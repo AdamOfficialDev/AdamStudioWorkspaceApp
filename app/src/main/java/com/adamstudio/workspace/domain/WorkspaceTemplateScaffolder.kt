@@ -12,17 +12,18 @@ internal fun initProjectTemplateImpl(
     overwrite: Boolean = false,
 ): Pair<VirtualWorkspace, List<String>> {
     val safePort = port.coerceIn(1024, 65535)
-    val normTemplate = template.trim().lowercase().ifBlank { "vite-react-ts" }
+    val normTemplate = WorkspaceEngine.normalizeTemplateId(template)
     val title = projectTitle?.trim()?.takeIf { it.isNotBlank() } ?: "Emergent App"
     val slug = title
         .lowercase()
         .replace(Regex("[^a-z0-9-]+"), "-")
         .trim('-')
         .ifBlank { "adam-emergent-app" }
+    val safeApiPort = if (safePort == 3001) 3002 else 3001
 
     val templateFiles = LinkedHashMap<String, String>()
     when (normTemplate) {
-        "vite-vanilla-ts", "vite-ts", "vanilla-ts" -> {
+        "vite-vanilla-ts" -> {
             val pkg = org.json.JSONObject()
                 .put("name", slug)
                 .put("private", true)
@@ -32,12 +33,13 @@ internal fun initProjectTemplateImpl(
                     "scripts",
                     org.json.JSONObject()
                         .put("dev", "vite --host 0.0.0.0 --port $safePort")
-                        .put("build", "tsc && vite build")
+                        .put("build", "tsc --noEmit && vite build")
                         .put("preview", "vite preview --host 0.0.0.0 --port $safePort"),
                 )
                 .put(
                     "devDependencies",
                     org.json.JSONObject()
+                        .put("@types/node", "^22.9.0")
                         .put("typescript", "^5.6.3")
                         .put("vite", "^5.4.14"),
                 )
@@ -51,8 +53,14 @@ internal fun initProjectTemplateImpl(
             }
             templateFiles["package.json"] = pkg.toString(2) + "\n"
             templateFiles["vite.config.ts"] = """import { defineConfig } from 'vite';
+import path from 'path';
 
 export default defineConfig({
+  resolve: {
+    alias: {
+      '@': path.resolve(__dirname, './src'),
+    },
+  },
   server: { host: '0.0.0.0', port: $safePort, allowedHosts: true },
   preview: { host: '0.0.0.0', port: $safePort, allowedHosts: true },
 });
@@ -68,7 +76,11 @@ export default defineConfig({
     "allowImportingTsExtensions": true,
     "isolatedModules": true,
     "noEmit": true,
-    "strict": true
+    "strict": true,
+    "baseUrl": ".",
+    "paths": {
+      "@/*": ["./src/*"]
+    }
   },
   "include": ["src"]
 }
@@ -90,15 +102,7 @@ export default defineConfig({
   </body>
 </html>
 """
-            templateFiles["src/style.css"] = """:root {
-  --bg: #0b0d12;
-  --surface: #121621;
-  --surface-elevated: #1a2030;
-  --ink: #f4f6fb;
-  --ink-muted: #9aa4b8;
-  --accent: #38bdf8;
-  --border: rgba(255, 255, 255, 0.1);
-}
+            templateFiles["src/style.css"] = """${semanticCssRoot()}
 * { box-sizing: border-box; }
 html { scroll-behavior: smooth; }
 body {
@@ -120,11 +124,12 @@ if (app) {
   app.innerHTML = `<main style="min-height:100vh;padding:2.5rem 1.5rem;max-width:72rem;margin:0 auto;"><h1>$title</h1></main>`;
 }
 """
+            templateFiles[".gitignore"] = DEFAULT_NODE_GITIGNORE
         }
 
-        "nextjs-app", "nextjs", "next" -> {
+        "nextjs-app" -> {
             val deps = org.json.JSONObject()
-                .put("next", "^15.1.0")
+                .put("next", "^15.1.7")
                 .put("react", "^19.0.0")
                 .put("react-dom", "^19.0.0")
                 .put("lucide-react", "^0.469.0")
@@ -157,7 +162,9 @@ if (app) {
                 )
             templateFiles["package.json"] = pkg.toString(2) + "\n"
             templateFiles["next.config.mjs"] = """/** @type {import('next').NextConfig} */
-const nextConfig = {};
+const nextConfig = {
+  images: { unoptimized: true },
+};
 export default nextConfig;
 """
             templateFiles["tsconfig.json"] = """{
@@ -208,15 +215,7 @@ export default config;
 @tailwind components;
 @tailwind utilities;
 
-:root {
-  --bg: #0b0d12;
-  --surface: #121621;
-  --surface-elevated: #1a2030;
-  --ink: #f4f6fb;
-  --ink-muted: #9aa4b8;
-  --accent: #38bdf8;
-  --border: rgba(255, 255, 255, 0.1);
-}
+${semanticCssRoot()}
 
 html { scroll-behavior: smooth; }
 body {
@@ -254,9 +253,220 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   );
 }
 """
+            templateFiles[".gitignore"] = DEFAULT_NODE_GITIGNORE + ".next/\nout/\n"
         }
 
-        "node-express-api", "express", "node-api" -> {
+        "fullstack-vite-express" -> {
+            val deps = org.json.JSONObject()
+                .put("react", "^18.3.1")
+                .put("react-dom", "^18.3.1")
+                .put("lucide-react", "^0.469.0")
+                .put("clsx", "^2.1.1")
+                .put("tailwind-merge", "^2.5.4")
+                .put("express", "^4.21.1")
+                .put("cors", "^2.8.5")
+            extraDependencies.forEach { raw ->
+                val (name, ver) = WorkspaceEngine.parseNpmPackageSpec(raw)
+                if (name.isNotBlank()) deps.put(name, ver)
+            }
+            val pkg = org.json.JSONObject()
+                .put("name", slug)
+                .put("private", true)
+                .put("version", "0.1.0")
+                .put("type", "module")
+                .put(
+                    "scripts",
+                    org.json.JSONObject()
+                        .put("dev", "concurrently -k -n api,web \"npm:dev:api\" \"npm:dev:web\"")
+                        .put("dev:web", "vite --host 0.0.0.0 --port $safePort")
+                        .put("dev:api", "tsx watch server/index.ts")
+                        .put("build", "tsc --noEmit && vite build")
+                        .put("start", "node --loader tsx server/index.ts"),
+                )
+                .put("dependencies", deps)
+                .put(
+                    "devDependencies",
+                    org.json.JSONObject()
+                        .put("@types/cors", "^2.8.17")
+                        .put("@types/express", "^5.0.0")
+                        .put("@types/node", "^22.9.0")
+                        .put("@types/react", "^18.3.12")
+                        .put("@types/react-dom", "^18.3.1")
+                        .put("@vitejs/plugin-react", "^4.3.4")
+                        .put("autoprefixer", "^10.4.20")
+                        .put("concurrently", "^9.1.0")
+                        .put("postcss", "^8.4.49")
+                        .put("tailwindcss", "^3.4.15")
+                        .put("tsx", "^4.19.2")
+                        .put("typescript", "^5.6.3")
+                        .put("vite", "^5.4.14"),
+                )
+            templateFiles["package.json"] = pkg.toString(2) + "\n"
+            templateFiles["vite.config.ts"] = """import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+import path from 'path';
+
+export default defineConfig({
+  plugins: [react()],
+  resolve: {
+    alias: {
+      '@': path.resolve(__dirname, './src'),
+    },
+  },
+  server: {
+    host: '0.0.0.0',
+    port: $safePort,
+    allowedHosts: true,
+    proxy: {
+      '/api': {
+        target: 'http://127.0.0.1:$safeApiPort',
+        changeOrigin: true,
+      },
+    },
+  },
+  preview: {
+    host: '0.0.0.0',
+    port: $safePort,
+    allowedHosts: true,
+  },
+});
+"""
+            templateFiles["tsconfig.json"] = """{
+  "compilerOptions": {
+    "target": "ES2022",
+    "useDefineForClassFields": true,
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "skipLibCheck": true,
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "noEmit": true,
+    "jsx": "react-jsx",
+    "strict": false,
+    "baseUrl": ".",
+    "paths": {
+      "@/*": ["./src/*"]
+    }
+  },
+  "include": ["src", "server"]
+}
+"""
+            templateFiles["tailwind.config.js"] = """/** @type {import('tailwindcss').Config} */
+export default {
+  content: ['./index.html', './src/**/*.{js,ts,jsx,tsx}'],
+  theme: { extend: {} },
+  plugins: [],
+};
+"""
+            templateFiles["postcss.config.js"] = """export default {
+  plugins: { tailwindcss: {}, autoprefixer: {} },
+};
+"""
+            templateFiles["index.html"] = """<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="$title — aplikasi web full-stack modern dengan frontend React dan REST API Express." />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <title>$title</title>
+  </head>
+  <body class="antialiased">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+"""
+            templateFiles["src/index.css"] = """@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+${semanticCssRoot()}
+
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  font-family: 'Plus Jakarta Sans', Inter, system-ui, sans-serif;
+  background-color: var(--bg);
+  color: var(--ink);
+  -webkit-font-smoothing: antialiased;
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+}
+"""
+            templateFiles["src/main.tsx"] = """import React from 'react';
+import ReactDOM from 'react-dom/client';
+import './index.css';
+import App from './App';
+
+ReactDOM.createRoot(document.getElementById('root')!).render(
+  <React.StrictMode>
+    <App />
+  </React.StrictMode>,
+);
+"""
+            templateFiles["src/App.tsx"] = """import React, { useEffect, useState } from 'react';
+
+export default function App() {
+  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [serviceName, setServiceName] = useState<string>('');
+
+  useEffect(() => {
+    fetch('/api/health')
+      .then((res) => {
+        if (!res.ok) throw new Error('API unavailable');
+        return res.json();
+      })
+      .then((data) => {
+        setServiceName(String(data.service || '$slug'));
+        setStatus('ready');
+      })
+      .catch(() => setStatus('error'));
+  }, []);
+
+  return (
+    <main className="min-h-screen bg-[var(--bg)] text-[var(--ink)] flex items-center justify-center p-6">
+      <div className="text-center space-y-2 max-w-xl">
+        <h1 className="text-3xl font-bold tracking-tight">$title</h1>
+        <p className="text-sm text-[var(--ink-muted)]">
+          Full-stack workspace ({status === 'ready' ? `API connected: ${'$'}{serviceName}` : status}).
+        </p>
+      </div>
+    </main>
+  );
+}
+"""
+            templateFiles["server/index.ts"] = """import express from 'express';
+import cors from 'cors';
+
+const app = express();
+const apiPort = Number(process.env.API_PORT || $safeApiPort);
+
+app.use(cors());
+app.use(express.json({ limit: '2mb' }));
+
+app.get('/api/health', (_req, res) => {
+  res.json({ ok: true, service: '$slug', port: apiPort });
+});
+
+app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  const message = err instanceof Error ? err.message : 'Internal server error';
+  res.status(500).json({ ok: false, error: message });
+});
+
+app.listen(apiPort, '0.0.0.0', () => {
+  console.log('API server listening on http://0.0.0.0:' + apiPort);
+});
+"""
+            templateFiles[".gitignore"] = DEFAULT_NODE_GITIGNORE
+        }
+
+        "node-express-api" -> {
             val deps = org.json.JSONObject()
                 .put("express", "^4.21.1")
                 .put("cors", "^2.8.5")
@@ -308,19 +518,59 @@ const app = express();
 const port = Number(process.env.PORT || $safePort);
 
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: '2mb' }));
 
 app.get('/health', (_req, res) => {
   res.json({ ok: true, service: '$slug' });
+});
+
+app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  const message = err instanceof Error ? err.message : 'Internal server error';
+  res.status(500).json({ ok: false, error: message });
 });
 
 app.listen(port, '0.0.0.0', () => {
   console.log('Server listening on http://0.0.0.0:' + port);
 });
 """
+            templateFiles[".gitignore"] = DEFAULT_NODE_GITIGNORE
         }
 
-        "static-html", "html", "vanilla" -> {
+        "python-fastapi" -> {
+            val reqLines = linkedSetOf("fastapi>=0.115.0", "uvicorn[standard]>=0.32.0", "pydantic>=2.9.0")
+            extraDependencies.forEach { raw ->
+                val clean = raw.trim()
+                if (clean.isNotBlank()) reqLines.add(clean)
+            }
+            templateFiles["requirements.txt"] = reqLines.joinToString("\n") + "\n"
+            templateFiles["app/__init__.py"] = ""
+            templateFiles["app/main.py"] = """from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+app = FastAPI(title="$title")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.get("/health")
+def health_check():
+    return {"ok": True, "service": "$slug"}
+"""
+            templateFiles[".gitignore"] = """.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.env
+"""
+        }
+
+        "static-html" -> {
             templateFiles["package.json"] = """{"name":"$slug","private":true,"version":"0.1.0","scripts":{"dev":"npx -y serve -l tcp://0.0.0.0:$safePort .","build":"echo 'Static HTML ready'"}}""" + "\n"
             templateFiles["index.html"] = """<!doctype html>
 <html lang="id">
@@ -342,15 +592,7 @@ app.listen(port, '0.0.0.0', () => {
   </body>
 </html>
 """
-            templateFiles["styles.css"] = """:root {
-  --bg: #0b0d12;
-  --surface: #121621;
-  --surface-elevated: #1a2030;
-  --ink: #f4f6fb;
-  --ink-muted: #9aa4b8;
-  --accent: #38bdf8;
-  --border: rgba(255, 255, 255, 0.1);
-}
+            templateFiles["styles.css"] = """${semanticCssRoot()}
 * { box-sizing: border-box; }
 html { scroll-behavior: smooth; }
 body {
@@ -369,10 +611,11 @@ img { max-width: 100%; height: auto; display: block; }
   console.log('$slug initialized');
 });
 """
+            templateFiles[".gitignore"] = DEFAULT_NODE_GITIGNORE
         }
 
         else -> {
-            // Default: vite-react-ts with semantic design tokens, Tailwind, and Lucide pre-wired
+            // Default: vite-react-ts with semantic design tokens, Tailwind v3, Lucide, and @/* alias pre-wired
             val deps = org.json.JSONObject()
                 .put("react", "^18.3.1")
                 .put("react-dom", "^18.3.1")
@@ -414,11 +657,17 @@ export default function App() {
                     templateFiles["package.json"] = pkgObj.toString(2) + "\n"
                 }
             }
+            templateFiles[".gitignore"] = DEFAULT_NODE_GITIGNORE
         }
     }
 
     if (!templateFiles.containsKey("README.md")) {
-        templateFiles["README.md"] = "# $title\n\nDibangun dengan Adam Studio Android.\n"
+        val runBlock = if (normTemplate == "python-fastapi") {
+            "```bash\npip install -r requirements.txt\nuvicorn app.main:app --host 0.0.0.0 --port $safePort --reload\n```"
+        } else {
+            "```bash\nnpm install\nnpm run dev\n```"
+        }
+        templateFiles["README.md"] = "# $title\n\nDibangun dengan Adam Studio Android.\n\n$runBlock\n"
     }
 
     var nextWs = ws
@@ -433,3 +682,21 @@ export default function App() {
     }
     return nextWs to addedPaths
 }
+
+private fun semanticCssRoot(): String = """:root {
+  --bg: #0b0d12;
+  --surface: #121621;
+  --surface-elevated: #1a2030;
+  --ink: #f4f6fb;
+  --ink-muted: #9aa4b8;
+  --accent: #38bdf8;
+  --border: rgba(255, 255, 255, 0.1);
+}"""
+
+private const val DEFAULT_NODE_GITIGNORE = """node_modules/
+dist/
+build/
+.env
+.env.local
+.DS_Store
+"""

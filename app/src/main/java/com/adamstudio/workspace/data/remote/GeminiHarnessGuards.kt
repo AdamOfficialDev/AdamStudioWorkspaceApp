@@ -180,6 +180,7 @@ internal class AgentDoomLoopTracker(
         )
 
         private val HIGH_IMPACT_FAILURE_TOOLS = setOf(
+            "workspace_init_project",
             "workspace_patch_file",
             "workspace_patch_files",
             "workspace_write_file",
@@ -537,6 +538,7 @@ internal class AgentWorkingScratchpad {
     private var latestVerificationError: String? = null
     private var latestBundleStats: String? = null
     private var latestBrowserQaSummary: String? = null
+    private var scaffoldSummary: String? = null
 
     @Synchronized
     fun addSteeringDirective(directive: String) {
@@ -656,6 +658,14 @@ internal class AgentWorkingScratchpad {
             }
             "workspace_init_project" -> {
                 if (result.ok) {
+                    val tpl = result.json.optString("template", args.optString("template"))
+                    val mode = result.json.optString("mode", "instant-template")
+                    val fbWarn = if (result.json.optBoolean("fallbackFromDaytona", false)) {
+                        " [FALLBACK: ${result.json.optString("daytonaError").take(80)}]"
+                    } else {
+                        ""
+                    }
+                    scaffoldSummary = "$tpl ($mode)$fbWarn"
                     val arr = result.json.optJSONArray("files")
                     if (arr != null) {
                         for (i in 0 until arr.length()) {
@@ -723,6 +733,9 @@ internal class AgentWorkingScratchpad {
         }
         return buildString {
             appendLine("[AGENT WORKING SCRATCHPAD — FAKTA TERVERIFIKASI SESI INI]")
+            scaffoldSummary?.takeIf { it.isNotBlank() }?.let { sc ->
+                appendLine("Scaffold proyek aktif: $sc")
+            }
             if (inspectedFiles.isNotEmpty()) {
                 val inspEntries = inspectedFiles.entries.toList()
                 val shown = inspEntries.takeLast(16).joinToString(", ") { "${it.key} [${it.value}]" }
@@ -785,7 +798,10 @@ internal class BehavioralVerificationTracker {
 
     private fun touchesUiFiles(toolName: String, args: JSONObject, result: AgentToolResult): Boolean {
         return when (toolName) {
-            "workspace_init_project" -> true
+            "workspace_init_project" -> {
+                val tpl = args.optString("template", "vite-react-ts")
+                !com.adamstudio.workspace.domain.WorkspaceEngine.isBackendOnlyTemplate(tpl)
+            }
             "workspace_write_file", "workspace_patch_file" -> {
                 uiFileRegex.containsMatchIn(args.optString("path"))
             }

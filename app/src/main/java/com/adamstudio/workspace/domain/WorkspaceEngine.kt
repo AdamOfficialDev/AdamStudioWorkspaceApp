@@ -23,6 +23,11 @@ object WorkspaceEngine {
             lower.endsWith(".md") -> "markdown"
             lower.endsWith(".svg") -> "svg"
             lower.endsWith(".kt") -> "kotlin"
+            lower.endsWith(".py") -> "python"
+            lower.endsWith(".sh") -> "shell"
+            lower.endsWith(".yml") || lower.endsWith(".yaml") -> "yaml"
+            lower.endsWith(".toml") -> "toml"
+            lower.endsWith(".sql") -> "sql"
             else -> "text"
         }
     }
@@ -56,11 +61,14 @@ object WorkspaceEngine {
         if (!currentEntry.isNullOrBlank() && files.containsKey(currentEntry)) return currentEntry
         val priority = listOf(
             "src/App.tsx", "src/App.jsx", "App.tsx", "App.jsx",
-            "src/main.tsx", "index.html", "app.js", "index.js",
+            "src/app/page.tsx", "app/page.tsx", "src/pages/index.tsx",
+            "src/main.tsx", "src/main.ts", "index.html",
+            "server/index.ts", "src/server.ts", "app/main.py", "main.py",
+            "app.js", "index.js",
         )
         priority.firstOrNull { files.containsKey(it) }?.let { return it }
         return keys.firstOrNull { Regex("\\.(html|tsx|jsx)$", RegexOption.IGNORE_CASE).containsMatchIn(it) }
-            ?: keys.firstOrNull { !it.startsWith(".adam/") && !it.endsWith(".md", ignoreCase = true) && it != ".cursorrules" }
+            ?: keys.firstOrNull { !it.startsWith(".adam/") && !it.endsWith(".md", ignoreCase = true) && it != ".cursorrules" && it != ".gitignore" }
             ?: keys.first()
     }
 
@@ -190,14 +198,64 @@ object WorkspaceEngine {
         val resultMap = LinkedHashMap<String, String>()
         rawFiles.values.forEach { resultMap[it.path] = it.content }
         val keys = resultMap.keys.toList()
+        val pkgRaw = resultMap["package.json"].orEmpty()
+        val pkgDeps = runCatching {
+            val obj = org.json.JSONObject(pkgRaw)
+            buildSet {
+                listOf("dependencies", "devDependencies", "peerDependencies").forEach { sec ->
+                    obj.optJSONObject(sec)?.keys()?.forEach { add(it) }
+                }
+            }
+        }.getOrDefault(emptySet())
         val hasReact = keys.any { Regex("\\.(tsx|jsx)$", RegexOption.IGNORE_CASE).containsMatchIn(it) }
+        val isNextJs = "next" in pkgDeps ||
+            listOf("next.config.mjs", "next.config.ts", "next.config.js", "next.config.cjs").any { resultMap.containsKey(it) } ||
+            listOf("src/app/layout.tsx", "app/layout.tsx", "src/pages/_app.tsx", "pages/_app.tsx").any { resultMap.containsKey(it) }
+        val isAstro = "astro" in pkgDeps ||
+            listOf("astro.config.mjs", "astro.config.ts", "astro.config.js").any { resultMap.containsKey(it) }
+        val isPythonProject = resultMap.containsKey("requirements.txt") ||
+            resultMap.containsKey("pyproject.toml") ||
+            (!hasReact && !resultMap.containsKey("package.json") && keys.any { it.endsWith(".py", ignoreCase = true) })
+        val isNodeBackendOnly = !hasReact && !resultMap.containsKey("index.html") && (
+            "express" in pkgDeps || "fastify" in pkgDeps || "hono" in pkgDeps ||
+                listOf("src/server.ts", "server/index.ts", "src/server.js", "server.ts", "server.js").any { resultMap.containsKey(it) }
+            )
         val slug = (projectTitle ?: "adam-emergent-app")
             .lowercase()
             .replace(Regex("[^a-z0-9-]+"), "-")
             .trim('-')
             .ifBlank { "adam-emergent-app" }
 
-        if (hasReact) {
+        if (isNextJs) {
+            if (!resultMap.containsKey("package.json")) {
+                resultMap["package.json"] = """{
+  "name": "$slug",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "dev": "next dev -H 0.0.0.0 -p $safePort",
+    "build": "next build",
+    "start": "next start -H 0.0.0.0 -p $safePort"
+  },
+  "dependencies": {
+    "next": "^15.1.7",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "lucide-react": "^0.469.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.9.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "autoprefixer": "^10.4.20",
+    "postcss": "^8.4.49",
+    "tailwindcss": "^3.4.15",
+    "typescript": "^5.6.3"
+  }
+}
+"""
+            }
+        } else if (hasReact && !isAstro) {
             if (!resultMap.containsKey("package.json")) {
                 resultMap["package.json"] = """
 {
@@ -390,12 +448,17 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
 );
 """
             }
-        } else if (!resultMap.containsKey("package.json")) {
+        } else if (!isAstro && !isPythonProject && !isNodeBackendOnly && !resultMap.containsKey("package.json")) {
             resultMap["package.json"] = """{"name":"$slug","private":true,"version":"0.1.0","scripts":{"dev":"npx -y serve -l tcp://0.0.0.0:$safePort .","build":"echo 'Static HTML ready'"}}""" + "\n"
         }
 
         if (!resultMap.containsKey("README.md")) {
-            resultMap["README.md"] = "# ${projectTitle ?: "Emergent App"}\n\nDibangun dengan Adam Studio Android (Emergent E1).\n\n```bash\nnpm install\nnpm run dev\n```\n"
+            val runCmd = if (isPythonProject) {
+                "pip install -r requirements.txt\nuvicorn app.main:app --host 0.0.0.0 --port $safePort --reload"
+            } else {
+                "npm install\nnpm run dev"
+            }
+            resultMap["README.md"] = "# ${projectTitle ?: "Emergent App"}\n\nDibangun dengan Adam Studio Android (Emergent E1).\n\n```bash\n$runCmd\n```\n"
         }
 
         return resultMap.entries.sortedBy { it.key }.map { it.key to it.value }
@@ -437,6 +500,19 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
         overwrite: Boolean = false,
     ): Pair<VirtualWorkspace, List<String>> =
         initProjectTemplateImpl(ws, template, projectTitle, port, extraDependencies, overwrite)
+
+    internal fun normalizeTemplateId(raw: String): String = when (raw.trim().lowercase()) {
+        "vite-vanilla-ts", "vite-ts", "vanilla-ts" -> "vite-vanilla-ts"
+        "nextjs-app", "nextjs", "next", "next-app" -> "nextjs-app"
+        "fullstack-vite-express", "fullstack", "vite-express", "react-express", "fullstack-ts" -> "fullstack-vite-express"
+        "node-express-api", "express", "node-api", "express-api", "node" -> "node-express-api"
+        "python-fastapi", "fastapi", "python", "py-fastapi", "py" -> "python-fastapi"
+        "static-html", "html", "vanilla", "static" -> "static-html"
+        else -> "vite-react-ts"
+    }
+
+    internal fun isBackendOnlyTemplate(raw: String): Boolean =
+        normalizeTemplateId(raw) in setOf("node-express-api", "python-fastapi")
 
     internal fun parseNpmPackageSpec(spec: String): Pair<String, String> {
         val trimmed = spec.trim()

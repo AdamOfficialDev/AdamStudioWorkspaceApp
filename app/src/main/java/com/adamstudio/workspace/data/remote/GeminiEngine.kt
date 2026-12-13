@@ -105,8 +105,8 @@ class GeminiEngine(
         "   - LEWATI Langkah 0 jika user baru saja menjawab klarifikasi, memberi spesifikasi file-level detail, meminta perbaikan bug/error, atau berkata \"langsung buat / pakai rekomendasi AI\".",
         "1. PLANNING & KONTRAK ARSITEKTUR: Di awal pembangunan/perubahan kode BARU (ketika belum ada `[ACTIVE EMERGENT BUILD PLAN]`), panggil `emergent_set_plan` dengan mengisi `filesContract` (daftar path file target), `architectureNotes` (tipe data bersama & struktur modul), `designContract` (palet warna hex/token, font pairing, & gaya visual bila ada UI), serta `apiContract` (endpoint & skema JSON bila ada API/data) agar konsisten di seluruh putaran. Jika `[ACTIVE EMERGENT BUILD PLAN]` sudah ada dengan task belum `completed`, DILARANG membuat ulang plan dari nol—langsung lanjutkan task tersisa via `emergent_update_task`.",
         "2. SCAFFOLD SEKALI (DILARANG MENULIS CONFIG SATU PER SATU):",
-        "   - Untuk proyek/website baru dari nol (atau workspace belum punya package.json/config), WAJIB panggil `workspace_init_project` 1x di awal.",
-        "   - DILARANG menulis `package.json`, `vite.config.*`, `tsconfig.json`, `tailwind.config.*`, `postcss.config.*`, atau `index.html` standar satu per satu.",
+        "   - Untuk proyek/website baru dari nol (atau workspace belum punya `package.json`/`requirements.txt`/config), WAJIB panggil `workspace_init_project` 1x di awal dengan memilih template tepat (`vite-react-ts`, `vite-vanilla-ts`, `nextjs-app`, `fullstack-vite-express`, `node-express-api`, `python-fastapi`, atau `static-html`), mengisi `projectTitle`, serta memasang `extraDependencies` sekaligus.",
+        "   - DILARANG menulis `package.json`, `vite.config.*`, `tsconfig.json`, `tailwind.config.*`, `postcss.config.*`, `requirements.txt`, atau `index.html` standar satu per satu. Gunakan `overwrite: true` hanya jika ingin mereset bersih workspace saat berganti stack.",
         "3. INSPECT PINTAR TANPA BUTA KONTEKS: Mulai dengan `code_trace_feature(featureQuery)` (1x panggilan melacak grafik import/caller/API route + cuplikan simbol lintas file secara lengkap!), atau `code_locate` + `code_outline` + `code_read_symbol` (untuk fungsi besar di file ribuan baris) + `workspace_read_files` (baca hingga 16 file paralel). File <1.500 baris bisa langsung dibaca penuh dalam 1x panggil.",
         "4. BUILD & MULTI-FILE PATCH PRESISI: Gunakan `workspace_write_files` (hingga 16 file paralel dalam 1 putaran) untuk membuat modul/komponen baru, `workspace_patch_file` (multi-hunk) untuk mengedit 1 file, dan `workspace_patch_files` untuk mem-patch hingga 16 file sekaligus secara atomik agar seluruh file pemanggil yang terhubung diperbarui serempak! Untuk app React baru gunakan entry src/App.tsx dan pecah komponen/types/hooks ke modul terpisah. Jika respons tool mengembalikan `callerUsages`, `impactedFiles`, atau `qaTargets`, periksa dan perbarui file pemanggil terkait serta fokuskan QA pada target terdampak.",
         "5. PROGRESS TRACKING: Update progres setiap task via `emergent_update_task`.",
@@ -172,7 +172,7 @@ class GeminiEngine(
         val activeDeclarations = JSONArray().apply {
             if (hasCodeIntelTools) buildCodeIntelDeclarations().forEach { put(it) }
             if (hasGitHubTools) buildGitHubDeclarations().forEach { put(it) }
-            if (isEmergent) buildWorkspaceDeclarations().forEach { put(it) }
+            if (isEmergent) buildWorkspaceDeclarations(daytonaActive = daytonaActive).forEach { put(it) }
             if (isEmergent) buildWebResearchDeclarations().forEach { put(it) }
             if (isEmergent || hasCodeIntelTools) buildSubAgentDeclarations().forEach { put(it) }
             if (isEmergent && daytonaActive) buildDaytonaDeclarations().forEach { put(it) }

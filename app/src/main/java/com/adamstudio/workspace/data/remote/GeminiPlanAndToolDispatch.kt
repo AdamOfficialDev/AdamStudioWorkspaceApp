@@ -621,19 +621,34 @@ internal suspend fun GeminiEngine.executeAgentTool(
         }
 
         "workspace_init_project" -> {
-            val template = args.optString("template", "vite-react-ts").ifBlank { "vite-react-ts" }
+            val rawTemplate = args.optString("template", "vite-react-ts").ifBlank { "vite-react-ts" }
+            val template = WorkspaceEngine.normalizeTemplateId(rawTemplate)
             val projectTitle = args.optString("projectTitle").ifBlank { ws.plan?.title }
             val depsArr = args.optJSONArray("extraDependencies")
             val extraDeps = if (depsArr != null) {
-                (0 until depsArr.length()).mapNotNull { depsArr.optString(it).takeIf { s -> s.isNotBlank() } }
+                (0 until depsArr.length()).mapNotNull { depsArr.optString(it).trim().takeIf { s -> s.isNotBlank() } }
             } else {
                 emptyList()
             }
+            val depPattern = Regex("^[a-zA-Z0-9@/._^~>=<!-]+$")
+            val invalidDeps = extraDeps.filterNot { depPattern.matches(it) }
+            if (invalidDeps.isNotEmpty()) {
+                return AgentToolResult(
+                    false,
+                    JSONObject()
+                        .put("ok", false)
+                        .put("error", "Format extraDependencies tidak valid: ${invalidDeps.joinToString(", ")}")
+                        .put("summary", "extraDependencies tidak valid"),
+                )
+            }
             val installDeps = args.optBoolean("installDeps", true)
             val overwrite = args.optBoolean("overwrite", false)
+            val alreadyInitialized = ws.files.containsKey("package.json") || ws.files.containsKey("requirements.txt")
+            val daytonaActive = settings.daytonaApiKey.isNotBlank()
 
-            if (settings.daytonaApiKey.isNotBlank() && template.lowercase() !in setOf("static-html", "html", "vanilla")) {
-                onStatus("Scaffolding $template via CLI & npm di Daytona VM…")
+            var daytonaFailureMsg: String? = null
+            if (daytonaActive && template != "static-html") {
+                onStatus("Scaffolding $template via CLI & package manager di Daytona VM…")
                 val cliOut = daytonaClient.initTemplateInSandbox(
                     sandboxId = ws.daytonaSandboxId,
                     projectId = ws.projectId.orEmpty(),
@@ -642,15 +657,23 @@ internal suspend fun GeminiEngine.executeAgentTool(
                     port = ws.selectedPort,
                     extraDependencies = extraDeps,
                     installDeps = installDeps,
+                    overwrite = overwrite,
                     apiKey = settings.daytonaApiKey,
                     apiUrl = settings.daytonaApiUrl,
                 )
                 if (cliOut.ok && cliOut.files.isNotEmpty()) {
+                    val baseFiles = if (overwrite) {
+                        ws.files.filterKeys { k -> k.startsWith(".adam/") || k == "ADAM.md" || k == ".cursorrules" }
+                    } else {
+                        ws.files
+                    }
                     var nextWs = ws.copy(
                         daytonaSandboxId = cliOut.sandboxId,
                         vmBacked = true,
                         vmFileTree = cliOut.allPaths,
                         vmTotalFiles = cliOut.totalFiles,
+                        files = baseFiles,
+                        deletedPaths = if (overwrite) emptyList() else ws.deletedPaths,
                     )
                     val syncedPaths = mutableListOf<String>()
                     cliOut.files.forEach { (p, content) ->
@@ -662,20 +685,52 @@ internal suspend fun GeminiEngine.executeAgentTool(
                     }
                     onWorkspaceUpdate(nextWs)
                     checkpointStore?.saveCheckpoint("init-$template", nextWs, autoCreated = true)
-                    return okRes(
+                    val resp = JSONObject()
+                        .put("ok", true)
+                        .put("mode", "daytona-cli")
+                        .put("template", template)
+                        .put("installDeps", installDeps)
+                        .put("overwrite", overwrite)
+                        .put("files", JSONArray(syncedPaths))
+                        .put("totalVmFiles", cliOut.totalFiles)
+                        .put("summary", cliOut.message ?: "Scaffolded $template (${syncedPaths.size} file)")
+                    if (!overwrite && alreadyInitialized) {
+                        resp.put("alreadyInitialized", true)
+                        resp.put("hint", "Workspace sudah berisi proyek; hanya file yang belum ada yang ditambahkan (gunakan overwrite=true untuk reset).")
+                    }
+                    return okRes(resp)
+                }
+                val errOutput = cliOut.output.orEmpty()
+                val errMsg = cliOut.message ?: "Scaffolding CLI di Daytona gagal"
+                val isPackageSpecFailure = extraDeps.isNotEmpty() && Regex(
+                    """(E404|ETARGET|ERESOLVE|404 Not Found|No matching distribution|Could not find a version)""",
+                    RegexOption.IGNORE_CASE,
+                ).containsMatchIn(errOutput + "\n" + errMsg)
+                if (isPackageSpecFailure) {
+                    return AgentToolResult(
+                        false,
                         JSONObject()
-                            .put("ok", true)
+                            .put("ok", false)
                             .put("mode", "daytona-cli")
                             .put("template", template)
-                            .put("files", JSONArray(syncedPaths))
-                            .put("totalVmFiles", cliOut.totalFiles)
-                            .put("summary", cliOut.message ?: "Scaffolded $template (${syncedPaths.size} file)"),
+                            .put("error", "Gagal memasang paket saat scaffolding: $errMsg")
+                            .put("output", errOutput.takeLast(1800))
+                            .put("summary", "Paket extraDependencies gagal dipasang"),
                     )
                 }
+                daytonaFailureMsg = errMsg
             }
 
+            val baseWs = if (overwrite) {
+                ws.copy(
+                    files = ws.files.filterKeys { k -> k.startsWith(".adam/") || k == "ADAM.md" || k == ".cursorrules" },
+                    deletedPaths = emptyList(),
+                )
+            } else {
+                ws
+            }
             val (nextWs, addedPaths) = WorkspaceEngine.initProjectTemplate(
-                ws = ws,
+                ws = baseWs,
                 template = template,
                 projectTitle = projectTitle,
                 port = ws.selectedPort,
@@ -684,20 +739,33 @@ internal suspend fun GeminiEngine.executeAgentTool(
             )
             onWorkspaceUpdate(nextWs)
             checkpointStore?.saveCheckpoint("init-$template", nextWs, autoCreated = true)
-            okRes(
-                JSONObject()
-                    .put("ok", true)
-                    .put("mode", "instant-template")
-                    .put("template", template)
-                    .put("files", JSONArray(addedPaths))
-                    .put("summary", "Init $template (${addedPaths.size} file)"),
-            )
+            val resp = JSONObject()
+                .put("ok", true)
+                .put("mode", "instant-template")
+                .put("template", template)
+                .put("installDeps", false)
+                .put("overwrite", overwrite)
+                .put("files", JSONArray(addedPaths))
+                .put("summary", "Init $template (${addedPaths.size} file)")
+            if (!overwrite && alreadyInitialized) {
+                resp.put("alreadyInitialized", true)
+            }
+            if (daytonaFailureMsg != null) {
+                resp.put("fallbackFromDaytona", true)
+                resp.put("daytonaError", daytonaFailureMsg)
+                resp.put("warning", "Daytona CLI gagal ($daytonaFailureMsg); fallback ke instant-template lokal.")
+            } else if (!daytonaActive && template in setOf("nextjs-app", "fullstack-vite-express", "node-express-api", "python-fastapi")) {
+                resp.put("warning", "Daytona VM belum aktif — template '$template' membutuhkan Daytona VM atau ekspor proyek untuk dijalankan penuh (WebView lokal hanya menjalankan React SPA/HTML statis).")
+            }
+            okRes(resp)
         }
 
         "workspace_write_file" -> {
             val p = WorkspaceEngine.normalizeWorkspacePath(args.optString("path"))
             val content = args.optString("content")
             if (p.isBlank()) return AgentToolResult(false, JSONObject().put("error", "Path file wajib diisi."))
+            val isManualConfigBeforeInit = !ws.files.containsKey("package.json") && !ws.files.containsKey("requirements.txt") &&
+                p in setOf("package.json", "vite.config.ts", "vite.config.js", "tsconfig.json", "tailwind.config.js", "postcss.config.js")
             val nextWs = WorkspaceEngine.upsertWorkspaceFile(ws, p, content)
             onWorkspaceUpdate(nextWs)
             val impacted = WorkspaceToolHelpers.findFileDependents(nextWs.files, listOf(p))[p].orEmpty()
@@ -714,6 +782,9 @@ internal suspend fun GeminiEngine.executeAgentTool(
             if (callerRefs.isNotEmpty()) resp.put("callerUsages", JSONArray(callerRefs))
             if (qaTargets.isNotEmpty()) resp.put("qaTargets", JSONArray(qaTargets))
             if (inlineIssues.isNotEmpty()) resp.put("inlineWarnings", JSONArray(inlineIssues))
+            if (isManualConfigBeforeInit) {
+                resp.put("scaffoldHint", "Untuk proyek baru, gunakan `workspace_init_project` sekali di awal agar seluruh konfigurasi & dependensi tersinkron otomatis.")
+            }
             okRes(resp)
         }
 
@@ -722,6 +793,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
             if (arr.length() == 0) {
                 return AgentToolResult(false, JSONObject().put("error", "Parameter 'files' tidak boleh kosong."))
             }
+            val wasUninitialized = !ws.files.containsKey("package.json") && !ws.files.containsKey("requirements.txt")
             var nextWs = ws
             val writtenPaths = mutableListOf<String>()
             val skippedPaths = mutableListOf<String>()
@@ -773,6 +845,9 @@ internal suspend fun GeminiEngine.executeAgentTool(
             if (qaTargets.isNotEmpty()) resp.put("qaTargets", JSONArray(qaTargets))
             if (inlineWarnings.isNotEmpty()) {
                 resp.put("inlineWarnings", JSONArray(inlineWarnings.distinct().take(12)))
+            }
+            if (wasUninitialized && writtenPaths.any { it in setOf("package.json", "vite.config.ts", "vite.config.js", "tsconfig.json", "tailwind.config.js", "postcss.config.js") }) {
+                resp.put("scaffoldHint", "Untuk proyek baru, gunakan `workspace_init_project` sekali di awal agar seluruh konfigurasi & dependensi tersinkron otomatis.")
             }
             if (skippedPaths.isNotEmpty()) {
                 resp.put("truncated", true)
@@ -964,8 +1039,9 @@ internal suspend fun GeminiEngine.executeAgentTool(
             var buildCheckPassed = true
             var vmBuildOutput = ""
             var bundleReport = WorkspaceToolHelpers.ProductionBundleReport()
-            if (staticOk && daytonaActive && workingWs.files.containsKey("package.json")) {
-                onStatus("Menjalankan verifikasi tsc, lint & build di Daytona VM…")
+            val hasPkgOrReq = workingWs.files.containsKey("package.json") || workingWs.files.containsKey("requirements.txt")
+            if (staticOk && daytonaActive && hasPkgOrReq) {
+                onStatus("Menjalankan verifikasi typecheck, lint & build di Daytona VM…")
                 val runBuildRes = runCatching {
                     val sbId = daytonaClient.ensureSandbox(workingWs.daytonaSandboxId, workingWs.projectId.orEmpty(), settings.daytonaApiKey, settings.daytonaApiUrl).getOrThrow()
                     val filesToSync = WorkspaceEngine.scaffoldRunnableProjectFiles(workingWs.files, workingWs.plan?.title, port = workingWs.selectedPort)
@@ -980,11 +1056,26 @@ internal suspend fun GeminiEngine.executeAgentTool(
                     )
                     val pathBootstrap = "export PATH=\"/usr/local/bin:\${'$'}HOME/.local/bin:\${'$'}PATH\"; " +
                         "if ! command -v node >/dev/null 2>&1 && [ -s \"\${'$'}HOME/.nvm/nvm.sh\" ]; then . \"\${'$'}HOME/.nvm/nvm.sh\" >/dev/null 2>&1 || true; fi"
-                    val verifyCmd = """
+                    val verifyCmd = if (!workingWs.files.containsKey("package.json") && workingWs.files.containsKey("requirements.txt")) {
+                        """
+$pathBootstrap
+cd ${'$'}HOME/adam-app
+if command -v python3 >/dev/null 2>&1; then
+  python3 -m compileall -q . 2>&1 || exit 2
+fi
+echo "__ADAM_VERIFY_BUILD_OK__"
+""".trimIndent()
+                    } else {
+                        """
 $pathBootstrap
 cd ${'$'}HOME/adam-app
 ${buildVmNpmSyncSnippet()}
-if [ -f tsconfig.json ] && [ -x ./node_modules/.bin/tsc ]; then
+if [ -f tsconfig.app.json ] && [ -x ./node_modules/.bin/tsc ]; then
+  ./node_modules/.bin/tsc -p tsconfig.app.json --noEmit 2>&1 || exit 2
+  if [ -f tsconfig.node.json ]; then
+    ./node_modules/.bin/tsc -p tsconfig.node.json --noEmit 2>&1 || exit 2
+  fi
+elif [ -f tsconfig.json ] && [ -x ./node_modules/.bin/tsc ]; then
   ./node_modules/.bin/tsc --noEmit 2>&1 || exit 2
 fi
 if [ -x ./node_modules/.bin/eslint ] && ls eslint.config.* .eslintrc* >/dev/null 2>&1; then
@@ -998,6 +1089,7 @@ if node -e "const p=JSON.parse(require('fs').readFileSync('package.json','utf8')
 fi
 echo "__ADAM_VERIFY_BUILD_OK__"
 """.trimIndent()
+                    }
                     val exec = daytonaClient.execCommand(
                         sandboxId = sbId,
                         toolboxBaseUrl = tb,
@@ -1317,9 +1409,16 @@ echo "__ADAM_VERIFY_BUILD_OK__"
                 buildString {
                     appendLine(pathBootstrap)
                     appendLine("cd ${'$'}HOME/adam-app")
+                    appendLine(
+                        "if [ ! -f package.json ] && [ -f requirements.txt ]; then " +
+                            "PY_BIN=\"\${'$'}([ -x .venv/bin/python ] && echo .venv/bin/python || command -v python3 || command -v python)\"; " +
+                            (if (runTsc || runLint || runBuild) "\"${'$'}PY_BIN\" -m compileall -q . 2>&1 || exit 2; " else "") +
+                            (if (runTest) "if [ -x .venv/bin/pytest ] || command -v pytest >/dev/null 2>&1; then ( .venv/bin/pytest -q 2>&1 || pytest -q 2>&1 ) || exit 4; else echo 'NO_PYTEST'; fi; " else "") +
+                            "echo \"__ADAM_CHECK_OK__\"; exit 0; fi"
+                    )
                     appendLine(buildVmNpmSyncSnippet())
                     if (runTsc) {
-                        appendLine("if [ -f tsconfig.json ] && [ -x ./node_modules/.bin/tsc ]; then ./node_modules/.bin/tsc --noEmit 2>&1 || exit 2; fi")
+                        appendLine("if [ -f tsconfig.app.json ] && [ -x ./node_modules/.bin/tsc ]; then ./node_modules/.bin/tsc -p tsconfig.app.json --noEmit 2>&1 || exit 2; if [ -f tsconfig.node.json ]; then ./node_modules/.bin/tsc -p tsconfig.node.json --noEmit 2>&1 || exit 2; fi; elif [ -f tsconfig.json ] && [ -x ./node_modules/.bin/tsc ]; then ./node_modules/.bin/tsc --noEmit 2>&1 || exit 2; fi")
                     }
                     if (runLint) {
                         appendLine("if [ -x ./node_modules/.bin/eslint ] && ls eslint.config.* .eslintrc* >/dev/null 2>&1; then ./node_modules/.bin/eslint . --quiet --format unix 2>&1 || exit 5; elif node -e \"const p=JSON.parse(require('fs').readFileSync('package.json','utf8'));process.exit(p.scripts&&p.scripts.lint?0:1)\" 2>/dev/null; then npm run lint 2>&1 || exit 5; fi")

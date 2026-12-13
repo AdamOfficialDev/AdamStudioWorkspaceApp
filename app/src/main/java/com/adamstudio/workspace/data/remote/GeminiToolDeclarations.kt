@@ -102,15 +102,26 @@ internal fun buildCodeIntelDeclarations(): List<JSONObject> = listOf(
     ),
 )
 
-internal fun buildWorkspaceDeclarations(): List<JSONObject> = listOf(
-    toolDecl("emergent_ask_clarification", "Tampilkan kartu pertanyaan interaktif + rekomendasi AI.", """{"type":"OBJECT","properties":{"title":{"type":"STRING"},"subtitle":{"type":"STRING"},"recommendation":{"type":"STRING"},"questions":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"id":{"type":"STRING"},"question":{"type":"STRING"},"type":{"type":"STRING"},"placeholder":{"type":"STRING"},"allowCustomInput":{"type":"BOOLEAN"},"options":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"id":{"type":"STRING"},"label":{"type":"STRING"},"description":{"type":"STRING"},"recommended":{"type":"BOOLEAN"}},"required":["id","label"]}}},"required":["id","question","type"]}}},"required":["title","questions"]}"""),
-    toolDecl(
-        "emergent_set_plan",
-        "Tetapkan Blueprint Plan, kontrak arsitektur (filesContract, architectureNotes, designContract, apiContract), dan daftar task di Emergent Plan Card (gunakan mode='merge' saat menambah task lanjutan tanpa mereset tahap yang sudah selesai).",
-        """{"type":"OBJECT","properties":{"title":{"type":"STRING"},"summary":{"type":"STRING"},"mode":{"type":"STRING","enum":["merge","replace"]},"stack":{"type":"ARRAY","items":{"type":"STRING"}},"filesContract":{"type":"ARRAY","items":{"type":"STRING"},"description":"Daftar path file target yang akan dibuat/diubah agar konsisten antar putaran."},"architectureNotes":{"type":"STRING","description":"Kontrak tipe data bersama, struktur state/rute, & struktur modul."},"designContract":{"type":"STRING","description":"Kontrak visual permanen: palet warna hex/token, font pairing, tema terang/gelap, gaya kartu & layout agar konsisten di seluruh putaran."},"apiContract":{"type":"STRING","description":"Kontrak endpoint REST/API, skema request/response JSON, & model data backend-frontend."},"status":{"type":"STRING","enum":["planning","building","verifying","ready","error"]},"tasks":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"id":{"type":"STRING"},"title":{"type":"STRING"},"status":{"type":"STRING","enum":["pending","in_progress","completed","failed"]},"detail":{"type":"STRING"}},"required":["id","title","status"]}}},"required":["title","summary","tasks"]}""",
-    ),
-    toolDecl("emergent_update_task", "Update status satu task di Emergent Plan Card.", """{"type":"OBJECT","properties":{"taskId":{"type":"STRING"},"status":{"type":"STRING","enum":["pending","in_progress","completed","failed"]},"planStatus":{"type":"STRING","enum":["planning","building","verifying","ready","error"]},"detail":{"type":"STRING"}},"required":["taskId","status"]}"""),
-    toolDecl("workspace_init_project", "Scaffold proyek baru sekaligus dalam 1 langkah (via CLI resmi di Daytona atau template instan). Gunakan ini daripada menulis package.json/vite.config/tsconfig satu per satu.", """{"type":"OBJECT","properties":{"template":{"type":"STRING","enum":["vite-react-ts","vite-vanilla-ts","nextjs-app","node-express-api","static-html"]},"projectTitle":{"type":"STRING"},"extraDependencies":{"type":"ARRAY","items":{"type":"STRING"}},"installDeps":{"type":"BOOLEAN"},"overwrite":{"type":"BOOLEAN"}},"required":["template"]}"""),
+internal fun buildWorkspaceDeclarations(daytonaActive: Boolean = true): List<JSONObject> {
+    val initTemplateEnum = if (daytonaActive) {
+        """["vite-react-ts","vite-vanilla-ts","nextjs-app","fullstack-vite-express","node-express-api","python-fastapi","static-html"]"""
+    } else {
+        """["vite-react-ts","vite-vanilla-ts","static-html"]"""
+    }
+    val initDesc = if (daytonaActive) {
+        "Scaffold proyek baru sekaligus dalam 1 langkah via CLI resmi di Daytona (npm/pip) atau template instan. Mendukung SPA (`vite-react-ts`, `vite-vanilla-ts`, `static-html`), SSR (`nextjs-app`), fullstack (`fullstack-vite-express`), dan backend API (`node-express-api`, `python-fastapi`). Gunakan ini daripada menulis package.json/vite.config/tsconfig/requirements.txt satu per satu."
+    } else {
+        "Scaffold proyek client-side baru sekaligus dalam 1 langkah (template instan WebView lokal: `vite-react-ts`, `vite-vanilla-ts`, `static-html`; template fullstack/Next.js/backend butuh DAYTONA_API_KEY). Gunakan ini daripada menulis package.json/vite.config/tsconfig satu per satu."
+    }
+    return listOf(
+        toolDecl("emergent_ask_clarification", "Tampilkan kartu pertanyaan interaktif + rekomendasi AI.", """{"type":"OBJECT","properties":{"title":{"type":"STRING"},"subtitle":{"type":"STRING"},"recommendation":{"type":"STRING"},"questions":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"id":{"type":"STRING"},"question":{"type":"STRING"},"type":{"type":"STRING"},"placeholder":{"type":"STRING"},"allowCustomInput":{"type":"BOOLEAN"},"options":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"id":{"type":"STRING"},"label":{"type":"STRING"},"description":{"type":"STRING"},"recommended":{"type":"BOOLEAN"}},"required":["id","label"]}}},"required":["id","question","type"]}}},"required":["title","questions"]}"""),
+        toolDecl(
+            "emergent_set_plan",
+            "Tetapkan Blueprint Plan, kontrak arsitektur (filesContract, architectureNotes, designContract, apiContract), dan daftar task di Emergent Plan Card (gunakan mode='merge' saat menambah task lanjutan tanpa mereset tahap yang sudah selesai).",
+            """{"type":"OBJECT","properties":{"title":{"type":"STRING"},"summary":{"type":"STRING"},"mode":{"type":"STRING","enum":["merge","replace"]},"stack":{"type":"ARRAY","items":{"type":"STRING"}},"filesContract":{"type":"ARRAY","items":{"type":"STRING"},"description":"Daftar path file target yang akan dibuat/diubah agar konsisten antar putaran."},"architectureNotes":{"type":"STRING","description":"Kontrak tipe data bersama, struktur state/rute, & struktur modul."},"designContract":{"type":"STRING","description":"Kontrak visual permanen: palet warna hex/token, font pairing, tema terang/gelap, gaya kartu & layout agar konsisten di seluruh putaran."},"apiContract":{"type":"STRING","description":"Kontrak endpoint REST/API, skema request/response JSON, & model data backend-frontend."},"status":{"type":"STRING","enum":["planning","building","verifying","ready","error"]},"tasks":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"id":{"type":"STRING"},"title":{"type":"STRING"},"status":{"type":"STRING","enum":["pending","in_progress","completed","failed"]},"detail":{"type":"STRING"}},"required":["id","title","status"]}}},"required":["title","summary","tasks"]}""",
+        ),
+        toolDecl("emergent_update_task", "Update status satu task di Emergent Plan Card.", """{"type":"OBJECT","properties":{"taskId":{"type":"STRING"},"status":{"type":"STRING","enum":["pending","in_progress","completed","failed"]},"planStatus":{"type":"STRING","enum":["planning","building","verifying","ready","error"]},"detail":{"type":"STRING"}},"required":["taskId","status"]}"""),
+        toolDecl("workspace_init_project", initDesc, """{"type":"OBJECT","properties":{"template":{"type":"STRING","enum":$initTemplateEnum,"description":"Pilih template sesuai arsitektur proyek."},"projectTitle":{"type":"STRING","description":"Judul proyek untuk <title>, SEO, dan metadata."},"extraDependencies":{"type":"ARRAY","items":{"type":"STRING"},"description":"Daftar paket tambahan npm/pip yang dipasang otomatis saat scaffold (mis. ['recharts','zustand'] atau ['pydantic','sqlalchemy'])."},"installDeps":{"type":"BOOLEAN","description":"Default true: jalankan npm/pip install di Daytona VM saat init."},"overwrite":{"type":"BOOLEAN","description":"Default false: hanya isi file yang belum ada. Set true untuk reset bersih file proyek saat ganti stack/template (mempertahankan ADAM.md/.adam)."}},"required":["template"]}"""),
     toolDecl("workspace_list_files", "Daftar file di Emergent Virtual Workspace.", """{"type":"OBJECT","properties":{"dir":{"type":"STRING"},"query":{"type":"STRING"}}}"""),
     toolDecl("workspace_file_outline", "Ekstrak daftar simbol & rentang nomor baris (Lstart-Lend) dari file (termasuk file VM & GitHub).", """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"query":{"type":"STRING"}},"required":["path"]}"""),
     toolDecl("workspace_read_file", "Membaca file utuh (hingga 1.500 baris sekaligus) atau rentang startLine/endLine spesifik dengan nomor baris.", """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"startLine":{"type":"INTEGER"},"endLine":{"type":"INTEGER"}},"required":["path"]}"""),
@@ -159,12 +170,13 @@ internal fun buildWorkspaceDeclarations(): List<JSONObject> = listOf(
         "Simpan keputusan arsitektur, konvensi kode, command build/test terverifikasi, atau catatan perbaikan bug ke ADAM.md dan .adam/memory.json agar diingat di sesi berikutnya.",
         """{"type":"OBJECT","properties":{"category":{"type":"STRING","enum":["architecture","conventions","commands","known_issues"],"description":"Kategori memori proyek."},"note":{"type":"STRING","description":"Ringkasan keputusan/konvensi/fix yang ringkas dan faktual."},"verifiedCommand":{"type":"STRING","description":"Opsional: command terminal yang sudah terbukti berjalan (mis. 'npm run test')."}},"required":["category","note"]}""",
     ),
-    toolDecl(
-        "workspace_self_review",
-        "Audit kesiapan pra-delivery (skor 0-100): kelengkapan filesContract, ketercakupan apiContract, dependensi di package.json, modul orphan/belum terhubung, serta higiene state error/loading UI.",
-        """{"type":"OBJECT","properties":{}}""",
-    ),
-)
+        toolDecl(
+            "workspace_self_review",
+            "Audit kesiapan pra-delivery (skor 0-100): kelengkapan filesContract, ketercakupan apiContract, dependensi di package.json, modul orphan/belum terhubung, serta higiene state error/loading UI.",
+            """{"type":"OBJECT","properties":{}}""",
+        ),
+    )
+}
 
 internal fun buildGitHubDeclarations(): List<JSONObject> = listOf(
     toolDecl("github_list_files", "Daftar file di GitHub repo terhubung.", """{"type":"OBJECT","properties":{"prefix":{"type":"STRING"}}}"""),

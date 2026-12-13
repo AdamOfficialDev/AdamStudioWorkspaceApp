@@ -381,15 +381,40 @@ internal suspend fun DaytonaClient.deployAndPreviewImpl(
         }
         val appDir = "\$HOME/adam-app"
         val pkgContent = files.firstOrNull { it.first == "package.json" }?.second.orEmpty()
-        val isStaticOnly = pkgContent.contains("\"npx -y serve") ||
-            pkgContent.contains("\"npx serve") ||
-            (!pkgContent.contains("vite") && !pkgContent.contains("next") && !pkgContent.contains("astro") && !pkgContent.contains("react") && files.any { it.first.endsWith(".html") })
+        val reqContent = files.firstOrNull { it.first == "requirements.txt" }?.second.orEmpty()
+        val isPythonProject = pkgContent.isBlank() && (reqContent.isNotBlank() || files.any { it.first.endsWith(".py", ignoreCase = true) })
+        val isStaticOnly = !isPythonProject && (
+            pkgContent.contains("\"npx -y serve") ||
+                pkgContent.contains("\"npx serve") ||
+                (!pkgContent.contains("vite") && !pkgContent.contains("next") && !pkgContent.contains("astro") && !pkgContent.contains("react") && !pkgContent.contains("express") && files.any { it.first.endsWith(".html") })
+            )
 
         val pathBootstrap = "export PATH=\"/usr/local/bin:\${'$'}HOME/.local/bin:\${'$'}PATH\"; " +
             "if ! command -v node >/dev/null 2>&1 && [ -s \"\${'$'}HOME/.nvm/nvm.sh\" ]; then . \"\${'$'}HOME/.nvm/nvm.sh\" >/dev/null 2>&1 || true; fi"
 
         var installOutput = ""
-        if (pkgContent.isNotBlank() && !isStaticOnly) {
+        if (isPythonProject && reqContent.isNotBlank()) {
+            val pyInstCmd = """
+$pathBootstrap
+cd $appDir
+NEW_HASH="$(sha256sum requirements.txt 2>/dev/null | awk '{print $1}')"
+OLD_HASH="$(cat .adam-req-hash 2>/dev/null || echo '')"
+if [ ! -d .venv ] || [ "${'$'}NEW_HASH" != "${'$'}OLD_HASH" ]; then
+  if command -v python3 >/dev/null 2>&1; then
+    (python3 -m venv .venv && .venv/bin/pip install --no-cache-dir -r requirements.txt 2>&1) || pip3 install --no-cache-dir -r requirements.txt 2>&1 || exit 1
+    printf '%s' "${'$'}NEW_HASH" > .adam-req-hash
+  else
+    echo "python3 tidak ditemukan di Daytona VM" && exit 1
+  fi
+fi
+""".trimIndent()
+            val instRes = execCommand(sbId, tb, pyInstCmd, timeoutSec = 240, apiKey = apiKey, apiUrl = apiUrl)
+            tb = instRes.toolboxBaseUrl
+            installOutput = instRes.output
+            if (instRes.exitCode != 0) {
+                return DaytonaDeployResult(false, sbId, message = "Install Python dependencies gagal di Daytona.", output = instRes.output)
+            }
+        } else if (pkgContent.isNotBlank() && !isStaticOnly) {
             val installCmd = """
 $pathBootstrap
 cd $appDir
@@ -461,6 +486,11 @@ fi
             "await s.listen(); s.printUrls?.();"
 
         val runExpr = when {
+            isPythonProject -> {
+                val pyModule = if (files.any { it.first == "app/main.py" }) "app.main:app" else "main:app"
+                "if [ -x ./.venv/bin/uvicorn ]; then exec ./.venv/bin/uvicorn $pyModule --host 0.0.0.0 --port $port; " +
+                    "else exec python3 -m uvicorn $pyModule --host 0.0.0.0 --port $port; fi"
+            }
             isStaticOnly ->
                 "if command -v python3 >/dev/null 2>&1; then exec python3 -m http.server $port --bind 0.0.0.0; else exec npx -y serve -l tcp://0.0.0.0:$port .; fi"
             isViteProject && usePreviewBundleServer ->
@@ -477,7 +507,7 @@ fi
             pkgContent.contains("\"astro\"") ->
                 "exec npx astro dev --host 0.0.0.0 --port $port"
             else ->
-                "PORT=$port HOST=0.0.0.0 exec npm run dev"
+                "PORT=$port HOST=0.0.0.0 API_PORT=${if (port == 3001) 3002 else 3001} exec npm run dev"
         }
 
         val probeExpr = "if command -v curl >/dev/null 2>&1; then curl -fsS -o /dev/null http://127.0.0.1:$port; " +
@@ -712,6 +742,7 @@ internal suspend fun DaytonaClient.initTemplateInSandboxImpl(
     port: Int = 5173,
     extraDependencies: List<String> = emptyList(),
     installDeps: Boolean = true,
+    overwrite: Boolean = false,
     apiKey: String,
     apiUrl: String? = null,
 ): DaytonaCloneResult {
@@ -720,81 +751,227 @@ internal suspend fun DaytonaClient.initTemplateInSandboxImpl(
         val sbId = ensureSandbox(sandboxId, projectId, apiKey, apiUrl).getOrThrow().also { ensuredSbId = it }
         var tb = resolveToolboxBaseUrl(sbId, apiKey, apiUrl)
         val safePort = port.coerceIn(1024, 65535)
-        val normTemplate = template.trim().lowercase().ifBlank { "vite-react-ts" }
+        val safeApiPort = if (safePort == 3001) 3002 else 3001
+        val normTemplate = com.adamstudio.workspace.domain.WorkspaceEngine.normalizeTemplateId(template)
         val title = projectTitle?.trim()?.takeIf { it.isNotBlank() } ?: "Emergent App"
         val slug = title.lowercase().replace(Regex("[^a-z0-9-]+"), "-").trim('-').ifBlank { "adam-emergent-app" }
         val safeExtraDeps = extraDependencies
             .map { it.trim() }
-            .filter { it.matches(Regex("^[a-zA-Z0-9@/._^~-]+$")) }
-        val extraDepsJoined = safeExtraDeps.joinToString(" ") { shellQuote(it) }
+            .filter { it.matches(Regex("^[a-zA-Z0-9@/._^~>=<!-]+$")) }
+        val extraDepsMapJson = JSONObject().apply {
+            safeExtraDeps.forEach { raw ->
+                val (name, ver) = com.adamstudio.workspace.domain.WorkspaceEngine.parseNpmPackageSpec(raw)
+                if (name.isNotBlank()) put(name, ver)
+            }
+        }
+        val extraDepsMapB64 = toB64(extraDepsMapJson.toString())
+        val slugB64 = toB64(slug)
+        val titleB64 = toB64(title)
         val pidB64 = toB64(projectId)
+        val overwriteFlag = if (overwrite) "1" else "0"
+        val installFlag = if (installDeps) "1" else "0"
 
-        val script = when (normTemplate) {
-            "vite-vanilla-ts", "vite-ts", "vanilla-ts" -> {
-                val installExtra = if (installDeps && extraDepsJoined.isNotBlank()) "npm install --no-audit --no-fund $extraDepsJoined" else ":"
-                val installBase = if (installDeps) "npm install --no-audit --no-fund && $installExtra" else ":"
-                """
+        val patchPkgJs = """
+const fs=require('fs');
+const extra=JSON.parse(Buffer.from('$extraDepsMapB64','base64').toString('utf8'));
+const slug=Buffer.from('$slugB64','base64').toString('utf8');
+const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));
+pkg.name=slug;
+pkg.dependencies=Object.assign({},pkg.dependencies||{},extra);
+fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');
+""".trimIndent().replace("\n", "")
+        val patchPkgB64 = toB64(patchPkgJs)
+
+        val patchTsAliasJs = """
+const fs=require('fs');
+for (const f of ['tsconfig.app.json','tsconfig.json']) {
+  if (!fs.existsSync(f)) continue;
+  try {
+    const raw=fs.readFileSync(f,'utf8').replace(/\/\*[\s\S]*?\*\//g,'').replace(/^\s*\/\/.*$/gm,'');
+    const cfg=JSON.parse(raw);
+    if (cfg.compilerOptions) {
+      cfg.compilerOptions.baseUrl='.';
+      cfg.compilerOptions.paths=Object.assign({},cfg.compilerOptions.paths||{},{'@/*':['./src/*']});
+      fs.writeFileSync(f,JSON.stringify(cfg,null,2)+'\n');
+    }
+  } catch(_) {}
+}
+""".trimIndent().replace("\n", "")
+        val patchTsAliasB64 = toB64(patchTsAliasJs)
+
+        val patchViteHtmlB64 = toB64(
+            """<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="${title.replace("\"", "&quot;")} — aplikasi web modern dengan UI presisi, UX responsif, dan performa tinggi." />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <title>${title.replace("<", "&lt;")}</title>
+  </head>
+  <body class="antialiased">
+    <div id="${if (normTemplate == "vite-vanilla-ts") "app" else "root"}"></div>
+    <script type="module" src="/src/${if (normTemplate == "vite-vanilla-ts") "main.ts" else "main.tsx"}"></script>
+  </body>
+</html>
+"""
+        )
+
+        val gitignoreB64 = toB64("node_modules/\ndist/\nbuild/\n.next/\nout/\n.venv/\n__pycache__/\n.env\n.env.local\n.DS_Store\n")
+
+        val commonHeader = """
+set -e
+export CI=true
 export PATH="/usr/local/bin:${'$'}HOME/.local/bin:${'$'}PATH"
-if [ -s "${'$'}HOME/.nvm/nvm.sh" ]; then . "${'$'}HOME/.nvm/nvm.sh" >/dev/null 2>&1 || true; fi
+if ! command -v node >/dev/null 2>&1 && [ -s "${'$'}HOME/.nvm/nvm.sh" ]; then . "${'$'}HOME/.nvm/nvm.sh" >/dev/null 2>&1 || true; fi
 APP_DIR="${'$'}HOME/adam-app"
+STAGE_DIR="${'$'}HOME/.adam-stage-${'$'}$"
+cleanup() { rm -rf "${'$'}STAGE_DIR"; }
+trap cleanup EXIT
+rm -rf "${'$'}STAGE_DIR"
 mkdir -p "${'$'}APP_DIR"
-TMP_DIR="/tmp/adam-vite-${'$'}$"
-rm -rf "${'$'}TMP_DIR"
-npx --yes create-vite@latest "${'$'}TMP_DIR" --template vanilla-ts
-cp -rn "${'$'}TMP_DIR"/. "${'$'}APP_DIR/"
-rm -rf "${'$'}TMP_DIR"
+""".trimIndent()
+
+        val finalizeStage = """
+if [ "$overwriteFlag" = "1" ]; then
+  find "${'$'}APP_DIR" -mindepth 1 -maxdepth 1 ! -name '.adam-project-id' -exec rm -rf {} +
+  cp -rf "${'$'}STAGE_DIR"/. "${'$'}APP_DIR/"
+else
+  cp -rn "${'$'}STAGE_DIR"/. "${'$'}APP_DIR/"
+fi
 cd "${'$'}APP_DIR"
 if [ -n "$pidB64" ]; then printf '%s' '$pidB64' | base64 -d > .adam-project-id; fi
+if [ -f package.json ]; then sha256sum package.json | awk '{print ${'$'}1}' > .adam-pkg-hash; fi
+if [ -f requirements.txt ]; then sha256sum requirements.txt | awk '{print ${'$'}1}' > .adam-req-hash; fi
+""".trimIndent()
+
+        val npmInstallSnippet = """
+if [ "$installFlag" = "1" ]; then
+  (npm install --no-audit --no-fund --prefer-offline 2>&1 || npm install --no-audit --no-fund --legacy-peer-deps 2>&1) || exit 1
+fi
+""".trimIndent()
+
+        val script = when (normTemplate) {
+            "vite-vanilla-ts" -> """
+$commonHeader
+npx --yes create-vite@5.5.5 "${'$'}STAGE_DIR" --template vanilla-ts </dev/null
+cd "${'$'}STAGE_DIR"
+node -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));pkg.scripts=Object.assign({},pkg.scripts,{dev:'vite --host 0.0.0.0 --port $safePort',build:'tsc --noEmit && vite build',preview:'vite preview --host 0.0.0.0 --port $safePort'});pkg.devDependencies=Object.assign({},pkg.devDependencies||{},{'@types/node':'^22.9.0'});fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
+printf '%s' '$patchPkgB64' | base64 -d | node -
+printf '%s' '$patchTsAliasB64' | base64 -d | node -
 cat > vite.config.ts <<'EOF'
 import { defineConfig } from 'vite';
+import path from 'path';
 
 export default defineConfig({
+  resolve: { alias: { '@': path.resolve(__dirname, './src') } },
   server: { host: '0.0.0.0', port: $safePort, allowedHosts: true },
   preview: { host: '0.0.0.0', port: $safePort, allowedHosts: true },
 });
 EOF
-$installBase
-if [ -f package.json ]; then sha256sum package.json | awk '{print ${'$'}1}' > .adam-pkg-hash; fi
+printf '%s' '$patchViteHtmlB64' | base64 -d > index.html
+printf '%s' '$gitignoreB64' | base64 -d > .gitignore
+$npmInstallSnippet
+$finalizeStage
+""".trimIndent()
+
+            "nextjs-app" -> {
+                val skipInstFlag = if (installDeps) "" else "--skip-install"
+                """
+$commonHeader
+npx --yes create-next-app@15.1.7 "${'$'}STAGE_DIR" --ts --tailwind --eslint --app --src-dir --import-alias "@/*" --use-npm --no-git --yes $skipInstFlag </dev/null
+cd "${'$'}STAGE_DIR"
+printf '%s' '$patchPkgB64' | base64 -d | node -
+node -e "const fs=require('fs');const title=Buffer.from('$titleB64','base64').toString('utf8');const p='src/app/layout.tsx';if(fs.existsSync(p)){let s=fs.readFileSync(p,'utf8');s=s.replace(/title:\s*['\"][^'\"]*['\"]/,'title: '+JSON.stringify(title)).replace(/lang=['\"]en['\"]/,'lang=\"id\"');fs.writeFileSync(p,s);}"
+printf '%s' '$gitignoreB64' | base64 -d > .gitignore
+if [ "$installFlag" = "1" ] && [ -s package.json ]; then
+  if [ ! -d node_modules ] || [ "$(printf '%s' '$extraDepsMapB64' | base64 -d)" != "{}" ]; then
+    (npm install --no-audit --no-fund --prefer-offline 2>&1 || npm install --no-audit --no-fund --legacy-peer-deps 2>&1) || exit 1
+  fi
+fi
+$finalizeStage
 """.trimIndent()
             }
 
-            "nextjs-app", "nextjs", "next" -> {
-                val installExtra = if (installDeps && extraDepsJoined.isNotBlank()) "npm install --no-audit --no-fund $extraDepsJoined" else ":"
-                """
-export PATH="/usr/local/bin:${'$'}HOME/.local/bin:${'$'}PATH"
-if [ -s "${'$'}HOME/.nvm/nvm.sh" ]; then . "${'$'}HOME/.nvm/nvm.sh" >/dev/null 2>&1 || true; fi
-APP_DIR="${'$'}HOME/adam-app"
-mkdir -p "${'$'}APP_DIR"
-TMP_DIR="/tmp/adam-next-${'$'}$"
-rm -rf "${'$'}TMP_DIR"
-npx --yes create-next-app@latest "${'$'}TMP_DIR" --ts --tailwind --eslint --app --src-dir --import-alias "@/*" --use-npm --no-git --yes
-cp -rn "${'$'}TMP_DIR"/. "${'$'}APP_DIR/"
-rm -rf "${'$'}TMP_DIR"
-cd "${'$'}APP_DIR"
-if [ -n "$pidB64" ]; then printf '%s' '$pidB64' | base64 -d > .adam-project-id; fi
-$installExtra
-if [ -f package.json ]; then sha256sum package.json | awk '{print ${'$'}1}' > .adam-pkg-hash; fi
-""".trimIndent()
-            }
+            "fullstack-vite-express" -> """
+$commonHeader
+npx --yes create-vite@5.5.5 "${'$'}STAGE_DIR" --template react-ts </dev/null
+cd "${'$'}STAGE_DIR"
+node -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));pkg.scripts=Object.assign({},pkg.scripts,{dev:'concurrently -k -n api,web \"npm:dev:api\" \"npm:dev:web\"','dev:web':'vite --host 0.0.0.0 --port $safePort','dev:api':'tsx watch server/index.ts',build:'tsc -p tsconfig.app.json --noEmit && vite build'});pkg.dependencies=Object.assign({},pkg.dependencies||{},{'lucide-react':'^0.469.0',clsx:'^2.1.1','tailwind-merge':'^2.5.4',express:'^4.21.1',cors:'^2.8.5'});pkg.devDependencies=Object.assign({},pkg.devDependencies||{},{'@types/node':'^22.9.0','@types/express':'^5.0.0','@types/cors':'^2.8.17',concurrently:'^9.1.0',tsx:'^4.19.2',tailwindcss:'^3.4.15',postcss:'^8.4.49',autoprefixer:'^10.4.20'});fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
+printf '%s' '$patchPkgB64' | base64 -d | node -
+printf '%s' '$patchTsAliasB64' | base64 -d | node -
+cat > vite.config.ts <<'EOF'
+import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+import path from 'path';
 
-            "node-express-api", "express", "node-api" -> {
-                val depsLine = ("express cors $extraDepsJoined").trim()
-                val installCmd = if (installDeps) {
-                    "npm install --no-audit --no-fund $depsLine && npm install -D --no-audit --no-fund typescript tsx @types/express @types/cors @types/node"
-                } else {
-                    ":"
-                }
-                """
-export PATH="/usr/local/bin:${'$'}HOME/.local/bin:${'$'}PATH"
-if [ -s "${'$'}HOME/.nvm/nvm.sh" ]; then . "${'$'}HOME/.nvm/nvm.sh" >/dev/null 2>&1 || true; fi
-APP_DIR="${'$'}HOME/adam-app"
-mkdir -p "${'$'}APP_DIR/src"
-cd "${'$'}APP_DIR"
-if [ -n "$pidB64" ]; then printf '%s' '$pidB64' | base64 -d > .adam-project-id; fi
-if [ ! -f package.json ]; then npm init -y; fi
-node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('package.json','utf8'));p.name=${shellQuote(slug)};p.type='module';p.scripts=Object.assign({},p.scripts,{dev:'tsx watch src/server.ts',build:'tsc',start:'node dist/server.js'});fs.writeFileSync('package.json',JSON.stringify(p,null,2)+'\n');"
-$installCmd
-if [ ! -f tsconfig.json ]; then
+export default defineConfig({
+  plugins: [react()],
+  resolve: { alias: { '@': path.resolve(__dirname, './src') } },
+  server: {
+    host: '0.0.0.0',
+    port: $safePort,
+    allowedHosts: true,
+    proxy: { '/api': { target: 'http://127.0.0.1:$safeApiPort', changeOrigin: true } },
+  },
+  preview: { host: '0.0.0.0', port: $safePort, allowedHosts: true },
+});
+EOF
+cat > tailwind.config.js <<'EOF'
+/** @type {import('tailwindcss').Config} */
+export default {
+  content: ['./index.html', './src/**/*.{js,ts,jsx,tsx}'],
+  theme: { extend: {} },
+  plugins: [],
+};
+EOF
+cat > postcss.config.js <<'EOF'
+export default {
+  plugins: { tailwindcss: {}, autoprefixer: {} },
+};
+EOF
+cat > src/index.css <<'EOF'
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg: #0b0d12;
+  --surface: #121621;
+  --surface-elevated: #1a2030;
+  --ink: #f4f6fb;
+  --ink-muted: #9aa4b8;
+  --accent: #38bdf8;
+  --border: rgba(255, 255, 255, 0.1);
+}
+EOF
+mkdir -p server
+cat > server/index.ts <<'EOF'
+import express from 'express';
+import cors from 'cors';
+
+const app = express();
+const apiPort = Number(process.env.API_PORT || $safeApiPort);
+app.use(cors());
+app.use(express.json({ limit: '2mb' }));
+app.get('/api/health', (_req, res) => res.json({ ok: true, service: '$slug', port: apiPort }));
+app.listen(apiPort, '0.0.0.0', () => console.log('API listening on :' + apiPort));
+EOF
+printf '%s' '$patchViteHtmlB64' | base64 -d > index.html
+printf '%s' '$gitignoreB64' | base64 -d > .gitignore
+$npmInstallSnippet
+$finalizeStage
+""".trimIndent()
+
+            "node-express-api" -> """
+$commonHeader
+mkdir -p "${'$'}STAGE_DIR/src"
+cd "${'$'}STAGE_DIR"
+npm init -y >/dev/null 2>&1
+node -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));pkg.type='module';pkg.scripts={dev:'tsx watch src/server.ts',build:'tsc',start:'node dist/server.js'};pkg.dependencies={express:'^4.21.1',cors:'^2.8.5'};pkg.devDependencies={'@types/cors':'^2.8.17','@types/express':'^5.0.0','@types/node':'^22.9.0',tsx:'^4.19.2',typescript:'^5.6.3'};fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
+printf '%s' '$patchPkgB64' | base64 -d | node -
 cat > tsconfig.json <<'EOF'
 {
   "compilerOptions": {
@@ -810,8 +987,6 @@ cat > tsconfig.json <<'EOF'
   "include": ["src"]
 }
 EOF
-fi
-if [ ! -f src/server.ts ]; then
 cat > src/server.ts <<'EOF'
 import express from 'express';
 import cors from 'cors';
@@ -820,34 +995,66 @@ const app = express();
 const port = Number(process.env.PORT || $safePort);
 
 app.use(cors());
-app.use(express.json());
-app.get('/health', (_req, res) => res.json({ ok: true }));
+app.use(express.json({ limit: '2mb' }));
+app.get('/health', (_req, res) => res.json({ ok: true, service: '$slug' }));
 app.listen(port, '0.0.0.0', () => console.log('Listening on ' + port));
 EOF
+printf '%s' '$gitignoreB64' | base64 -d > .gitignore
+$npmInstallSnippet
+$finalizeStage
+""".trimIndent()
+
+            "python-fastapi" -> {
+                val pyReqLines = (listOf("fastapi>=0.115.0", "uvicorn[standard]>=0.32.0", "pydantic>=2.9.0") + safeExtraDeps)
+                    .distinct()
+                    .joinToString("\n") + "\n"
+                val pyReqB64 = toB64(pyReqLines)
+                val pyMainB64 = toB64(
+                    """from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+app = FastAPI(title="${title.replace("\"", "\\\"")}")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.get("/health")
+def health_check():
+    return {"ok": True, "service": "$slug"}
+"""
+                )
+                """
+$commonHeader
+mkdir -p "${'$'}STAGE_DIR/app"
+cd "${'$'}STAGE_DIR"
+printf '%s' '$pyReqB64' | base64 -d > requirements.txt
+touch app/__init__.py
+printf '%s' '$pyMainB64' | base64 -d > app/main.py
+printf '%s' '$gitignoreB64' | base64 -d > .gitignore
+if [ "$installFlag" = "1" ]; then
+  if command -v python3 >/dev/null 2>&1; then
+    (python3 -m venv .venv && .venv/bin/pip install --no-cache-dir -r requirements.txt 2>&1) || pip3 install --no-cache-dir -r requirements.txt 2>&1 || exit 1
+  else
+    echo "python3 tidak ditemukan di Daytona VM" && exit 1
+  fi
 fi
-if [ -f package.json ]; then sha256sum package.json | awk '{print ${'$'}1}' > .adam-pkg-hash; fi
+$finalizeStage
 """.trimIndent()
             }
 
-            else -> {
-                val installAll = if (installDeps) {
-                    val userPackages = ("lucide-react clsx tailwind-merge $extraDepsJoined").trim()
-                    "npm install --no-audit --no-fund && npm install --no-audit --no-fund $userPackages && npm install -D --no-audit --no-fund tailwindcss@^3.4.15 postcss@^8.4.49 autoprefixer@^10.4.20 && npx tailwindcss init -p"
-                } else {
-                    ":"
-                }
-                """
-export PATH="/usr/local/bin:${'$'}HOME/.local/bin:${'$'}PATH"
-if [ -s "${'$'}HOME/.nvm/nvm.sh" ]; then . "${'$'}HOME/.nvm/nvm.sh" >/dev/null 2>&1 || true; fi
-APP_DIR="${'$'}HOME/adam-app"
-mkdir -p "${'$'}APP_DIR"
-TMP_DIR="/tmp/adam-vite-${'$'}$"
-rm -rf "${'$'}TMP_DIR"
-npx --yes create-vite@latest "${'$'}TMP_DIR" --template react-ts
-cp -rn "${'$'}TMP_DIR"/. "${'$'}APP_DIR/"
-rm -rf "${'$'}TMP_DIR"
-cd "${'$'}APP_DIR"
-if [ -n "$pidB64" ]; then printf '%s' '$pidB64' | base64 -d > .adam-project-id; fi
+            else -> """
+$commonHeader
+npx --yes create-vite@5.5.5 "${'$'}STAGE_DIR" --template react-ts </dev/null
+cd "${'$'}STAGE_DIR"
+node -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));pkg.scripts=Object.assign({},pkg.scripts,{dev:'vite --host 0.0.0.0 --port $safePort',build:'tsc -p tsconfig.app.json --noEmit && vite build',preview:'vite preview --host 0.0.0.0 --port $safePort'});pkg.dependencies=Object.assign({},pkg.dependencies||{},{'lucide-react':'^0.469.0',clsx:'^2.1.1','tailwind-merge':'^2.5.4'});pkg.devDependencies=Object.assign({},pkg.devDependencies||{},{'@types/node':'^22.9.0',tailwindcss:'^3.4.15',postcss:'^8.4.49',autoprefixer:'^10.4.20'});fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
+printf '%s' '$patchPkgB64' | base64 -d | node -
+printf '%s' '$patchTsAliasB64' | base64 -d | node -
 cat > vite.config.ts <<'EOF'
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
@@ -862,7 +1069,6 @@ export default defineConfig({
   preview: { host: '0.0.0.0', port: $safePort, allowedHosts: true },
 });
 EOF
-$installAll
 cat > tailwind.config.js <<'EOF'
 /** @type {import('tailwindcss').Config} */
 export default {
@@ -871,17 +1077,46 @@ export default {
   plugins: [],
 };
 EOF
+cat > postcss.config.js <<'EOF'
+export default {
+  plugins: { tailwindcss: {}, autoprefixer: {} },
+};
+EOF
 cat > src/index.css <<'EOF'
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+:root {
+  --bg: #0b0d12;
+  --surface: #121621;
+  --surface-elevated: #1a2030;
+  --ink: #f4f6fb;
+  --ink-muted: #9aa4b8;
+  --accent: #38bdf8;
+  --border: rgba(255, 255, 255, 0.1);
+}
+
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  font-family: 'Plus Jakarta Sans', Inter, system-ui, -apple-system, sans-serif;
+  background-color: var(--bg);
+  color: var(--ink);
+  -webkit-font-smoothing: antialiased;
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+}
 EOF
-if [ -f package.json ]; then sha256sum package.json | awk '{print ${'$'}1}' > .adam-pkg-hash; fi
+printf '%s' '$patchViteHtmlB64' | base64 -d > index.html
+printf '%s' '$gitignoreB64' | base64 -d > .gitignore
+$npmInstallSnippet
+$finalizeStage
 """.trimIndent()
-            }
         }
 
-        val execRes = execCommand(sbId, tb, script, timeoutSec = 210, apiKey = apiKey, apiUrl = apiUrl)
+        val execRes = execCommand(sbId, tb, script, timeoutSec = 240, apiKey = apiKey, apiUrl = apiUrl)
         tb = execRes.toolboxBaseUrl
         if (execRes.exitCode != 0) {
             return DaytonaCloneResult(
@@ -920,6 +1155,7 @@ internal fun buildVmTreeFindCommand(root: String, appDir: String): String {
     val excludes = listOf(
         ".git", "node_modules", "dist", ".next", ".turbo",
         "coverage", "out", ".cache", "build", ".vite",
+        ".venv", "__pycache__", ".pytest_cache",
     ).joinToString(" ") { "! -path '*/$it/*'" }
     return "find $root -type f $excludes 2>/dev/null | sed 's|^'\"$appDir\"'/||' | sort | head -n 2000"
 }
