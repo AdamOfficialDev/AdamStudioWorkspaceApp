@@ -90,6 +90,21 @@ android {
     testOptions {
         unitTests {
             isIncludeAndroidResources = true
+            all { test ->
+                val repoUrl = providers.systemProperty("robolectric.dependency.repo.url").orNull
+                    ?: if (providers.environmentVariable("CI").orNull == "true") {
+                        "https://maven-central.storage-download.googleapis.com/maven2"
+                    } else {
+                        null
+                    }
+                if (!repoUrl.isNullOrBlank()) {
+                    test.systemProperty("robolectric.dependency.repo.url", repoUrl)
+                    test.systemProperty(
+                        "robolectric.dependency.repo.id",
+                        providers.systemProperty("robolectric.dependency.repo.id").orNull ?: "maven-central-gcs"
+                    )
+                }
+            }
         }
     }
 }
