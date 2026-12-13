@@ -471,6 +471,8 @@ internal fun WorkspaceCloudUrlBar(
                         fontSize = 9.sp,
                         fontWeight = FontWeight.Bold,
                         color = colors.emerald,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
                     )
                 }
@@ -487,6 +489,8 @@ internal fun WorkspaceCloudUrlBar(
                         fontSize = 9.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = colors.primary,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
                     )
                 }
@@ -524,12 +528,17 @@ internal fun WorkspaceCloudUrlBar(
                     fontSize = 10.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = colors.emerald,
+                    maxLines = 1,
+                    softWrap = false,
                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
                 )
             }
             StudioInteractiveSurface(
                 onClick = {
-                    runCatching { uriHandler.openUri(cloudUrlWithToken.orEmpty()) }
+                    val targetUrl = hostingTunnelUrl ?: cloudUrlWithToken.orEmpty()
+                    if (targetUrl.isNotBlank()) {
+                        runCatching { uriHandler.openUri(targetUrl) }
+                    }
                 },
                 shape = RoundedCornerShape(8.dp),
                 color = colors.primary.copy(alpha = 0.14f),
@@ -547,6 +556,8 @@ internal fun WorkspaceCloudUrlBar(
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = colors.primary,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
             }

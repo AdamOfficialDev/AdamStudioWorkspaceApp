@@ -381,9 +381,9 @@ internal suspend fun DaytonaClient.deployAndPreviewImpl(
         }
         val appDir = "\$HOME/adam-app"
         val spec = detectWorkspaceTopology(files)
-        val pkgContent = files.firstOrNull { it.first == "package.json" }?.second.orEmpty()
+        val pkgContent = files.firstOrNull { it.first.replace('\\', '/').trimStart('/') == "package.json" }?.second.orEmpty()
         val normPaths = files.map { it.first.replace('\\', '/').trimStart('/') }.toSet()
-        val apiPort = if (port == 3001) 3002 else 3001
+        val apiPort = detectPreferredBackendPort(files, spec, port)
 
         val (instOk, installOutput) = installDependenciesForTopology(sbId, tb, spec, files, apiKey, apiUrl)
         if (!instOk) {
@@ -396,6 +396,7 @@ internal suspend fun DaytonaClient.deployAndPreviewImpl(
         }
 
         val pathBootstrap = VM_PATH_BOOTSTRAP
+        val feDirExpr = if (spec.frontendDir == ".") appDir else "$appDir/${spec.frontendDir}"
         val isViteSpaOnly = spec.topology == WorkspaceRuntimeTopology.VITE_SPA
         var usePreviewBundleServer = false
         var buildNote = ""
@@ -405,7 +406,7 @@ internal suspend fun DaytonaClient.deployAndPreviewImpl(
             )
             val buildCmd = """
 $pathBootstrap
-cd $appDir
+cd $feDirExpr
 OLD_DIST_HASH="$(cat .adam-dist-hash 2>/dev/null || echo '')"
 if [ -f dist/index.html ] && [ "${'$'}OLD_DIST_HASH" = "$srcSignature" ]; then
   echo "__ADAM_VITE_PREVIEW__ (cache valid)"
@@ -414,7 +415,7 @@ fi
 if [ -x ./node_modules/.bin/vite ]; then
   ./node_modules/.bin/vite build --logLevel warn 2>&1
 else
-  npx vite build --logLevel warn 2>&1
+  npx --yes vite build --logLevel warn 2>&1
 fi
 BUILD_EC=${'$'}?
 if [ "${'$'}BUILD_EC" -eq 0 ]; then
@@ -434,6 +435,24 @@ fi
             }
         }
 
+        val fePrefix = if (spec.frontendDir == ".") "" else "${spec.frontendDir}/"
+        val feViteConfig = listOf("vite.config.ts", "vite.config.js", "vite.config.mts", "vite.config.mjs")
+            .firstNotNullOfOrNull { cfg -> files.firstOrNull { it.first.replace('\\', '/').trimStart('/') == "$fePrefix$cfg" }?.second }
+            .orEmpty()
+        val hasViteProxyConfigured = feViteConfig.contains("proxy")
+        val defaultViteProxySnippet = if (spec.hasBackend && spec.hasFrontend && !hasViteProxyConfigured) {
+            "proxy: { " +
+                "'/api': { target: 'http://127.0.0.1:$apiPort', changeOrigin: true }, " +
+                "'/ws': { target: 'http://127.0.0.1:$apiPort', ws: true, changeOrigin: true }, " +
+                "'/socket.io': { target: 'http://127.0.0.1:$apiPort', ws: true, changeOrigin: true }, " +
+                "'/auth': { target: 'http://127.0.0.1:$apiPort', changeOrigin: true }, " +
+                "'/graphql': { target: 'http://127.0.0.1:$apiPort', changeOrigin: true }, " +
+                "'/health': { target: 'http://127.0.0.1:$apiPort', changeOrigin: true } " +
+                "}, "
+        } else {
+            ""
+        }
+
         val vitePreviewNodeRunner = "import { pathToFileURL } from 'node:url'; import path from 'node:path'; " +
             "const { preview } = await import(pathToFileURL(path.resolve('node_modules/vite/dist/node/index.js')).href); " +
             "const s = await preview({ preview: { host: '0.0.0.0', port: $port, strictPort: true, allowedHosts: true } }); " +
@@ -441,10 +460,9 @@ fi
 
         val viteDevNodeRunner = "import { pathToFileURL } from 'node:url'; import path from 'node:path'; " +
             "const { createServer } = await import(pathToFileURL(path.resolve('node_modules/vite/dist/node/index.js')).href); " +
-            "const s = await createServer({ server: { host: '0.0.0.0', port: $port, strictPort: true, allowedHosts: true } }); " +
+            "const s = await createServer({ server: { host: '0.0.0.0', port: $port, strictPort: true, allowedHosts: true, $defaultViteProxySnippet} }); " +
             "await s.listen(); s.printUrls?.();"
 
-        val feDirExpr = if (spec.frontendDir == ".") appDir else "$appDir/${spec.frontendDir}"
         val beDirExpr = when (val b = spec.backendDir) {
             null, "." -> appDir
             else -> "$appDir/$b"
@@ -455,10 +473,10 @@ fi
                 "cd $beDirExpr && if [ -x ./.venv/bin/uvicorn ]; then exec ./.venv/bin/uvicorn $beEntry --host 127.0.0.1 --port $apiPort --reload; " +
                     "else exec python3 -m uvicorn $beEntry --host 127.0.0.1 --port $apiPort --reload; fi"
             beEntry.endsWith(".ts", ignoreCase = true) || beEntry.endsWith(".mts", ignoreCase = true) ->
-                "cd $beDirExpr && export PORT=$apiPort API_PORT=$apiPort && exec npx tsx $beEntry"
+                "cd $beDirExpr && export PORT=$apiPort API_PORT=$apiPort && sh -c 'if [ -x ./node_modules/.bin/tsx ]; then exec ./node_modules/.bin/tsx \"\$1\"; elif [ -x ../node_modules/.bin/tsx ]; then exec ../node_modules/.bin/tsx \"\$1\"; elif command -v tsx >/dev/null 2>&1; then exec tsx \"\$1\"; else exec npx --yes tsx \"\$1\"; fi' _ $beEntry"
             else -> {
                 val bePkgPath = if (spec.backendDir == null || spec.backendDir == ".") "package.json" else "${spec.backendDir}/package.json"
-                val bePkg = files.firstOrNull { it.first == bePkgPath }?.second.orEmpty()
+                val bePkg = files.firstOrNull { it.first.replace('\\', '/').trimStart('/') == bePkgPath }?.second.orEmpty()
                 if (bePkg.contains("\"dev\"") && spec.backendDir != null && spec.backendDir != ".") {
                     "cd $beDirExpr && export PORT=$apiPort API_PORT=$apiPort && exec npm run dev"
                 } else {
@@ -466,12 +484,12 @@ fi
                 }
             }
         }
-        val feDevCmd = "cd $feDirExpr && export API_PORT=$apiPort VITE_API_URL=http://127.0.0.1:$apiPort && " +
+        val feDevCmd = "cd $feDirExpr && export API_PORT=$apiPort BACKEND_PORT=$apiPort && " +
             "if [ -f ./node_modules/vite/dist/node/index.js ]; then exec node --input-type=module -e ${shellQuote(viteDevNodeRunner)}; " +
             "elif [ -x ./node_modules/.bin/vite ]; then exec ./node_modules/.bin/vite --host 0.0.0.0 --port $port --strictPort; " +
-            "else exec npx vite --host 0.0.0.0 --port $port; fi"
+            "else exec npx --yes vite --host 0.0.0.0 --port $port; fi"
 
-        val runExpr = when (spec.topology) {
+        val rawRunExpr = when (spec.topology) {
             WorkspaceRuntimeTopology.PYTHON_FASTAPI -> {
                 val pyModule = if ("app/main.py" in normPaths) "app.main:app" else "main:app"
                 "if [ -x ./.venv/bin/uvicorn ]; then exec ./.venv/bin/uvicorn $pyModule --host 0.0.0.0 --port $port; " +
@@ -480,34 +498,31 @@ fi
             WorkspaceRuntimeTopology.STATIC ->
                 "if command -v python3 >/dev/null 2>&1; then exec python3 -m http.server $port --bind 0.0.0.0; else exec npx -y serve -l tcp://0.0.0.0:$port .; fi"
             WorkspaceRuntimeTopology.VITE_SPA -> if (usePreviewBundleServer) {
-                "if [ -f ./node_modules/vite/dist/node/index.js ]; then exec node --input-type=module -e ${shellQuote(vitePreviewNodeRunner)}; " +
+                "cd $feDirExpr && if [ -f ./node_modules/vite/dist/node/index.js ]; then exec node --input-type=module -e ${shellQuote(vitePreviewNodeRunner)}; " +
                     "elif [ -x ./node_modules/.bin/vite ]; then exec ./node_modules/.bin/vite preview --host 0.0.0.0 --port $port --strictPort; " +
                     "elif [ -d dist ] && command -v python3 >/dev/null 2>&1; then exec python3 -m http.server $port -d dist --bind 0.0.0.0; " +
-                    "else exec npx vite preview --host 0.0.0.0 --port $port --strictPort; fi"
+                    "else exec npx --yes vite preview --host 0.0.0.0 --port $port --strictPort; fi"
             } else {
-                "if [ -f ./node_modules/vite/dist/node/index.js ]; then exec node --input-type=module -e ${shellQuote(viteDevNodeRunner)}; " +
+                "cd $feDirExpr && if [ -f ./node_modules/vite/dist/node/index.js ]; then exec node --input-type=module -e ${shellQuote(viteDevNodeRunner)}; " +
                     "elif [ -x ./node_modules/.bin/vite ]; then exec ./node_modules/.bin/vite --host 0.0.0.0 --port $port --strictPort; " +
-                    "else exec npx vite --host 0.0.0.0 --port $port; fi"
+                    "else exec npx --yes vite --host 0.0.0.0 --port $port; fi"
             }
             WorkspaceRuntimeTopology.NEXTJS ->
-                "exec npx next dev -H 0.0.0.0 -p $port"
+                "if [ -x ./node_modules/.bin/next ]; then exec ./node_modules/.bin/next dev -H 0.0.0.0 -p $port; else exec npx --yes next dev -H 0.0.0.0 -p $port; fi"
             WorkspaceRuntimeTopology.ASTRO ->
-                "exec npx astro dev --host 0.0.0.0 --port $port"
-            WorkspaceRuntimeTopology.FULLSTACK_VITE_EXPRESS -> if (pkgContent.contains("concurrently") && pkgContent.contains("\"dev\"")) {
-                "export PORT=$port HOST=0.0.0.0 API_PORT=$apiPort && exec npm run dev"
-            } else {
-                "($beStartDev) & BE_PID=\$!; ($feDevCmd) & FE_PID=\$!; trap 'pkill -P \$BE_PID \$FE_PID >/dev/null 2>&1 || true; kill \$BE_PID \$FE_PID >/dev/null 2>&1 || true' TERM INT; wait -n \$BE_PID \$FE_PID; EC=\$?; pkill -P \$BE_PID \$FE_PID >/dev/null 2>&1 || true; kill \$BE_PID \$FE_PID >/dev/null 2>&1 || true; exit \$EC"
-            }
+                "if [ -x ./node_modules/.bin/astro ]; then exec ./node_modules/.bin/astro dev --host 0.0.0.0 --port $port; else exec npx --yes astro dev --host 0.0.0.0 --port $port; fi"
+            WorkspaceRuntimeTopology.FULLSTACK_VITE_EXPRESS,
             WorkspaceRuntimeTopology.MULTI_FOLDER_FULLSTACK ->
-                "($beStartDev) & BE_PID=\$!; ($feDevCmd) & FE_PID=\$!; trap 'pkill -P \$BE_PID \$FE_PID >/dev/null 2>&1 || true; kill \$BE_PID \$FE_PID >/dev/null 2>&1 || true' TERM INT; wait -n \$BE_PID \$FE_PID; EC=\$?; pkill -P \$BE_PID \$FE_PID >/dev/null 2>&1 || true; kill \$BE_PID \$FE_PID >/dev/null 2>&1 || true; exit \$EC"
+                "($beStartDev) & BE_PID=\$!; ($feDevCmd) & FE_PID=\$!; trap 'pkill -P \$BE_PID \$FE_PID >/dev/null 2>&1 || true; kill \$BE_PID \$FE_PID >/dev/null 2>&1 || true' TERM INT; wait \$FE_PID; EC=\$?; pkill -P \$BE_PID >/dev/null 2>&1 || true; kill \$BE_PID >/dev/null 2>&1 || true; exit \$EC"
             WorkspaceRuntimeTopology.NODE_API -> if (pkgContent.contains("\"dev\"")) {
                 "export PORT=$port HOST=0.0.0.0 API_PORT=$port && exec npm run dev"
             } else if (beEntry.endsWith(".ts", ignoreCase = true) || beEntry.endsWith(".mts", ignoreCase = true)) {
-                "export PORT=$port HOST=0.0.0.0 && exec npx tsx $beEntry"
+                "export PORT=$port HOST=0.0.0.0 && if [ -x ./node_modules/.bin/tsx ]; then exec ./node_modules/.bin/tsx $beEntry; elif command -v tsx >/dev/null 2>&1; then exec tsx $beEntry; else exec npx --yes tsx $beEntry; fi"
             } else {
                 "export PORT=$port HOST=0.0.0.0 && exec node $beEntry"
             }
         }
+        val runExpr = buildSafeEnvLoaderSnippet(spec.backendDir) + "\n" + rawRunExpr
 
         val probeExpr = buildLocalHttpProbe(port)
         val warmupExpr = if (isViteSpaOnly && !usePreviewBundleServer) {

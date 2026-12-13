@@ -551,7 +551,12 @@ internal fun StudioViewModel.stopDaytonaSandboxImpl() {
                 updateConversationById(targetConvId, fallback = conv) { latest ->
                     val latestWs = latest.workspace ?: return@updateConversationById latest
                     latest.copy(
-                        workspace = latestWs.copy(daytonaPreviewUrl = null, daytonaPreviewToken = null)
+                        workspace = latestWs.copy(
+                            daytonaPreviewUrl = null,
+                            daytonaPreviewToken = null,
+                            hostingTunnelUrl = null,
+                            hostingMode = if (latestWs.hostingMode == "production") "stopped" else latestWs.hostingMode,
+                        )
                     )
                 }
                 appendTerminalEntry(
@@ -874,8 +879,21 @@ internal fun StudioViewModel.restartHostingServiceImpl(port: Int = 5173) {
     if (cfg.daytonaApiKey.isBlank() || sessionRegistry.isDaytonaBusy(targetConvId)) return
     setDaytonaBusyFor(targetConvId, true, "Restart Production Service :$port")
     viewModelScope.launch {
+        val started = System.currentTimeMillis()
         try {
             val status = daytonaClient.restartHostingService(sbId, port, cfg.daytonaApiKey, cfg.daytonaApiUrl)
+            val duration = System.currentTimeMillis() - started
+            appendTerminalEntry(
+                TerminalEntry(
+                    id = StudioFormatUtils.generateId(),
+                    kind = if (status.ok) "success" else "error",
+                    command = "restart-hosting-service :$port",
+                    output = status.output?.ifBlank { status.message } ?: status.message.orEmpty(),
+                    durationMs = duration,
+                    exitCode = if (status.ok) 0 else 1,
+                ),
+                convId = targetConvId,
+            )
             if (status.ok) {
                 updateConversationById(targetConvId, fallback = conv) { latest ->
                     val latestWs = latest.workspace ?: return@updateConversationById latest
@@ -885,6 +903,9 @@ internal fun StudioViewModel.restartHostingServiceImpl(port: Int = 5173) {
                             daytonaPreviewToken = status.previewToken ?: latestWs.daytonaPreviewToken,
                             deployNonce = latestWs.deployNonce + 1,
                             hostingMode = "production",
+                            hostingAlwaysOn = status.alwaysOnEnabled,
+                            hostingPublic = status.isPublic,
+                            hostingTunnelUrl = status.tunnelUrl,
                         ),
                     )
                 }
@@ -892,6 +913,50 @@ internal fun StudioViewModel.restartHostingServiceImpl(port: Int = 5173) {
                 inspectDaytonaVmImpl(silent = true, targetConversationId = targetConvId)
             } else {
                 showToast(status.message ?: "Restart service gagal")
+            }
+        } finally {
+            setDaytonaBusyFor(targetConvId, false)
+        }
+    }
+}
+
+internal fun StudioViewModel.stopHostingServiceImpl(port: Int = 5173) {
+    val cfg = settings.value
+    val conv = activeConversation.value ?: return
+    val targetConvId = conv.id
+    val sbId = conv.workspace?.daytonaSandboxId ?: return
+    if (cfg.daytonaApiKey.isBlank() || sessionRegistry.isDaytonaBusy(targetConvId)) return
+    setDaytonaBusyFor(targetConvId, true, "Menghentikan Service Hosting :$port")
+    viewModelScope.launch {
+        val started = System.currentTimeMillis()
+        try {
+            val status = daytonaClient.stopHostingService(sbId, port, cfg.daytonaApiKey, cfg.daytonaApiUrl)
+            val duration = System.currentTimeMillis() - started
+            appendTerminalEntry(
+                TerminalEntry(
+                    id = StudioFormatUtils.generateId(),
+                    kind = if (status.ok) "info" else "error",
+                    command = "stop-hosting-service :$port",
+                    output = status.output?.ifBlank { status.message } ?: status.message.orEmpty(),
+                    durationMs = duration,
+                    exitCode = if (status.ok) 0 else 1,
+                ),
+                convId = targetConvId,
+            )
+            if (status.ok) {
+                updateConversationById(targetConvId, fallback = conv) { latest ->
+                    val latestWs = latest.workspace ?: return@updateConversationById latest
+                    latest.copy(
+                        workspace = latestWs.copy(
+                            hostingMode = "stopped",
+                            hostingTunnelUrl = null,
+                        ),
+                    )
+                }
+                showToast("Service hosting dihentikan (VM tetap aktif)")
+                inspectDaytonaVmImpl(silent = true, targetConversationId = targetConvId)
+            } else {
+                showToast(status.message ?: "Gagal menghentikan service hosting")
             }
         } finally {
             setDaytonaBusyFor(targetConvId, false)
@@ -1069,8 +1134,14 @@ internal fun StudioViewModel.restartActiveSandboxImpl() {
                                     daytonaPreviewUrl = preview.first,
                                     daytonaPreviewToken = preview.second,
                                     deployNonce = latestWs.deployNonce + 1,
+                                    hostingTunnelUrl = null,
                                 ),
                             )
+                        }
+                    } else {
+                        updateConversationById(targetConvId, fallback = conv) { latest ->
+                            val latestWs = latest.workspace ?: ws
+                            latest.copy(workspace = latestWs.copy(hostingTunnelUrl = null))
                         }
                     }
                     showToast(if (resumed) "VM di-restart & hosting otomatis aktif kembali!" else "Daytona VM berhasil di-restart")

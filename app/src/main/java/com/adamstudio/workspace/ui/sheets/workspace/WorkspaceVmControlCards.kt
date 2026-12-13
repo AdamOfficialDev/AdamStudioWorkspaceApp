@@ -2,15 +2,15 @@ package com.adamstudio.workspace.ui.sheets.workspace
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudDownload
@@ -35,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -119,6 +120,7 @@ internal fun DaytonaUnconfiguredBanner(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun DaytonaTelemetryDashboardCard(
     workspace: VirtualWorkspace,
@@ -167,6 +169,7 @@ internal fun DaytonaTelemetryDashboardCard(
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f),
                     ) {
                         PulsingStatusDot(
                             color = if (hasVmActive) colors.emerald else colors.amber,
@@ -178,6 +181,8 @@ internal fun DaytonaTelemetryDashboardCard(
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = colors.foreground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     if (hasVmActive) {
@@ -208,18 +213,19 @@ internal fun DaytonaTelemetryDashboardCard(
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold,
                                     color = colors.emerald,
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
                             }
                         }
                     }
                 }
 
-                // Quick Action Cluster
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
+                // Quick Action Cluster (wrapped cleanly with FlowRow, never clipped)
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
                     StudioInteractiveSurface(
                         onClick = { onDeployPreview(selectedPort) },
@@ -240,6 +246,8 @@ internal fun DaytonaTelemetryDashboardCard(
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = colors.primaryForeground,
+                                maxLines = 1,
+                                softWrap = false,
                             )
                         }
                     }
@@ -258,7 +266,14 @@ internal fun DaytonaTelemetryDashboardCard(
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Icon(Icons.Filled.CloudUpload, null, tint = colors.primary, modifier = Modifier.size(14.dp))
-                            Text("Sync VM", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = colors.primary)
+                            Text(
+                                text = "Sync VM",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.primary,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
                         }
                     }
 
@@ -277,7 +292,13 @@ internal fun DaytonaTelemetryDashboardCard(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 Icon(Icons.Filled.CloudDownload, null, tint = colors.foreground, modifier = Modifier.size(14.dp))
-                                Text("Pull VM", style = MaterialTheme.typography.labelSmall, color = colors.foreground)
+                                Text(
+                                    text = "Pull VM",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.foreground,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
                             }
                         }
 
@@ -294,7 +315,14 @@ internal fun DaytonaTelemetryDashboardCard(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 Icon(Icons.Filled.Key, null, tint = colors.amber, modifier = Modifier.size(14.dp))
-                                Text(".env", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = colors.foreground)
+                                Text(
+                                    text = ".env",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.foreground,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
                             }
                         }
 
@@ -312,7 +340,14 @@ internal fun DaytonaTelemetryDashboardCard(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 Icon(Icons.Filled.Stop, null, tint = colors.destructive, modifier = Modifier.size(14.dp))
-                                Text("Stop VM", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = colors.destructive)
+                                Text(
+                                    text = "Stop VM",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.destructive,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
                             }
                         }
                     }
@@ -452,19 +487,17 @@ internal fun DaytonaTelemetryDashboardCard(
                         }
 
                         if (vmTelemetry.listeningPorts.isNotEmpty()) {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    verticalAlignment = Alignment.CenterVertically,
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = "Listening Ports",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.mutedForeground,
+                                )
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    Text(
-                                        text = "Listening Ports:",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.mutedForeground,
-                                    )
                                     vmTelemetry.listeningPorts.forEach { port ->
                                         val isSelected = port == selectedPort
                                         Surface(
@@ -479,14 +512,16 @@ internal fun DaytonaTelemetryDashboardCard(
                                                 fontSize = 10.5.sp,
                                                 fontWeight = FontWeight.SemiBold,
                                                 color = if (isSelected) colors.emerald else colors.foreground,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
                                             )
                                         }
                                     }
                                 }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     StudioInteractiveSurface(
                                         onClick = { onCopyPortUrl(selectedPort) },
@@ -494,13 +529,19 @@ internal fun DaytonaTelemetryDashboardCard(
                                         color = colors.secondary,
                                         borderColor = colors.border,
                                         pressedScale = 0.94f,
+                                        modifier = Modifier.weight(1f),
                                     ) {
                                         Text(
                                             text = "Salin URL :$selectedPort",
                                             fontFamily = JetBrainsMonoFontFamily,
                                             fontSize = 10.sp,
                                             color = colors.foreground,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                            textAlign = TextAlign.Center,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 8.dp, vertical = 7.dp),
                                         )
                                     }
                                     StudioInteractiveSurface(
@@ -509,6 +550,7 @@ internal fun DaytonaTelemetryDashboardCard(
                                         color = colors.primary.copy(alpha = 0.14f),
                                         borderColor = colors.primary.copy(alpha = 0.4f),
                                         pressedScale = 0.94f,
+                                        modifier = Modifier.weight(1f),
                                     ) {
                                         Text(
                                             text = "Buka Preview :$selectedPort",
@@ -516,7 +558,12 @@ internal fun DaytonaTelemetryDashboardCard(
                                             fontSize = 10.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             color = colors.primary,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                            textAlign = TextAlign.Center,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 8.dp, vertical = 7.dp),
                                         )
                                     }
                                 }

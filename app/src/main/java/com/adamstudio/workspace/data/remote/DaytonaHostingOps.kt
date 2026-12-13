@@ -45,18 +45,21 @@ internal fun detectWorkspaceTopology(files: List<Pair<String, String>>): Detecte
                 it == "$dir/app/main.py"
         }
     }
+    val hasRootFrontend = rootPkg.contains("\"vite\"") || rootPkg.contains("vite") || "index.html" in paths
+    val effectiveFeDir = feDir ?: if (beDir != null && hasRootFrontend && !rootPkg.contains("\"next\"") && !rootPkg.contains("\"astro\"")) "." else null
 
-    if (feDir != null && beDir != null) {
+    if (effectiveFeDir != null && beDir != null) {
         val bePkg = fileMap["$beDir/package.json"].orEmpty()
         val beReq = fileMap["$beDir/requirements.txt"].orEmpty()
         val isPyBe = beReq.isNotBlank() ||
             paths.any { it == "$beDir/main.py" || it == "$beDir/app/main.py" } ||
             (bePkg.isBlank() && paths.any { it.startsWith("$beDir/") && it.endsWith(".py", ignoreCase = true) })
-        val beEntry = detectBackendEntry(paths, beDir, bePkg, isPyBe)
-        val label = if (isPyBe) "Multi-folder ($feDir Vite + $beDir Python/FastAPI)" else "Multi-folder ($feDir + $beDir Node)"
+        val beEntry = detectBackendEntry(paths, beDir, bePkg, isPyBe, fileMap)
+        val feLabel = if (effectiveFeDir == ".") "root" else effectiveFeDir
+        val label = if (isPyBe) "Multi-folder ($feLabel Vite + $beDir Python/FastAPI)" else "Multi-folder ($feLabel + $beDir Node)"
         return DetectedTopologySpec(
             topology = WorkspaceRuntimeTopology.MULTI_FOLDER_FULLSTACK,
-            frontendDir = feDir,
+            frontendDir = effectiveFeDir,
             backendDir = beDir,
             backendEntry = beEntry,
             isPolyglotPythonBackend = isPyBe,
@@ -64,6 +67,33 @@ internal fun detectWorkspaceTopology(files: List<Pair<String, String>>): Detecte
             hasBackend = true,
             summary = label,
         )
+    }
+
+    if (feDir != null && beDir == null) {
+        val fePkg = fileMap["$feDir/package.json"].orEmpty()
+        val rootBeEntry = detectBackendEntry(paths, ".", rootPkg, isPython = false, fileMap = fileMap)
+        val hasDedicatedBackendFolder = paths.any { it.startsWith("server/") || it.startsWith("backend/") }
+        if (rootBeEntry != null && (hasNodeServerDependency(rootPkg) || hasDedicatedBackendFolder)) {
+            return DetectedTopologySpec(
+                topology = WorkspaceRuntimeTopology.MULTI_FOLDER_FULLSTACK,
+                frontendDir = feDir,
+                backendDir = ".",
+                backendEntry = rootBeEntry,
+                isPolyglotPythonBackend = false,
+                hasFrontend = true,
+                hasBackend = true,
+                summary = "Multi-folder ($feDir + root Node API)",
+            )
+        }
+        if ("index.html" !in paths && !rootPkg.contains("\"vite\"") && fePkg.contains("vite")) {
+            return DetectedTopologySpec(
+                topology = WorkspaceRuntimeTopology.VITE_SPA,
+                frontendDir = feDir,
+                hasFrontend = true,
+                hasBackend = false,
+                summary = "Vite React/SPA ($feDir)",
+            )
+        }
     }
 
     val isPyRoot = rootPkg.isBlank() && (rootReq.isNotBlank() || paths.any { it.endsWith(".py", ignoreCase = true) })
@@ -101,21 +131,18 @@ internal fun detectWorkspaceTopology(files: List<Pair<String, String>>): Detecte
         )
     }
 
-    val hasNodeServerDep = listOf(
-        "\"express\"", "\"fastify\"", "\"hono\"", "\"koa\"", "\"@nestjs/core\"", "\"socket.io\"", "\"ws\"",
-    ).any { rootPkg.contains(it) }
-    val rootBeEntry = detectBackendEntry(paths, ".", rootPkg, isPython = false)
-    val hasServerFiles = rootBeEntry != null || paths.any {
-        it.startsWith("server/") || it.startsWith("backend/") || it.startsWith("api/")
-    }
+    val hasNodeServerDep = hasNodeServerDependency(rootPkg)
+    val rootBeEntry = detectBackendEntry(paths, ".", rootPkg, isPython = false, fileMap = fileMap)
+    val hasDedicatedServerDir = paths.any { it.startsWith("server/") || it.startsWith("backend/") }
     val hasVite = rootPkg.contains("\"vite\"") || rootPkg.contains("vite")
+    val hasConcurrentlyFullstack = rootPkg.contains("concurrently") && hasPackageScript(rootPkg, "dev")
 
-    if (hasVite && (rootPkg.contains("concurrently") || hasNodeServerDep || hasServerFiles)) {
+    if (hasVite && (hasConcurrentlyFullstack || (rootBeEntry != null && (hasNodeServerDep || hasDedicatedServerDir || rootBeEntry.startsWith("server/") || rootBeEntry.contains("server"))))) {
         return DetectedTopologySpec(
             topology = WorkspaceRuntimeTopology.FULLSTACK_VITE_EXPRESS,
             frontendDir = ".",
             backendDir = ".",
-            backendEntry = rootBeEntry ?: "server/index.js",
+            backendEntry = rootBeEntry,
             hasFrontend = true,
             hasBackend = true,
             summary = "Fullstack Vite + Node API",
@@ -154,11 +181,31 @@ internal fun detectWorkspaceTopology(files: List<Pair<String, String>>): Detecte
     )
 }
 
+private fun hasNodeServerDependency(pkgContent: String): Boolean =
+    listOf(
+        "\"express\"", "\"fastify\"", "\"hono\"", "\"koa\"",
+        "\"@nestjs/core\"", "\"@hono/node-server\"", "\"socket.io\"", "\"ws\"",
+    ).any { pkgContent.contains(it) }
+
+private fun isLikelyBackendServerFile(content: String?): Boolean {
+    if (content.isNullOrBlank()) return false
+    return listOf(
+        ".listen(",
+        "createServer(",
+        "new Hono(",
+        "express(",
+        "fastify(",
+        "NestFactory",
+        "WebSocketServer",
+    ).any { content.contains(it) }
+}
+
 internal fun detectBackendEntry(
     paths: List<String>,
     dir: String,
     pkgContent: String,
     isPython: Boolean,
+    fileMap: Map<String, String> = emptyMap(),
 ): String? {
     val prefix = if (dir == ".") "" else "$dir/"
     if (isPython) {
@@ -169,21 +216,125 @@ internal fun detectBackendEntry(
             else -> "main:app"
         }
     }
-    val candidates = listOf(
+    val dedicatedCandidates = listOf(
         "server/index.ts", "server/index.mts", "server/index.js", "server/index.mjs",
+        "server/src/index.ts", "server/src/index.mts", "server/src/index.js", "server/src/index.mjs",
+        "server/src/server.ts", "server/src/server.mts", "server/src/server.js", "server/src/server.mjs",
+        "server/src/app.ts", "server/src/app.js",
         "server/app.ts", "server/app.js", "server/server.ts", "server/server.js",
-        "src/server.ts", "src/server.js", "src/index.ts", "src/index.js",
-        "server.ts", "server.mjs", "server.js", "app.ts", "app.js", "index.ts", "index.js",
+        "backend/index.ts", "backend/index.js", "backend/server.ts", "backend/server.js",
+        "backend/src/index.ts", "backend/src/index.mts", "backend/src/index.js", "backend/src/index.mjs",
+        "backend/src/server.ts", "backend/src/server.js",
+        "src/backend/index.ts", "src/backend/index.js", "src/backend/server.ts", "src/backend/server.js",
+        "src/server.ts", "src/server.mts", "src/server.js", "src/server.mjs",
+        "server.ts", "server.mts", "server.mjs", "server.js",
     )
-    for (c in candidates) {
+    for (c in dedicatedCandidates) {
         val full = "$prefix$c"
         if (full in paths) return c
+    }
+    val hasServerDeps = hasNodeServerDependency(pkgContent)
+    val genericCandidates = listOf(
+        "src/index.ts", "src/index.js",
+        "app.ts", "app.js", "index.ts", "index.js",
+    )
+    for (c in genericCandidates) {
+        val full = "$prefix$c"
+        if (full in paths && (dir != "." || hasServerDeps || isLikelyBackendServerFile(fileMap[full]))) {
+            return c
+        }
     }
     if (dir != "." && pkgContent.isNotBlank()) {
         val mainMatch = Regex(""""main"\s*:\s*"([^"]+)"""").find(pkgContent)?.groupValues?.getOrNull(1)
         if (!mainMatch.isNullOrBlank()) return mainMatch
     }
     return null
+}
+
+internal fun detectPreferredBackendPort(
+    files: List<Pair<String, String>>,
+    spec: DetectedTopologySpec,
+    frontendPort: Int = 5173,
+): Int {
+    val defaultPort = if (frontendPort == 3001) 3002 else 3001
+    if (!spec.hasBackend) return defaultPort
+    val normMap = files.associate { it.first.replace('\\', '/').trimStart('/') to it.second }
+    val beRelEntry = spec.backendEntry?.let { entry ->
+        val dir = spec.backendDir
+        if (dir.isNullOrBlank() || dir == ".") entry else "$dir/$entry"
+    }
+    val beContent = beRelEntry?.let { normMap[it] }.orEmpty()
+    val envOverridable = beContent.contains("process.env.PORT") ||
+        beContent.contains("process.env.API_PORT") ||
+        beContent.contains("os.environ") ||
+        beContent.contains("os.getenv")
+
+    if (beContent.isNotBlank() && !envOverridable) {
+        val hardcoded = Regex("""(?:\.listen\s*\(\s*|PORT\s*=\s*|port\s*=\s*)(\d{4,5})\b""")
+            .find(beContent)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.toIntOrNull()
+        if (hardcoded != null && hardcoded in 1024..65535 && hardcoded != frontendPort) {
+            return hardcoded
+        }
+    }
+
+    val feDirPrefix = if (spec.frontendDir == ".") "" else "${spec.frontendDir}/"
+    val viteConfigContent = listOf("vite.config.ts", "vite.config.js", "vite.config.mts", "vite.config.mjs")
+        .firstNotNullOfOrNull { normMap["$feDirPrefix$it"] }
+        .orEmpty()
+    if (viteConfigContent.isNotBlank()) {
+        val apiProxyPort = Regex("""(?:/api|/ws|/socket\.io|/auth|/graphql)[^}]{0,250}?(?:localhost|127\.0\.0\.1|0\.0\.0\.0):(\d{4,5})""")
+            .find(viteConfigContent)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.toIntOrNull()
+            ?: Regex("""target\s*:\s*['"`]https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0):(\d{4,5})""")
+                .find(viteConfigContent)
+                ?.groupValues
+                ?.getOrNull(1)
+                ?.toIntOrNull()
+        if (apiProxyPort != null && apiProxyPort in 1024..65535 && apiProxyPort != frontendPort) {
+            return apiProxyPort
+        }
+    }
+
+    return defaultPort
+}
+
+internal fun buildSafeEnvLoaderSnippet(backendDir: String? = null): String {
+    val subEnv = backendDir?.takeIf { it.isNotBlank() && it != "." }
+        ?.let { " \"${'$'}HOME/adam-app/$it/.env\" \"${'$'}HOME/adam-app/$it/.env.local\"" }
+        .orEmpty()
+    return """
+for _adam_ef in "${'$'}HOME/adam-app/.env" "${'$'}HOME/adam-app/.env.local"$subEnv; do
+  if [ -f "${'$'}_adam_ef" ]; then
+    while IFS= read -r _adam_line || [ -n "${'$'}_adam_line" ]; do
+      _adam_line="${'$'}{_adam_line%${'$'}'\r'}"
+      case "${'$'}_adam_line" in
+        ''|\#*) continue ;;
+        export\ *) _adam_line="${'$'}{_adam_line#export }" ;;
+      esac
+      case "${'$'}_adam_line" in
+        *=*)
+          _adam_k="${'$'}{_adam_line%%=*}"
+          _adam_v="${'$'}{_adam_line#*=}"
+          _adam_k="${'$'}{_adam_k#"${'$'}{_adam_k%%[![:space:]]*}"}"
+          _adam_k="${'$'}{_adam_k%"${'$'}{_adam_k##*[![:space:]]}"}"
+          case "${'$'}_adam_v" in
+            \"*\") _adam_v="${'$'}{_adam_v#\"}"; _adam_v="${'$'}{_adam_v%\"}" ;;
+            \'*\') _adam_v="${'$'}{_adam_v#\'}"; _adam_v="${'$'}{_adam_v%\'}" ;;
+          esac
+          case "${'$'}_adam_k" in
+            [A-Za-z_][A-Za-z0-9_]*) export "${'$'}_adam_k=${'$'}_adam_v" ;;
+          esac
+          ;;
+      esac
+    done < "${'$'}_adam_ef"
+  fi
+done
+""".trimIndent()
 }
 
 internal const val VM_PATH_BOOTSTRAP =
@@ -211,7 +362,7 @@ if [ -f package.json ]; then
   NEW_HASH="${'$'}(sha256sum package.json 2>/dev/null | awk '{print ${'$'}1}')"
   OLD_HASH="${'$'}(cat .adam-pkg-hash 2>/dev/null || echo '')"
   if [ ! -d node_modules ] || [ "${'$'}NEW_HASH" != "${'$'}OLD_HASH" ]; then
-    (npm install --no-audit --no-fund --prefer-offline 2>&1 || npm install --no-audit --no-fund --legacy-peer-deps 2>&1) || exit 1
+    (NODE_ENV=development npm install --no-audit --no-fund --prefer-offline 2>&1 || NODE_ENV=development npm install --no-audit --no-fund --legacy-peer-deps 2>&1) || exit 1
     printf '%s' "${'$'}NEW_HASH" > .adam-pkg-hash
   else
     echo "[$label] node_modules cache up-to-date."
@@ -261,7 +412,7 @@ fi
             if ("package.json" in normPaths && !installNodeDir(".", "root")) {
                 return false to logs.toString()
             }
-            if ("${spec.frontendDir}/package.json" in normPaths && !installNodeDir(spec.frontendDir, spec.frontendDir)) {
+            if (spec.frontendDir != "." && "${spec.frontendDir}/package.json" in normPaths && !installNodeDir(spec.frontendDir, spec.frontendDir)) {
                 return false to logs.toString()
             }
             val beDir = spec.backendDir
@@ -281,7 +432,34 @@ fi
             }
         }
     }
+
+    val needsTsx = spec.hasBackend &&
+        !spec.isPolyglotPythonBackend &&
+        spec.backendEntry?.let { it.endsWith(".ts", true) || it.endsWith(".mts", true) } == true
+    if (needsTsx) {
+        val beDir = spec.backendDir?.takeIf { it.isNotBlank() && it != "." }
+        val bePath = if (beDir != null) "\$HOME/adam-app/$beDir" else "\$HOME/adam-app"
+        val tsxCmd = """
+$VM_PATH_BOOTSTRAP
+cd "$bePath" || exit 0
+if [ ! -x ./node_modules/.bin/tsx ] && [ ! -x ../node_modules/.bin/tsx ] && ! command -v tsx >/dev/null 2>&1; then
+  (npm install --no-save --no-audit --no-fund tsx 2>&1 || npm install -g --no-audit --no-fund tsx 2>&1 || true)
+fi
+""".trimIndent()
+        val tsxRes = execCommand(sandboxId, tb, tsxCmd, timeoutSec = 120, apiKey = apiKey, apiUrl = apiUrl)
+        tb = tsxRes.toolboxBaseUrl
+        if (tsxRes.output.isNotBlank()) logs.appendLine(tsxRes.output)
+    }
+
     return true to logs.toString()
+}
+
+private fun hasPackageScript(pkgJson: String, scriptName: String): Boolean {
+    if (pkgJson.isBlank()) return false
+    return runCatching {
+        val scripts = JSONObject(pkgJson).optJSONObject("scripts") ?: return@runCatching false
+        scripts.optString(scriptName).isNotBlank()
+    }.getOrDefault(false)
 }
 
 private fun buildProxyServerMjs(): String = """
@@ -293,6 +471,12 @@ import path from 'node:path';
 const port = Number(process.env.HOST_PORT || process.env.PORT || 5173);
 const apiPort = process.env.API_PORT ? Number(process.env.API_PORT) : null;
 const distDir = path.resolve(process.env.DIST_DIR || 'dist');
+const defaultPrefixes = ['/api', '/ws', '/socket.io', '/auth', '/graphql', '/health', '/webhooks', '/trpc', '/uploads'];
+const apiPrefixes = (process.env.API_PREFIXES || '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+const activePrefixes = apiPrefixes.length ? apiPrefixes : defaultPrefixes;
 
 const mimeTypes = {
   '.html': 'text/html; charset=utf-8',
@@ -317,22 +501,29 @@ const mimeTypes = {
 function isApiPath(urlPath) {
   if (!apiPort) return false;
   const p = (urlPath || '/').split('?')[0];
-  return p === '/api' || p.startsWith('/api/') ||
-    p === '/ws' || p.startsWith('/ws/') ||
-    p.startsWith('/socket.io') ||
-    p.startsWith('/auth/') ||
-    p === '/graphql' || p.startsWith('/graphql/') ||
-    p === '/health';
+  return activePrefixes.some((pref) => p === pref || p.startsWith(pref.endsWith('/') ? pref : `${'$'}{pref}/`));
 }
 
 function proxyHttp(req, res) {
+  const remoteIp = req.socket?.remoteAddress || '127.0.0.1';
+  const prevFwd = req.headers['x-forwarded-for'];
+  const fwdFor = prevFwd ? `${'$'}{prevFwd}, ${'$'}{remoteIp}` : remoteIp;
+  const fwdHost = req.headers['x-forwarded-host'] || req.headers.host || `127.0.0.1:${'$'}{port}`;
+  const fwdProto = req.headers['x-forwarded-proto'] || (req.socket?.encrypted ? 'https' : 'http');
   const proxyReq = http.request({
     hostname: '127.0.0.1',
     port: apiPort,
     path: req.url,
     method: req.method,
-    headers: { ...req.headers, host: `127.0.0.1:${'$'}{apiPort}` },
+    headers: {
+      ...req.headers,
+      host: `127.0.0.1:${'$'}{apiPort}`,
+      'x-forwarded-for': fwdFor,
+      'x-forwarded-host': fwdHost,
+      'x-forwarded-proto': fwdProto,
+    },
   }, (proxyRes) => {
+    proxyRes.on('error', () => { if (!res.destroyed) res.destroy(); });
     res.writeHead(proxyRes.statusCode || 502, proxyRes.headers);
     proxyRes.pipe(res, { end: true });
   });
@@ -340,16 +531,26 @@ function proxyHttp(req, res) {
     if (!res.headersSent) {
       res.writeHead(502, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: 'Backend upstream unavailable', detail: err.message }));
+    } else if (!res.destroyed) {
+      res.destroy();
     }
   });
+  req.on('error', () => { if (!proxyReq.destroyed) proxyReq.destroy(); });
   req.pipe(proxyReq, { end: true });
 }
 
 function serveStatic(req, res) {
-  const urlPath = decodeURIComponent((req.url || '/').split('?')[0]);
+  let urlPath = '/';
+  try {
+    urlPath = decodeURIComponent((req.url || '/').split('?')[0]);
+  } catch {
+    res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Bad Request');
+    return;
+  }
   const cleanRel = urlPath.replace(/^\/+/, '');
   let target = path.resolve(distDir, cleanRel || 'index.html');
-  if (!target.startsWith(distDir)) {
+  if (target !== distDir && !target.startsWith(distDir + path.sep)) {
     res.writeHead(403);
     res.end('Forbidden');
     return;
@@ -357,9 +558,11 @@ function serveStatic(req, res) {
   if (fs.existsSync(target) && fs.statSync(target).isDirectory()) {
     target = path.join(target, 'index.html');
   }
+  const accept = String(req.headers.accept || '');
+  const prefersJsonOnly = accept.includes('application/json') && !accept.includes('text/html');
   if (!fs.existsSync(target) || !fs.statSync(target).isFile()) {
     const ext = path.extname(urlPath);
-    if (!ext || ext === '.html') {
+    if (!prefersJsonOnly && (!ext || ext === '.html')) {
       const fallback = path.join(distDir, 'index.html');
       if (fs.existsSync(fallback)) {
         target = fallback;
@@ -367,6 +570,11 @@ function serveStatic(req, res) {
     }
   }
   if (!fs.existsSync(target) || !fs.statSync(target).isFile()) {
+    if (prefersJsonOnly) {
+      res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: 'Not Found', path: urlPath }));
+      return;
+    }
     res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end('Not Found');
     return;
@@ -375,10 +583,21 @@ function serveStatic(req, res) {
   const ctype = mimeTypes[ext] || 'application/octet-stream';
   const cacheCtl = ext === '.html' ? 'no-cache, no-store, must-revalidate' : 'public, max-age=31536000, immutable';
   res.writeHead(200, { 'Content-Type': ctype, 'Cache-Control': cacheCtl });
-  fs.createReadStream(target).pipe(res);
+  const stream = fs.createReadStream(target);
+  stream.on('error', (err) => {
+    if (!res.headersSent) {
+      res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Read Error');
+    } else if (!res.destroyed) {
+      res.destroy(err);
+    }
+  });
+  res.on('close', () => { if (!stream.destroyed) stream.destroy(); });
+  stream.pipe(res);
 }
 
 const server = http.createServer((req, res) => {
+  res.on('error', () => {});
   if (isApiPath(req.url)) return proxyHttp(req, res);
   if (apiPort && !fs.existsSync(path.join(distDir, 'index.html'))) return proxyHttp(req, res);
   return serveStatic(req, res);
@@ -403,9 +622,29 @@ server.on('upgrade', (req, socket, head) => {
   socket.on('error', () => upstream.destroy());
 });
 
-server.listen(port, '0.0.0.0', () => {
-  console.log(`Adam Production Host listening on 0.0.0.0:${'$'}{port}` + (apiPort ? ` (API proxy -> 127.0.0.1:${'$'}{apiPort})` : ''));
+let fallbackTried = false;
+server.on('error', (err) => {
+  if (!fallbackTried && (err.code === 'EAFNOSUPPORT' || err.code === 'EINVAL' || err.code === 'EADDRNOTAVAIL')) {
+    fallbackTried = true;
+    server.listen(port, '0.0.0.0', () => {
+      console.log(`Adam Production Host listening on 0.0.0.0:${'$'}{port}` + (apiPort ? ` (API proxy -> 127.0.0.1:${'$'}{apiPort})` : ''));
+    });
+    return;
+  }
+  console.error('Adam Production Host server error:', err);
+  process.exit(1);
 });
+
+try {
+  server.listen({ port, host: '::', ipv6Only: false }, () => {
+    console.log(`Adam Production Host listening on [::]:${'$'}{port}` + (apiPort ? ` (API proxy -> 127.0.0.1:${'$'}{apiPort})` : ''));
+  });
+} catch {
+  fallbackTried = true;
+  server.listen(port, '0.0.0.0', () => {
+    console.log(`Adam Production Host listening on 0.0.0.0:${'$'}{port}` + (apiPort ? ` (API proxy -> 127.0.0.1:${'$'}{apiPort})` : ''));
+  });
+}
 """.trimIndent()
 
 internal suspend fun DaytonaClient.getSignedPreviewUrlImpl(
@@ -465,7 +704,7 @@ internal suspend fun DaytonaClient.deployProductionHostImpl(
         }
 
         val spec = detectWorkspaceTopology(files)
-        val effectiveApiPort = apiPort ?: if (port == 3001) 3002 else 3001
+        val effectiveApiPort = apiPort ?: detectPreferredBackendPort(files, spec, port)
         val (instOk, installLog) = installDependenciesForTopology(sbId, tb, spec, files, apiKey, apiUrl)
         if (!instOk) {
             return@suspendRunCatching DaytonaHostingStatus(
@@ -486,6 +725,10 @@ internal suspend fun DaytonaClient.deployProductionHostImpl(
             it.first.replace('\\', '/').trimStart('/') == (if (spec.frontendDir == ".") "package.json" else "${spec.frontendDir}/package.json")
         }?.second.orEmpty()
         val rootPkg = files.firstOrNull { it.first.replace('\\', '/').trimStart('/') == "package.json" }?.second.orEmpty()
+        val bePkg = when (val b = spec.backendDir) {
+            null, "." -> rootPkg
+            else -> files.firstOrNull { it.first.replace('\\', '/').trimStart('/') == "$b/package.json" }?.second.orEmpty()
+        }
 
         val buildOutput = StringBuilder()
         if (spec.topology in setOf(
@@ -499,13 +742,13 @@ internal suspend fun DaytonaClient.deployProductionHostImpl(
             val fePath = if (spec.frontendDir == ".") "\$HOME/adam-app" else "\$HOME/adam-app/${spec.frontendDir}"
             val buildSnippet = when {
                 spec.topology == WorkspaceRuntimeTopology.NEXTJS ->
-                    "if [ -f next.config.ts ] || [ -f next.config.mjs ] || [ -f next.config.js ]; then npx next build 2>&1; else npm run build 2>&1; fi"
+                    "if [ -f next.config.ts ] || [ -f next.config.mjs ] || [ -f next.config.js ]; then if [ -x ./node_modules/.bin/next ]; then ./node_modules/.bin/next build 2>&1; else npx --yes next build 2>&1; fi; else npm run build 2>&1; fi"
                 spec.topology == WorkspaceRuntimeTopology.ASTRO ->
-                    "npx astro build 2>&1"
-                fePkg.contains("\"build\"") ->
+                    "if [ -x ./node_modules/.bin/astro ]; then ./node_modules/.bin/astro build 2>&1; else npx --yes astro build 2>&1; fi"
+                hasPackageScript(fePkg, "build") ->
                     "npm run build 2>&1"
                 else ->
-                    "if [ -x ./node_modules/.bin/vite ]; then ./node_modules/.bin/vite build 2>&1; else npx vite build 2>&1; fi"
+                    "if [ -x ./node_modules/.bin/vite ]; then ./node_modules/.bin/vite build 2>&1; else npx --yes vite build 2>&1; fi"
             }
             val buildCmd = """
 $VM_PATH_BOOTSTRAP
@@ -530,9 +773,40 @@ $buildSnippet
             }
         }
 
+        val shouldBuildBackend = (spec.topology == WorkspaceRuntimeTopology.NODE_API && hasPackageScript(rootPkg, "build")) ||
+            (spec.topology == WorkspaceRuntimeTopology.MULTI_FOLDER_FULLSTACK &&
+                !spec.isPolyglotPythonBackend &&
+                !spec.backendDir.isNullOrBlank() &&
+                hasPackageScript(bePkg, "build") &&
+                spec.backendEntry?.let { !it.endsWith(".ts", true) && !it.endsWith(".mts", true) } == true)
+        if (shouldBuildBackend) {
+            val bePath = if (spec.backendDir == null || spec.backendDir == ".") "\$HOME/adam-app" else "\$HOME/adam-app/${spec.backendDir}"
+            val beBuildCmd = """
+$VM_PATH_BOOTSTRAP
+cd "$bePath" || exit 1
+npm run build 2>&1
+""".trimIndent()
+            val beBuildRes = execCommand(sbId, tb, beBuildCmd, timeoutSec = 180, apiKey = apiKey, apiUrl = apiUrl)
+            tb = beBuildRes.toolboxBaseUrl
+            if (beBuildRes.output.isNotBlank()) buildOutput.appendLine(beBuildRes.output)
+            if (beBuildRes.exitCode != 0) {
+                return@suspendRunCatching DaytonaHostingStatus(
+                    ok = false,
+                    sandboxId = sbId,
+                    mode = "production",
+                    port = port,
+                    stackSummary = spec.summary,
+                    alwaysOnEnabled = alwaysOn,
+                    isPublic = makePublic,
+                    message = "Backend build gagal. Perbaiki error build server sebelum hosting.",
+                    output = listOf(installLog, buildOutput.toString()).filter { it.isNotBlank() }.joinToString("\n"),
+                )
+            }
+        }
+
         val hostDir = "\$HOME/adam-app/.adam-host"
         val distDirRel = if (spec.topology == WorkspaceRuntimeTopology.STATIC) "." else if (spec.frontendDir == ".") "dist" else "${spec.frontendDir}/dist"
-        val backendRunLine = buildBackendLaunchLine(spec, normPaths, effectiveApiPort)
+        val backendRunLine = buildBackendLaunchLine(spec, normPaths, effectiveApiPort, bePkg, rootPkg.contains("\"vite\""))
         val serviceScript = buildProductionServiceScript(spec, port, effectiveApiPort, distDirRel, backendRunLine, rootPkg)
         val supervisorScript = """
 #!/usr/bin/env bash
@@ -541,7 +815,19 @@ mkdir -p "${'$'}HOST_DIR"
 echo "${'$'}${'$'}" > "${'$'}HOST_DIR/supervisor.pid"
 rm -f "${'$'}HOST_DIR/stop.flag"
 [ -f "${'$'}HOST_DIR/restarts.count" ] || echo "0" > "${'$'}HOST_DIR/restarts.count"
+RAPID_CRASHES=0
+BACKOFF=2
+trim_host_log() {
+  if [ -f "${'$'}HOST_DIR/host.log" ]; then
+    SZ="${'$'}(wc -c < "${'$'}HOST_DIR/host.log" 2>/dev/null || echo 0)"
+    if [ "${'$'}SZ" -gt 524288 ]; then
+      tail -n 1000 "${'$'}HOST_DIR/host.log" > "${'$'}HOST_DIR/host.log.tmp" 2>/dev/null && mv "${'$'}HOST_DIR/host.log.tmp" "${'$'}HOST_DIR/host.log"
+    fi
+  fi
+}
 while [ ! -f "${'$'}HOST_DIR/stop.flag" ]; do
+  trim_host_log
+  STARTED_AT=${'$'}(date +%s)
   echo "[adam-host ${'$'}(date -u +%H:%M:%S)] Starting supervised service (${spec.summary}) on :$port"
   bash "${'$'}HOST_DIR/run-service.sh" &
   CHILD_PID=${'$'}!
@@ -552,14 +838,29 @@ while [ ! -f "${'$'}HOST_DIR/stop.flag" ]; do
   if [ -f "${'$'}HOST_DIR/stop.flag" ]; then
     break
   fi
+  ELAPSED=${'$'}(( ${'$'}(date +%s) - STARTED_AT ))
+  if [ "${'$'}ELAPSED" -ge 30 ]; then
+    RAPID_CRASHES=0
+    BACKOFF=2
+  else
+    RAPID_CRASHES=${'$'}((RAPID_CRASHES + 1))
+  fi
   CNT="${'$'}(cat "${'$'}HOST_DIR/restarts.count" 2>/dev/null || echo 0)"
   CNT=${'$'}((CNT + 1))
   echo "${'$'}CNT" > "${'$'}HOST_DIR/restarts.count"
-  echo "[adam-host ${'$'}(date -u +%H:%M:%S)] Service exited (code=${'$'}EC). Auto-restarting (#${'$'}CNT)..."
-  sleep 2
+  if [ "${'$'}RAPID_CRASHES" -ge 8 ]; then
+    echo "[adam-host ${'$'}(date -u +%H:%M:%S)] Circuit breaker: service crash berulang (${'$'}RAPID_CRASHES x dalam <30s, code=${'$'}EC). Supervisor berhenti."
+    rm -f "${'$'}HOST_DIR/app.pid" /tmp/adam-dev.pid "${'$'}HOST_DIR/supervisor.pid"
+    exit 1
+  fi
+  echo "[adam-host ${'$'}(date -u +%H:%M:%S)] Service exited (code=${'$'}EC, uptime=${'$'}{ELAPSED}s). Auto-restarting (#${'$'}CNT) in ${'$'}{BACKOFF}s..."
+  sleep "${'$'}BACKOFF"
+  BACKOFF=${'$'}((BACKOFF * 2))
+  [ "${'$'}BACKOFF" -gt 30 ] && BACKOFF=30
 done
 """.trimIndent()
 
+        val killPortSnippet = buildKillPortSnippet(port, if (spec.hasBackend && spec.hasFrontend) effectiveApiPort else null)
         val startHostScript = """
 #!/usr/bin/env bash
 $VM_PATH_BOOTSTRAP
@@ -579,17 +880,14 @@ for pf in "${'$'}HOST_DIR/supervisor.pid" "${'$'}HOST_DIR/app.pid" /tmp/adam-dev
     rm -f "${'$'}pf"
   fi
 done
-if command -v fuser >/dev/null 2>&1; then
-  fuser -k $port/tcp >/dev/null 2>&1 || true
-  ${if (spec.hasBackend && spec.hasFrontend) "fuser -k $effectiveApiPort/tcp >/dev/null 2>&1 || true" else ""}
-elif command -v lsof >/dev/null 2>&1; then
-  lsof -ti tcp:$port | xargs -r kill -9 >/dev/null 2>&1 || true
-  ${if (spec.hasBackend && spec.hasFrontend) "lsof -ti tcp:$effectiveApiPort | xargs -r kill -9 >/dev/null 2>&1 || true" else ""}
-fi
+$killPortSnippet
+sleep 0.2
 rm -f "${'$'}HOST_DIR/stop.flag" "${'$'}HOST_DIR/host.log" /tmp/adam-dev.log
 echo "0" > "${'$'}HOST_DIR/restarts.count"
 echo "production" > "${'$'}HOST_DIR/mode"
 echo "$port" > "${'$'}HOST_DIR/port"
+${if (spec.hasBackend && spec.hasFrontend) "echo \"$effectiveApiPort\" > \"\$HOST_DIR/api_port\"" else "rm -f \"\$HOST_DIR/api_port\""}
+printf '%s' ${shellQuote(spec.summary)} > "${'$'}HOST_DIR/stack"
 touch "${'$'}HOST_DIR/host.log"
 ln -sf "${'$'}HOST_DIR/host.log" /tmp/adam-dev.log
 if command -v setsid >/dev/null 2>&1; then
@@ -599,6 +897,21 @@ else
 fi
 """.trimIndent()
 
+        val bePortCheckSnippet = if (spec.hasBackend && spec.hasFrontend) {
+            """
+      BE_UP=0
+      for bi in 1 2 3 4 5 6; do
+        if ss -tln 2>/dev/null | grep -qE ":$effectiveApiPort\b"; then
+          BE_UP=1
+          break
+        fi
+        sleep 0.5
+      done
+      echo "__ADAM_BE_UP__=${'$'}BE_UP"
+""".trimIndent()
+        } else {
+            "      echo \"__ADAM_BE_UP__=1\""
+        }
         val probeExpr = buildLocalHttpProbe(port)
         val deployHostCmd = """
 $VM_PATH_BOOTSTRAP
@@ -611,13 +924,21 @@ chmod +x "$hostDir/run-service.sh" "$hostDir/supervisor.sh" "$hostDir/start-host
 bash "$hostDir/start-host.sh"
 for i in ${'$'}(seq 1 80); do
   if ($probeExpr) >/dev/null 2>&1; then
+    sleep 1.5
     SUP_PID="${'$'}(cat "$hostDir/supervisor.pid" 2>/dev/null || echo '')"
-    PORTS="${'$'}(ss -tln 2>/dev/null | awk 'NR>1 {print ${'$'}4}' | sed -E 's/.*:([0-9]+)$/\1/' | sort -nu | tr '\n' ',')"
-    echo "__ADAM_HOST_READY__=1"
-    echo "__ADAM_SUP_PID__=${'$'}SUP_PID"
-    echo "__ADAM_PORTS__=${'$'}PORTS"
-    tail -n 15 "$hostDir/host.log" 2>/dev/null || true
-    exit 0
+    APP_PID="${'$'}(cat "$hostDir/app.pid" 2>/dev/null || echo '')"
+    if ($probeExpr) >/dev/null 2>&1 && [ -n "${'$'}SUP_PID" ] && kill -0 "${'$'}SUP_PID" 2>/dev/null && [ -n "${'$'}APP_PID" ] && kill -0 "${'$'}APP_PID" 2>/dev/null; then
+$bePortCheckSnippet
+      PORTS="${'$'}(ss -tln 2>/dev/null | awk 'NR>1 {print ${'$'}4}' | sed -E 's/.*:([0-9]+)$/\1/' | sort -nu | tr '\n' ',')"
+      echo "__ADAM_HOST_READY__=1"
+      echo "__ADAM_SUP_PID__=${'$'}SUP_PID"
+      echo "__ADAM_PORTS__=${'$'}PORTS"
+      tail -n 25 "$hostDir/host.log" 2>/dev/null || true
+      exit 0
+    fi
+    echo "Service tidak stabil setelah start di :$port:"
+    tail -n 35 "$hostDir/host.log" 2>/dev/null || true
+    exit 1
   fi
   sleep 0.4
 done
@@ -643,6 +964,7 @@ exit 1
             )
         }
 
+        val backendWarning = spec.hasBackend && spec.hasFrontend && hostRes.output.contains("__ADAM_BE_UP__=0")
         val supPid = hostRes.output.lineSequence()
             .firstOrNull { it.startsWith("__ADAM_SUP_PID__=") }
             ?.removePrefix("__ADAM_SUP_PID__=")
@@ -665,6 +987,12 @@ exit 1
             null
         }
 
+        val statusMessage = if (backendWarning) {
+            "Frontend aktif di :$port, namun backend API (:$effectiveApiPort) belum merespons — cek Host Logs / .env"
+        } else {
+            "Production Host aktif (${spec.summary}) di :$port"
+        }
+
         DaytonaHostingStatus(
             ok = true,
             sandboxId = sbId,
@@ -682,7 +1010,7 @@ exit 1
             autoStartOnBoot = true,
             alwaysOnEnabled = alwaysOn,
             isPublic = makePublic,
-            message = "Production Host aktif (${spec.summary}) di :$port",
+            message = statusMessage,
             output = listOf(installLog, buildOutput.toString(), hostRes.output).filter { it.isNotBlank() }.joinToString("\n"),
         )
     }.getOrElse { e ->
@@ -698,10 +1026,27 @@ exit 1
     }
 }
 
+private fun buildKillPortSnippet(port: Int, apiPort: Int?): String {
+    val ssPattern = if (apiPort != null) ":$port\\b|:$apiPort\\b" else ":$port\\b"
+    return """
+if command -v fuser >/dev/null 2>&1; then
+  fuser -k $port/tcp >/dev/null 2>&1 || true
+  ${if (apiPort != null) "fuser -k $apiPort/tcp >/dev/null 2>&1 || true" else ""}
+elif command -v lsof >/dev/null 2>&1; then
+  lsof -ti tcp:$port | xargs -r kill -9 >/dev/null 2>&1 || true
+  ${if (apiPort != null) "lsof -ti tcp:$apiPort | xargs -r kill -9 >/dev/null 2>&1 || true" else ""}
+elif command -v ss >/dev/null 2>&1; then
+  ss -tlnp 2>/dev/null | grep -E "$ssPattern" | sed -n 's/.*pid=\([0-9]\+\).*/\1/p' | xargs -r kill -9 >/dev/null 2>&1 || true
+fi
+""".trimIndent()
+}
+
 private fun buildBackendLaunchLine(
     spec: DetectedTopologySpec,
     normPaths: Set<String>,
     apiPort: Int,
+    bePkg: String = "",
+    rootHasVite: Boolean = false,
 ): String? {
     if (!spec.hasBackend) return null
     val beDir = spec.backendDir ?: "."
@@ -713,17 +1058,25 @@ private fun buildBackendLaunchLine(
     }
     val entry = spec.backendEntry ?: "server/index.js"
     val isTs = entry.endsWith(".ts", ignoreCase = true) || entry.endsWith(".mts", ignoreCase = true)
-    val prefix = if (beDir == ".") "" else "$beDir/"
-    val hasPkgStart = "${prefix}package.json" in normPaths
+    val startScriptCmd = runCatching {
+        JSONObject(bePkg).optJSONObject("scripts")?.optString("start").orEmpty()
+    }.getOrDefault("")
+    val hasSafePkgStart = startScriptCmd.isNotBlank() &&
+        !(beDir == "." && rootHasVite && (startScriptCmd.contains("vite") || startScriptCmd.contains("react-scripts")))
     return when {
         isTs ->
-            "$cdPart && PORT=$apiPort API_PORT=$apiPort NODE_ENV=production exec npx tsx $entry"
-        entry in listOf("server/index.js", "server/app.js", "server.js", "server.mjs", "index.js") ->
-            "$cdPart && PORT=$apiPort API_PORT=$apiPort NODE_ENV=production exec node $entry"
-        hasPkgStart ->
+            "$cdPart && PORT=$apiPort API_PORT=$apiPort NODE_ENV=production sh -c " +
+                "'if [ -x ./node_modules/.bin/tsx ]; then exec ./node_modules/.bin/tsx \"\$1\"; " +
+                "elif [ -x ../node_modules/.bin/tsx ]; then exec ../node_modules/.bin/tsx \"\$1\"; " +
+                "elif command -v tsx >/dev/null 2>&1; then exec tsx \"\$1\"; " +
+                "else exec npx --yes tsx \"\$1\"; fi' _ $entry"
+        (entry.endsWith(".js", true) || entry.endsWith(".mjs", true) || entry.endsWith(".cjs", true)) && (beDir == "." || !hasSafePkgStart) ->
+            "$cdPart && [ -f $entry ] && PORT=$apiPort API_PORT=$apiPort NODE_ENV=production exec node $entry"
+        beDir != "." && hasSafePkgStart ->
             "$cdPart && PORT=$apiPort API_PORT=$apiPort NODE_ENV=production exec npm run start"
         else ->
-            "$cdPart && PORT=$apiPort API_PORT=$apiPort NODE_ENV=production exec node $entry"
+            "$cdPart && if [ -f $entry ]; then PORT=$apiPort API_PORT=$apiPort NODE_ENV=production exec node $entry; " +
+                (if (hasSafePkgStart) "else PORT=$apiPort API_PORT=$apiPort NODE_ENV=production exec npm run start; fi" else "else echo \"Backend entry $entry tidak ditemukan\"; exit 1; fi")
     }
 }
 
@@ -735,9 +1088,40 @@ private fun buildProductionServiceScript(
     backendRunLine: String?,
     rootPkg: String,
 ): String {
+    val feBaseDir = if (spec.frontendDir == ".") "\$HOME/adam-app" else "\$HOME/adam-app/${spec.frontendDir}"
+    val resolveDistSnippet = if (spec.topology == WorkspaceRuntimeTopology.STATIC) {
+        "RESOLVED_DIST=\"\$HOME/adam-app\""
+    } else {
+        """
+if [ -f "$feBaseDir/dist/index.html" ]; then
+  RESOLVED_DIST="$feBaseDir/dist"
+elif [ -f "$feBaseDir/dist/public/index.html" ]; then
+  RESOLVED_DIST="$feBaseDir/dist/public"
+elif [ -f "$feBaseDir/dist/client/index.html" ]; then
+  RESOLVED_DIST="$feBaseDir/dist/client"
+elif [ -f "$feBaseDir/build/index.html" ]; then
+  RESOLVED_DIST="$feBaseDir/build"
+elif [ -f "$feBaseDir/out/index.html" ]; then
+  RESOLVED_DIST="$feBaseDir/out"
+else
+  RESOLVED_DIST="${'$'}HOME/adam-app/$distDirRel"
+fi
+""".trimIndent()
+    }
+
     val body = when (spec.topology) {
-        WorkspaceRuntimeTopology.NEXTJS ->
-            "cd \"\$HOME/adam-app\" && PORT=$port HOST=0.0.0.0 NODE_ENV=production exec npx next start -H 0.0.0.0 -p $port"
+        WorkspaceRuntimeTopology.NEXTJS -> """
+cd "${'$'}HOME/adam-app"
+if [ -f ./out/index.html ]; then
+  HOST_PORT=$port DIST_DIR="${'$'}HOME/adam-app/out" exec node "${'$'}HOME/adam-app/.adam-host/proxy.mjs"
+elif [ -f ./.next/standalone/server.js ]; then
+  PORT=$port HOSTNAME=0.0.0.0 NODE_ENV=production exec node ./.next/standalone/server.js
+elif [ -x ./node_modules/.bin/next ]; then
+  PORT=$port HOST=0.0.0.0 NODE_ENV=production exec ./node_modules/.bin/next start -H 0.0.0.0 -p $port
+else
+  PORT=$port HOST=0.0.0.0 NODE_ENV=production exec npx --yes next start -H 0.0.0.0 -p $port
+fi
+""".trimIndent()
         WorkspaceRuntimeTopology.ASTRO -> """
 cd "${'$'}HOME/adam-app"
 if [ -f ./dist/server/entry.mjs ]; then
@@ -752,38 +1136,69 @@ fi
                 "else exec python3 -m uvicorn $pyMod --host 0.0.0.0 --port $port; fi"
         }
         WorkspaceRuntimeTopology.NODE_API -> {
-            val beCmd = if (rootPkg.contains("\"start\"")) {
+            val beCmd = if (hasPackageScript(rootPkg, "start")) {
                 "PORT=$port HOST=0.0.0.0 NODE_ENV=production exec npm run start"
             } else {
                 backendRunLine?.replace("127.0.0.1", "0.0.0.0")?.replace("--port $apiPort", "--port $port")
                     ?.replace("PORT=$apiPort", "PORT=$port")
-                    ?: "PORT=$port HOST=0.0.0.0 NODE_ENV=production exec npm run dev"
+                    ?.replace("API_PORT=$apiPort", "API_PORT=$port")
+                    ?: "PORT=$port HOST=0.0.0.0 NODE_ENV=production exec node ${spec.backendEntry ?: "index.js"}"
             }
             "cd \"\$HOME/adam-app\" && $beCmd"
         }
         WorkspaceRuntimeTopology.FULLSTACK_VITE_EXPRESS,
         WorkspaceRuntimeTopology.MULTI_FOLDER_FULLSTACK -> """
-(${backendRunLine ?: "sleep infinity"}) &
-BE_PID=${'$'}!
-HOST_PORT=$port API_PORT=$apiPort DIST_DIR="${'$'}HOME/adam-app/$distDirRel" node "${'$'}HOME/adam-app/.adam-host/proxy.mjs" &
+$resolveDistSnippet
+HOST_DIR="${'$'}HOME/adam-app/.adam-host"
+(
+  BE_BACKOFF=2
+  BE_CRASHES=0
+  while [ ! -f "${'$'}HOST_DIR/stop.flag" ]; do
+    BE_START=${'$'}(date +%s)
+    (${backendRunLine ?: "sleep infinity"}) &
+    BE_PID=${'$'}!
+    wait "${'$'}BE_PID"
+    BE_EC=${'$'}?
+    [ -f "${'$'}HOST_DIR/stop.flag" ] && break
+    BE_UP=${'$'}(( ${'$'}(date +%s) - BE_START ))
+    if [ "${'$'}BE_UP" -ge 30 ]; then
+      BE_CRASHES=0
+      BE_BACKOFF=2
+    else
+      BE_CRASHES=${'$'}((BE_CRASHES + 1))
+    fi
+    echo "[adam-backend ${'$'}(date -u +%H:%M:%S)] Backend exited (code=${'$'}BE_EC, uptime=${'$'}{BE_UP}s). Frontend tetap aktif; restart backend #${'$'}BE_CRASHES in ${'$'}{BE_BACKOFF}s..."
+    if [ "${'$'}BE_CRASHES" -ge 8 ]; then
+      echo "[adam-backend ${'$'}(date -u +%H:%M:%S)] Backend circuit breaker aktif; hanya static/SPA frontend yang tetap dilayani."
+      break
+    fi
+    sleep "${'$'}BE_BACKOFF"
+    BE_BACKOFF=${'$'}((BE_BACKOFF * 2))
+    [ "${'$'}BE_BACKOFF" -gt 30 ] && BE_BACKOFF=30
+  done
+) &
+BE_SUP_PID=${'$'}!
+HOST_PORT=$port API_PORT=$apiPort DIST_DIR="${'$'}RESOLVED_DIST" node "${'$'}HOME/adam-app/.adam-host/proxy.mjs" &
 FE_PID=${'$'}!
-trap 'kill ${'$'}BE_PID ${'$'}FE_PID >/dev/null 2>&1 || true; exit 0' TERM INT
-wait -n "${'$'}BE_PID" "${'$'}FE_PID"
-EC=${'$'}?
-kill "${'$'}BE_PID" "${'$'}FE_PID" >/dev/null 2>&1 || true
-exit ${'$'}EC
+trap 'pkill -P ${'$'}BE_SUP_PID >/dev/null 2>&1 || true; kill ${'$'}BE_SUP_PID ${'$'}FE_PID >/dev/null 2>&1 || true; exit 0' TERM INT
+wait "${'$'}FE_PID"
+FE_EC=${'$'}?
+pkill -P "${'$'}BE_SUP_PID" >/dev/null 2>&1 || true
+kill "${'$'}BE_SUP_PID" >/dev/null 2>&1 || true
+exit ${'$'}{FE_EC:-1}
 """.trimIndent()
         WorkspaceRuntimeTopology.VITE_SPA,
-        WorkspaceRuntimeTopology.STATIC ->
-            "cd \"\$HOME/adam-app\" && HOST_PORT=$port DIST_DIR=\"\$HOME/adam-app/$distDirRel\" exec node \"\$HOME/adam-app/.adam-host/proxy.mjs\""
+        WorkspaceRuntimeTopology.STATIC -> """
+$resolveDistSnippet
+cd "${'$'}HOME/adam-app" && HOST_PORT=$port DIST_DIR="${'$'}RESOLVED_DIST" exec node "${'$'}HOME/adam-app/.adam-host/proxy.mjs"
+""".trimIndent()
     }
 
+    val safeEnvLoader = buildSafeEnvLoaderSnippet(spec.backendDir)
     return """
 #!/usr/bin/env bash
 $VM_PATH_BOOTSTRAP
-set -a
-[ -f "${'$'}HOME/adam-app/.env" ] && . "${'$'}HOME/adam-app/.env"
-set +a
+$safeEnvLoader
 $body
 """.trimIndent()
 }
@@ -813,10 +1228,29 @@ fi
 bash "$hostDir/start-host.sh"
 for i in ${'$'}(seq 1 60); do
   if ($probeExpr) >/dev/null 2>&1; then
+    sleep 1.5
     SUP_PID="${'$'}(cat "$hostDir/supervisor.pid" 2>/dev/null || echo '')"
-    echo "__ADAM_HOST_READY__=1"
-    echo "__ADAM_SUP_PID__=${'$'}SUP_PID"
-    exit 0
+    APP_PID="${'$'}(cat "$hostDir/app.pid" 2>/dev/null || echo '')"
+    if ($probeExpr) >/dev/null 2>&1 && [ -n "${'$'}SUP_PID" ] && kill -0 "${'$'}SUP_PID" 2>/dev/null && [ -n "${'$'}APP_PID" ] && kill -0 "${'$'}APP_PID" 2>/dev/null; then
+      STACK_NAME="${'$'}(cat "$hostDir/stack" 2>/dev/null || echo '')"
+      API_PORT_V="${'$'}(cat "$hostDir/api_port" 2>/dev/null || echo '')"
+      TUNNEL_V=""
+      if [ -f "$hostDir/tunnel.url" ] && [ -f /tmp/adam-tunnel.pid ]; then
+        TP="${'$'}(cat /tmp/adam-tunnel.pid 2>/dev/null || echo '')"
+        if [ -n "${'$'}TP" ] && kill -0 "${'$'}TP" 2>/dev/null; then
+          TUNNEL_V="${'$'}(cat "$hostDir/tunnel.url" 2>/dev/null || echo '')"
+        fi
+      fi
+      echo "__ADAM_HOST_READY__=1"
+      echo "__ADAM_SUP_PID__=${'$'}SUP_PID"
+      echo "__ADAM_STACK__=${'$'}STACK_NAME"
+      echo "__ADAM_API_PORT__=${'$'}API_PORT_V"
+      echo "__ADAM_TUNNEL_URL__=${'$'}TUNNEL_V"
+      exit 0
+    fi
+    echo "Service tidak stabil setelah restart di :$port"
+    tail -n 25 "$hostDir/host.log" 2>/dev/null || true
+    exit 1
   fi
   sleep 0.4
 done
@@ -842,26 +1276,91 @@ exit 1
             output = res.output,
         )
     }
-    val supPid = res.output.lineSequence()
-        .firstOrNull { it.startsWith("__ADAM_SUP_PID__=") }
-        ?.removePrefix("__ADAM_SUP_PID__=")
+    fun tagVal(prefix: String): String? = res.output.lineSequence()
+        .firstOrNull { it.startsWith(prefix) }
+        ?.removePrefix(prefix)
         ?.trim()
         ?.takeIf { it.isNotBlank() }
+
+    val supPid = tagVal("__ADAM_SUP_PID__=")
+    val stackSummary = tagVal("__ADAM_STACK__=").orEmpty()
+    val apiPortVal = tagVal("__ADAM_API_PORT__=")?.toIntOrNull()
+    val tunnelVal = tagVal("__ADAM_TUNNEL_URL__=")
+    val summary = runCatching { getSandboxSummary(sandboxId, apiKey, apiUrl).getOrNull() }.getOrNull()
     val (url, token) = getPreviewUrl(sandboxId, port, apiKey, apiUrl)
     DaytonaHostingStatus(
         ok = true,
         sandboxId = sandboxId,
         mode = "production",
         port = port,
+        apiPort = apiPortVal,
         hostingUrl = url,
         previewToken = token,
+        tunnelUrl = tunnelVal,
         supervisorAlive = true,
         pid = supPid,
+        stackSummary = stackSummary,
+        alwaysOnEnabled = summary?.autoStopInterval == 0,
+        isPublic = summary?.isPublic ?: true,
         message = "Production Host berhasil di-restart di :$port",
         output = res.output,
     )
 }.getOrElse { e ->
     DaytonaHostingStatus(ok = false, sandboxId = sandboxId, port = port, message = e.message ?: "Gagal restart hosting service")
+}
+
+internal suspend fun DaytonaClient.stopHostingServiceImpl(
+    sandboxId: String,
+    port: Int = 5173,
+    apiKey: String,
+    apiUrl: String? = null,
+): DaytonaHostingStatus = suspendRunCatching {
+    val hostDir = "\$HOME/adam-app/.adam-host"
+    val cmd = """
+$VM_PATH_BOOTSTRAP
+mkdir -p "$hostDir"
+touch "$hostDir/stop.flag"
+API_PORT_V="${'$'}(cat "$hostDir/api_port" 2>/dev/null || echo '')"
+for pf in "$hostDir/supervisor.pid" "$hostDir/app.pid" /tmp/adam-dev.pid /tmp/adam-tunnel.pid; do
+  if [ -f "${'$'}pf" ]; then
+    OP="${'$'}(cat "${'$'}pf" 2>/dev/null || true)"
+    if [ -n "${'$'}OP" ]; then
+      pkill -TERM -P "${'$'}OP" >/dev/null 2>&1 || true
+      kill -TERM -"${'$'}OP" "${'$'}OP" >/dev/null 2>&1 || true
+      sleep 0.2
+      pkill -KILL -P "${'$'}OP" >/dev/null 2>&1 || true
+      kill -KILL -"${'$'}OP" "${'$'}OP" >/dev/null 2>&1 || true
+    fi
+    rm -f "${'$'}pf"
+  fi
+done
+if command -v fuser >/dev/null 2>&1; then
+  fuser -k $port/tcp >/dev/null 2>&1 || true
+  [ -n "${'$'}API_PORT_V" ] && fuser -k "${'$'}API_PORT_V"/tcp >/dev/null 2>&1 || true
+elif command -v lsof >/dev/null 2>&1; then
+  lsof -ti tcp:$port | xargs -r kill -9 >/dev/null 2>&1 || true
+  [ -n "${'$'}API_PORT_V" ] && lsof -ti tcp:"${'$'}API_PORT_V" | xargs -r kill -9 >/dev/null 2>&1 || true
+elif command -v ss >/dev/null 2>&1; then
+  ss -tlnp 2>/dev/null | grep -E ":$port\b" | sed -n 's/.*pid=\([0-9]\+\).*/\1/p' | xargs -r kill -9 >/dev/null 2>&1 || true
+  [ -n "${'$'}API_PORT_V" ] && ss -tlnp 2>/dev/null | grep -E ":${'$'}API_PORT_V\b" | sed -n 's/.*pid=\([0-9]\+\).*/\1/p' | xargs -r kill -9 >/dev/null 2>&1 || true
+fi
+echo "stopped" > "$hostDir/mode"
+rm -f "$hostDir/tunnel.url" "$hostDir/tunnel.enabled"
+echo "__ADAM_HOST_STOPPED__=1"
+""".trimIndent()
+    val res = execCommand(sandboxId, null, cmd, timeoutSec = 30, apiKey = apiKey, apiUrl = apiUrl)
+    val ok = res.exitCode == 0 && res.output.contains("__ADAM_HOST_STOPPED__=1")
+    DaytonaHostingStatus(
+        ok = ok,
+        sandboxId = sandboxId,
+        mode = "stopped",
+        port = port,
+        supervisorAlive = false,
+        message = if (ok) "Service hosting dihentikan (VM tetap aktif)" else "Gagal menghentikan service hosting",
+        output = res.output,
+    )
+}.getOrElse { e ->
+    DaytonaHostingStatus(ok = false, sandboxId = sandboxId, mode = "stopped", port = port, message = e.message ?: "Gagal menghentikan service hosting")
 }
 
 internal suspend fun DaytonaClient.startQuickTunnelImpl(
@@ -904,6 +1403,7 @@ for i in ${'$'}(seq 1 50); do
   URL="${'$'}(grep -oE 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' /tmp/adam-tunnel.log 2>/dev/null | head -n 1 || true)"
   if [ -n "${'$'}URL" ]; then
     printf '%s' "${'$'}URL" > "$hostDir/tunnel.url"
+    echo "1" > "$hostDir/tunnel.enabled"
     echo "__ADAM_TUNNEL_URL__=${'$'}URL"
     exit 0
   fi
@@ -947,18 +1447,40 @@ if [ -n "${'$'}SUP_PID" ] && kill -0 "${'$'}SUP_PID" 2>/dev/null && ($probeExpr)
   echo "__ALREADY_RUNNING__"
   exit 0
 fi
+rm -f "$hostDir/tunnel.url" /tmp/adam-tunnel.pid /tmp/adam-tunnel.log
 TARGET_PORT="${'$'}(cat "$hostDir/port" 2>/dev/null || echo '$port')"
 bash "$hostDir/start-host.sh"
+READY=0
 for i in ${'$'}(seq 1 50); do
   if ($probeExpr) >/dev/null 2>&1; then
-    echo "__RESUMED__"
-    exit 0
+    READY=1
+    break
   fi
   sleep 0.4
 done
+if [ "${'$'}READY" = "1" ]; then
+  if [ "${'$'}(cat "$hostDir/tunnel.enabled" 2>/dev/null || echo '0')" = "1" ] && command -v cloudflared >/dev/null 2>&1; then
+    if command -v setsid >/dev/null 2>&1; then
+      setsid nohup cloudflared tunnel --no-autoupdate --url "http://127.0.0.1:${'$'}TARGET_PORT" > /tmp/adam-tunnel.log 2>&1 < /dev/null &
+    else
+      nohup cloudflared tunnel --no-autoupdate --url "http://127.0.0.1:${'$'}TARGET_PORT" > /tmp/adam-tunnel.log 2>&1 < /dev/null &
+    fi
+    echo "${'$'}!" > /tmp/adam-tunnel.pid
+    for j in ${'$'}(seq 1 30); do
+      TURL="${'$'}(grep -oE 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' /tmp/adam-tunnel.log 2>/dev/null | head -n 1 || true)"
+      if [ -n "${'$'}TURL" ]; then
+        printf '%s' "${'$'}TURL" > "$hostDir/tunnel.url"
+        break
+      fi
+      sleep 0.5
+    done
+  fi
+  echo "__RESUMED__"
+  exit 0
+fi
 exit 1
 """.trimIndent()
-    val res = runCatching { execCommand(sandboxId, null, checkCmd, timeoutSec = 50, apiKey = apiKey, apiUrl = apiUrl) }.getOrNull()
+    val res = runCatching { execCommand(sandboxId, null, checkCmd, timeoutSec = 65, apiKey = apiKey, apiUrl = apiUrl) }.getOrNull()
         ?: return false
     return res.output.contains("__RESUMED__") || res.output.contains("__ALREADY_RUNNING__")
 }

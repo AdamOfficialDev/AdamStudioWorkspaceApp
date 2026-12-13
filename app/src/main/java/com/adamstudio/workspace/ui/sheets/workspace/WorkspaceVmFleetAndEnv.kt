@@ -4,8 +4,11 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,6 +42,7 @@ import com.adamstudio.workspace.ui.components.StudioInteractiveSurface
 import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun DaytonaVmFleetCard(
     workspace: VirtualWorkspace,
@@ -63,8 +67,9 @@ internal fun DaytonaVmFleetCard(
             StudioGradientHairline(accent = colors.primary, alpha = 0.55f)
             Column(
                 modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                // Header Title Row
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -73,6 +78,7 @@ internal fun DaytonaVmFleetCard(
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f),
                     ) {
                         Icon(Icons.Filled.Cloud, null, tint = colors.primary, modifier = Modifier.size(18.dp))
                         Text(
@@ -80,78 +86,132 @@ internal fun DaytonaVmFleetCard(
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = colors.foreground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        StudioInteractiveSurface(
-                            onClick = onOpenCreateCustomSandbox,
-                            shape = RoundedCornerShape(9.dp),
-                            color = colors.emerald.copy(alpha = 0.14f),
-                            borderColor = colors.emerald.copy(alpha = 0.42f),
-                            pressedScale = 0.94f,
-                            modifier = Modifier.testTag("fleet_create_custom_vm_button"),
+                    if (sandboxesLoadedOnce) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = colors.secondary,
+                            border = BorderStroke(1.dp, colors.border),
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Icon(Icons.Filled.Add, null, modifier = Modifier.size(13.dp), tint = colors.emerald)
-                                Text(
-                                    text = "VM Custom",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = colors.emerald,
-                                )
-                            }
+                            Text(
+                                text = "${sandboxes.size} VM",
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = colors.mutedForeground,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
                         }
-                        StudioInteractiveSurface(
-                            onClick = onRefreshSandboxes,
-                            shape = RoundedCornerShape(9.dp),
-                            color = colors.primary.copy(alpha = 0.14f),
-                            borderColor = colors.primary.copy(alpha = 0.4f),
-                            pressedScale = 0.94f,
+                    }
+                }
+
+                // Balanced Action Buttons Row (never squeezes or wraps button labels)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    StudioInteractiveSurface(
+                        onClick = onOpenCreateCustomSandbox,
+                        shape = RoundedCornerShape(10.dp),
+                        color = colors.emerald.copy(alpha = 0.14f),
+                        borderColor = colors.emerald.copy(alpha = 0.42f),
+                        pressedScale = 0.96f,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 38.dp)
+                            .testTag("fleet_create_custom_vm_button"),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                if (loadingSandboxes) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(12.dp),
-                                        strokeWidth = 1.8.dp,
-                                        color = colors.primary,
-                                    )
-                                } else {
-                                    Icon(Icons.Filled.Refresh, null, modifier = Modifier.size(13.dp), tint = colors.primary)
-                                }
-                                Text(
-                                    text = if (sandboxesLoadedOnce) "Refresh VM" else "Muat Daftar VM",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
+                            Icon(Icons.Filled.Add, null, modifier = Modifier.size(14.dp), tint = colors.emerald)
+                            Text(
+                                text = " VM Custom",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.emerald,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+
+                    StudioInteractiveSurface(
+                        onClick = onRefreshSandboxes,
+                        shape = RoundedCornerShape(10.dp),
+                        color = colors.primary.copy(alpha = 0.14f),
+                        borderColor = colors.primary.copy(alpha = 0.4f),
+                        pressedScale = 0.96f,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 38.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            if (loadingSandboxes) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(13.dp),
+                                    strokeWidth = 1.8.dp,
                                     color = colors.primary,
                                 )
+                            } else {
+                                Icon(Icons.Filled.Refresh, null, modifier = Modifier.size(14.dp), tint = colors.primary)
                             }
+                            Text(
+                                text = if (sandboxesLoadedOnce) " Refresh VM" else " Muat Daftar VM",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.primary,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
                         }
                     }
                 }
 
                 if (!sandboxesLoadedOnce && sandboxes.isEmpty()) {
-                    Text(
-                        text = "Muat daftar sandbox Daytona Anda untuk menyambungkan ulang VM yang sudah ada, menyalakan VM yang berhenti, atau menghapus VM.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.mutedForeground,
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.background.copy(alpha = 0.6f),
+                        border = BorderStroke(1.dp, colors.border.copy(alpha = 0.7f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "Muat daftar sandbox Daytona Anda untuk menyambungkan ulang VM yang sudah ada, menyalakan VM yang berhenti, atau menghapus VM.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.mutedForeground,
+                            modifier = Modifier.padding(12.dp),
+                        )
+                    }
                 } else if (sandboxes.isEmpty()) {
-                    Text(
-                        text = "Tidak ada sandbox aktif di akun Daytona Anda.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.mutedForeground,
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.background.copy(alpha = 0.6f),
+                        border = BorderStroke(1.dp, colors.border.copy(alpha = 0.7f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "Tidak ada sandbox aktif di akun Daytona Anda.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.mutedForeground,
+                            modifier = Modifier.padding(12.dp),
+                        )
+                    }
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         sandboxes.forEach { sb ->
@@ -166,112 +226,130 @@ internal fun DaytonaVmFleetCard(
                                 ),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Row(
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        .padding(11.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    PulsingStatusDot(
-                                        color = if (isRunning) colors.emerald else colors.amber,
-                                        active = isRunning,
-                                        size = 7.dp,
-                                    )
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
-                                        Text(
-                                            text = sb.name?.takeIf { it.isNotBlank() }?.let { "$it (${sb.id})" } ?: sb.id,
-                                            fontFamily = JetBrainsMonoFontFamily,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = if (isCurrent) colors.emerald else colors.foreground,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
+                                        PulsingStatusDot(
+                                            color = if (isRunning) colors.emerald else colors.amber,
+                                            active = isRunning,
+                                            size = 7.dp,
                                         )
-                                        val autoStopLabel = sb.autoStopInterval?.let {
-                                            if (it == 0) "Always-On" else "${it}m stop"
-                                        }
-                                        val spec = listOfNotNull(
-                                            sb.state.uppercase(),
-                                            if (sb.isPublic) "PUBLIC" else "PRIVATE",
-                                            autoStopLabel,
-                                            sb.cpu?.let { "${it} vCPU" },
-                                            sb.memory?.let { "${it} GB" },
-                                            sb.disk?.let { "${it} GB Disk" },
-                                            sb.snapshot?.takeIf { it.isNotBlank() },
-                                        ).joinToString(" • ")
-                                        Text(
-                                            text = spec,
-                                            fontFamily = JetBrainsMonoFontFamily,
-                                            fontSize = 10.sp,
-                                            color = colors.mutedForeground,
-                                        )
-                                    }
-                                    if (!isRunning) {
-                                        StudioInteractiveSurface(
-                                            onClick = { onStartSandbox(sb.id) },
-                                            shape = RoundedCornerShape(8.dp),
-                                            color = colors.emerald.copy(alpha = 0.14f),
-                                            borderColor = colors.emerald.copy(alpha = 0.4f),
-                                            pressedScale = 0.94f,
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
                                         ) {
                                             Text(
-                                                text = "Start",
-                                                style = MaterialTheme.typography.labelSmall,
+                                                text = sb.name?.takeIf { it.isNotBlank() }?.let { "$it (${sb.id})" } ?: sb.id,
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                fontSize = 11.sp,
                                                 fontWeight = FontWeight.SemiBold,
-                                                color = colors.emerald,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                                color = if (isCurrent) colors.emerald else colors.foreground,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            val autoStopLabel = sb.autoStopInterval?.let {
+                                                if (it == 0) "Always-On" else "${it}m stop"
+                                            }
+                                            val spec = listOfNotNull(
+                                                sb.state.uppercase(),
+                                                if (sb.isPublic) "PUBLIC" else "PRIVATE",
+                                                autoStopLabel,
+                                                sb.cpu?.let { "${it} vCPU" },
+                                                sb.memory?.let { "${it} GB" },
+                                                sb.disk?.let { "${it} GB Disk" },
+                                                sb.snapshot?.takeIf { it.isNotBlank() },
+                                            ).joinToString(" • ")
+                                            Text(
+                                                text = spec,
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                fontSize = 10.sp,
+                                                color = colors.mutedForeground,
                                             )
                                         }
                                     }
-                                    if (!isCurrent) {
-                                        StudioInteractiveSurface(
-                                            onClick = { onAttachSandbox(sb.id, selectedPort) },
-                                            shape = RoundedCornerShape(8.dp),
-                                            color = colors.primary.copy(alpha = 0.14f),
-                                            borderColor = colors.primary.copy(alpha = 0.4f),
-                                            pressedScale = 0.94f,
-                                        ) {
-                                            Text(
-                                                text = "Hubungkan",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = colors.primary,
-                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                                            )
-                                        }
-                                    } else {
-                                        Surface(
-                                            shape = RoundedCornerShape(8.dp),
-                                            color = colors.emerald.copy(alpha = 0.14f),
-                                        ) {
-                                            Text(
-                                                text = "Terhubung",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = colors.emerald,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                            )
-                                        }
-                                    }
-                                    StudioInteractiveSurface(
-                                        onClick = { onRequestDeleteSandbox(sb.id) },
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = colors.destructive.copy(alpha = 0.12f),
-                                        borderColor = colors.destructive.copy(alpha = 0.35f),
-                                        pressedScale = 0.92f,
-                                        modifier = Modifier.size(30.dp),
+
+                                    FlowRow(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(
-                                                Icons.Filled.DeleteOutline,
-                                                contentDescription = "Hapus Sandbox",
-                                                tint = colors.destructive,
-                                                modifier = Modifier.size(15.dp),
-                                            )
+                                        if (!isRunning) {
+                                            StudioInteractiveSurface(
+                                                onClick = { onStartSandbox(sb.id) },
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = colors.emerald.copy(alpha = 0.14f),
+                                                borderColor = colors.emerald.copy(alpha = 0.4f),
+                                                pressedScale = 0.94f,
+                                            ) {
+                                                Text(
+                                                    text = "Start",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = colors.emerald,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                )
+                                            }
+                                        }
+                                        if (!isCurrent) {
+                                            StudioInteractiveSurface(
+                                                onClick = { onAttachSandbox(sb.id, selectedPort) },
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = colors.primary.copy(alpha = 0.14f),
+                                                borderColor = colors.primary.copy(alpha = 0.4f),
+                                                pressedScale = 0.94f,
+                                            ) {
+                                                Text(
+                                                    text = "Hubungkan",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = colors.primary,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                )
+                                            }
+                                        } else {
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = colors.emerald.copy(alpha = 0.14f),
+                                            ) {
+                                                Text(
+                                                    text = "Terhubung",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = colors.emerald,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                )
+                                            }
+                                        }
+                                        StudioInteractiveSurface(
+                                            onClick = { onRequestDeleteSandbox(sb.id) },
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = colors.destructive.copy(alpha = 0.12f),
+                                            borderColor = colors.destructive.copy(alpha = 0.35f),
+                                            pressedScale = 0.92f,
+                                            modifier = Modifier.size(32.dp),
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    Icons.Filled.DeleteOutline,
+                                                    contentDescription = "Hapus Sandbox",
+                                                    tint = colors.destructive,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
                                         }
                                     }
                                 }

@@ -507,6 +507,13 @@ class DaytonaClient(
         apiUrl: String? = null,
     ): DaytonaHostingStatus = restartHostingServiceImpl(sandboxId, port, apiKey, apiUrl)
 
+    suspend fun stopHostingService(
+        sandboxId: String,
+        port: Int = 5173,
+        apiKey: String,
+        apiUrl: String? = null,
+    ): DaytonaHostingStatus = stopHostingServiceImpl(sandboxId, port, apiKey, apiUrl)
+
     suspend fun startQuickTunnel(
         sandboxId: String,
         port: Int = 5173,

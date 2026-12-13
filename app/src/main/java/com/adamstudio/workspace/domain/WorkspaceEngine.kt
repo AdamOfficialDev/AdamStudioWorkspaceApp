@@ -207,6 +207,11 @@ object WorkspaceEngine {
                 }
             }
         }.getOrDefault(emptySet())
+        val hasSubfolderPkg = keys.any {
+            it.endsWith("/package.json") && it.count { ch -> ch == '/' } == 1
+        }
+        val pkgExists = resultMap.containsKey("package.json")
+        val hasTailwindV3Deps = "tailwindcss" in pkgDeps && "@tailwindcss/vite" !in pkgDeps && "autoprefixer" in pkgDeps
         val hasReact = keys.any { Regex("\\.(tsx|jsx)$", RegexOption.IGNORE_CASE).containsMatchIn(it) }
         val isNextJs = "next" in pkgDeps ||
             listOf("next.config.mjs", "next.config.ts", "next.config.js", "next.config.cjs").any { resultMap.containsKey(it) } ||
@@ -215,7 +220,7 @@ object WorkspaceEngine {
             listOf("astro.config.mjs", "astro.config.ts", "astro.config.js").any { resultMap.containsKey(it) }
         val isPythonProject = resultMap.containsKey("requirements.txt") ||
             resultMap.containsKey("pyproject.toml") ||
-            (!hasReact && !resultMap.containsKey("package.json") && keys.any { it.endsWith(".py", ignoreCase = true) })
+            (!hasReact && !pkgExists && !hasSubfolderPkg && keys.any { it.endsWith(".py", ignoreCase = true) })
         val isNodeBackendOnly = !hasReact && !resultMap.containsKey("index.html") && (
             "express" in pkgDeps || "fastify" in pkgDeps || "hono" in pkgDeps ||
                 listOf("src/server.ts", "server/index.ts", "src/server.js", "server.ts", "server.js").any { resultMap.containsKey(it) }
@@ -226,7 +231,9 @@ object WorkspaceEngine {
             .trim('-')
             .ifBlank { "adam-emergent-app" }
 
-        if (isNextJs) {
+        if (!pkgExists && hasSubfolderPkg) {
+            // Multi-folder monorepo (e.g. frontend/package.json + server/package.json): never fabricate a fake root SPA
+        } else if (isNextJs) {
             if (!resultMap.containsKey("package.json")) {
                 resultMap["package.json"] = """{
   "name": "$slug",
@@ -315,7 +322,7 @@ export default defineConfig({
 });
 """
             }
-            if (!resultMap.containsKey("tsconfig.json")) {
+            if (!resultMap.containsKey("tsconfig.json") && !resultMap.containsKey("tsconfig.app.json")) {
                 resultMap["tsconfig.json"] = """{
   "compilerOptions": {
     "target": "ES2020",
@@ -339,8 +346,9 @@ export default defineConfig({
 }
 """
             }
+            val shouldScaffoldTailwind = !pkgExists || hasTailwindV3Deps
             val hasTailwindConfig = listOf("tailwind.config.js", "tailwind.config.ts", "tailwind.config.mjs", "tailwind.config.cjs").any { resultMap.containsKey(it) }
-            if (!hasTailwindConfig) {
+            if (shouldScaffoldTailwind && !hasTailwindConfig) {
                 resultMap["tailwind.config.js"] = """/** @type {import('tailwindcss').Config} */
 export default {
   content: [
@@ -356,7 +364,7 @@ export default {
 """
             }
             val hasPostcssConfig = listOf("postcss.config.js", "postcss.config.cjs", "postcss.config.mjs").any { resultMap.containsKey(it) }
-            if (!hasPostcssConfig) {
+            if (shouldScaffoldTailwind && !hasPostcssConfig) {
                 resultMap["postcss.config.js"] = """export default {
   plugins: {
     tailwindcss: {},
@@ -365,7 +373,7 @@ export default {
 };
 """
             }
-            if (!resultMap.containsKey("src/index.css") && !resultMap.containsKey("src/styles.css") && !resultMap.containsKey("index.css")) {
+            if (!pkgExists && !resultMap.containsKey("src/index.css") && !resultMap.containsKey("src/styles.css") && !resultMap.containsKey("index.css")) {
                 resultMap["src/index.css"] = """@tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -426,7 +434,11 @@ img {
 </html>
 """
             }
-            if (!resultMap.containsKey("src/main.tsx") && !resultMap.containsKey("src/main.jsx")) {
+            val hasAnyEntry = listOf(
+                "src/main.tsx", "src/main.jsx", "src/main.ts", "src/main.js",
+                "src/index.tsx", "src/index.jsx", "src/index.ts", "src/index.js",
+            ).any { resultMap.containsKey(it) }
+            if (!hasAnyEntry) {
                 val appImport = when {
                     resultMap.containsKey("src/App.tsx") || resultMap.containsKey("src/App.jsx") -> "./App"
                     else -> "../App"
@@ -448,7 +460,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
 );
 """
             }
-        } else if (!isAstro && !isPythonProject && !isNodeBackendOnly && !resultMap.containsKey("package.json")) {
+        } else if (!isAstro && !isPythonProject && !isNodeBackendOnly && !pkgExists) {
             resultMap["package.json"] = """{"name":"$slug","private":true,"version":"0.1.0","scripts":{"dev":"npx -y serve -l tcp://0.0.0.0:$safePort .","build":"echo 'Static HTML ready'"}}""" + "\n"
         }
 

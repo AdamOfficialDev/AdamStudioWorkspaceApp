@@ -728,6 +728,8 @@ private fun isDaytonaPreviewHost(host: String): Boolean {
     return clean.endsWith(".daytona.works") ||
         clean.endsWith(".daytona.app") ||
         clean.endsWith(".daytona.io") ||
+        clean.endsWith(".daytonaproxy01.net") ||
+        clean.contains(".daytonaproxy") ||
         clean == "daytona.works" ||
         clean == "daytona.app"
 }

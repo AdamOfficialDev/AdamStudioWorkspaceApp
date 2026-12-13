@@ -160,13 +160,17 @@ def tail_text(path, max_lines, max_chars=6000):
         return f'[Error membaca {os.path.basename(path)}: {e}]'
 
 dev_log = ''
+host_log_path = os.path.join(app_dir, '.adam-host', 'host.log')
 if safe_source in ('all', 'dev'):
     dev_log = tail_text('/tmp/adam-dev.log', safe_lines, 6500)
+elif safe_source == 'backend':
+    dev_log = tail_text(host_log_path, safe_lines, 6500)
 
 extra_logs = {}
 candidate_patterns = []
 if safe_source in ('all', 'dev', 'backend'):
     candidate_patterns.extend([
+        host_log_path,
         '/tmp/adam-*.log',
         os.path.join(app_dir, '*.log'),
         os.path.join(app_dir, 'logs', '*.log'),

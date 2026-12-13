@@ -195,4 +195,68 @@ class DaytonaHostingUiRobolectricTest {
         assertEquals(-1, submitted?.autoDeleteInterval)
         assertEquals(true, submitted?.isPublic)
     }
+
+    @Test
+    fun hostingCard_usesTelemetryAutoStopAndDispatchesStopServiceAndHostLogs() {
+        var stoppedServicePort = -1
+        var fetchedLogs = false
+
+        val ws = VirtualWorkspace(
+            projectId = "proj-sync",
+            files = linkedMapOf("index.html" to WorkspaceFile("index.html", "<h1>Hi</h1>", "html")),
+            daytonaSandboxId = "sb-sync-1",
+            daytonaPreviewUrl = "https://5173-sb-sync-1.daytona.app",
+            selectedPort = 5173,
+            hostingMode = "production",
+            hostingAlwaysOn = true, // Stale local flag should be overridden by vmTelemetry.autoStopInterval = 15
+            hostingPublic = true,
+        )
+        val telemetry = DaytonaVmTelemetry(
+            sandboxId = "sb-sync-1",
+            state = "started",
+            isPublic = true,
+            autoStopInterval = 15,
+            hostingMode = "production",
+            hostingSupervisorAlive = true,
+        )
+
+        composeTestRule.setContent {
+            AdamStudioTheme {
+                WorkspaceVmControlTab(
+                    workspace = ws,
+                    vmTelemetry = telemetry,
+                    vmTelemetryLoading = false,
+                    daytonaBusy = false,
+                    hasDaytonaKey = true,
+                    selectedPort = 5173,
+                    totalLines = 1,
+                    onSelectPort = {},
+                    onDeployPreview = {},
+                    onSyncToDaytona = {},
+                    onPullFromDaytona = {},
+                    onStopSandbox = {},
+                    onInspectVm = {},
+                    onOpenDaytonaSettings = {},
+                    onListSandboxes = { emptyList() },
+                    onAttachSandbox = { _, _ -> },
+                    onStartSandbox = { true },
+                    onDeleteSandbox = { true },
+                    onReadVmEnv = { Result.success("") },
+                    onSaveVmEnv = { Result.success(Unit) },
+                    onStopHostingService = { port -> stoppedServicePort = port },
+                    onFetchHostLogs = { fetchedLogs = true },
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("hosting_always_on_badge").assertDoesNotExist()
+        composeTestRule.onNodeWithText("AUTO-STOP 15m").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("hosting_stop_service_button").performScrollTo().performClick()
+        assertEquals(5173, stoppedServicePort)
+
+        composeTestRule.onNodeWithTag("hosting_logs_button").performScrollTo().performClick()
+        assertTrue(fetchedLogs)
+    }
 }

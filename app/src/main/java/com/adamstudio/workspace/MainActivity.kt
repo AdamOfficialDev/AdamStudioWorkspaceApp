@@ -666,6 +666,7 @@ private fun AdamStudioRootScreen(
                     onAttachVisualTarget = { target -> viewModel.attachVisualTarget(target, wsSheetKey) },
                     onDeployProductionHost = viewModel::deployProductionHost,
                     onRestartHostingService = viewModel::restartHostingService,
+                    onStopHostingService = viewModel::stopHostingService,
                     onStartQuickTunnel = viewModel::startQuickTunnel,
                     onUpdateAutoStop = viewModel::updateSandboxAutoStop,
                     onUpdateAutoArchive = viewModel::updateSandboxAutoArchive,

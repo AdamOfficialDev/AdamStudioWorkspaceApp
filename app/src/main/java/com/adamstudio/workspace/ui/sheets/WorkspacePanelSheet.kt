@@ -126,6 +126,7 @@ fun WorkspacePanelSheet(
     onAttachVisualTarget: (VisualTarget) -> Unit = {},
     onDeployProductionHost: (Int, Boolean, Boolean, Boolean) -> Unit = { port, _, _, _ -> onDeployPreview(port) },
     onRestartHostingService: (Int) -> Unit = {},
+    onStopHostingService: (Int) -> Unit = {},
     onStartQuickTunnel: (Int) -> Unit = {},
     onUpdateAutoStop: (Int) -> Unit = {},
     onUpdateAutoArchive: (Int) -> Unit = {},
@@ -329,20 +330,30 @@ fun WorkspacePanelSheet(
                         }
 
                         val isLivePreview = !workspace.daytonaPreviewUrl.isNullOrBlank()
-                        val pillActive = hasVmActive || daytonaBusy
+                        val portDownInTelemetry = vmTelemetry != null &&
+                            isLivePreview &&
+                            !vmTelemetry.listeningPorts.contains(selectedPort)
+                        val pillActive = (hasVmActive && !portDownInTelemetry) || daytonaBusy
+                        val pillAccent = when {
+                            daytonaBusy -> colors.emerald
+                            portDownInTelemetry -> colors.amber
+                            pillActive -> colors.emerald
+                            else -> colors.mutedForeground
+                        }
                         val pillLabel = when {
                             daytonaBusy -> "VM Proses…"
+                            portDownInTelemetry -> "Port :$selectedPort DOWN"
                             isLivePreview -> "Daytona Live :$selectedPort"
                             hasVmActive -> "Daytona VM"
                             else -> "Sandbox"
                         }
                         StudioInteractiveSurface(
                             onClick = {
-                                selectedTab = if (isLivePreview) 0 else 3
+                                selectedTab = if (isLivePreview && !portDownInTelemetry) 0 else 3
                             },
                             shape = RoundedCornerShape(50),
-                            color = if (pillActive) colors.emerald.copy(alpha = 0.13f) else colors.secondary.copy(alpha = 0.8f),
-                            borderColor = if (pillActive) colors.emerald.copy(alpha = 0.38f) else colors.border,
+                            color = if (pillActive || portDownInTelemetry) pillAccent.copy(alpha = 0.13f) else colors.secondary.copy(alpha = 0.8f),
+                            borderColor = if (pillActive || portDownInTelemetry) pillAccent.copy(alpha = 0.38f) else colors.border,
                             pressedScale = 0.95f,
                         ) {
                             Row(
@@ -350,10 +361,10 @@ fun WorkspacePanelSheet(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
-                                if (pillActive) {
+                                if (pillActive || portDownInTelemetry) {
                                     PulsingStatusDot(
-                                        color = colors.emerald,
-                                        active = true,
+                                        color = pillAccent,
+                                        active = pillActive,
                                         size = 5.5.dp,
                                     )
                                 }
@@ -363,7 +374,7 @@ fun WorkspacePanelSheet(
                                     fontFamily = JetBrainsMonoFontFamily,
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = if (pillActive) colors.emerald else colors.mutedForeground,
+                                    color = if (pillActive || portDownInTelemetry) pillAccent else colors.mutedForeground,
                                     maxLines = 1,
                                     softWrap = false,
                                     overflow = TextOverflow.Ellipsis,
@@ -558,6 +569,11 @@ fun WorkspacePanelSheet(
                                     onSaveVmEnv = onSaveVmEnv,
                                     onDeployProductionHost = onDeployProductionHost,
                                     onRestartHostingService = onRestartHostingService,
+                                    onStopHostingService = onStopHostingService,
+                                    onFetchHostLogs = {
+                                        onFetchDevLogs()
+                                        selectedTab = 2
+                                    },
                                     onStartQuickTunnel = onStartQuickTunnel,
                                     onUpdateAutoStop = onUpdateAutoStop,
                                     onUpdateAutoArchive = onUpdateAutoArchive,

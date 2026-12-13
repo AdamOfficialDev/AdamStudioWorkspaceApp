@@ -4,18 +4,20 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.PlayArrow
@@ -24,6 +26,7 @@ import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -50,7 +53,6 @@ import com.adamstudio.workspace.data.remote.DaytonaVmTelemetry
 import com.adamstudio.workspace.ui.components.PulsingStatusDot
 import com.adamstudio.workspace.ui.components.StudioAnimatedCopyPill
 import com.adamstudio.workspace.ui.components.StudioGradientHairline
-import com.adamstudio.workspace.ui.components.StudioHorizontalScrollRow
 import com.adamstudio.workspace.ui.components.StudioInteractiveSurface
 import com.adamstudio.workspace.ui.components.StudioPremiumSwitchRow
 import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
@@ -58,6 +60,7 @@ import com.adamstudio.workspace.ui.theme.LocalStudioColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun DaytonaHostingAndControlCard(
     workspace: VirtualWorkspace,
@@ -68,6 +71,8 @@ internal fun DaytonaHostingAndControlCard(
     onDeployProductionHost: (port: Int, alwaysOn: Boolean, makePublic: Boolean, startTunnel: Boolean) -> Unit,
     onDeployDevPreview: (Int) -> Unit,
     onRestartHostingService: (Int) -> Unit,
+    onStopHostingService: (Int) -> Unit,
+    onFetchHostLogs: () -> Unit,
     onStartQuickTunnel: (Int) -> Unit,
     onUpdateAutoStop: (Int) -> Unit,
     onUpdateAutoArchive: (Int) -> Unit,
@@ -85,8 +90,18 @@ internal fun DaytonaHostingAndControlCard(
 
     val effectiveMode = vmTelemetry?.hostingMode ?: workspace.hostingMode
     val isProdMode = effectiveMode.equals("production", ignoreCase = true)
-    val effectiveAutoStop = vmTelemetry?.autoStopInterval ?: if (workspace.hostingAlwaysOn) 0 else 15
-    val isAlwaysOn = effectiveAutoStop == 0 || workspace.hostingAlwaysOn
+    val isStoppedMode = effectiveMode.equals("stopped", ignoreCase = true)
+    var preDeployAlwaysOn by remember(workspace.projectId) { mutableStateOf(true) }
+    val effectiveAutoStop = vmTelemetry?.autoStopInterval ?: if (hasVmActive) {
+        if (workspace.hostingAlwaysOn) 0 else 15
+    } else {
+        if (preDeployAlwaysOn) 0 else 15
+    }
+    val isAlwaysOn = if (hasVmActive) {
+        vmTelemetry?.autoStopInterval?.let { it == 0 } ?: workspace.hostingAlwaysOn
+    } else {
+        preDeployAlwaysOn
+    }
     val isPublic = vmTelemetry?.isPublic ?: workspace.hostingPublic
     val effectiveTunnelUrl = vmTelemetry?.hostingTunnelUrl ?: workspace.hostingTunnelUrl
 
@@ -131,65 +146,63 @@ internal fun DaytonaHostingAndControlCard(
             StudioGradientHairline(accent = if (isProdMode) colors.emerald else colors.primary, alpha = 0.72f)
             Column(
                 modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(11.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                // Header Title Row (full width, no colliding badges)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Public,
-                            contentDescription = null,
-                            tint = if (isProdMode) colors.emerald else colors.primary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Text(
-                            text = "Direct Hosting & VM Control",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.foreground,
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        HostingStatusBadge(
-                            text = if (isProdMode) "PROD HOST" else "DEV PREVIEW",
-                            accent = if (isProdMode) colors.emerald else colors.primary,
-                            testTag = "hosting_mode_badge",
-                        )
-                        if (isAlwaysOn) {
-                            HostingStatusBadge(
-                                text = "ALWAYS-ON",
-                                accent = colors.emerald,
-                                testTag = "hosting_always_on_badge",
-                            )
-                        }
-                    }
+                    Icon(
+                        imageVector = Icons.Filled.Public,
+                        contentDescription = null,
+                        tint = if (isProdMode) colors.emerald else colors.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = "Direct Hosting & VM Control",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.foreground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
 
-                // Live Supervisor & Visibility Strip
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
+                // Unified Status & Supervisor Badge FlowRow (never squashes or clips)
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     val supAlive = vmTelemetry?.hostingSupervisorAlive == true
+                    val portListening = vmTelemetry?.listeningPorts?.contains(selectedPort) == true
+                    val hasCrashLoop = vmTelemetry != null && supAlive && !portListening && vmTelemetry.hostingRestartCount > 0
                     val supLabel = when {
-                        supAlive -> "Supervisor UP • ${vmTelemetry.hostingRestartCount}x restart"
-                        vmTelemetry?.devServerRunning == true -> "Live Process UP"
+                        hasCrashLoop -> "Crash-Loop • :$selectedPort DOWN (${vmTelemetry!!.hostingRestartCount}x)"
+                        supAlive && vmTelemetry != null && !portListening -> "Supervisor Standby • :$selectedPort DOWN"
+                        supAlive -> "Supervisor UP • ${vmTelemetry?.hostingRestartCount ?: 0}x restart"
+                        vmTelemetry?.devServerRunning == true && portListening -> "Live Process UP :$selectedPort"
+                        vmTelemetry?.devServerRunning == true -> "Process UP (:$selectedPort DOWN)"
+                        isStoppedMode -> "Service Stopped"
                         hasVmActive -> "Process Standby"
                         else -> "VM Belum Aktif"
                     }
+                    val statusHealthy = (supAlive && (vmTelemetry == null || portListening)) ||
+                        (vmTelemetry?.devServerRunning == true && portListening)
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = colors.background.copy(alpha = 0.75f),
-                        border = BorderStroke(1.dp, colors.border),
+                        border = BorderStroke(
+                            1.dp,
+                            when {
+                                hasCrashLoop -> colors.destructive.copy(alpha = 0.5f)
+                                statusHealthy -> colors.emerald.copy(alpha = 0.35f)
+                                else -> colors.border
+                            },
+                        ),
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -197,17 +210,43 @@ internal fun DaytonaHostingAndControlCard(
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
                             PulsingStatusDot(
-                                color = if (supAlive || vmTelemetry?.devServerRunning == true) colors.emerald else colors.amber,
-                                active = supAlive || vmTelemetry?.devServerRunning == true,
+                                color = when {
+                                    hasCrashLoop || isStoppedMode -> colors.destructive
+                                    statusHealthy -> colors.emerald
+                                    else -> colors.amber
+                                },
+                                active = statusHealthy || hasCrashLoop,
                                 size = 6.dp,
                             )
                             Text(
                                 text = supLabel,
                                 fontFamily = JetBrainsMonoFontFamily,
                                 fontSize = 10.sp,
-                                color = colors.foreground,
+                                color = if (hasCrashLoop) colors.destructive else colors.foreground,
+                                maxLines = 1,
+                                softWrap = false,
                             )
                         }
+                    }
+                    HostingStatusBadge(
+                        text = when {
+                            isProdMode -> "PROD HOST"
+                            isStoppedMode -> "STOPPED"
+                            else -> "DEV PREVIEW"
+                        },
+                        accent = when {
+                            isProdMode -> colors.emerald
+                            isStoppedMode -> colors.destructive
+                            else -> colors.primary
+                        },
+                        testTag = "hosting_mode_badge",
+                    )
+                    if (isAlwaysOn) {
+                        HostingStatusBadge(
+                            text = "ALWAYS-ON",
+                            accent = colors.emerald,
+                            testTag = "hosting_always_on_badge",
+                        )
                     }
                     HostingStatusBadge(
                         text = if (isPublic) "PUBLIC" else "PRIVATE",
@@ -221,28 +260,40 @@ internal fun DaytonaHostingAndControlCard(
                     )
                 }
 
-                // Primary Hosting Action Cluster
-                StudioHorizontalScrollRow(accent = colors.emerald) {
+                // Primary Hosting Action Pair (balanced full-width row, never cut off)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     StudioInteractiveSurface(
-                        onClick = { onDeployProductionHost(selectedPort, true, isPublic, false) },
+                        onClick = { onDeployProductionHost(selectedPort, isAlwaysOn, isPublic, false) },
                         enabled = !daytonaBusy,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(11.dp),
                         color = colors.emerald,
                         borderColor = colors.emerald,
-                        pressedScale = 0.95f,
-                        modifier = Modifier.testTag("hosting_deploy_prod_button"),
+                        pressedScale = 0.96f,
+                        modifier = Modifier
+                            .weight(1.25f)
+                            .heightIn(min = 40.dp)
+                            .testTag("hosting_deploy_prod_button"),
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            horizontalArrangement = Arrangement.Center,
                         ) {
                             Icon(Icons.Filled.RocketLaunch, null, tint = colors.primaryForeground, modifier = Modifier.size(14.dp))
                             Text(
-                                text = "Host Production :$selectedPort",
+                                text = " Host Production :$selectedPort",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = colors.primaryForeground,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
@@ -250,32 +301,47 @@ internal fun DaytonaHostingAndControlCard(
                     StudioInteractiveSurface(
                         onClick = { onDeployDevPreview(selectedPort) },
                         enabled = !daytonaBusy,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(11.dp),
                         color = colors.primary.copy(alpha = 0.14f),
                         borderColor = colors.primary.copy(alpha = 0.42f),
-                        pressedScale = 0.95f,
-                        modifier = Modifier.testTag("hosting_deploy_dev_button"),
+                        pressedScale = 0.96f,
+                        modifier = Modifier
+                            .weight(0.75f)
+                            .heightIn(min = 40.dp)
+                            .testTag("hosting_deploy_dev_button"),
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            horizontalArrangement = Arrangement.Center,
                         ) {
                             Icon(Icons.Filled.PlayArrow, null, tint = colors.primary, modifier = Modifier.size(14.dp))
                             Text(
-                                text = "Dev Preview",
+                                text = " Dev Preview",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = colors.primary,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
+                }
 
-                    if (hasVmActive) {
+                // Secondary Service Actions (clean FlowRow, all actions visible)
+                if (hasVmActive) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        verticalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
                         StudioInteractiveSurface(
                             onClick = { onRestartHostingService(selectedPort) },
                             enabled = !daytonaBusy,
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(9.dp),
                             color = colors.secondary,
                             borderColor = colors.border,
                             pressedScale = 0.95f,
@@ -284,17 +350,49 @@ internal fun DaytonaHostingAndControlCard(
                             Row(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
                                 Icon(Icons.Filled.RestartAlt, null, tint = colors.foreground, modifier = Modifier.size(14.dp))
-                                Text("Restart App", style = MaterialTheme.typography.labelSmall, color = colors.foreground)
+                                Text(
+                                    text = "Restart App",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.foreground,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+
+                        StudioInteractiveSurface(
+                            onClick = { onStopHostingService(selectedPort) },
+                            enabled = !daytonaBusy,
+                            shape = RoundedCornerShape(9.dp),
+                            color = colors.destructive.copy(alpha = 0.12f),
+                            borderColor = colors.destructive.copy(alpha = 0.36f),
+                            pressedScale = 0.95f,
+                            modifier = Modifier.testTag("hosting_stop_service_button"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(Icons.Filled.Stop, null, tint = colors.destructive, modifier = Modifier.size(14.dp))
+                                Text(
+                                    text = "Stop Service",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = colors.destructive,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
                             }
                         }
 
                         StudioInteractiveSurface(
                             onClick = { onStartQuickTunnel(selectedPort) },
                             enabled = !daytonaBusy,
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(9.dp),
                             color = colors.amber.copy(alpha = 0.14f),
                             borderColor = colors.amber.copy(alpha = 0.4f),
                             pressedScale = 0.95f,
@@ -303,7 +401,7 @@ internal fun DaytonaHostingAndControlCard(
                             Row(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
                                 Icon(Icons.Filled.Language, null, tint = colors.amber, modifier = Modifier.size(14.dp))
                                 Text(
@@ -311,6 +409,33 @@ internal fun DaytonaHostingAndControlCard(
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold,
                                     color = colors.amber,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+
+                        StudioInteractiveSurface(
+                            onClick = onFetchHostLogs,
+                            enabled = !daytonaBusy,
+                            shape = RoundedCornerShape(9.dp),
+                            color = colors.secondary,
+                            borderColor = colors.border,
+                            pressedScale = 0.95f,
+                            modifier = Modifier.testTag("hosting_logs_button"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(Icons.Filled.Description, null, tint = colors.primary, modifier = Modifier.size(14.dp))
+                                Text(
+                                    text = "Host Logs",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.foreground,
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
                             }
                         }
@@ -327,7 +452,7 @@ internal fun DaytonaHostingAndControlCard(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(
-                            modifier = Modifier.padding(10.dp),
+                            modifier = Modifier.padding(11.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Row(
@@ -368,17 +493,21 @@ internal fun DaytonaHostingAndControlCard(
                                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
                                         Icon(Icons.AutoMirrored.Filled.OpenInNew, null, tint = colors.primary, modifier = Modifier.size(12.dp))
-                                        Text("Open", style = MaterialTheme.typography.labelSmall, color = colors.primary)
+                                        Text(
+                                            text = "Open",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.primary,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
                                     }
                                 }
                             }
 
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 if (hasVmActive) {
                                     StudioInteractiveSurface(
@@ -400,7 +529,7 @@ internal fun DaytonaHostingAndControlCard(
                                         modifier = Modifier.testTag("hosting_signed_url_button"),
                                     ) {
                                         Row(
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                                         ) {
@@ -409,6 +538,8 @@ internal fun DaytonaHostingAndControlCard(
                                                 text = if (copiedSigned) "Signed URL Disalin!" else "Signed Link (1h)",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = if (copiedSigned) colors.emerald else colors.foreground,
+                                                maxLines = 1,
+                                                softWrap = false,
                                             )
                                         }
                                     }
@@ -427,7 +558,9 @@ internal fun DaytonaHostingAndControlCard(
                                             fontFamily = JetBrainsMonoFontFamily,
                                             fontSize = 10.sp,
                                             color = colors.amber,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
                                         )
                                     }
                                     StudioAnimatedCopyPill(
@@ -442,6 +575,14 @@ internal fun DaytonaHostingAndControlCard(
                                     )
                                 }
                             }
+                            if (!effectiveTunnelUrl.isNullOrBlank()) {
+                                Text(
+                                    text = "Quick Tunnel bersifat sementara — URL berubah saat VM atau tunnel di-restart.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontSize = 10.sp,
+                                    color = colors.mutedForeground,
+                                )
+                            }
                             if (!signedError.isNullOrBlank()) {
                                 Text(
                                     text = signedError.orEmpty(),
@@ -453,19 +594,30 @@ internal fun DaytonaHostingAndControlCard(
                     }
                 }
 
-                // Always-On & Sandbox Lifecycle Rules
-                if (hasVmActive) {
-                    StudioPremiumSwitchRow(
-                        title = "Always-On VM (Anti Sleep)",
-                        subtitle = "Atur autoStopInterval = 0 agar VM tetap hidup 24/7",
-                        checked = isAlwaysOn,
-                        onCheckedChange = { wantAlwaysOn ->
-                            onUpdateAutoStop(if (wantAlwaysOn) 0 else 15)
-                        },
-                        accent = colors.emerald,
-                        modifier = Modifier.testTag("hosting_always_on_switch"),
-                    )
+                HorizontalDivider(color = colors.border.copy(alpha = 0.5f))
 
+                // Always-On Switch (works pre-deploy as preference, and live on active VM)
+                StudioPremiumSwitchRow(
+                    title = "Always-On VM (Anti Sleep)",
+                    subtitle = if (hasVmActive) {
+                        "Atur autoStopInterval = 0 agar VM tetap hidup 24/7"
+                    } else {
+                        "Aktifkan autoStopInterval = 0 saat deploy Production Host"
+                    },
+                    checked = isAlwaysOn,
+                    onCheckedChange = { wantAlwaysOn ->
+                        if (hasVmActive) {
+                            onUpdateAutoStop(if (wantAlwaysOn) 0 else 15)
+                        } else {
+                            preDeployAlwaysOn = wantAlwaysOn
+                        }
+                    },
+                    accent = colors.emerald,
+                    modifier = Modifier.testTag("hosting_always_on_switch"),
+                )
+
+                // Active VM Visibility, Lifecycle Presets & Power Controls
+                if (hasVmActive) {
                     StudioPremiumSwitchRow(
                         title = "Public Hosting URL",
                         subtitle = "Izinkan akses URL preview publik langsung tanpa preview token",
@@ -502,67 +654,95 @@ internal fun DaytonaHostingAndControlCard(
                         onSelect = onUpdateAutoDelete,
                     )
 
-                    // VM Power Controls
+                    // Symmetrical 3-column VM Power Controls
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         StudioInteractiveSurface(
                             onClick = onRestartSandbox,
                             enabled = !daytonaBusy,
-                            shape = RoundedCornerShape(9.dp),
+                            shape = RoundedCornerShape(10.dp),
                             color = colors.primary.copy(alpha = 0.14f),
                             borderColor = colors.primary.copy(alpha = 0.4f),
                             pressedScale = 0.95f,
-                            modifier = Modifier.testTag("vm_restart_button"),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("vm_restart_button"),
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                horizontalArrangement = Arrangement.Center,
                             ) {
                                 Icon(Icons.Filled.PowerSettingsNew, null, tint = colors.primary, modifier = Modifier.size(13.dp))
-                                Text("Restart VM", style = MaterialTheme.typography.labelSmall, color = colors.primary)
+                                Text(
+                                    text = " Restart VM",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.primary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
                             }
                         }
 
                         StudioInteractiveSurface(
                             onClick = onArchiveSandbox,
                             enabled = !daytonaBusy,
-                            shape = RoundedCornerShape(9.dp),
+                            shape = RoundedCornerShape(10.dp),
                             color = colors.secondary,
                             borderColor = colors.border,
                             pressedScale = 0.95f,
-                            modifier = Modifier.testTag("vm_archive_button"),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("vm_archive_button"),
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                horizontalArrangement = Arrangement.Center,
                             ) {
                                 Icon(Icons.Filled.Archive, null, tint = colors.foreground, modifier = Modifier.size(13.dp))
-                                Text("Archive VM", style = MaterialTheme.typography.labelSmall, color = colors.foreground)
+                                Text(
+                                    text = " Archive",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.foreground,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
                             }
                         }
 
                         StudioInteractiveSurface(
                             onClick = onStopSandbox,
                             enabled = !daytonaBusy,
-                            shape = RoundedCornerShape(9.dp),
+                            shape = RoundedCornerShape(10.dp),
                             color = colors.destructive.copy(alpha = 0.14f),
                             borderColor = colors.destructive.copy(alpha = 0.4f),
                             pressedScale = 0.95f,
-                            modifier = Modifier.testTag("vm_stop_button"),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("vm_stop_button"),
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                horizontalArrangement = Arrangement.Center,
                             ) {
                                 Icon(Icons.Filled.Stop, null, tint = colors.destructive, modifier = Modifier.size(13.dp))
-                                Text("Stop VM", style = MaterialTheme.typography.labelSmall, color = colors.destructive)
+                                Text(
+                                    text = " Stop VM",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.destructive,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
                             }
                         }
                     }
@@ -590,11 +770,14 @@ private fun HostingStatusBadge(
             fontSize = 9.5.sp,
             fontWeight = FontWeight.SemiBold,
             color = accent,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
         )
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LifecyclePresetRow(
     title: String,
@@ -605,36 +788,42 @@ private fun LifecyclePresetRow(
     onSelect: (Int) -> Unit,
 ) {
     val colors = LocalStudioColors.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(
-            text = "$title:",
+            text = title,
             style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Medium,
             color = colors.mutedForeground,
         )
-        options.forEach { (value, label) ->
-            val active = selected == value
-            StudioInteractiveSurface(
-                onClick = { onSelect(value) },
-                shape = RoundedCornerShape(8.dp),
-                color = if (active) accent.copy(alpha = 0.16f) else colors.secondary,
-                borderColor = if (active) accent.copy(alpha = 0.5f) else colors.border,
-                pressedScale = 0.94f,
-                modifier = Modifier.testTag("$testTagPrefix$value"),
-            ) {
-                Text(
-                    text = label,
-                    fontFamily = JetBrainsMonoFontFamily,
-                    fontSize = 10.sp,
-                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                    color = if (active) accent else colors.foreground,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                )
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            options.forEach { (value, label) ->
+                val active = selected == value
+                StudioInteractiveSurface(
+                    onClick = { onSelect(value) },
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (active) accent.copy(alpha = 0.16f) else colors.secondary,
+                    borderColor = if (active) accent.copy(alpha = 0.5f) else colors.border,
+                    pressedScale = 0.94f,
+                    modifier = Modifier.testTag("$testTagPrefix$value"),
+                ) {
+                    Text(
+                        text = label,
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 10.sp,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (active) accent else colors.foreground,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                    )
+                }
             }
         }
     }

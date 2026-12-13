@@ -1080,6 +1080,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         startTunnel: Boolean = false,
     ) = deployProductionHostImpl(port, alwaysOn, makePublic, startTunnel)
     fun restartHostingService(port: Int = 5173) = restartHostingServiceImpl(port)
+    fun stopHostingService(port: Int = 5173) = stopHostingServiceImpl(port)
     fun startQuickTunnel(port: Int = 5173) = startQuickTunnelImpl(port)
     fun updateSandboxAutoStop(intervalMinutes: Int) = updateSandboxAutoStopImpl(intervalMinutes)
     fun updateSandboxAutoArchive(intervalMinutes: Int) = updateSandboxAutoArchiveImpl(intervalMinutes)

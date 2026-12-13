@@ -12,8 +12,12 @@ import com.adamstudio.workspace.data.remote.GitHubClient
 import com.adamstudio.workspace.data.remote.KeyPoolCooldownManager
 import com.adamstudio.workspace.data.remote.WorkspaceRuntimeTopology
 import com.adamstudio.workspace.data.remote.buildDaytonaDeclarations
+import com.adamstudio.workspace.data.remote.buildSafeEnvLoaderSnippet
+import com.adamstudio.workspace.data.remote.detectPreferredBackendPort
 import com.adamstudio.workspace.data.remote.detectWorkspaceTopology
 import com.adamstudio.workspace.data.remote.executeAgentTool
+import com.adamstudio.workspace.domain.WorkspaceEngine
+import java.io.File
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
@@ -573,8 +577,9 @@ class DaytonaHostingAndControlTest {
         )
         assertTrue(devOut.ok)
         val devLaunchCmd = executed.lastOrNull { it.contains("/tmp/adam-dev.log") } ?: ""
-        assertTrue("Non-concurrently fullstack dev must launch backend + frontend together", devLaunchCmd.contains("BE_PID") && devLaunchCmd.contains("server/index.js") && devLaunchCmd.contains("VITE_API_URL=http://127.0.0.1:3001"))
-        assertTrue("feDevCmd must export env vars before `if` keyword", devLaunchCmd.contains("export API_PORT=3001 VITE_API_URL=http://127.0.0.1:3001 && if "))
+        assertTrue("Non-concurrently fullstack dev must launch backend + frontend together", devLaunchCmd.contains("BE_PID") && devLaunchCmd.contains("server/index.js") && devLaunchCmd.contains("API_PORT=3001 BACKEND_PORT=3001"))
+        assertTrue("feDevCmd must export env vars before `if` keyword", devLaunchCmd.contains("export API_PORT=3001 BACKEND_PORT=3001 && if "))
+        assertFalse("Dev must NOT bake 127.0.0.1 into client VITE_API_URL", devLaunchCmd.contains("VITE_API_URL=http://127.0.0.1"))
         assertFalse("Fullstack dev must NOT misclassify as SPA vite preview", devLaunchCmd.contains("vitePreviewNodeRunner"))
         // Validate actual outer script syntax with `bash -n` on Linux/macOS host
         if (System.getProperty("os.name")?.lowercase()?.contains("win") != true) {
@@ -621,4 +626,331 @@ class DaytonaHostingAndControlTest {
         assertFalse(roundTrip.hostingPublic)
         assertEquals("https://demo.trycloudflare.com", roundTrip.hostingTunnelUrl)
     }
+
+    @Test
+    fun deployProductionHost_emitsForwardedHeadersBackoffCircuitBreakerAndStopHostingWorks() = runBlocking {
+        val execCommands = mutableListOf<String>()
+
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                val body = when {
+                    req.method == "GET" && path == "/api/sandbox/sb-hardened" ->
+                        """{"id":"sb-hardened","state":"started","public":true,"autoStopInterval":0}"""
+                    req.method == "GET" && path == "/api/sandbox/sb-hardened/toolbox-proxy-url" ->
+                        """{"url":"https://tb.daytona.local/sb-hardened"}"""
+                    req.method == "GET" && path == "/api/sandbox/sb-hardened/ports/5173/preview-url" ->
+                        """{"url":"https://5173-sb-hardened.daytona.app","token":"tok"}"""
+                    req.method == "POST" && path.endsWith("/process/execute") -> {
+                        val buf = Buffer()
+                        req.body?.writeTo(buf)
+                        val cmd = JSONObject(buf.readUtf8()).optString("command")
+                        execCommands.add(cmd)
+                        val txt = when {
+                            cmd.contains("start-host.sh") && cmd.contains("proxy.mjs") ->
+                                "__ADAM_HOST_READY__=1\n__ADAM_SUP_PID__=5150\n__ADAM_PORTS__=3001,5173\n"
+                            cmd.contains("__ADAM_HOST_STOPPED__=1") ->
+                                "__ADAM_HOST_STOPPED__=1\n"
+                            else -> "ok"
+                        }
+                        JSONObject().put("exitCode", 0).put("result", txt).toString()
+                    }
+                    else -> """{"ok":true}"""
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val client = DaytonaClient(mockHttp)
+        val fullstackFiles = listOf(
+            "package.json" to """{"name":"fs-app","scripts":{"build":"vite build"},"dependencies":{"react":"^18.3.1","express":"^4.21.0"},"devDependencies":{"vite":"^5.4.0"}}""",
+            "server/index.js" to "import express from 'express'; express().listen(3001);",
+            "index.html" to "<div id='root'></div>",
+            "src/App.tsx" to "export default function App(){return null}",
+        )
+
+        val status = client.deployProductionHost(
+            sandboxId = "sb-hardened",
+            projectId = "proj-h",
+            files = fullstackFiles,
+            port = 5173,
+            alwaysOn = true,
+            makePublic = true,
+            startTunnel = false,
+            apiKey = "k",
+            apiUrl = "https://mock.daytona.local/api",
+        )
+        assertTrue(status.ok)
+
+        val deployCmd = execCommands.first { it.contains("proxy.mjs") && it.contains("supervisor.sh") }
+            .replace("'\\''", "'")
+
+        fun decodeB64File(filename: String): String {
+            val regex = Regex("""printf '%s' '([A-Za-z0-9+/=]+)' \| base64 -d > ".*${Regex.escape(filename)}"""")
+            val m = regex.find(deployCmd)
+            assertTrue("Expected $filename upload in deployCmd", m != null)
+            return String(Base64.getDecoder().decode(m!!.groupValues[1]))
+        }
+
+        val proxyJs = decodeB64File("proxy.mjs")
+        assertTrue(proxyJs.contains("x-forwarded-for"))
+        assertTrue(proxyJs.contains("x-forwarded-proto"))
+        assertTrue(proxyJs.contains("x-forwarded-host"))
+        assertTrue(proxyJs.contains("API_PREFIXES"))
+        assertTrue(proxyJs.contains("prefersJsonOnly"))
+        assertTrue(proxyJs.contains("ipv6Only: false"))
+
+        val supervisorSh = decodeB64File("supervisor.sh")
+        assertTrue(supervisorSh.contains("RAPID_CRASHES"))
+        assertTrue(supervisorSh.contains("trim_host_log"))
+        assertTrue(supervisorSh.contains("Circuit breaker"))
+
+        val runServiceSh = decodeB64File("run-service.sh")
+        assertFalse("Fullstack monitor must not use bash-4.3-only wait -n", runServiceSh.contains("wait -n"))
+        assertTrue("Frontend proxy must stay alive even if backend crashes", runServiceSh.contains("BE_SUP_PID") && runServiceSh.contains("wait \"\$FE_PID\""))
+
+        val startHostSh = decodeB64File("start-host.sh")
+        assertTrue("start-host.sh must include ss port cleanup fallback", startHostSh.contains("ss -tlnp"))
+        assertTrue("deployHostCmd must verify post-probe stability", deployCmd.contains("sleep 1.5") && deployCmd.contains("kill -0 \"\$APP_PID\""))
+
+        if (System.getProperty("os.name")?.lowercase()?.contains("win") != true) {
+            listOf(
+                "run-service.sh" to runServiceSh,
+                "supervisor.sh" to supervisorSh,
+                "start-host.sh" to startHostSh,
+            ).forEach { (name, script) ->
+                val proc = ProcessBuilder("bash", "-n").redirectErrorStream(true).start()
+                proc.outputStream.bufferedWriter().use { it.write(script) }
+                val out = proc.inputStream.bufferedReader().readText()
+                assertEquals("$name must pass bash -n syntax check: $out", 0, proc.waitFor())
+            }
+        }
+
+        val stopStatus = client.stopHostingService(
+            sandboxId = "sb-hardened",
+            port = 5173,
+            apiKey = "k",
+            apiUrl = "https://mock.daytona.local/api",
+        )
+        assertTrue(stopStatus.ok)
+        assertEquals("stopped", stopStatus.mode)
+        assertFalse(stopStatus.supervisorAlive)
+    }
+
+    @Test
+    fun detectWorkspaceTopology_doesNotMisclassifyViteSpaWithClientApiOrBarrelIndexAsFullstack() {
+        val viteWithApiFolderAndBarrel = detectWorkspaceTopology(
+            listOf(
+                "package.json" to """{"name":"sekohadir-smart-mvp","scripts":{"dev":"vite","build":"tsc -b && vite build","preview":"vite preview"},"dependencies":{"react":"^18.3.1","@supabase/supabase-js":"^2.45.0"},"devDependencies":{"vite":"^5.4.21"}}""",
+                "index.html" to "<div id='root'></div>",
+                "src/index.ts" to "export * from './types';",
+                "api/attendance.ts" to "export async function fetchAttendance() { return []; }",
+                "src/App.tsx" to "export default function App(){return null}",
+            ),
+        )
+        assertEquals(WorkspaceRuntimeTopology.VITE_SPA, viteWithApiFolderAndBarrel.topology)
+        assertFalse(viteWithApiFolderAndBarrel.hasBackend)
+        assertNull(viteWithApiFolderAndBarrel.backendEntry)
+
+        val rootViteWithServerPkg = detectWorkspaceTopology(
+            listOf(
+                "package.json" to """{"name":"root-fe","scripts":{"dev":"vite","build":"vite build"},"dependencies":{"react":"^18.3.1"},"devDependencies":{"vite":"^5.4.21"}}""",
+                "index.html" to "<div id='root'></div>",
+                "src/App.tsx" to "export default function App(){return null}",
+                "server/package.json" to """{"name":"server-be","main":"index.js","dependencies":{"express":"^4.21.0"}}""",
+                "server/index.js" to "import express from 'express'; express().listen(3001);",
+            ),
+        )
+        assertEquals(WorkspaceRuntimeTopology.MULTI_FOLDER_FULLSTACK, rootViteWithServerPkg.topology)
+        assertEquals(".", rootViteWithServerPkg.frontendDir)
+        assertEquals("server", rootViteWithServerPkg.backendDir)
+        assertEquals("index.js", rootViteWithServerPkg.backendEntry)
+    }
+
+    @Test
+    fun topologyAndPortDetection_handlesServerSrcHybridMonorepoAndViteProxyPort() {
+        val serverSrcSpec = detectWorkspaceTopology(
+            listOf(
+                "package.json" to """{"name":"app","dependencies":{"react":"^18.3.1","express":"^4.21.0"},"devDependencies":{"vite":"^5.4.0"}}""",
+                "index.html" to "<div id='root'></div>",
+                "src/App.tsx" to "export default function App(){return null}",
+                "server/src/index.ts" to "import express from 'express'; express().listen(process.env.PORT || 3001);",
+            ),
+        )
+        assertEquals(WorkspaceRuntimeTopology.FULLSTACK_VITE_EXPRESS, serverSrcSpec.topology)
+        assertEquals("server/src/index.ts", serverSrcSpec.backendEntry)
+
+        val hybridClientPkgWithRootServer = detectWorkspaceTopology(
+            listOf(
+                "package.json" to """{"name":"root-monorepo","dependencies":{"express":"^4.21.0"}}""",
+                "client/package.json" to """{"name":"client","dependencies":{"react":"^18.3.1"},"devDependencies":{"vite":"^5.4.0"}}""",
+                "client/index.html" to "<div id='root'></div>",
+                "server/src/server.ts" to "import express from 'express'; express().listen(5000);",
+            ),
+        )
+        assertEquals(WorkspaceRuntimeTopology.MULTI_FOLDER_FULLSTACK, hybridClientPkgWithRootServer.topology)
+        assertEquals("client", hybridClientPkgWithRootServer.frontendDir)
+        assertEquals(".", hybridClientPkgWithRootServer.backendDir)
+        assertEquals("server/src/server.ts", hybridClientPkgWithRootServer.backendEntry)
+
+        // Hardcoded .listen(5000) without process.env.PORT must align to 5000
+        assertEquals(
+            5000,
+            detectPreferredBackendPort(
+                listOf("server/src/server.ts" to "import express from 'express'; const app = express(); app.listen(5000);"),
+                hybridClientPkgWithRootServer,
+                frontendPort = 5173,
+            ),
+        )
+
+        // Vite /api proxy target http://localhost:3000 must align backend port to 3000
+        assertEquals(
+            3000,
+            detectPreferredBackendPort(
+                listOf(
+                    "server/src/index.ts" to "import express from 'express'; express().listen(process.env.PORT || 3000);",
+                    "vite.config.ts" to "export default { server: { proxy: { '/api': { target: 'http://localhost:3000', changeOrigin: true } } } };",
+                ),
+                serverSrcSpec,
+                frontendPort = 5173,
+            ),
+        )
+    }
+
+    @Test
+    fun safeEnvLoader_handlesCrlfSpacesCommentsAndSubfolderEnv() {
+        val snippet = buildSafeEnvLoaderSnippet(backendDir = "server")
+        if (System.getProperty("os.name")?.lowercase()?.contains("win") != true) {
+            val tmpHome = createTempDirCompat("adam-env-test")
+            try {
+                val appDir = File(tmpHome, "adam-app").apply { mkdirs() }
+                File(appDir, ".env").writeText(
+                    "# comment\r\nAPP_NAME=Adam Studio App\r\nexport QUOTED=\"hello world\"\r\nSINGLE='abc 123'\r\n",
+                )
+                File(appDir, "server").mkdirs()
+                File(File(appDir, "server"), ".env").writeText("PORT=4500\r\n")
+
+                val script = "#!/usr/bin/env bash\nset -e\n$snippet\nprintf '%s|%s|%s|%s' \"\$APP_NAME\" \"\$QUOTED\" \"\$SINGLE\" \"\$PORT\"\n"
+                val proc = ProcessBuilder("bash", "-c", script)
+                    .apply { environment()["HOME"] = tmpHome.absolutePath }
+                    .redirectErrorStream(true)
+                    .start()
+                val out = proc.inputStream.bufferedReader().readText()
+                assertEquals("Env loader bash failed: $out", 0, proc.waitFor())
+                assertEquals("Adam Studio App|hello world|abc 123|4500", out)
+            } finally {
+                tmpHome.deleteRecursively()
+            }
+        }
+    }
+
+    @Test
+    fun workspaceEngine_doesNotPolluteTailwindV4OrMonorepoScaffolding() {
+        val tw4Files = mapOf(
+            "package.json" to WorkspaceFile(
+                "package.json",
+                """{"name":"tw4","dependencies":{"react":"^19.0.0"},"devDependencies":{"vite":"^6.0.0","@tailwindcss/vite":"^4.0.0","tailwindcss":"^4.0.0"}}""",
+                "json",
+            ),
+            "index.html" to WorkspaceFile("index.html", "<div id='root'></div>", "html"),
+            "src/main.tsx" to WorkspaceFile("src/main.tsx", "console.log('ok');", "tsx"),
+            "src/App.tsx" to WorkspaceFile("src/App.tsx", "export default function App(){return null}", "tsx"),
+        )
+        val scaffoldedTw4 = WorkspaceEngine.scaffoldRunnableProjectFiles(tw4Files, "tw4").toMap()
+        assertFalse("Tailwind v4 repo must NOT get tailwind.config.js", scaffoldedTw4.containsKey("tailwind.config.js"))
+        assertFalse("Tailwind v4 repo must NOT get postcss.config.js", scaffoldedTw4.containsKey("postcss.config.js"))
+
+        val monoFiles = mapOf(
+            "frontend/package.json" to WorkspaceFile("frontend/package.json", """{"name":"fe"}""", "json"),
+            "server/package.json" to WorkspaceFile("server/package.json", """{"name":"be"}""", "json"),
+        )
+        val scaffoldedMono = WorkspaceEngine.scaffoldRunnableProjectFiles(monoFiles, "mono").toMap()
+        assertFalse("Monorepo must NOT get fabricated root package.json", scaffoldedMono.containsKey("package.json"))
+        assertFalse("Monorepo must NOT get fabricated root index.html", scaffoldedMono.containsKey("index.html"))
+    }
+
+    @Test
+    fun deployProductionHost_buildsNodeApiAndSurfacesBackendDownWarning() = runBlocking {
+        val execCommands = mutableListOf<String>()
+        var beUpFlag = 0
+
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                val body = when {
+                    req.method == "GET" && path == "/api/sandbox/sb-warn" ->
+                        """{"id":"sb-warn","state":"started"}"""
+                    req.method == "GET" && path == "/api/sandbox/sb-warn/toolbox-proxy-url" ->
+                        """{"url":"https://tb.daytona.local/sb-warn"}"""
+                    req.method == "GET" && path == "/api/sandbox/sb-warn/ports/5173/preview-url" ->
+                        """{"url":"https://5173-sb-warn.daytona.app","token":"tok"}"""
+                    req.method == "POST" && path.endsWith("/process/execute") -> {
+                        val buf = Buffer()
+                        req.body?.writeTo(buf)
+                        val cmd = JSONObject(buf.readUtf8()).optString("command")
+                        execCommands.add(cmd)
+                        val txt = when {
+                            cmd.contains("start-host.sh") && cmd.contains("proxy.mjs") ->
+                                "__ADAM_BE_UP__=$beUpFlag\n__ADAM_HOST_READY__=1\n__ADAM_SUP_PID__=9001\n__ADAM_PORTS__=5173\n"
+                            else -> "ok"
+                        }
+                        JSONObject().put("exitCode", 0).put("result", txt).toString()
+                    }
+                    else -> """{"ok":true}"""
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val client = DaytonaClient(mockHttp)
+        val statusWarn = client.deployProductionHost(
+            sandboxId = "sb-warn",
+            projectId = "proj-w",
+            files = listOf(
+                "package.json" to """{"name":"fs","scripts":{"build":"vite build"},"dependencies":{"react":"^18.3.1","express":"^4.21.0"},"devDependencies":{"vite":"^5.4.0"}}""",
+                "server/src/index.ts" to "import express from 'express'; express().listen(process.env.PORT || 3001);",
+                "index.html" to "<div id='root'></div>",
+                "src/App.tsx" to "export default function App(){return null}",
+            ),
+            port = 5173,
+            apiKey = "k",
+            apiUrl = "https://mock.daytona.local/api",
+        )
+        assertTrue(statusWarn.ok)
+        assertTrue("Warning expected when __ADAM_BE_UP__=0", statusWarn.message?.contains("belum merespons") == true)
+        assertTrue("tsx pre-install should be requested for server/src/index.ts", execCommands.any { it.contains("npm install --no-save") && it.contains("tsx") })
+
+        execCommands.clear()
+        beUpFlag = 1
+        val nodeApiStatus = client.deployProductionHost(
+            sandboxId = "sb-warn",
+            projectId = "proj-api",
+            files = listOf(
+                "package.json" to """{"name":"api-only","scripts":{"build":"tsc","start":"node dist/index.js"},"dependencies":{"express":"^4.21.0"}}""",
+                "src/index.ts" to "import express from 'express'; express().listen(process.env.PORT || 5173);",
+            ),
+            port = 5173,
+            apiKey = "k",
+            apiUrl = "https://mock.daytona.local/api",
+        )
+        assertTrue(nodeApiStatus.ok)
+        assertTrue("NODE_API with build script must execute npm run build", execCommands.any { it.contains("npm run build 2>&1") })
+    }
+
+    private fun createTempDirCompat(prefix: String): File =
+        java.nio.file.Files.createTempDirectory(prefix).toFile()
 }
