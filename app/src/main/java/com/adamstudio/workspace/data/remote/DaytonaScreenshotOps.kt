@@ -40,14 +40,12 @@ internal suspend fun DaytonaClient.capturePreviewScreenshotsImpl(
             )
         }
 
-        val pathBootstrap = "export PATH=\"/usr/local/bin:\${'$'}HOME/.local/bin:\${'$'}PATH\"; " +
-            "if ! command -v node >/dev/null 2>&1 && [ -s \"\${'$'}HOME/.nvm/nvm.sh\" ]; then . \"\${'$'}HOME/.nvm/nvm.sh\" >/dev/null 2>&1 || true; fi"
-
         // Ensure local dev/preview server is listening on 127.0.0.1:$safePort before taking screenshots
         val probeAliveCmd = """
-$pathBootstrap
+$DAYTONA_PATH_BOOTSTRAP
 if command -v curl >/dev/null 2>&1; then
-  curl -fsS -m 3 -o /dev/null http://127.0.0.1:$safePort && echo "__ALIVE__" || echo "__DEAD__"
+  ST="${'$'}(curl -sS -m 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:$safePort 2>/dev/null || echo 000)"
+  [ "${'$'}ST" != "000" ] && [ "${'$'}ST" -lt 500 ] && echo "__ALIVE__" || echo "__DEAD__"
 elif command -v node >/dev/null 2>&1; then
   node -e "fetch('http://127.0.0.1:$safePort').then(r=>console.log(r.status<500?'__ALIVE__':'__DEAD__')).catch(()=>console.log('__DEAD__'))"
 else
@@ -120,25 +118,7 @@ fi
         )
 
         val runnerB64 = toB64(runnerJs)
-        val cmd = """
-$pathBootstrap
-PW_DIR="/tmp/adam-pw"
-if [ ! -d "${'$'}PW_DIR/node_modules/playwright" ] && [ ! -d "${'$'}PW_DIR/node_modules/playwright-core" ]; then
-  mkdir -p "${'$'}PW_DIR"
-  cd "${'$'}PW_DIR"
-  npm init -y >/dev/null 2>&1 || true
-  npm install --no-audit --no-fund playwright >/dev/null 2>&1 || npm install --no-audit --no-fund playwright-core >/dev/null 2>&1
-fi
-HAS_CHROME=0
-for c in /usr/bin/chromium /usr/bin/chromium-browser /usr/bin/google-chrome /usr/bin/google-chrome-stable; do
-  if [ -x "${'$'}c" ]; then HAS_CHROME=1; break; fi
-done
-if [ "${'$'}HAS_CHROME" -eq 0 ] && ! ls -d "${'$'}HOME"/.cache/ms-playwright/chromium* >/dev/null 2>&1 && ! ls -d /ms-playwright/chromium* >/dev/null 2>&1; then
-  (cd "${'$'}PW_DIR" && npx playwright install chromium --with-deps >/dev/null 2>&1) || (cd "${'$'}PW_DIR" && npx playwright install chromium >/dev/null 2>&1) || true
-fi
-printf '%s' '$runnerB64' | base64 -d > /tmp/adam-ss-runner.cjs
-NODE_PATH="${'$'}PW_DIR/node_modules:${'$'}NODE_PATH" node /tmp/adam-ss-runner.cjs
-""".trimIndent()
+        val cmd = buildPlaywrightExecCommand("/tmp/adam-ss-runner.cjs", runnerB64)
 
         val execRes = execCommand(
             sandboxId = sbId,
@@ -267,50 +247,9 @@ internal fun buildSmartScreenshotRunnerJs(
 const fs = require('fs');
 const path = require('path');
 
-function findExistingChrome() {
-  const candidates = [
-    process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
-    '/usr/bin/chromium',
-    '/usr/bin/chromium-browser',
-    '/usr/bin/google-chrome',
-    '/usr/bin/google-chrome-stable',
-  ].filter(Boolean);
-  for (const c of candidates) {
-    try { if (fs.existsSync(c)) return c; } catch {}
-  }
-  const cacheDirs = [
-    path.join(process.env.HOME || '/root', '.cache', 'ms-playwright'),
-    '/ms-playwright',
-    '/root/.cache/ms-playwright',
-  ];
-  for (const base of cacheDirs) {
-    try {
-      if (!fs.existsSync(base)) continue;
-      for (const entry of fs.readdirSync(base)) {
-        if (!entry.startsWith('chromium')) continue;
-        const p1 = path.join(base, entry, 'chrome-linux', 'chrome');
-        const p2 = path.join(base, entry, 'chrome-linux64', 'chrome');
-        if (fs.existsSync(p1)) return p1;
-        if (fs.existsSync(p2)) return p2;
-      }
-    } catch {}
-  }
-  return null;
-}
+$JS_FIND_EXISTING_CHROME
 
-async function resolveActionLocator(page, sel, txt) {
-  if (sel) {
-    const loc = page.locator(sel).first();
-    if (await loc.count().catch(() => 0) > 0) return loc;
-  }
-  if (txt) {
-    const byRole = page.getByRole('button', { name: txt }).or(page.getByRole('tab', { name: txt })).or(page.getByRole('link', { name: txt })).first();
-    if (await byRole.count().catch(() => 0) > 0) return byRole;
-    const byText = page.getByText(txt, { exact: false }).first();
-    if (await byText.count().catch(() => 0) > 0) return byText;
-  }
-  return null;
-}
+$JS_RESOLVE_ACTION_LOCATOR
 
 (async () => {
   let pw;

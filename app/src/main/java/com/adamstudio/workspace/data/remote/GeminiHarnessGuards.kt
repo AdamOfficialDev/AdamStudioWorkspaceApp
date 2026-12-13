@@ -714,10 +714,15 @@ internal class AgentWorkingScratchpad {
                         latestBrowserQaSummary = it
                     }
                 } else if (toolName == "sandbox_e2e_verify") {
-                    val ov = result.json.optInt("horizontalOverflowPx", 0)
-                    val brk = result.json.optInt("brokenImageCount", 0)
-                    val cls = result.json.optDouble("clsScore", 0.0)
-                    latestBrowserQaSummary = "E2E=${if (result.ok) "PASS" else "FAIL"}, overflow=${ov}px, brokenImg=$brk, cls=${String.format(java.util.Locale.US, "%.2f", cls)}"
+                    val browserRan = result.json.optBoolean("browserRan", true)
+                    if (!browserRan) {
+                        latestBrowserQaSummary = "E2E-API=${if (result.ok) "PASS" else "FAIL"}"
+                    } else {
+                        val ov = result.json.optInt("horizontalOverflowPx", 0)
+                        val brk = result.json.optInt("brokenImageCount", 0)
+                        val cls = result.json.optDouble("clsScore", 0.0)
+                        latestBrowserQaSummary = "E2E=${if (result.ok) "PASS" else "FAIL"}, overflow=${ov}px, brokenImg=$brk, cls=${String.format(java.util.Locale.US, "%.2f", cls)}"
+                    }
                 }
             }
             "workspace_self_review" -> {
@@ -869,20 +874,23 @@ internal class BehavioralVerificationTracker {
                 }
             }
             "sandbox_e2e_verify" -> {
+                val browserRan = result.json.optBoolean("browserRan", true)
                 if (ok) {
                     e2ePassedInRun = true
                     e2eFailedInRun = false
-                    visualIssuesPendingInRun = false
-                    val domClean = result.json.optInt("brokenImageCount", 0) == 0 &&
-                        result.json.optInt("horizontalOverflowPx", 0) == 0 &&
-                        result.json.optInt("clippedElementCount", 0) == 0
-                    if (domClean) {
-                        browserQaPassedInRun = true
+                    if (browserRan) {
+                        visualIssuesPendingInRun = false
+                        val domClean = result.json.optInt("brokenImageCount", 0) == 0 &&
+                            result.json.optInt("horizontalOverflowPx", 0) == 0 &&
+                            result.json.optInt("clippedElementCount", 0) == 0
+                        if (domClean) {
+                            browserQaPassedInRun = true
+                        }
                     }
                 } else {
                     e2eFailedInRun = true
                     e2ePassedInRun = false
-                    browserQaPassedInRun = false
+                    if (browserRan) browserQaPassedInRun = false
                 }
             }
             "sandbox_capture_screenshot" -> {

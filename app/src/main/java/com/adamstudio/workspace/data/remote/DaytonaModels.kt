@@ -125,7 +125,7 @@ data class DaytonaLogResult(
 )
 
 data class DaytonaE2eStep(
-    val type: String, // click | fill | hover | scroll_to | wait | select | press
+    val type: String, // click | fill | clear | check | uncheck | hover | scroll_to | wait | wait_for | select | press | goto | reload
     val selector: String? = null,
     val text: String? = null,
     val value: String? = null,
@@ -133,7 +133,7 @@ data class DaytonaE2eStep(
 )
 
 data class DaytonaE2eAssertion(
-    val type: String, // textVisible | textAbsent | selectorVisible | selectorHidden | urlContains | valueEquals
+    val type: String, // textVisible | textAbsent | selectorVisible | selectorHidden | urlContains | valueEquals | elementCount | hasClass | attributeEquals
     val selector: String? = null,
     val text: String? = null,
     val expected: String? = null,
@@ -145,6 +145,10 @@ data class DaytonaE2eApiCheck(
     val expectedStatus: Int = 200,
     val bodyContains: String? = null,
     val jsonBody: String? = null,
+    val headers: Map<String, String> = emptyMap(),
+    val jsonHasKeys: List<String> = emptyList(),
+    val jsonContains: String? = null,
+    val extract: Map<String, String> = emptyMap(),
 )
 
 data class DaytonaE2eCheckResult(
@@ -158,6 +162,8 @@ data class DaytonaE2eResult(
     val ok: Boolean,
     val sandboxId: String? = null,
     val url: String = "",
+    val browserRan: Boolean = true,
+    val viewportsTested: List<String> = emptyList(),
     val passedAssertions: Int = 0,
     val failedAssertions: Int = 0,
     val passedApiChecks: Int = 0,
@@ -174,6 +180,7 @@ data class DaytonaE2eResult(
     val clsScore: Double = 0.0,
     val loadTimeMs: Long = 0L,
     val domAuditWarnings: List<String> = emptyList(),
+    val serverLogTail: String? = null,
     val message: String? = null,
     val output: String? = null,
 )

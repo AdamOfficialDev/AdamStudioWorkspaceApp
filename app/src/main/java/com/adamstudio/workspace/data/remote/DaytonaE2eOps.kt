@@ -4,6 +4,105 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 private val ALLOWED_API_METHODS = setOf("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
+private val ALLOWED_E2E_VIEWPORTS = setOf("desktop", "mobile", "tablet")
+
+internal const val DAYTONA_PATH_BOOTSTRAP: String =
+    "export PATH=\"/usr/local/bin:\$HOME/.local/bin:\$PATH\"; " +
+        "if ! command -v node >/dev/null 2>&1 && [ -s \"\$HOME/.nvm/nvm.sh\" ]; then . \"\$HOME/.nvm/nvm.sh\" >/dev/null 2>&1 || true; fi"
+
+internal fun buildPlaywrightExecCommand(runnerFilePath: String, runnerB64: String): String = """
+$DAYTONA_PATH_BOOTSTRAP
+PW_DIR="/tmp/adam-pw"
+if [ ! -d "${'$'}PW_DIR/node_modules/playwright" ] && [ ! -d "${'$'}PW_DIR/node_modules/playwright-core" ]; then
+  mkdir -p "${'$'}PW_DIR"
+  cd "${'$'}PW_DIR"
+  npm init -y >/dev/null 2>&1 || true
+  if ! (npm install --no-audit --no-fund playwright >/tmp/adam-pw-install.log 2>&1 || npm install --no-audit --no-fund playwright-core >>/tmp/adam-pw-install.log 2>&1); then
+    echo "PLAYWRIGHT_NPM_INSTALL_FAILED"
+    tail -n 30 /tmp/adam-pw-install.log 2>/dev/null || true
+    exit 11
+  fi
+fi
+HAS_CHROME=0
+for c in /usr/bin/chromium /usr/bin/chromium-browser /usr/bin/google-chrome /usr/bin/google-chrome-stable; do
+  if [ -x "${'$'}c" ]; then HAS_CHROME=1; break; fi
+done
+if [ "${'$'}HAS_CHROME" -eq 0 ] && ! ls -d "${'$'}HOME"/.cache/ms-playwright/chromium* >/dev/null 2>&1 && ! ls -d /ms-playwright/chromium* >/dev/null 2>&1; then
+  if ! (cd "${'$'}PW_DIR" && npx playwright install chromium --with-deps >/tmp/adam-pw-chrome.log 2>&1 || npx playwright install chromium >>/tmp/adam-pw-chrome.log 2>&1); then
+    echo "PLAYWRIGHT_CHROMIUM_INSTALL_FAILED"
+    tail -n 30 /tmp/adam-pw-chrome.log 2>/dev/null || true
+    exit 12
+  fi
+fi
+printf '%s' '$runnerB64' | base64 -d > $runnerFilePath
+NODE_PATH="${'$'}PW_DIR/node_modules:${'$'}NODE_PATH" node $runnerFilePath
+""".trimIndent()
+
+internal const val JS_FIND_EXISTING_CHROME: String = """
+function findExistingChrome() {
+  const candidates = [
+    process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+    '/usr/bin/google-chrome',
+    '/usr/bin/google-chrome-stable',
+  ].filter(Boolean);
+  for (const c of candidates) {
+    try { if (fs.existsSync(c)) return c; } catch {}
+  }
+  const cacheDirs = [
+    path.join(process.env.HOME || '/root', '.cache', 'ms-playwright'),
+    '/ms-playwright',
+    '/root/.cache/ms-playwright',
+  ];
+  for (const base of cacheDirs) {
+    try {
+      if (!fs.existsSync(base)) continue;
+      for (const entry of fs.readdirSync(base)) {
+        if (!entry.startsWith('chromium')) continue;
+        const p1 = path.join(base, entry, 'chrome-linux', 'chrome');
+        const p2 = path.join(base, entry, 'chrome-linux64', 'chrome');
+        if (fs.existsSync(p1)) return p1;
+        if (fs.existsSync(p2)) return p2;
+      }
+    } catch {}
+  }
+  return null;
+}
+"""
+
+internal const val JS_RESOLVE_ACTION_LOCATOR: String = """
+async function pickFirstVisible(loc) {
+  const cnt = await loc.count().catch(() => 0);
+  if (cnt <= 0) return null;
+  for (let i = 0; i < Math.min(cnt, 12); i++) {
+    const nth = loc.nth(i);
+    if (await nth.isVisible().catch(() => false)) return nth;
+  }
+  return loc.first();
+}
+
+async function resolveActionLocator(page, sel, txt) {
+  if (sel) {
+    const picked = await pickFirstVisible(page.locator(sel));
+    if (picked) return picked;
+  }
+  if (txt) {
+    const byRole = page.getByRole('button', { name: txt })
+      .or(page.getByRole('tab', { name: txt }))
+      .or(page.getByRole('link', { name: txt }));
+    const rolePicked = await pickFirstVisible(byRole);
+    if (rolePicked) return rolePicked;
+    const byLabel = await pickFirstVisible(page.getByLabel(txt, { exact: false }));
+    if (byLabel) return byLabel;
+    const byPlaceholder = await pickFirstVisible(page.getByPlaceholder(txt, { exact: false }));
+    if (byPlaceholder) return byPlaceholder;
+    const byText = await pickFirstVisible(page.getByText(txt, { exact: false }));
+    if (byText) return byText;
+  }
+  return null;
+}
+"""
 
 internal fun sanitizeLocalApiPath(rawPath: String): String? {
     val trimmed = rawPath.trim()
@@ -214,10 +313,13 @@ internal suspend fun DaytonaClient.verifyE2eInSandboxImpl(
     port: Int = 5173,
     apiPort: Int? = null,
     route: String = "/",
+    mode: String = "auto",
+    viewports: List<String> = listOf("desktop"),
     steps: List<DaytonaE2eStep> = emptyList(),
     assertions: List<DaytonaE2eAssertion> = emptyList(),
     apiChecks: List<DaytonaE2eApiCheck> = emptyList(),
     failOnBrowserErrors: Boolean = true,
+    failOnDomIssues: Boolean = true,
     apiKey: String,
     apiUrl: String? = null,
 ): DaytonaE2eResult {
@@ -227,49 +329,108 @@ internal suspend fun DaytonaClient.verifyE2eInSandboxImpl(
         var tb = resolveToolboxBaseUrl(sbId, apiKey, apiUrl)
         val safePort = port.coerceIn(1024, 65535)
         val safeApiPort = (apiPort ?: safePort).coerceIn(1024, 65535)
-        val cleanRoute = if (route.isBlank()) "/" else if (route.startsWith("/")) route else "/$route"
+        val cleanRoute = if (route.isBlank()) "/" else sanitizeLocalApiPath(if (route.startsWith("/")) route else "/$route")
+            ?: return DaytonaE2eResult(
+                ok = false,
+                sandboxId = sbId,
+                url = "http://127.0.0.1:$safePort/",
+                message = "Route E2E tidak valid: wajib path relatif lokal dimulai '/'.",
+            )
+
+        val normMode = mode.trim().lowercase().takeIf { it in setOf("auto", "full", "browser", "api_only") } ?: "auto"
+        val runBrowser = when (normMode) {
+            "api_only" -> false
+            "full", "browser" -> true
+            else -> steps.isNotEmpty() || assertions.isNotEmpty() || apiChecks.isEmpty()
+        }
+        val cleanViewports = viewports
+            .map { it.trim().lowercase() }
+            .filter { it in ALLOWED_E2E_VIEWPORTS }
+            .distinct()
+            .ifEmpty { listOf("desktop") }
 
         val invalidApiResults = mutableListOf<DaytonaE2eCheckResult>()
         val apiChecksJsonArr = JSONArray().apply {
-            apiChecks.take(15).forEach { c ->
+            apiChecks.take(20).forEach { c ->
                 val cleanPath = sanitizeLocalApiPath(c.path)
                 val safeMethod = c.method.trim().uppercase().ifBlank { "GET" }
-                if (cleanPath == null) {
-                    invalidApiResults.add(
-                        DaytonaE2eCheckResult(
-                            kind = "api",
-                            target = "${c.method} ${c.path}",
-                            passed = false,
-                            detail = "Path API tidak valid: wajib path relatif dimulai '/' tanpa '..' atau host eksternal.",
-                        ),
-                    )
-                } else if (safeMethod !in ALLOWED_API_METHODS) {
-                    invalidApiResults.add(
-                        DaytonaE2eCheckResult(
-                            kind = "api",
-                            target = "$safeMethod $cleanPath",
-                            passed = false,
-                            detail = "HTTP method '$safeMethod' tidak diizinkan.",
-                        ),
-                    )
-                } else {
-                    put(
-                        JSONObject().apply {
-                            put("method", safeMethod)
-                            put("path", cleanPath)
-                            put("expectedStatus", c.expectedStatus)
-                            c.bodyContains?.takeIf { it.isNotBlank() }?.let { put("bodyContains", it) }
-                            c.jsonBody?.takeIf { it.isNotBlank() }?.let { put("jsonBody", it) }
-                        },
-                    )
+                val invalidHeader = c.headers.entries.any { (k, v) ->
+                    k.isBlank() || k.contains('\n') || k.contains('\r') || v.contains('\n') || v.contains('\r')
+                }
+                val invalidJsonContains = c.jsonContains?.trim()?.takeIf { it.isNotBlank() }?.let { raw ->
+                    runCatching { JSONObject(raw) }.isFailure
+                } == true
+                when {
+                    cleanPath == null -> {
+                        invalidApiResults.add(
+                            DaytonaE2eCheckResult(
+                                kind = "api",
+                                target = "${c.method} ${c.path}",
+                                passed = false,
+                                detail = "Path API tidak valid: wajib path relatif dimulai '/' tanpa '..' atau host eksternal.",
+                            ),
+                        )
+                    }
+                    safeMethod !in ALLOWED_API_METHODS -> {
+                        invalidApiResults.add(
+                            DaytonaE2eCheckResult(
+                                kind = "api",
+                                target = "$safeMethod $cleanPath",
+                                passed = false,
+                                detail = "HTTP method '$safeMethod' tidak diizinkan.",
+                            ),
+                        )
+                    }
+                    invalidHeader -> {
+                        invalidApiResults.add(
+                            DaytonaE2eCheckResult(
+                                kind = "api",
+                                target = "$safeMethod $cleanPath",
+                                passed = false,
+                                detail = "Header API tidak valid (kosong atau mengandung newline).",
+                            ),
+                        )
+                    }
+                    invalidJsonContains -> {
+                        invalidApiResults.add(
+                            DaytonaE2eCheckResult(
+                                kind = "api",
+                                target = "$safeMethod $cleanPath",
+                                passed = false,
+                                detail = "Parameter jsonContains harus berupa objek JSON yang valid.",
+                            ),
+                        )
+                    }
+                    else -> {
+                        put(
+                            JSONObject().apply {
+                                put("method", safeMethod)
+                                put("path", cleanPath)
+                                put("expectedStatus", c.expectedStatus)
+                                c.bodyContains?.takeIf { it.isNotBlank() }?.let { put("bodyContains", it) }
+                                c.jsonBody?.takeIf { it.isNotBlank() }?.let { put("jsonBody", it) }
+                                if (c.headers.isNotEmpty()) {
+                                    put("headers", JSONObject().apply { c.headers.forEach { (k, v) -> put(k.trim(), v) } })
+                                }
+                                if (c.jsonHasKeys.isNotEmpty()) {
+                                    put("jsonHasKeys", JSONArray(c.jsonHasKeys.map { it.trim() }.filter { it.isNotBlank() }))
+                                }
+                                c.jsonContains?.trim()?.takeIf { it.isNotBlank() }?.let { put("jsonContains", JSONObject(it)) }
+                                if (c.extract.isNotEmpty()) {
+                                    put("extract", JSONObject().apply { c.extract.forEach { (k, v) -> if (k.isNotBlank() && v.isNotBlank()) put(k.trim(), v.trim()) } })
+                                }
+                            },
+                        )
+                    }
                 }
             }
         }
-        if (steps.isEmpty() && assertions.isEmpty() && apiChecksJsonArr.length() == 0 && invalidApiResults.isNotEmpty()) {
+        if (invalidApiResults.isNotEmpty()) {
             return DaytonaE2eResult(
                 ok = false,
                 sandboxId = sbId,
                 url = "http://127.0.0.1:$safePort$cleanRoute",
+                browserRan = false,
                 failedApiChecks = invalidApiResults.size,
                 results = invalidApiResults,
                 message = "E2E GAGAL: ${invalidApiResults.size} cek API tidak valid.",
@@ -289,15 +450,14 @@ internal suspend fun DaytonaClient.verifyE2eInSandboxImpl(
             )
         }
 
-        val pathBootstrap = "export PATH=\"/usr/local/bin:\${'$'}HOME/.local/bin:\${'$'}PATH\"; " +
-            "if ! command -v node >/dev/null 2>&1 && [ -s \"\${'$'}HOME/.nvm/nvm.sh\" ]; then . \"\${'$'}HOME/.nvm/nvm.sh\" >/dev/null 2>&1 || true; fi"
-
+        val probePort = if (!runBrowser) safeApiPort else safePort
         val probeAliveCmd = """
-$pathBootstrap
+$DAYTONA_PATH_BOOTSTRAP
 if command -v curl >/dev/null 2>&1; then
-  curl -fsS -m 3 -o /dev/null http://127.0.0.1:$safePort && echo "__ALIVE__" || echo "__DEAD__"
+  ST="${'$'}(curl -sS -m 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:$probePort 2>/dev/null || echo 000)"
+  [ "${'$'}ST" != "000" ] && [ "${'$'}ST" -lt 500 ] && echo "__ALIVE__" || echo "__DEAD__"
 elif command -v node >/dev/null 2>&1; then
-  node -e "fetch('http://127.0.0.1:$safePort').then(r=>console.log(r.status<500?'__ALIVE__':'__DEAD__')).catch(()=>console.log('__DEAD__'))"
+  node -e "fetch('http://127.0.0.1:$probePort').then(r=>console.log(r.status<500?'__ALIVE__':'__DEAD__')).catch(()=>console.log('__DEAD__'))"
 else
   echo "__DEAD__"
 fi
@@ -320,6 +480,7 @@ fi
                     ok = false,
                     sandboxId = sbId,
                     url = "http://127.0.0.1:$safePort$cleanRoute",
+                    browserRan = false,
                     message = deployRes.message ?: "Dev server gagal dijalankan untuk verifikasi E2E.",
                     output = deployRes.output,
                 )
@@ -327,21 +488,21 @@ fi
         }
 
         val stepsJson = JSONArray().apply {
-            steps.take(20).forEach { s ->
+            steps.take(25).forEach { s ->
                 put(
                     JSONObject().apply {
                         put("type", s.type.trim().lowercase())
                         s.selector?.takeIf { it.isNotBlank() }?.let { put("selector", it) }
                         s.text?.takeIf { it.isNotBlank() }?.let { put("text", it) }
                         s.value?.let { put("value", it) }
-                        s.ms?.let { put("ms", it.coerceIn(50, 8000)) }
+                        s.ms?.let { put("ms", it.coerceIn(50, 12000)) }
                     },
                 )
             }
         }.toString()
 
         val assertionsJson = JSONArray().apply {
-            assertions.take(25).forEach { a ->
+            assertions.take(30).forEach { a ->
                 put(
                     JSONObject().apply {
                         put("type", a.type.trim())
@@ -354,7 +515,6 @@ fi
         }.toString()
 
         val apiChecksJson = apiChecksJsonArr.toString()
-
         val targetUrl = "http://127.0.0.1:$safePort$cleanRoute"
         val apiBaseUrl = "http://127.0.0.1:$safeApiPort"
         val runnerJs = buildE2eVerificationRunnerJs(
@@ -363,34 +523,26 @@ fi
             stepsJson = stepsJson,
             assertionsJson = assertionsJson,
             apiChecksJson = apiChecksJson,
+            vpJson = JSONArray(cleanViewports).toString(),
+            runBrowser = runBrowser,
         )
         val runnerB64 = toB64(runnerJs)
-        val cmd = """
-$pathBootstrap
-PW_DIR="/tmp/adam-pw"
-if [ ! -d "${'$'}PW_DIR/node_modules/playwright" ] && [ ! -d "${'$'}PW_DIR/node_modules/playwright-core" ]; then
-  mkdir -p "${'$'}PW_DIR"
-  cd "${'$'}PW_DIR"
-  npm init -y >/dev/null 2>&1 || true
-  npm install --no-audit --no-fund playwright >/dev/null 2>&1 || npm install --no-audit --no-fund playwright-core >/dev/null 2>&1
-fi
-HAS_CHROME=0
-for c in /usr/bin/chromium /usr/bin/chromium-browser /usr/bin/google-chrome /usr/bin/google-chrome-stable; do
-  if [ -x "${'$'}c" ]; then HAS_CHROME=1; break; fi
-done
-if [ "${'$'}HAS_CHROME" -eq 0 ] && ! ls -d "${'$'}HOME"/.cache/ms-playwright/chromium* >/dev/null 2>&1 && ! ls -d /ms-playwright/chromium* >/dev/null 2>&1; then
-  (cd "${'$'}PW_DIR" && npx playwright install chromium --with-deps >/dev/null 2>&1) || (cd "${'$'}PW_DIR" && npx playwright install chromium >/dev/null 2>&1) || true
-fi
+        val cmd = if (runBrowser) {
+            buildPlaywrightExecCommand("/tmp/adam-e2e-runner.cjs", runnerB64)
+        } else {
+            """
+$DAYTONA_PATH_BOOTSTRAP
 printf '%s' '$runnerB64' | base64 -d > /tmp/adam-e2e-runner.cjs
-NODE_PATH="${'$'}PW_DIR/node_modules:${'$'}NODE_PATH" node /tmp/adam-e2e-runner.cjs
+node /tmp/adam-e2e-runner.cjs
 """.trimIndent()
+        }
 
         val execRes = execCommand(
             sandboxId = sbId,
             toolboxBaseUrl = tb,
             command = cmd,
             cwd = "\$HOME/adam-app",
-            timeoutSec = 210,
+            timeoutSec = if (runBrowser) 210 else 60,
             apiKey = apiKey,
             apiUrl = apiUrl,
         )
@@ -400,8 +552,13 @@ NODE_PATH="${'$'}PW_DIR/node_modules:${'$'}NODE_PATH" node /tmp/adam-e2e-runner.
                 ok = false,
                 sandboxId = sbId,
                 url = targetUrl,
-                message = "Gagal menjalankan verifikasi E2E di Daytona VM (Playwright belum siap).",
-                output = execRes.output.takeLast(1200),
+                browserRan = runBrowser,
+                message = if (runBrowser) {
+                    "Gagal menjalankan verifikasi E2E di Daytona VM (Chromium/Playwright belum siap)."
+                } else {
+                    "Gagal menjalankan verifikasi API E2E di Daytona VM."
+                },
+                output = execRes.output.takeLast(1600),
             )
         }
 
@@ -416,8 +573,9 @@ NODE_PATH="${'$'}PW_DIR/node_modules:${'$'}NODE_PATH" node /tmp/adam-e2e-runner.
                 ok = false,
                 sandboxId = sbId,
                 url = targetUrl,
+                browserRan = runBrowser,
                 message = errMsg.take(300),
-                output = execRes.output.takeLast(1200),
+                output = execRes.output.takeLast(1400),
             )
         }
 
@@ -426,6 +584,10 @@ NODE_PATH="${'$'}PW_DIR/node_modules:${'$'}NODE_PATH" node /tmp/adam-e2e-runner.
                 (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
             }.orEmpty()
 
+        val browserActuallyRan = parsed.optBoolean("browserRan", runBrowser)
+        val viewportsTested = parsed.optStringList("viewportsTested").ifEmpty {
+            if (browserActuallyRan) cleanViewports else emptyList()
+        }
         val consoleErrors = parsed.optStringList("consoleErrors")
         val pageErrors = parsed.optStringList("pageErrors")
         val httpErrors = parsed.optStringList("httpErrors")
@@ -459,22 +621,29 @@ NODE_PATH="${'$'}PW_DIR/node_modules:${'$'}NODE_PATH" node /tmp/adam-e2e-runner.
         val passedApi = checkResults.count { it.kind == "api" && it.passed }
         val failedApi = checkResults.count { it.kind == "api" && !it.passed }
         val hasBrowserErrors = consoleErrors.isNotEmpty() || pageErrors.isNotEmpty() || httpErrors.isNotEmpty()
+        val hasDomFailures = browserActuallyRan && failOnDomIssues &&
+            (brokenImageCount > 0 || horizontalOverflowPx > 0 || clsScore > 0.25)
         val overallOk = failedAssertions == 0 &&
             failedApi == 0 &&
             actionErrors.isEmpty() &&
-            (!failOnBrowserErrors || !hasBrowserErrors)
+            !hasDomFailures &&
+            (!browserActuallyRan || !failOnBrowserErrors || !hasBrowserErrors)
 
         val summaryMsg = buildString {
             append(if (overallOk) "E2E LOLOS" else "E2E GAGAL")
-            append(": $passedAssertions/${passedAssertions + failedAssertions} assertion UI")
-            if (passedApi + failedApi > 0) {
-                append(", $passedApi/${passedApi + failedApi} cek API")
+            if (!browserActuallyRan) {
+                append(" (API-Only): $passedApi/${passedApi + failedApi} cek API")
+            } else {
+                append(" (${viewportsTested.joinToString("+")}): $passedAssertions/${passedAssertions + failedAssertions} assertion UI")
+                if (passedApi + failedApi > 0) {
+                    append(", $passedApi/${passedApi + failedApi} cek API")
+                }
             }
             if (actionErrors.isNotEmpty()) append(", ${actionErrors.size} error aksi")
-            if (hasBrowserErrors) {
+            if (browserActuallyRan && hasBrowserErrors) {
                 append(", browserErr=${consoleErrors.size + pageErrors.size + httpErrors.size}")
             }
-            if (brokenImageCount > 0 || horizontalOverflowPx > 0 || clsScore > 0.25) {
+            if (browserActuallyRan && (brokenImageCount > 0 || horizontalOverflowPx > 0 || clsScore > 0.25)) {
                 append(" | overflow=${horizontalOverflowPx}px brokenImg=$brokenImageCount CLS=$clsScore")
             }
         }
@@ -482,7 +651,9 @@ NODE_PATH="${'$'}PW_DIR/node_modules:${'$'}NODE_PATH" node /tmp/adam-e2e-runner.
         DaytonaE2eResult(
             ok = overallOk,
             sandboxId = sbId,
-            url = targetUrl,
+            url = if (browserActuallyRan) targetUrl else apiBaseUrl,
+            browserRan = browserActuallyRan,
+            viewportsTested = viewportsTested,
             passedAssertions = passedAssertions,
             failedAssertions = failedAssertions,
             passedApiChecks = passedApi,
@@ -516,308 +687,472 @@ internal fun buildE2eVerificationRunnerJs(
     stepsJson: String,
     assertionsJson: String,
     apiChecksJson: String,
+    vpJson: String = """["desktop"]""",
+    runBrowser: Boolean = true,
 ): String {
     return """
 const fs = require('fs');
 const path = require('path');
 
-function findExistingChrome() {
-  const candidates = [
-    process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
-    '/usr/bin/chromium',
-    '/usr/bin/chromium-browser',
-    '/usr/bin/google-chrome',
-    '/usr/bin/google-chrome-stable',
-  ].filter(Boolean);
-  for (const c of candidates) {
-    try { if (fs.existsSync(c)) return c; } catch {}
+$JS_FIND_EXISTING_CHROME
+
+$JS_RESOLVE_ACTION_LOCATOR
+
+function getDotPath(obj, dotPath) {
+  if (obj == null || !dotPath) return undefined;
+  let cur = obj;
+  for (const part of String(dotPath).split('.')) {
+    if (cur == null || typeof cur !== 'object') return undefined;
+    cur = cur[part];
   }
-  const cacheDirs = [
-    path.join(process.env.HOME || '/root', '.cache', 'ms-playwright'),
-    '/ms-playwright',
-    '/root/.cache/ms-playwright',
-  ];
-  for (const base of cacheDirs) {
-    try {
-      if (!fs.existsSync(base)) continue;
-      for (const entry of fs.readdirSync(base)) {
-        if (!entry.startsWith('chromium')) continue;
-        const p1 = path.join(base, entry, 'chrome-linux', 'chrome');
-        const p2 = path.join(base, entry, 'chrome-linux64', 'chrome');
-        if (fs.existsSync(p1)) return p1;
-        if (fs.existsSync(p2)) return p2;
-      }
-    } catch {}
-  }
-  return null;
+  return cur;
 }
 
-async function resolveActionLocator(page, sel, txt) {
-  if (sel) {
-    const loc = page.locator(sel).first();
-    if (await loc.count().catch(() => 0) > 0) return loc;
+function isJsonSubsetMatch(actual, expected) {
+  if (expected === null || typeof expected !== 'object') {
+    return actual === expected;
   }
-  if (txt) {
-    const byRole = page.getByRole('button', { name: txt })
-      .or(page.getByRole('tab', { name: txt }))
-      .or(page.getByRole('link', { name: txt }))
-      .first();
-    if (await byRole.count().catch(() => 0) > 0) return byRole;
-    const byLabel = page.getByLabel(txt, { exact: false }).first();
-    if (await byLabel.count().catch(() => 0) > 0) return byLabel;
-    const byText = page.getByText(txt, { exact: false }).first();
-    if (await byText.count().catch(() => 0) > 0) return byText;
+  if (Array.isArray(expected)) {
+    if (!Array.isArray(actual) || actual.length < expected.length) return false;
+    return expected.every((expItem, i) => isJsonSubsetMatch(actual[i], expItem));
   }
-  return null;
+  if (actual === null || typeof actual !== 'object' || Array.isArray(actual)) return false;
+  for (const k of Object.keys(expected)) {
+    if (!(k in actual) || !isJsonSubsetMatch(actual[k], expected[k])) return false;
+  }
+  return true;
+}
+
+function interpolateTemplate(str, vars) {
+  if (typeof str !== 'string') return str;
+  return str.replace(/\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g, (_, k) => (k in vars ? String(vars[k]) : ''));
+}
+
+function resolveSameOriginTarget(baseUrlStr, rawNav) {
+  const raw = String(rawNav || '').trim();
+  if (!raw) throw new Error('Target goto kosong');
+  if (raw.startsWith('/')) {
+    if (raw.startsWith('//') || raw.includes('..') || raw.includes('\\')) throw new Error('Path goto tidak valid: ' + raw);
+    const u = new URL(baseUrlStr);
+    return u.origin + raw;
+  }
+  const baseU = new URL(baseUrlStr);
+  const nextU = new URL(raw);
+  if (nextU.origin !== baseU.origin) throw new Error('Cross-origin goto dilarang: ' + nextU.origin);
+  return nextU.toString();
+}
+
+function checkElementCountMatch(actual, expectedStr) {
+  const raw = String(expectedStr || '').trim();
+  if (raw.startsWith('>=')) return actual >= Number(raw.slice(2).trim());
+  if (raw.startsWith('<=')) return actual <= Number(raw.slice(2).trim());
+  if (raw.startsWith('>')) return actual > Number(raw.slice(1).trim());
+  if (raw.startsWith('<')) return actual < Number(raw.slice(1).trim());
+  return actual === Number(raw);
 }
 
 (async () => {
-  let pw;
-  try {
-    pw = require('/tmp/adam-pw/node_modules/playwright');
-  } catch {
-    try {
-      pw = require('playwright');
-    } catch {
-      pw = require('/tmp/adam-pw/node_modules/playwright-core');
-    }
-  }
-
   const targetUrl = ${JSONObject.quote(targetUrl)};
   const apiBaseUrl = ${JSONObject.quote(apiBaseUrl)};
   const steps = $stepsJson;
   const assertions = $assertionsJson;
   const apiChecks = $apiChecksJson;
+  const viewports = $vpJson;
+  const runBrowser = $runBrowser;
 
   const consoleErrors = [];
   const pageErrors = [];
   const httpErrors = [];
   const actionErrors = [];
   const results = [];
-
-  const exePath = findExistingChrome();
-  const launchOpts = {
-    headless: true,
-    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu'],
-  };
-  if (exePath) launchOpts.executablePath = exePath;
-
-  const browser = await pw.chromium.launch(launchOpts);
   let pageTextPreview = '';
-  let domMetrics = { brokenImageCount: 0, clippedElementCount: 0, horizontalOverflowPx: 0, clsScore: 0, loadTimeMs: 0, domAuditWarnings: [] };
+  let maxBrokenImg = 0;
+  let maxClipped = 0;
+  let maxOverflow = 0;
+  let maxCls = 0;
+  let maxLoadMs = 0;
+  const allDomWarnings = [];
+  const viewportsTested = [];
 
-  try {
-    const context = await browser.newContext({
-      viewport: { width: 1440, height: 900 },
-      deviceScaleFactor: 1,
-    });
-    const page = await context.newPage();
-    await page.addInitScript(() => {
-      window.__adamCls = 0;
+  if (runBrowser) {
+    let pw;
+    try {
+      pw = require('/tmp/adam-pw/node_modules/playwright');
+    } catch {
       try {
-        if (typeof PerformanceObserver !== 'undefined') {
-          const obs = new PerformanceObserver((list) => {
-            for (const entry of list.getEntries()) {
-              if (!entry.hadRecentInput) window.__adamCls += entry.value;
+        pw = require('playwright');
+      } catch {
+        pw = require('/tmp/adam-pw/node_modules/playwright-core');
+      }
+    }
+
+    const exePath = findExistingChrome();
+    const launchOpts = {
+      headless: true,
+      args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu'],
+    };
+    if (exePath) launchOpts.executablePath = exePath;
+
+    const specMap = {
+      desktop: { width: 1440, height: 900, isMobile: false, hasTouch: false, deviceScaleFactor: 1 },
+      tablet: { width: 768, height: 1024, isMobile: true, hasTouch: true, deviceScaleFactor: 1 },
+      mobile: { width: 390, height: 844, isMobile: true, hasTouch: true, deviceScaleFactor: 1 },
+    };
+    const multiVp = Array.isArray(viewports) && viewports.length > 1;
+    const browser = await pw.chromium.launch(launchOpts);
+
+    try {
+      for (const vpName of (Array.isArray(viewports) && viewports.length ? viewports : ['desktop'])) {
+        const spec = specMap[vpName] || specMap.desktop;
+        viewportsTested.push(vpName);
+        const vpPrefix = multiVp ? '[' + vpName + '] ' : '';
+        const context = await browser.newContext({
+          viewport: { width: spec.width, height: spec.height },
+          isMobile: spec.isMobile,
+          hasTouch: spec.hasTouch,
+          deviceScaleFactor: spec.deviceScaleFactor,
+        });
+        const page = await context.newPage();
+        await page.addInitScript(() => {
+          window.__adamCls = 0;
+          try {
+            if (typeof PerformanceObserver !== 'undefined') {
+              const obs = new PerformanceObserver((list) => {
+                for (const entry of list.getEntries()) {
+                  if (!entry.hadRecentInput) window.__adamCls += entry.value;
+                }
+              });
+              obs.observe({ type: 'layout-shift', buffered: true });
             }
-          });
-          obs.observe({ type: 'layout-shift', buffered: true });
-        }
-      } catch {}
-    });
+          } catch {}
+        });
 
-    page.on('console', (msg) => {
-      if (msg.type() === 'error' && consoleErrors.length < 20) {
-        consoleErrors.push(msg.text().slice(0, 260));
-      }
-    });
-    page.on('pageerror', (err) => {
-      if (pageErrors.length < 20) {
-        pageErrors.push(String(err && err.message ? err.message : err).slice(0, 260));
-      }
-    });
-    page.on('response', (resp) => {
-      try {
-        const st = resp.status();
-        const u = resp.url();
-        if (st >= 400 && !u.endsWith('/favicon.ico') && httpErrors.length < 20) {
-          httpErrors.push(st + ' ' + u.slice(0, 180));
-        }
-      } catch {}
-    });
-
-    await page.goto(targetUrl, { waitUntil: 'networkidle', timeout: 25000 }).catch(async () => {
-      await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
-    });
-    await page.evaluate(() => (document.fonts ? document.fonts.ready : Promise.resolve())).catch(() => {});
-    await page.waitForTimeout(700);
-
-    for (const step of steps) {
-      try {
-        const t = String(step.type || '').toLowerCase();
-        if (t === 'wait') {
-          await page.waitForTimeout(Math.min(8000, Math.max(50, Number(step.ms) || 500)));
-        } else if (t === 'click') {
-          const loc = await resolveActionLocator(page, step.selector, step.text);
-          if (!loc) throw new Error('Target click tidak ditemukan: ' + (step.selector || step.text || ''));
-          await loc.scrollIntoViewIfNeeded().catch(() => {});
-          await loc.click({ timeout: 5000 });
-          await page.waitForTimeout(350);
-        } else if (t === 'hover') {
-          const loc = await resolveActionLocator(page, step.selector, step.text);
-          if (!loc) throw new Error('Target hover tidak ditemukan: ' + (step.selector || step.text || ''));
-          await loc.hover({ timeout: 5000 });
-          await page.waitForTimeout(250);
-        } else if (t === 'fill') {
-          const loc = await resolveActionLocator(page, step.selector, step.text);
-          if (!loc) throw new Error('Target fill tidak ditemukan: ' + (step.selector || step.text || ''));
-          await loc.fill(String(step.value || ''), { timeout: 5000 });
-          await page.waitForTimeout(200);
-        } else if (t === 'select') {
-          const loc = await resolveActionLocator(page, step.selector, step.text);
-          if (!loc) throw new Error('Target select tidak ditemukan: ' + (step.selector || step.text || ''));
-          await loc.selectOption(String(step.value || ''), { timeout: 5000 });
-          await page.waitForTimeout(200);
-        } else if (t === 'press') {
-          const key = String(step.value || step.text || 'Enter');
-          if (step.selector) {
-            const loc = await resolveActionLocator(page, step.selector, step.text);
-            if (!loc) throw new Error('Target press tidak ditemukan: ' + step.selector);
-            await loc.press(key, { timeout: 5000 });
-          } else {
-            await page.keyboard.press(key);
+        page.on('console', (msg) => {
+          if (msg.type() === 'error' && consoleErrors.length < 25) {
+            consoleErrors.push(vpPrefix + msg.text().slice(0, 260));
           }
-          await page.waitForTimeout(250);
-        } else if (t === 'scroll_to') {
-          const loc = await resolveActionLocator(page, step.selector, step.text);
-          if (!loc) throw new Error('Target scroll_to tidak ditemukan: ' + (step.selector || step.text || ''));
-          await loc.scrollIntoViewIfNeeded().catch(() => {});
-          await page.waitForTimeout(300);
-        }
-      } catch (err) {
-        actionErrors.push(String(err && err.message ? err.message : err).slice(0, 220));
-      }
-    }
-
-    for (const a of assertions) {
-      const type = String(a.type || '');
-      const sel = a.selector || null;
-      const txt = a.text || null;
-      const exp = a.expected != null ? String(a.expected) : null;
-      const label = type + ':' + (sel || txt || exp || '');
-      try {
-        if (type === 'textVisible') {
-          const needle = txt || exp || '';
-          if (!needle) {
-            results.push({ kind: 'assertion', target: label, passed: false, detail: 'Parameter text/expected wajib diisi untuk textVisible' });
-          } else {
-            const loc = sel ? page.locator(sel).first() : page.getByText(needle, { exact: false }).first();
-            const vis = sel
-              ? ((await loc.innerText({ timeout: 3500 }).catch(() => '')).includes(needle))
-              : await loc.isVisible().catch(() => false);
-            results.push({ kind: 'assertion', target: label, passed: Boolean(vis), detail: vis ? 'Teks ditemukan' : 'Teks tidak terlihat: ' + needle });
+        });
+        page.on('pageerror', (err) => {
+          if (pageErrors.length < 25) {
+            pageErrors.push(vpPrefix + String(err && err.message ? err.message : err).slice(0, 260));
           }
-        } else if (type === 'textAbsent') {
-          const needle = txt || exp || '';
-          if (!needle) {
-            results.push({ kind: 'assertion', target: label, passed: false, detail: 'Parameter text/expected wajib diisi untuk textAbsent' });
-          } else {
-            const vis = await page.getByText(needle, { exact: false }).first().isVisible().catch(() => false);
-            results.push({ kind: 'assertion', target: label, passed: !vis, detail: !vis ? 'Teks absen sesuai harapan' : 'Teks masih terlihat: ' + needle });
-          }
-        } else if (type === 'selectorVisible') {
-          const vis = sel ? await page.locator(sel).first().isVisible().catch(() => false) : false;
-          results.push({ kind: 'assertion', target: label, passed: Boolean(vis), detail: vis ? 'Elemen terlihat' : 'Elemen tidak terlihat: ' + sel });
-        } else if (type === 'selectorHidden') {
-          const vis = sel ? await page.locator(sel).first().isVisible().catch(() => false) : true;
-          results.push({ kind: 'assertion', target: label, passed: !vis, detail: !vis ? 'Elemen tersembunyi/tidak ada' : 'Elemen masih terlihat: ' + sel });
-        } else if (type === 'urlContains') {
-          const curUrl = page.url();
-          const sub = exp || txt || '';
-          const okUrl = Boolean(sub) && curUrl.includes(sub);
-          results.push({ kind: 'assertion', target: label, passed: okUrl, detail: sub ? ('URL saat ini: ' + curUrl) : 'Parameter expected/text wajib diisi untuk urlContains' });
-        } else if (type === 'valueEquals') {
-          const actual = sel ? await page.locator(sel).first().inputValue({ timeout: 3500 }).catch(() => '') : '';
-          const want = exp != null ? exp : (txt || '');
-          const eq = actual === want;
-          results.push({ kind: 'assertion', target: label, passed: eq, detail: 'actual=' + actual.slice(0, 100) + ', expected=' + want.slice(0, 100) });
-        } else {
-          results.push({ kind: 'assertion', target: label, passed: false, detail: 'Tipe assertion tidak dikenal: ' + type });
-        }
-      } catch (aErr) {
-        results.push({ kind: 'assertion', target: label, passed: false, detail: String(aErr && aErr.message ? aErr.message : aErr).slice(0, 180) });
-      }
-    }
+        });
+        page.on('response', (resp) => {
+          try {
+            const st = resp.status();
+            const u = resp.url();
+            if (st >= 400 && !u.endsWith('/favicon.ico') && httpErrors.length < 25) {
+              httpErrors.push(vpPrefix + st + ' ' + u.slice(0, 180));
+            }
+          } catch {}
+        });
 
-    const evalRes = await page.evaluate(() => {
-      const textPreview = ((document.body && document.body.innerText) || '').trim().replace(/\s+/g, ' ').slice(0, 420);
-      const docEl = document.documentElement;
-      const horizontalOverflowPx = Math.max(0, Math.round((docEl ? docEl.scrollWidth : 0) - window.innerWidth));
-      let brokenImageCount = 0;
-      for (const img of Array.from(document.querySelectorAll('img'))) {
-        const st = window.getComputedStyle(img);
-        if (st.display === 'none' || st.visibility === 'hidden') continue;
-        if (!img.complete || img.naturalWidth === 0) brokenImageCount += 1;
-      }
-      let clippedElementCount = 0;
-      for (const el of Array.from(document.querySelectorAll('h1,h2,h3,p,button,a,[role="button"]')).slice(0, 200)) {
-        const st = window.getComputedStyle(el);
-        if (st.display === 'none' || st.visibility === 'hidden') continue;
-        const r = el.getBoundingClientRect();
-        if (r.width <= 0 || r.height <= 0) continue;
-        const isEllipsis = st.textOverflow === 'ellipsis' && st.whiteSpace === 'nowrap';
-        if (((st.overflowX === 'hidden' || st.overflowX === 'clip') && !isEllipsis && el.scrollWidth > el.clientWidth + 6) ||
-            ((st.overflowY === 'hidden' || st.overflowY === 'clip') && el.scrollHeight > el.clientHeight + 8)) {
-          clippedElementCount += 1;
+        await page.goto(targetUrl, { waitUntil: 'networkidle', timeout: 25000 }).catch(async () => {
+          await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+        });
+        await page.evaluate(() => (document.fonts ? document.fonts.ready : Promise.resolve())).catch(() => {});
+        await page.waitForTimeout(500);
+
+        for (const step of steps) {
+          try {
+            const t = String(step.type || '').toLowerCase();
+            if (t === 'wait') {
+              await page.waitForTimeout(Math.min(12000, Math.max(50, Number(step.ms) || 500)));
+            } else if (t === 'wait_for') {
+              const timeoutMs = Math.min(12000, Math.max(300, Number(step.ms) || 6000));
+              if (step.selector) {
+                await page.locator(step.selector).first().waitFor({ state: 'visible', timeout: timeoutMs });
+              } else if (step.text) {
+                await page.getByText(step.text, { exact: false }).first().waitFor({ state: 'visible', timeout: timeoutMs });
+              } else {
+                throw new Error('wait_for butuh selector atau text');
+              }
+            } else if (t === 'reload') {
+              await page.reload({ waitUntil: 'networkidle', timeout: 20000 }).catch(async () => {
+                await page.reload({ waitUntil: 'domcontentloaded', timeout: 15000 });
+              });
+              await page.waitForTimeout(400);
+            } else if (t === 'goto') {
+              const dest = resolveSameOriginTarget(targetUrl, step.value || step.text || step.selector);
+              await page.goto(dest, { waitUntil: 'networkidle', timeout: 20000 }).catch(async () => {
+                await page.goto(dest, { waitUntil: 'domcontentloaded', timeout: 15000 });
+              });
+              await page.waitForTimeout(400);
+            } else if (t === 'click') {
+              const loc = await resolveActionLocator(page, step.selector, step.text);
+              if (!loc) throw new Error('Target click tidak ditemukan: ' + (step.selector || step.text || ''));
+              await loc.scrollIntoViewIfNeeded().catch(() => {});
+              await loc.click({ timeout: 5000 });
+              await Promise.race([
+                page.waitForLoadState('networkidle').catch(() => {}),
+                page.waitForTimeout(450),
+              ]);
+            } else if (t === 'hover') {
+              const loc = await resolveActionLocator(page, step.selector, step.text);
+              if (!loc) throw new Error('Target hover tidak ditemukan: ' + (step.selector || step.text || ''));
+              await loc.hover({ timeout: 5000 });
+              await page.waitForTimeout(250);
+            } else if (t === 'fill') {
+              const loc = await resolveActionLocator(page, step.selector, step.text);
+              if (!loc) throw new Error('Target fill tidak ditemukan: ' + (step.selector || step.text || ''));
+              await loc.scrollIntoViewIfNeeded().catch(() => {});
+              await loc.fill(String(step.value || ''), { timeout: 5000 });
+              await page.waitForTimeout(150);
+            } else if (t === 'clear') {
+              const loc = await resolveActionLocator(page, step.selector, step.text);
+              if (!loc) throw new Error('Target clear tidak ditemukan: ' + (step.selector || step.text || ''));
+              await loc.fill('', { timeout: 5000 });
+              await page.waitForTimeout(150);
+            } else if (t === 'check') {
+              const loc = await resolveActionLocator(page, step.selector, step.text);
+              if (!loc) throw new Error('Target check tidak ditemukan: ' + (step.selector || step.text || ''));
+              await loc.check({ timeout: 5000 });
+              await page.waitForTimeout(150);
+            } else if (t === 'uncheck') {
+              const loc = await resolveActionLocator(page, step.selector, step.text);
+              if (!loc) throw new Error('Target uncheck tidak ditemukan: ' + (step.selector || step.text || ''));
+              await loc.uncheck({ timeout: 5000 });
+              await page.waitForTimeout(150);
+            } else if (t === 'select') {
+              const loc = await resolveActionLocator(page, step.selector, step.text);
+              if (!loc) throw new Error('Target select tidak ditemukan: ' + (step.selector || step.text || ''));
+              await loc.selectOption(String(step.value || ''), { timeout: 5000 });
+              await page.waitForTimeout(200);
+            } else if (t === 'press') {
+              const key = String(step.value || step.text || 'Enter');
+              if (step.selector) {
+                const loc = await resolveActionLocator(page, step.selector, step.text);
+                if (!loc) throw new Error('Target press tidak ditemukan: ' + step.selector);
+                await loc.press(key, { timeout: 5000 });
+              } else {
+                await page.keyboard.press(key);
+              }
+              await Promise.race([
+                page.waitForLoadState('networkidle').catch(() => {}),
+                page.waitForTimeout(350),
+              ]);
+            } else if (t === 'scroll_to') {
+              const loc = await resolveActionLocator(page, step.selector, step.text);
+              if (!loc) throw new Error('Target scroll_to tidak ditemukan: ' + (step.selector || step.text || ''));
+              await loc.scrollIntoViewIfNeeded().catch(() => {});
+              await page.waitForTimeout(300);
+            }
+          } catch (err) {
+            actionErrors.push(vpPrefix + String(err && err.message ? err.message : err).slice(0, 220));
+          }
         }
+
+        for (const a of assertions) {
+          const type = String(a.type || '');
+          const sel = a.selector || null;
+          const txt = a.text || null;
+          const exp = a.expected != null ? String(a.expected) : null;
+          const label = vpPrefix + type + ':' + (sel || txt || exp || '');
+          try {
+            if (type === 'textVisible') {
+              const needle = txt || exp || '';
+              if (!needle) {
+                results.push({ kind: 'assertion', target: label, passed: false, detail: 'Parameter text/expected wajib diisi untuk textVisible' });
+              } else {
+                const loc = sel ? page.locator(sel).first() : page.getByText(needle, { exact: false }).first();
+                if (!sel) await loc.waitFor({ state: 'visible', timeout: 2500 }).catch(() => {});
+                const vis = sel
+                  ? ((await loc.innerText({ timeout: 3000 }).catch(() => '')).includes(needle))
+                  : await loc.isVisible().catch(() => false);
+                results.push({ kind: 'assertion', target: label, passed: Boolean(vis), detail: vis ? 'Teks ditemukan' : 'Teks tidak terlihat: ' + needle });
+              }
+            } else if (type === 'textAbsent') {
+              const needle = txt || exp || '';
+              if (!needle) {
+                results.push({ kind: 'assertion', target: label, passed: false, detail: 'Parameter text/expected wajib diisi untuk textAbsent' });
+              } else {
+                const vis = await page.getByText(needle, { exact: false }).first().isVisible().catch(() => false);
+                results.push({ kind: 'assertion', target: label, passed: !vis, detail: !vis ? 'Teks absen sesuai harapan' : 'Teks masih terlihat: ' + needle });
+              }
+            } else if (type === 'selectorVisible') {
+              const loc = sel ? page.locator(sel).first() : null;
+              if (loc) await loc.waitFor({ state: 'visible', timeout: 2500 }).catch(() => {});
+              const vis = loc ? await loc.isVisible().catch(() => false) : false;
+              results.push({ kind: 'assertion', target: label, passed: Boolean(vis), detail: vis ? 'Elemen terlihat' : 'Elemen tidak terlihat: ' + sel });
+            } else if (type === 'selectorHidden') {
+              const vis = sel ? await page.locator(sel).first().isVisible().catch(() => false) : true;
+              results.push({ kind: 'assertion', target: label, passed: !vis, detail: !vis ? 'Elemen tersembunyi/tidak ada' : 'Elemen masih terlihat: ' + sel });
+            } else if (type === 'urlContains') {
+              const curUrl = page.url();
+              const sub = exp || txt || '';
+              const okUrl = Boolean(sub) && curUrl.includes(sub);
+              results.push({ kind: 'assertion', target: label, passed: okUrl, detail: sub ? ('URL saat ini: ' + curUrl) : 'Parameter expected/text wajib diisi untuk urlContains' });
+            } else if (type === 'valueEquals') {
+              const actual = sel ? await page.locator(sel).first().inputValue({ timeout: 3500 }).catch(() => '') : '';
+              const want = exp != null ? exp : (txt || '');
+              const eq = actual === want;
+              results.push({ kind: 'assertion', target: label, passed: eq, detail: 'actual=' + actual.slice(0, 100) + ', expected=' + want.slice(0, 100) });
+            } else if (type === 'elementCount') {
+              if (!sel || exp == null) {
+                results.push({ kind: 'assertion', target: label, passed: false, detail: 'selector dan expected wajib diisi untuk elementCount' });
+              } else {
+                const cnt = await page.locator(sel).count().catch(() => 0);
+                const passedCnt = checkElementCountMatch(cnt, exp);
+                results.push({ kind: 'assertion', target: label, passed: passedCnt, detail: 'count=' + cnt + ', expected=' + exp });
+              }
+            } else if (type === 'hasClass') {
+              const clsName = exp || txt || '';
+              if (!sel || !clsName) {
+                results.push({ kind: 'assertion', target: label, passed: false, detail: 'selector dan expected wajib diisi untuk hasClass' });
+              } else {
+                const clsAttr = await page.locator(sel).first().getAttribute('class', { timeout: 3000 }).catch(() => '');
+                const tokens = String(clsAttr || '').split(/\s+/).filter(Boolean);
+                const okCls = tokens.includes(clsName);
+                results.push({ kind: 'assertion', target: label, passed: okCls, detail: 'class="' + String(clsAttr || '').slice(0, 120) + '"' });
+              }
+            } else if (type === 'attributeEquals') {
+              const attrName = txt || '';
+              const want = exp != null ? exp : '';
+              if (!sel || !attrName) {
+                results.push({ kind: 'assertion', target: label, passed: false, detail: 'selector dan text (nama atribut) wajib diisi untuk attributeEquals' });
+              } else {
+                const actualAttr = await page.locator(sel).first().getAttribute(attrName, { timeout: 3000 }).catch(() => null);
+                const okAttr = String(actualAttr ?? '') === want;
+                results.push({ kind: 'assertion', target: label, passed: okAttr, detail: attrName + '=' + String(actualAttr) + ', expected=' + want });
+              }
+            } else {
+              results.push({ kind: 'assertion', target: label, passed: false, detail: 'Tipe assertion tidak dikenal: ' + type });
+            }
+          } catch (aErr) {
+            results.push({ kind: 'assertion', target: label, passed: false, detail: String(aErr && aErr.message ? aErr.message : aErr).slice(0, 180) });
+          }
+        }
+
+        const evalRes = await page.evaluate(() => {
+          const textPreview = ((document.body && document.body.innerText) || '').trim().replace(/\s+/g, ' ').slice(0, 420);
+          const docEl = document.documentElement;
+          const horizontalOverflowPx = Math.max(0, Math.round((docEl ? docEl.scrollWidth : 0) - window.innerWidth));
+          let brokenImageCount = 0;
+          for (const img of Array.from(document.querySelectorAll('img'))) {
+            const st = window.getComputedStyle(img);
+            if (st.display === 'none' || st.visibility === 'hidden') continue;
+            if (!img.complete || img.naturalWidth === 0) brokenImageCount += 1;
+          }
+          let clippedElementCount = 0;
+          for (const el of Array.from(document.querySelectorAll('h1,h2,h3,p,button,a,[role="button"]')).slice(0, 200)) {
+            const st = window.getComputedStyle(el);
+            if (st.display === 'none' || st.visibility === 'hidden') continue;
+            const r = el.getBoundingClientRect();
+            if (r.width <= 0 || r.height <= 0) continue;
+            const isEllipsis = st.textOverflow === 'ellipsis' && st.whiteSpace === 'nowrap';
+            if (((st.overflowX === 'hidden' || st.overflowX === 'clip') && !isEllipsis && el.scrollWidth > el.clientWidth + 6) ||
+                ((st.overflowY === 'hidden' || st.overflowY === 'clip') && el.scrollHeight > el.clientHeight + 8)) {
+              clippedElementCount += 1;
+            }
+          }
+          let loadTimeMs = 0;
+          try {
+            const nav = performance.getEntriesByType('navigation')[0];
+            if (nav && nav.duration > 0) loadTimeMs = Math.round(nav.duration);
+          } catch {}
+          const clsScore = Number(((window.__adamCls || 0)).toFixed(3));
+          const domAuditWarnings = [];
+          if (horizontalOverflowPx > 0) domAuditWarnings.push('Overflow horizontal ' + horizontalOverflowPx + 'px');
+          if (brokenImageCount > 0) domAuditWarnings.push(brokenImageCount + ' gambar rusak');
+          if (clippedElementCount > 0) domAuditWarnings.push(clippedElementCount + ' elemen terpotong');
+          if (clsScore > 0.25) domAuditWarnings.push('CLS tinggi (' + clsScore + ')');
+          return { textPreview, brokenImageCount, clippedElementCount, horizontalOverflowPx, clsScore, loadTimeMs, domAuditWarnings };
+        }).catch(() => null);
+        if (evalRes) {
+          if (!pageTextPreview && evalRes.textPreview) pageTextPreview = evalRes.textPreview;
+          maxBrokenImg = Math.max(maxBrokenImg, evalRes.brokenImageCount || 0);
+          maxClipped = Math.max(maxClipped, evalRes.clippedElementCount || 0);
+          maxOverflow = Math.max(maxOverflow, evalRes.horizontalOverflowPx || 0);
+          maxCls = Math.max(maxCls, evalRes.clsScore || 0);
+          maxLoadMs = Math.max(maxLoadMs, evalRes.loadTimeMs || 0);
+          for (const w of (evalRes.domAuditWarnings || [])) {
+            allDomWarnings.push(vpPrefix + w);
+          }
+        }
+        await context.close();
       }
-      let loadTimeMs = 0;
-      try {
-        const nav = performance.getEntriesByType('navigation')[0];
-        if (nav && nav.duration > 0) loadTimeMs = Math.round(nav.duration);
-      } catch {}
-      const clsScore = Number(((window.__adamCls || 0)).toFixed(3));
-      const domAuditWarnings = [];
-      if (horizontalOverflowPx > 0) domAuditWarnings.push('Overflow horizontal ' + horizontalOverflowPx + 'px');
-      if (brokenImageCount > 0) domAuditWarnings.push(brokenImageCount + ' gambar rusak');
-      if (clippedElementCount > 0) domAuditWarnings.push(clippedElementCount + ' elemen terpotong');
-      if (clsScore > 0.25) domAuditWarnings.push('CLS tinggi (' + clsScore + ')');
-      return { textPreview, brokenImageCount, clippedElementCount, horizontalOverflowPx, clsScore, loadTimeMs, domAuditWarnings };
-    }).catch(() => null);
-    if (evalRes) {
-      pageTextPreview = evalRes.textPreview || '';
-      domMetrics = evalRes;
+    } finally {
+      await browser.close();
     }
-    await context.close();
-  } finally {
-    await browser.close();
   }
 
+  const extractedVars = {};
   for (const chk of apiChecks) {
     const method = String(chk.method || 'GET').toUpperCase();
-    const apiPath = String(chk.path || '/');
-    const fullApiUrl = apiBaseUrl + apiPath;
+    const rawApiPath = interpolateTemplate(String(chk.path || '/'), extractedVars);
+    const apiPath = rawApiPath;
     const expectedStatus = (chk.expectedStatus !== undefined && chk.expectedStatus !== null) ? Number(chk.expectedStatus) : 200;
-    const bodyContains = chk.bodyContains || null;
+    const bodyContains = chk.bodyContains ? interpolateTemplate(String(chk.bodyContains), extractedVars) : null;
+    if (!/^\/(?!\/)[^\s#]*$/.test(apiPath) || apiPath.includes('..') || apiPath.includes('://')) {
+      results.push({ kind: 'api', target: method + ' ' + apiPath, passed: false, detail: 'Interpolated API path tidak valid: ' + apiPath });
+      continue;
+    }
+    const fullApiUrl = apiBaseUrl + apiPath;
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 8000);
-      const fetchOpts = { method, signal: controller.signal, headers: {} };
+      const reqHeaders = {};
+      if (chk.headers && typeof chk.headers === 'object') {
+        for (const hk of Object.keys(chk.headers)) {
+          reqHeaders[hk] = interpolateTemplate(String(chk.headers[hk]), extractedVars);
+        }
+      }
+      const fetchOpts = { method, signal: controller.signal, headers: reqHeaders };
       if (chk.jsonBody && method !== 'GET' && method !== 'HEAD') {
-        fetchOpts.headers['Content-Type'] = 'application/json';
-        fetchOpts.body = String(chk.jsonBody);
+        if (!Object.keys(reqHeaders).some(k => k.toLowerCase() === 'content-type')) {
+          reqHeaders['Content-Type'] = 'application/json';
+        }
+        fetchOpts.body = interpolateTemplate(String(chk.jsonBody), extractedVars);
       }
       const resp = await fetch(fullApiUrl, fetchOpts);
       clearTimeout(timer);
       const bodyText = await resp.text();
       const statusOk = expectedStatus > 0 ? resp.status === expectedStatus : (resp.status >= 200 && resp.status < 300);
       const bodyOk = !bodyContains || bodyText.includes(bodyContains);
-      const passed = statusOk && bodyOk;
+
+      let parsedJson = null;
+      const needsJson = (Array.isArray(chk.jsonHasKeys) && chk.jsonHasKeys.length > 0) ||
+        Boolean(chk.jsonContains) ||
+        (chk.extract && typeof chk.extract === 'object' && Object.keys(chk.extract).length > 0);
+      let jsonOk = true;
+      const jsonNotes = [];
+      if (needsJson) {
+        try {
+          parsedJson = JSON.parse(bodyText);
+        } catch {
+          jsonOk = false;
+          jsonNotes.push('invalid JSON');
+        }
+      }
+      if (parsedJson !== null && Array.isArray(chk.jsonHasKeys)) {
+        const missing = chk.jsonHasKeys.filter(k => getDotPath(parsedJson, k) === undefined);
+        if (missing.length > 0) {
+          jsonOk = false;
+          jsonNotes.push('missing keys: ' + missing.join(','));
+        }
+      }
+      if (parsedJson !== null && chk.jsonContains) {
+        if (!isJsonSubsetMatch(parsedJson, chk.jsonContains)) {
+          jsonOk = false;
+          jsonNotes.push('jsonContains mismatch');
+        }
+      }
+      if (parsedJson !== null && chk.extract && typeof chk.extract === 'object') {
+        for (const varName of Object.keys(chk.extract)) {
+          const val = getDotPath(parsedJson, chk.extract[varName]);
+          if (val !== undefined && val !== null) extractedVars[varName] = String(val);
+        }
+      }
+
+      const passed = statusOk && bodyOk && jsonOk;
       results.push({
         kind: 'api',
         target: method + ' ' + apiPath,
         passed,
-        detail: 'status=' + resp.status + (bodyContains ? (bodyOk ? ' (body match)' : ' (body mismatch)') : '') + ' | ' + bodyText.slice(0, 140),
+        detail: 'status=' + resp.status +
+          (bodyContains ? (bodyOk ? ' (body match)' : ' (body mismatch)') : '') +
+          (jsonNotes.length ? ' [' + jsonNotes.join('; ') + ']' : '') +
+          ' | ' + bodyText.slice(0, 140),
       });
     } catch (apiErr) {
       results.push({
@@ -832,18 +1167,20 @@ async function resolveActionLocator(page, sel, txt) {
   console.log('__ADAM_E2E_START__');
   console.log(JSON.stringify({
     ok: true,
+    browserRan: runBrowser,
+    viewportsTested,
     results,
     consoleErrors,
     pageErrors,
     httpErrors,
     actionErrors,
     pageTextPreview,
-    brokenImageCount: domMetrics.brokenImageCount,
-    clippedElementCount: domMetrics.clippedElementCount,
-    horizontalOverflowPx: domMetrics.horizontalOverflowPx,
-    clsScore: domMetrics.clsScore,
-    loadTimeMs: domMetrics.loadTimeMs,
-    domAuditWarnings: domMetrics.domAuditWarnings,
+    brokenImageCount: maxBrokenImg,
+    clippedElementCount: maxClipped,
+    horizontalOverflowPx: maxOverflow,
+    clsScore: maxCls,
+    loadTimeMs: maxLoadMs,
+    domAuditWarnings: allDomWarnings,
   }));
   console.log('__ADAM_E2E_END__');
 })().catch((err) => {

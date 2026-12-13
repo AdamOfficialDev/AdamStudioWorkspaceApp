@@ -510,7 +510,9 @@ fi
                 "PORT=$port HOST=0.0.0.0 API_PORT=${if (port == 3001) 3002 else 3001} exec npm run dev"
         }
 
-        val probeExpr = "if command -v curl >/dev/null 2>&1; then curl -fsS -o /dev/null http://127.0.0.1:$port; " +
+        val probeExpr = "if command -v curl >/dev/null 2>&1; then " +
+            "ST=\"\$(curl -sS -m 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:$port 2>/dev/null || echo 000)\"; " +
+            "[ \"\$ST\" != \"000\" ] && [ \"\$ST\" -lt 500 ]; " +
             "elif command -v wget >/dev/null 2>&1; then wget -qO- http://127.0.0.1:$port >/dev/null 2>&1; " +
             "elif command -v node >/dev/null 2>&1; then node -e \"fetch('http://127.0.0.1:$port').then(r=>process.exit(r.ok||r.status<500?0:1)).catch(()=>process.exit(1))\"; " +
             "else python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:$port')\"; fi"

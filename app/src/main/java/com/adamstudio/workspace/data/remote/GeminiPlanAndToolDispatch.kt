@@ -1785,7 +1785,20 @@ echo "__ADAM_VERIFY_BUILD_OK__"
             val port = args.optInt("port", ws.selectedPort).coerceIn(1024, 65535)
             val apiPort = if (args.has("apiPort")) args.optInt("apiPort", port).coerceIn(1024, 65535) else null
             val route = args.optString("route", "/").ifBlank { "/" }
+            val mode = args.optString("mode", "auto").trim().lowercase().ifBlank { "auto" }
+            val viewports = buildList {
+                args.optJSONArray("viewports")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        arr.optString(i).trim().lowercase().takeIf { it.isNotBlank() }?.let { add(it) }
+                    }
+                }
+                if (isEmpty() && args.has("viewport")) {
+                    args.optString("viewport", "").trim().lowercase().takeIf { it.isNotBlank() }?.let { add(it) }
+                }
+                if (isEmpty()) add("desktop")
+            }
             val failOnBrowserErrors = args.optBoolean("failOnBrowserErrors", true)
+            val failOnDomIssues = args.optBoolean("failOnDomIssues", true)
             fun JSONObject.optCleanStr(key: String): String? =
                 if (has(key) && !isNull(key)) optString(key, "").trim().takeIf { it.isNotBlank() } else null
 
@@ -1818,12 +1831,45 @@ echo "__ADAM_VERIFY_BUILD_OK__"
                 (0 until arr.length()).mapNotNull { idx ->
                     val o = arr.optJSONObject(idx) ?: return@mapNotNull null
                     val p = o.optCleanStr("path") ?: return@mapNotNull null
+                    val hdrMap = buildMap {
+                        val hObj = o.optJSONObject("headers")
+                        if (hObj != null) {
+                            val keys = hObj.keys()
+                            while (keys.hasNext()) {
+                                val k = keys.next()
+                                put(k, hObj.optString(k, ""))
+                            }
+                        }
+                    }
+                    val hasKeysList = o.optJSONArray("jsonHasKeys")?.let { kArr ->
+                        (0 until kArr.length()).mapNotNull { kIdx -> kArr.optString(kIdx).trim().takeIf { it.isNotBlank() } }
+                    }.orEmpty()
+                    val jsonContainsRaw = when (val jc = o.opt("jsonContains")) {
+                        is JSONObject -> jc.toString()
+                        is String -> jc.trim().takeIf { it.isNotBlank() }
+                        else -> null
+                    }
+                    val extractMap = buildMap {
+                        val eObj = o.optJSONObject("extract")
+                        if (eObj != null) {
+                            val keys = eObj.keys()
+                            while (keys.hasNext()) {
+                                val k = keys.next()
+                                val v = eObj.optString(k, "").trim()
+                                if (k.isNotBlank() && v.isNotBlank()) put(k, v)
+                            }
+                        }
+                    }
                     DaytonaE2eApiCheck(
                         method = o.optCleanStr("method")?.uppercase() ?: "GET",
                         path = p,
                         expectedStatus = if (o.has("expectedStatus") && !o.isNull("expectedStatus")) o.optInt("expectedStatus", 200) else 200,
                         bodyContains = o.optCleanStr("bodyContains"),
                         jsonBody = o.optCleanStr("jsonBody"),
+                        headers = hdrMap,
+                        jsonHasKeys = hasKeysList,
+                        jsonContains = jsonContainsRaw,
+                        extract = extractMap,
                     )
                 }
             }.orEmpty()
@@ -1842,16 +1888,54 @@ echo "__ADAM_VERIFY_BUILD_OK__"
                 port = port,
                 apiPort = apiPort,
                 route = route,
+                mode = mode,
+                viewports = viewports,
                 steps = steps,
                 assertions = assertions,
                 apiChecks = apiChecks,
                 failOnBrowserErrors = failOnBrowserErrors,
+                failOnDomIssues = failOnDomIssues,
                 apiKey = settings.daytonaApiKey,
                 apiUrl = settings.daytonaApiUrl,
             )
             if (res.sandboxId != null && (!ws.vmBacked || ws.daytonaSandboxId != res.sandboxId)) {
                 onWorkspaceUpdate(ws.copy(daytonaSandboxId = res.sandboxId, vmBacked = true))
             }
+
+            var autoServerLogTail: String? = null
+            var autoListeningPorts: List<Int> = emptyList()
+            val isPreFlightValidationFailure = res.message?.contains("tidak valid", ignoreCase = true) == true &&
+                res.httpErrors.isEmpty() && res.pageErrors.isEmpty()
+            val shouldPullFailureLogs = !res.ok && !isPreFlightValidationFailure && !res.sandboxId.isNullOrBlank() && (
+                res.failedApiChecks > 0 ||
+                    res.httpErrors.any { it.contains(" 5") || it.startsWith("5") } ||
+                    res.pageErrors.isNotEmpty() ||
+                    res.message?.contains("Dev server gagal", ignoreCase = true) == true
+                )
+            if (shouldPullFailureLogs) {
+                val logsRes = runCatching {
+                    daytonaClient.readServerLogs(
+                        sandboxId = res.sandboxId,
+                        projectId = ws.projectId.orEmpty(),
+                        lines = 50,
+                        source = "all",
+                        apiKey = settings.daytonaApiKey,
+                        apiUrl = settings.daytonaApiUrl,
+                    )
+                }.getOrNull()
+                if (logsRes != null && logsRes.ok) {
+                    autoListeningPorts = logsRes.listeningPorts
+                    val combinedLogs = buildString {
+                        if (logsRes.devLogTail.isNotBlank()) appendLine(logsRes.devLogTail.takeLast(1800))
+                        logsRes.extraLogs.entries.take(2).forEach { (k, v) ->
+                            appendLine("--- $k ---")
+                            appendLine(v.takeLast(1000))
+                        }
+                    }.trim()
+                    if (combinedLogs.isNotBlank()) autoServerLogTail = combinedLogs.takeLast(2600)
+                }
+            }
+
             val resArr = JSONArray().apply {
                 res.results.forEach { item ->
                     put(
@@ -1863,30 +1947,36 @@ echo "__ADAM_VERIFY_BUILD_OK__"
                     )
                 }
             }
-            AgentToolResult(
-                res.ok,
-                JSONObject()
-                    .put("ok", res.ok)
-                    .put("url", res.url)
-                    .put("passedAssertions", res.passedAssertions)
-                    .put("failedAssertions", res.failedAssertions)
-                    .put("passedApiChecks", res.passedApiChecks)
-                    .put("failedApiChecks", res.failedApiChecks)
-                    .put("results", resArr)
-                    .put("consoleErrors", JSONArray(res.consoleErrors))
-                    .put("pageErrors", JSONArray(res.pageErrors))
-                    .put("httpErrors", JSONArray(res.httpErrors))
-                    .put("actionErrors", JSONArray(res.actionErrors))
-                    .put("pageTextPreview", res.pageTextPreview)
-                    .put("brokenImageCount", res.brokenImageCount)
-                    .put("clippedElementCount", res.clippedElementCount)
-                    .put("horizontalOverflowPx", res.horizontalOverflowPx)
-                    .put("clsScore", res.clsScore)
-                    .put("loadTimeMs", res.loadTimeMs)
-                    .put("domAuditWarnings", JSONArray(res.domAuditWarnings))
-                    .put("output", res.output?.takeLast(1200).orEmpty())
-                    .put("summary", res.message ?: if (res.ok) "E2E lolos" else "E2E gagal"),
-            )
+            val respJson = JSONObject()
+                .put("ok", res.ok)
+                .put("url", res.url)
+                .put("browserRan", res.browserRan)
+                .put("viewportsTested", JSONArray(res.viewportsTested))
+                .put("passedAssertions", res.passedAssertions)
+                .put("failedAssertions", res.failedAssertions)
+                .put("passedApiChecks", res.passedApiChecks)
+                .put("failedApiChecks", res.failedApiChecks)
+                .put("results", resArr)
+                .put("consoleErrors", JSONArray(res.consoleErrors))
+                .put("pageErrors", JSONArray(res.pageErrors))
+                .put("httpErrors", JSONArray(res.httpErrors))
+                .put("actionErrors", JSONArray(res.actionErrors))
+                .put("pageTextPreview", res.pageTextPreview)
+                .put("brokenImageCount", res.brokenImageCount)
+                .put("clippedElementCount", res.clippedElementCount)
+                .put("horizontalOverflowPx", res.horizontalOverflowPx)
+                .put("clsScore", res.clsScore)
+                .put("loadTimeMs", res.loadTimeMs)
+                .put("domAuditWarnings", JSONArray(res.domAuditWarnings))
+                .put("output", res.output?.takeLast(1200).orEmpty())
+                .put("summary", res.message ?: if (res.ok) "E2E lolos" else "E2E gagal")
+            if (!autoServerLogTail.isNullOrBlank()) {
+                respJson.put("serverLogTail", autoServerLogTail)
+            }
+            if (autoListeningPorts.isNotEmpty()) {
+                respJson.put("listeningPorts", JSONArray(autoListeningPorts))
+            }
+            AgentToolResult(res.ok, respJson)
         }
 
         "web_search_docs" -> {
