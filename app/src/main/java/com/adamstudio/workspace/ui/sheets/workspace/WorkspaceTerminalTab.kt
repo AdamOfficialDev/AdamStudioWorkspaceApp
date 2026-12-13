@@ -118,45 +118,13 @@ fun WorkspaceTerminalTab(
         }
     }
 
-    val packageScripts = remember(workspace.files["package.json"]?.content) {
-        extractPackageJsonScripts(workspace.files["package.json"]?.content)
-    }
-
-    val quickCommands = remember(commandCategory, packageScripts, selectedPort) {
-        when (commandCategory) {
-            QuickCommandCategory.SCRIPTS -> buildList {
-                add("npm install")
-                packageScripts.forEach { script ->
-                    add("npm run $script")
-                }
-                if (packageScripts.none { it == "build" }) add("npm run build")
-                add("npx tsc --noEmit")
-            }.distinct()
-
-            QuickCommandCategory.VM_PORTS -> listOf(
-                "ss -tlnp",
-                "tail -n 60 /tmp/adam-dev.log",
-                "ps aux | head -n 16",
-                "curl -I http://127.0.0.1:$selectedPort",
-                "fuser -k $selectedPort/tcp || true",
-            )
-
-            QuickCommandCategory.GIT -> listOf(
-                "git status",
-                "git log -n 8 --oneline",
-                "git diff --stat",
-                "git branch -a",
-            )
-
-            QuickCommandCategory.SYSTEM -> listOf(
-                "df -h && free -m",
-                "node -v && npm -v && python3 --version",
-                "ls -la",
-                "pwd",
-                "cat package.json",
-                "help",
-            )
-        }
+    val quickCommands = remember(commandCategory, workspace.files, terminalCwd, selectedPort) {
+        buildTerminalQuickCommands(
+            category = commandCategory,
+            workspace = workspace,
+            terminalCwd = terminalCwd,
+            selectedPort = selectedPort,
+        )
     }
 
     fun submitCommand(raw: String = terminalInput) {

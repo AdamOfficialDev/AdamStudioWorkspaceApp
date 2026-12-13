@@ -236,6 +236,7 @@ class DaytonaClient(
                 pollUntilStarted = false,
             )
         } else if (existingState.lowercase() in setOf("stopped", "archived", "stopping")) {
+            invalidateSandboxCache(existingId)
             val (code, raw) = daytonaRequest(
                 "$base/sandbox/${URLEncoder.encode(existingId, "UTF-8")}/start",
                 apiKey,

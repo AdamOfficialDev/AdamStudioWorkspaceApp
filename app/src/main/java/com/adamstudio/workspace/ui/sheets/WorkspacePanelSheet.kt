@@ -329,14 +329,15 @@ fun WorkspacePanelSheet(
                             )
                         }
 
-                        val isLivePreview = !workspace.daytonaPreviewUrl.isNullOrBlank()
+                        val isLivePreview = hasVmActive && !workspace.daytonaPreviewUrl.isNullOrBlank()
                         val portDownInTelemetry = vmTelemetry != null &&
                             isLivePreview &&
                             !vmTelemetry.listeningPorts.contains(selectedPort)
-                        val pillActive = (hasVmActive && !portDownInTelemetry) || daytonaBusy
+                        val vmSyncPending = hasVmActive && !workspace.vmBacked && !daytonaBusy
+                        val pillActive = (hasVmActive && workspace.vmBacked && !portDownInTelemetry) || daytonaBusy
                         val pillAccent = when {
                             daytonaBusy -> colors.emerald
-                            portDownInTelemetry -> colors.amber
+                            portDownInTelemetry || vmSyncPending -> colors.amber
                             pillActive -> colors.emerald
                             else -> colors.mutedForeground
                         }
@@ -344,6 +345,7 @@ fun WorkspacePanelSheet(
                             daytonaBusy -> "VM Proses…"
                             portDownInTelemetry -> "Port :$selectedPort DOWN"
                             isLivePreview -> "Daytona Live :$selectedPort"
+                            vmSyncPending -> "VM Sync Pending"
                             hasVmActive -> "Daytona VM"
                             else -> "Sandbox"
                         }
@@ -352,8 +354,8 @@ fun WorkspacePanelSheet(
                                 selectedTab = if (isLivePreview && !portDownInTelemetry) 0 else 3
                             },
                             shape = RoundedCornerShape(50),
-                            color = if (pillActive || portDownInTelemetry) pillAccent.copy(alpha = 0.13f) else colors.secondary.copy(alpha = 0.8f),
-                            borderColor = if (pillActive || portDownInTelemetry) pillAccent.copy(alpha = 0.38f) else colors.border,
+                            color = if (pillActive || portDownInTelemetry || vmSyncPending) pillAccent.copy(alpha = 0.13f) else colors.secondary.copy(alpha = 0.8f),
+                            borderColor = if (pillActive || portDownInTelemetry || vmSyncPending) pillAccent.copy(alpha = 0.38f) else colors.border,
                             pressedScale = 0.95f,
                         ) {
                             Row(
@@ -361,7 +363,7 @@ fun WorkspacePanelSheet(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
-                                if (pillActive || portDownInTelemetry) {
+                                if (pillActive || portDownInTelemetry || vmSyncPending) {
                                     PulsingStatusDot(
                                         color = pillAccent,
                                         active = pillActive,
@@ -374,7 +376,7 @@ fun WorkspacePanelSheet(
                                     fontFamily = JetBrainsMonoFontFamily,
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = if (pillActive || portDownInTelemetry) pillAccent else colors.mutedForeground,
+                                    color = if (pillActive || portDownInTelemetry || vmSyncPending) pillAccent else colors.mutedForeground,
                                     maxLines = 1,
                                     softWrap = false,
                                     overflow = TextOverflow.Ellipsis,

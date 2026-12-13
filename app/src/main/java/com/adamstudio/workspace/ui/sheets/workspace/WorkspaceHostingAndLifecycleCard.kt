@@ -180,18 +180,18 @@ internal fun DaytonaHostingAndControlCard(
                 ) {
                     val supAlive = vmTelemetry?.hostingSupervisorAlive == true
                     val portListening = vmTelemetry?.listeningPorts?.contains(selectedPort) == true
-                    val hasCrashLoop = vmTelemetry != null && supAlive && !portListening && vmTelemetry.hostingRestartCount > 0
+                    val hasCrashLoop = supAlive && !portListening && vmTelemetry.hostingRestartCount > 0
                     val supLabel = when {
-                        hasCrashLoop -> "Crash-Loop • :$selectedPort DOWN (${vmTelemetry!!.hostingRestartCount}x)"
-                        supAlive && vmTelemetry != null && !portListening -> "Supervisor Standby • :$selectedPort DOWN"
-                        supAlive -> "Supervisor UP • ${vmTelemetry?.hostingRestartCount ?: 0}x restart"
+                        hasCrashLoop -> "Crash-Loop • :$selectedPort DOWN (${vmTelemetry.hostingRestartCount}x)"
+                        supAlive && !portListening -> "Supervisor Standby • :$selectedPort DOWN"
+                        supAlive -> "Supervisor UP • ${vmTelemetry.hostingRestartCount}x restart"
                         vmTelemetry?.devServerRunning == true && portListening -> "Live Process UP :$selectedPort"
                         vmTelemetry?.devServerRunning == true -> "Process UP (:$selectedPort DOWN)"
                         isStoppedMode -> "Service Stopped"
                         hasVmActive -> "Process Standby"
                         else -> "VM Belum Aktif"
                     }
-                    val statusHealthy = (supAlive && (vmTelemetry == null || portListening)) ||
+                    val statusHealthy = (supAlive && portListening) ||
                         (vmTelemetry?.devServerRunning == true && portListening)
                     Surface(
                         shape = RoundedCornerShape(8.dp),

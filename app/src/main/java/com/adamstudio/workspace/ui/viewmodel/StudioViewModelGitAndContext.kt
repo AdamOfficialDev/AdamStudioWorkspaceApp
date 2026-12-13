@@ -160,7 +160,10 @@ internal fun StudioViewModel.cloneGitHubRepoIntoEmergentWorkspaceImpl() {
                     val midConv = updateConversationById(targetConvId, fallback = currentConv) { latest ->
                         val baseWs = latest.workspace ?: ws
                         latest.copy(
-                            workspace = baseWs.copy(daytonaSandboxId = sbId, vmBacked = true),
+                            workspace = baseWs.copy(
+                                daytonaSandboxId = sbId,
+                                vmBacked = baseWs.vmBacked && baseWs.daytonaSandboxId == sbId,
+                            ),
                             updatedAt = System.currentTimeMillis(),
                         )
                     } ?: currentConv
@@ -225,6 +228,17 @@ internal fun StudioViewModel.cloneGitHubRepoIntoEmergentWorkspaceImpl() {
                 inspectDaytonaVmImpl(silent = true, targetConversationId = targetConvId)
             }.onFailure { err ->
                 if (err is kotlinx.coroutines.CancellationException) throw err
+                provisionedSandboxId?.let { daytonaClient.syncedFileHashes.remove(it) }
+                updateConversationById(targetConvId, fallback = currentConv) { latest ->
+                    val baseWs = latest.workspace ?: ws
+                    latest.copy(
+                        workspace = baseWs.copy(
+                            daytonaSandboxId = provisionedSandboxId ?: baseWs.daytonaSandboxId,
+                            vmBacked = false,
+                        ),
+                        updatedAt = System.currentTimeMillis(),
+                    )
+                }
                 val note = err.message ?: "Gagal menyiapkan Daytona VM"
                 updateTerm { entry ->
                     entry.copy(

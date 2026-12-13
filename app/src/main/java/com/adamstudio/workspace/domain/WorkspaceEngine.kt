@@ -72,6 +72,33 @@ object WorkspaceEngine {
             ?: keys.first()
     }
 
+    fun detectPrimaryNodeRootDir(files: Map<String, WorkspaceFile>): String? {
+        if (files.containsKey("package.json")) return "."
+        val preferredSubfolders = listOf("frontend", "client", "web", "app")
+        preferredSubfolders.firstOrNull { dir -> files.containsKey("$dir/package.json") }?.let { return it }
+        return files.keys
+            .filter { it.endsWith("/package.json") && it.count { ch -> ch == '/' } == 1 }
+            .map { it.substringBefore('/') }
+            .sorted()
+            .firstOrNull()
+    }
+
+    fun detectPrimaryPythonRootDir(files: Map<String, WorkspaceFile>): String? {
+        if (files.containsKey("requirements.txt") || files.containsKey("pyproject.toml")) return "."
+        val preferredSubfolders = listOf("backend", "server", "api", "app")
+        preferredSubfolders.firstOrNull { dir ->
+            files.containsKey("$dir/requirements.txt") || files.containsKey("$dir/pyproject.toml")
+        }?.let { return it }
+        return files.keys
+            .filter {
+                it.count { ch -> ch == '/' } == 1 &&
+                    (it.endsWith("/requirements.txt") || it.endsWith("/pyproject.toml"))
+            }
+            .map { it.substringBefore('/') }
+            .sorted()
+            .firstOrNull()
+    }
+
     fun upsertWorkspaceFile(
         workspace: VirtualWorkspace?,
         filePath: String,

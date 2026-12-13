@@ -53,6 +53,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.adamstudio.workspace.data.model.VirtualWorkspace
+import com.adamstudio.workspace.domain.WorkspaceEngine
 import com.adamstudio.workspace.ui.components.PulsingStatusDot
 import com.adamstudio.workspace.ui.components.StudioInteractiveSurface
 import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
@@ -582,4 +584,89 @@ internal fun extractPackageJsonScripts(packageJson: String?): List<String> {
             }
         }
     }.getOrDefault(emptyList())
+}
+
+internal fun buildTerminalQuickCommands(
+    category: QuickCommandCategory,
+    workspace: VirtualWorkspace,
+    terminalCwd: String,
+    selectedPort: Int,
+): List<String> {
+    val primaryNodeDir = WorkspaceEngine.detectPrimaryNodeRootDir(workspace.files)
+    val primaryPythonDir = WorkspaceEngine.detectPrimaryPythonRootDir(workspace.files)
+    val pkgPath = when (primaryNodeDir) {
+        null -> null
+        "." -> "package.json"
+        else -> "$primaryNodeDir/package.json"
+    }
+    val packageScripts = extractPackageJsonScripts(pkgPath?.let { workspace.files[it]?.content })
+
+    return when (category) {
+        QuickCommandCategory.SCRIPTS -> when {
+            primaryNodeDir != null -> {
+                val cleanCwd = terminalCwd.trim().trimEnd('/')
+                val inTargetDir = primaryNodeDir == "." ||
+                    cleanCwd == "~/adam-app/$primaryNodeDir" ||
+                    cleanCwd.endsWith("/$primaryNodeDir")
+                val prefix = if (!inTargetDir) "cd $primaryNodeDir && " else ""
+                buildList {
+                    add("${prefix}npm install")
+                    packageScripts.forEach { script ->
+                        add("${prefix}npm run $script")
+                    }
+                    if (packageScripts.none { it == "build" }) add("${prefix}npm run build")
+                    add("${prefix}npx tsc --noEmit")
+                }.distinct()
+            }
+            primaryPythonDir != null -> {
+                val cleanCwd = terminalCwd.trim().trimEnd('/')
+                val inPyDir = primaryPythonDir == "." ||
+                    cleanCwd == "~/adam-app/$primaryPythonDir" ||
+                    cleanCwd.endsWith("/$primaryPythonDir")
+                val prefix = if (!inPyDir) "cd $primaryPythonDir && " else ""
+                listOf(
+                    "${prefix}pip install -r requirements.txt",
+                    "${prefix}uvicorn app.main:app --host 0.0.0.0 --port $selectedPort --reload",
+                    "${prefix}pytest",
+                )
+            }
+            else -> listOf(
+                "python3 -m http.server $selectedPort",
+                "ls -la",
+            )
+        }
+
+        QuickCommandCategory.VM_PORTS -> listOf(
+            "ss -tlnp",
+            "tail -n 60 /tmp/adam-dev.log",
+            "ps aux | head -n 16",
+            "curl -I http://127.0.0.1:$selectedPort",
+            "fuser -k $selectedPort/tcp || true",
+        )
+
+        QuickCommandCategory.GIT -> listOf(
+            "git status",
+            "git log -n 8 --oneline",
+            "git diff --stat",
+            "git branch -a",
+        )
+
+        QuickCommandCategory.SYSTEM -> {
+            val inspectManifestCmd = when {
+                primaryNodeDir == "." -> "cat package.json"
+                primaryNodeDir != null -> "cat $primaryNodeDir/package.json"
+                primaryPythonDir == "." -> "cat requirements.txt || cat pyproject.toml"
+                primaryPythonDir != null -> "cat $primaryPythonDir/requirements.txt || cat $primaryPythonDir/pyproject.toml"
+                else -> "ls -la"
+            }
+            listOf(
+                "df -h && free -m",
+                "node -v && npm -v && python3 --version",
+                "ls -la",
+                "pwd",
+                inspectManifestCmd,
+                "help",
+            ).distinct()
+        }
+    }
 }

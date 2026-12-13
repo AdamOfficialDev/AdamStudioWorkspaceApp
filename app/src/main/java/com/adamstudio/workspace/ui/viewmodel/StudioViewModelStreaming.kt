@@ -365,13 +365,14 @@ internal fun StudioViewModel.startAssistantGeneration(
                 isDemo = currentCfg.demoMode,
             )
             val liveMeta = conversations.value.find { it.id == workingConv.id }
+            val mergedWs = mergeStreamingWorkspaceSnapshot(latestWs, liveMeta?.workspace)
             return workingConv.copy(
                 title = liveMeta?.title ?: workingConv.title,
                 pinned = liveMeta?.pinned ?: workingConv.pinned,
                 githubProject = liveMeta?.githubProject ?: workingConv.githubProject,
                 contextConfig = liveMeta?.contextConfig ?: workingConv.contextConfig,
                 compactedContext = workingConv.compactedContext ?: liveMeta?.compactedContext,
-                workspace = latestWs,
+                workspace = mergedWs,
                 messages = workingConv.messages.map { if (it.id == assistantMsgId) snapshotMsg else it },
                 updatedAt = nowMs,
             )
@@ -894,4 +895,52 @@ internal fun StudioViewModel.startAssistantGeneration(
             refreshForegroundServiceNotification(force = true)
         }
     }
+}
+
+internal fun mergeStreamingWorkspaceSnapshot(
+    streamWs: VirtualWorkspace?,
+    liveWs: VirtualWorkspace?,
+): VirtualWorkspace? {
+    if (streamWs == null) return liveWs
+    if (liveWs == null) return streamWs
+
+    val liveHasNewerDeploy = liveWs.deployNonce > streamWs.deployNonce
+    val streamMissingSandbox = streamWs.daytonaSandboxId.isNullOrBlank() && !liveWs.daytonaSandboxId.isNullOrBlank()
+    val sameSandboxLiveNewer = !streamWs.daytonaSandboxId.isNullOrBlank() &&
+        streamWs.daytonaSandboxId == liveWs.daytonaSandboxId &&
+        liveWs.updatedAt > streamWs.updatedAt
+    val adoptLiveVmFields = liveHasNewerDeploy || streamMissingSandbox || sameSandboxLiveNewer
+
+    if (!adoptLiveVmFields) return streamWs
+
+    val effectiveVmBacked = if (liveHasNewerDeploy || sameSandboxLiveNewer) {
+        liveWs.vmBacked
+    } else {
+        liveWs.vmBacked || streamWs.vmBacked
+    }
+    val effectivePreviewUrl = if (liveHasNewerDeploy || (sameSandboxLiveNewer && liveWs.hostingMode == "stopped")) {
+        liveWs.daytonaPreviewUrl
+    } else {
+        liveWs.daytonaPreviewUrl ?: streamWs.daytonaPreviewUrl
+    }
+    val effectivePreviewToken = if (liveHasNewerDeploy || (sameSandboxLiveNewer && liveWs.hostingMode == "stopped")) {
+        liveWs.daytonaPreviewToken
+    } else {
+        liveWs.daytonaPreviewToken ?: streamWs.daytonaPreviewToken
+    }
+
+    return streamWs.copy(
+        daytonaSandboxId = liveWs.daytonaSandboxId ?: streamWs.daytonaSandboxId,
+        daytonaPreviewUrl = effectivePreviewUrl,
+        daytonaPreviewToken = effectivePreviewToken,
+        vmBacked = effectiveVmBacked,
+        vmFileTree = if (liveWs.vmFileTree.isNotEmpty()) liveWs.vmFileTree else streamWs.vmFileTree,
+        vmTotalFiles = maxOf(liveWs.vmTotalFiles, streamWs.vmTotalFiles),
+        selectedPort = if (liveHasNewerDeploy || sameSandboxLiveNewer) liveWs.selectedPort else streamWs.selectedPort,
+        deployNonce = maxOf(liveWs.deployNonce, streamWs.deployNonce),
+        hostingMode = if (liveHasNewerDeploy || sameSandboxLiveNewer) liveWs.hostingMode else streamWs.hostingMode,
+        hostingAlwaysOn = if (liveHasNewerDeploy || sameSandboxLiveNewer) liveWs.hostingAlwaysOn else streamWs.hostingAlwaysOn,
+        hostingPublic = if (liveHasNewerDeploy || sameSandboxLiveNewer) liveWs.hostingPublic else streamWs.hostingPublic,
+        hostingTunnelUrl = liveWs.hostingTunnelUrl ?: streamWs.hostingTunnelUrl,
+    )
 }

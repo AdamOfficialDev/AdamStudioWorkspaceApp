@@ -40,6 +40,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.adamstudio.workspace.data.model.VirtualWorkspace
+import com.adamstudio.workspace.data.remote.DAYTONA_INTERNAL_PORTS
 import com.adamstudio.workspace.data.remote.DaytonaVmTelemetry
 import com.adamstudio.workspace.ui.components.PulsingStatusDot
 import com.adamstudio.workspace.ui.components.StudioGradientHairline
@@ -486,7 +487,8 @@ internal fun DaytonaTelemetryDashboardCard(
                             )
                         }
 
-                        if (vmTelemetry.listeningPorts.isNotEmpty()) {
+                        val appListeningPorts = vmTelemetry.listeningPorts.filter { it !in DAYTONA_INTERNAL_PORTS }
+                        if (appListeningPorts.isNotEmpty()) {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(
                                     text = "Listening Ports",
@@ -498,7 +500,7 @@ internal fun DaytonaTelemetryDashboardCard(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    vmTelemetry.listeningPorts.forEach { port ->
+                                    appListeningPorts.forEach { port ->
                                         val isSelected = port == selectedPort
                                         Surface(
                                             onClick = { onSelectPort(port) },

@@ -1,6 +1,7 @@
 package com.adamstudio.workspace.ui.viewmodel
 
 import androidx.lifecycle.viewModelScope
+import com.adamstudio.workspace.data.model.WorkspaceFile
 import com.adamstudio.workspace.data.remote.DaytonaCreateSandboxRequest
 import com.adamstudio.workspace.data.remote.DaytonaSandboxSummary
 import com.adamstudio.workspace.data.remote.resumeHostingOnBootIfConfiguredImpl
@@ -138,8 +139,8 @@ Adam Studio Cloud Shell — Perintah Lokal & VM:
                 val sbId = daytonaClient.ensureSandbox(ws.daytonaSandboxId, ws.projectId.orEmpty(), cfg.daytonaApiKey, cfg.daytonaApiUrl).getOrThrow()
                 val latestSnapshot = updateConversationById(targetConvId, fallback = conv) { latest ->
                     val latestWs = latest.workspace ?: ws
-                    if (latestWs.daytonaSandboxId != sbId || !latestWs.vmBacked) {
-                        latest.copy(workspace = latestWs.copy(daytonaSandboxId = sbId, vmBacked = true))
+                    if (latestWs.daytonaSandboxId != sbId) {
+                        latest.copy(workspace = latestWs.copy(daytonaSandboxId = sbId))
                     } else {
                         latest
                     }
@@ -206,11 +207,26 @@ Adam Studio Cloud Shell — Perintah Lokal & VM:
             }
             val duration = System.currentTimeMillis() - started
             outRes.onSuccess { (exec, usedCwd, nextCwd) ->
-                val outBody = when {
+                val baseBody = when {
                     exec.output.isNotBlank() -> exec.output
                     usedCwd != nextCwd -> "Direktori kerja berpindah ke $nextCwd"
                     else -> "(selesai, exit ${exec.exitCode})"
                 }
+                val subfolderHint = if (
+                    exec.exitCode != 0 &&
+                    exec.output.contains("ENOENT", ignoreCase = true) &&
+                    exec.output.contains("package.json", ignoreCase = true)
+                ) {
+                    val detectedNodeDir = WorkspaceEngine.detectPrimaryNodeRootDir((activeConversation.value?.workspace ?: ws).files)
+                    if (detectedNodeDir != null && detectedNodeDir != ".") {
+                        "\n\n[Info] package.json ada di subfolder '$detectedNodeDir/'. Coba jalankan: cd $detectedNodeDir && $clean"
+                    } else {
+                        null
+                    }
+                } else {
+                    null
+                }
+                val outBody = if (subfolderHint != null) "$baseBody$subfolderHint" else baseBody
                 updateEntry { entry ->
                     entry.copy(
                         kind = if (exec.exitCode == 0) "success" else "error",
@@ -362,15 +378,20 @@ internal fun StudioViewModel.pullFilesFromDaytonaImpl() {
                     latest.copy(workspace = updatedWs, updatedAt = System.currentTimeMillis())
                 }
                 val finalWs = updatedConv?.workspace ?: ws
-                daytonaClient.markSyncedFiles(
-                    sandboxId = sbId,
-                    projectId = finalWs.projectId.orEmpty(),
-                    files = WorkspaceEngine.scaffoldRunnableProjectFiles(
-                        finalWs.files,
-                        finalWs.plan?.title,
-                        port = finalWs.selectedPort,
-                    ),
+                val vmConfirmedFiles = computeVmConfirmedFilesForCache(
+                    vmAllPaths = allPaths,
+                    pulledFiles = pulled,
+                    workspaceFiles = finalWs.files,
                 )
+                if (vmConfirmedFiles.isEmpty()) {
+                    daytonaClient.syncedFileHashes.remove(sbId)
+                } else {
+                    daytonaClient.markSyncedFiles(
+                        sandboxId = sbId,
+                        projectId = finalWs.projectId.orEmpty(),
+                        files = vmConfirmedFiles,
+                    )
+                }
                 appendTerminalEntry(
                     TerminalEntry(
                         id = StudioFormatUtils.generateId(),
@@ -595,6 +616,7 @@ internal fun StudioViewModel.attachDaytonaSandboxImpl(sandboxId: String, port: I
     viewModelScope.launch {
         try {
             val res = runCatching {
+                daytonaClient.invalidateSandboxCache(sandboxId)
                 val activeId = daytonaClient.ensureSandbox(sandboxId, conv.workspace?.projectId.orEmpty(), cfg.daytonaApiKey, cfg.daytonaApiUrl).getOrThrow()
                 val preview = runCatching { daytonaClient.getPreviewUrl(activeId, port, cfg.daytonaApiKey, cfg.daytonaApiUrl) }.getOrNull()
                 activeId to preview
@@ -1200,6 +1222,7 @@ internal suspend fun StudioViewModel.createCustomDaytonaSandboxImpl(request: Day
         apiUrl = cfg.daytonaApiUrl,
     )
     res.onSuccess { newId ->
+        daytonaClient.syncedFileHashes.remove(newId)
         val preview = runCatching { daytonaClient.getPreviewUrl(newId, ws.selectedPort, cfg.daytonaApiKey, cfg.daytonaApiUrl) }.getOrNull()
         updateConversationById(conv.id, fallback = conv) { latest ->
             val latestWs = latest.workspace ?: ws
@@ -1218,6 +1241,36 @@ internal suspend fun StudioViewModel.createCustomDaytonaSandboxImpl(request: Day
         inspectDaytonaVmImpl(silent = true, targetConversationId = conv.id)
     }
     return res
+}
+
+internal fun computeVmConfirmedFilesForCache(
+    vmAllPaths: List<String>,
+    pulledFiles: List<Pair<String, String>>,
+    workspaceFiles: Map<String, WorkspaceFile>,
+): List<Pair<String, String>> {
+    val pulledMap = LinkedHashMap<String, String>(pulledFiles.size)
+    for ((rawPath, content) in pulledFiles) {
+        val norm = WorkspaceEngine.normalizeWorkspacePath(rawPath)
+        if (norm.isNotBlank() && !norm.contains("..")) {
+            pulledMap[norm] = content
+        }
+    }
+    val vmPathSet = vmAllPaths
+        .map { WorkspaceEngine.normalizeWorkspacePath(it) }
+        .filter { it.isNotBlank() && !it.contains("..") }
+        .toSet()
+
+    val confirmed = LinkedHashMap<String, String>(pulledMap.size + vmPathSet.size)
+    confirmed.putAll(pulledMap)
+    for (vmPath in vmPathSet) {
+        if (!confirmed.containsKey(vmPath)) {
+            val localFile = workspaceFiles[vmPath]
+            if (localFile != null) {
+                confirmed[vmPath] = localFile.content
+            }
+        }
+    }
+    return confirmed.entries.map { it.key to it.value }
 }
 
 internal suspend fun StudioViewModel.generateSignedPreviewUrlImpl(

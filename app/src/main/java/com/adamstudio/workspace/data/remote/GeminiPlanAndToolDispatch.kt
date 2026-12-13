@@ -730,8 +730,9 @@ internal suspend fun GeminiEngine.executeAgentTool(
             } else {
                 ws
             }
+            val preparedWs = resetVmSyncStateForLocalTemplateInit(baseWs, daytonaClient)
             val (nextWs, addedPaths) = WorkspaceEngine.initProjectTemplate(
-                ws = baseWs,
+                ws = preparedWs,
                 template = template,
                 projectTitle = projectTitle,
                 port = ws.selectedPort,
@@ -1040,7 +1041,9 @@ internal suspend fun GeminiEngine.executeAgentTool(
             var buildCheckPassed = true
             var vmBuildOutput = ""
             var bundleReport = WorkspaceToolHelpers.ProductionBundleReport()
-            val hasPkgOrReq = workingWs.files.containsKey("package.json") || workingWs.files.containsKey("requirements.txt")
+            val primaryNodeDir = WorkspaceEngine.detectPrimaryNodeRootDir(workingWs.files)
+            val primaryPyDir = WorkspaceEngine.detectPrimaryPythonRootDir(workingWs.files)
+            val hasPkgOrReq = primaryNodeDir != null || primaryPyDir != null
             if (staticOk && daytonaActive && hasPkgOrReq) {
                 onStatus("Menjalankan verifikasi typecheck, lint & build di Daytona VM…")
                 val runBuildRes = runCatching {
@@ -1057,19 +1060,26 @@ internal suspend fun GeminiEngine.executeAgentTool(
                     )
                     val pathBootstrap = "export PATH=\"/usr/local/bin:\${'$'}HOME/.local/bin:\${'$'}PATH\"; " +
                         "if ! command -v node >/dev/null 2>&1 && [ -s \"\${'$'}HOME/.nvm/nvm.sh\" ]; then . \"\${'$'}HOME/.nvm/nvm.sh\" >/dev/null 2>&1 || true; fi"
-                    val verifyCmd = if (!workingWs.files.containsKey("package.json") && workingWs.files.containsKey("requirements.txt")) {
+                    val verifyCwd = when {
+                        primaryNodeDir != null && primaryNodeDir != "." -> "\$HOME/adam-app/$primaryNodeDir"
+                        primaryNodeDir == null && primaryPyDir != null && primaryPyDir != "." -> "\$HOME/adam-app/$primaryPyDir"
+                        else -> "\$HOME/adam-app"
+                    }
+                    val verifyCmd = if (primaryNodeDir == null && primaryPyDir != null) {
+                        val safeCd = if (primaryPyDir == ".") "\${'$'}HOME/adam-app" else "\${'$'}HOME/adam-app/${primaryPyDir}"
                         """
 $pathBootstrap
-cd ${'$'}HOME/adam-app
+cd "$safeCd"
 if command -v python3 >/dev/null 2>&1; then
   python3 -m compileall -q . 2>&1 || exit 2
 fi
 echo "__ADAM_VERIFY_BUILD_OK__"
 """.trimIndent()
                     } else {
+                        val safeCd = if (primaryNodeDir.isNullOrBlank() || primaryNodeDir == ".") "\${'$'}HOME/adam-app" else "\${'$'}HOME/adam-app/$primaryNodeDir"
                         """
 $pathBootstrap
-cd ${'$'}HOME/adam-app
+cd "$safeCd"
 ${buildVmNpmSyncSnippet()}
 if [ -f tsconfig.app.json ] && [ -x ./node_modules/.bin/tsc ]; then
   ./node_modules/.bin/tsc -p tsconfig.app.json --noEmit 2>&1 || exit 2
@@ -1095,13 +1105,13 @@ echo "__ADAM_VERIFY_BUILD_OK__"
                         sandboxId = sbId,
                         toolboxBaseUrl = tb,
                         command = verifyCmd,
-                        cwd = "\$HOME/adam-app",
+                        cwd = verifyCwd,
                         timeoutSec = 180,
                         apiKey = settings.daytonaApiKey,
                         apiUrl = settings.daytonaApiUrl,
                     )
-                    if (!workingWs.vmBacked || workingWs.daytonaSandboxId != sbId) {
-                        workingWs = workingWs.copy(daytonaSandboxId = sbId, vmBacked = true)
+                    if (!workingWs.vmBacked || workingWs.daytonaSandboxId != sbId || workingWs.deletedPaths.isNotEmpty()) {
+                        workingWs = workingWs.copy(daytonaSandboxId = sbId, vmBacked = true, deletedPaths = emptyList())
                     }
                     exec
                 }
@@ -1310,4 +1320,14 @@ echo "__ADAM_VERIFY_BUILD_OK__"
         val msg = t.message?.take(220) ?: "Error eksekusi tool $name"
         AgentToolResult(false, JSONObject().put("error", msg).put("summary", "Error: ${msg.take(70)}"))
     }
+}
+
+internal fun resetVmSyncStateForLocalTemplateInit(
+    ws: VirtualWorkspace,
+    daytonaClient: DaytonaClient,
+): VirtualWorkspace {
+    ws.daytonaSandboxId?.takeIf { it.isNotBlank() }?.let { sbId ->
+        daytonaClient.syncedFileHashes.remove(sbId)
+    }
+    return ws.copy(vmBacked = false)
 }

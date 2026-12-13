@@ -1293,6 +1293,8 @@ internal fun parseStreamingPollOutput(
     )
 }
 
+internal val DAYTONA_INTERNAL_PORTS = setOf(2280, 2281, 2222)
+
 internal suspend fun DaytonaClient.inspectVmTelemetryImpl(
     sandboxId: String,
     toolboxBaseUrl: String? = null,
@@ -1404,7 +1406,7 @@ echo "GDIRTY=${'$'}GDIRTY"
     val ports = (map["PORTS"] ?: "")
         .split(',')
         .mapNotNull { it.trim().toIntOrNull() }
-        .filter { it in 1024..65535 }
+        .filter { it in 1024..65535 && it !in DAYTONA_INTERNAL_PORTS }
         .distinct()
         .sorted()
     val pidAlive = map["DEVALIVE"] == "1"

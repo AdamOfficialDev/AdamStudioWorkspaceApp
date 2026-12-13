@@ -135,6 +135,22 @@ print('__ADAM_HASHES_END__')
     return true to nextTb
 }
 
+internal fun pickVmSyncSentinels(paths: Iterable<String>): List<String> {
+    val cleanPaths = paths.map { it.replace('\\', '/').trimStart('/') }.filter { it.isNotBlank() && !it.contains("..") }
+    if (cleanPaths.isEmpty()) return emptyList()
+    val rootManifests = setOf("package.json", "requirements.txt", "pyproject.toml", "index.html")
+    val out = LinkedHashSet<String>()
+    cleanPaths.filter { it in rootManifests }.sorted().forEach { if (out.size < 4) out.add(it) }
+    cleanPaths.filter { p ->
+        p.count { it == '/' } == 1 &&
+            p.substringAfter('/') in setOf("package.json", "requirements.txt", "pyproject.toml")
+    }.sorted().forEach { if (out.size < 4) out.add(it) }
+    if (out.isEmpty()) {
+        cleanPaths.firstOrNull()?.let { out.add(it) }
+    }
+    return out.toList()
+}
+
 internal suspend fun DaytonaClient.syncFilesImpl(
     sandboxId: String,
     toolboxBaseUrl: String? = null,
@@ -153,8 +169,9 @@ internal suspend fun DaytonaClient.syncFilesImpl(
     }
 
     var lastTb = toolboxBaseUrl
+    var warmedFromVm = false
     if (!forceFull && syncedFileHashes[sandboxId] == null && files.size >= 2) {
-        val (_, warmedTb) = warmSyncedFileHashesFromVm(
+        val (warmOk, warmedTb) = warmSyncedFileHashesFromVm(
             sandboxId = sandboxId,
             toolboxBaseUrl = lastTb,
             appDir = appDir,
@@ -163,16 +180,68 @@ internal suspend fun DaytonaClient.syncFilesImpl(
             apiKey = apiKey,
             apiUrl = apiUrl,
         )
+        warmedFromVm = warmOk
         if (!warmedTb.isNullOrBlank()) lastTb = warmedTb
     }
 
-    val (deltaFiles, delClean, nextHashes) = computeDeltaSyncPlan(
+    var (deltaFiles, delClean, nextHashes) = computeDeltaSyncPlan(
         sandboxId = sandboxId,
         projectId = projectId,
         files = files,
         deletedPaths = explicitDeleted,
         forceFull = forceFull,
     )
+
+    val sentinels = if (!forceFull && !warmedFromVm && nextHashes.isNotEmpty()) {
+        pickVmSyncSentinels(nextHashes.keys)
+    } else {
+        emptyList()
+    }
+    val deltaPathSet = deltaFiles.map { it.first }.toSet()
+    val missingSentinelCandidate = sentinels.any { it !in deltaPathSet }
+    val needSentinelCheck = sentinels.isNotEmpty() && (
+        (deltaFiles.isEmpty() && delClean.isEmpty()) ||
+            (syncedFileHashes[sandboxId]?.first == projectId && missingSentinelCandidate)
+        )
+
+    if (needSentinelCheck) {
+        val sentinelChecks = sentinels.joinToString(" || ") { rel ->
+            "[ ! -f \"$appDir/\"${shellQuote(rel)} ]"
+        }
+        val pidClause = if (projectId.isNotBlank()) {
+            val pidB64 = toB64(projectId)
+            "EXPECTED_PID=\"\$(printf '%s' '$pidB64' | base64 -d 2>/dev/null || echo '')\" && " +
+                "[ -f \"$appDir/.adam-project-id\" ] && " +
+                "VM_PID=\"\$(cat \"$appDir/.adam-project-id\" 2>/dev/null || echo '')\" && " +
+                "[ -n \"\$VM_PID\" ] && [ \"\$VM_PID\" != \"\$EXPECTED_PID\" ]"
+        } else {
+            "false"
+        }
+        val probeCmd = "if [ ! -d \"$appDir\" ]; then echo '__ADAM_VM_MISSING__'; " +
+            "elif $pidClause; then echo '__ADAM_VM_MISSING__'; " +
+            "elif $sentinelChecks; then echo '__ADAM_VM_MISSING__'; " +
+            "else echo '__ADAM_VM_OK__'; fi"
+        val probeRes = runCatching {
+            execCommand(sandboxId, lastTb, probeCmd, timeoutSec = 15, apiKey = apiKey, apiUrl = apiUrl)
+        }.getOrNull()
+        if (probeRes != null && probeRes.toolboxBaseUrl.isNotBlank()) {
+            lastTb = probeRes.toolboxBaseUrl
+        }
+        if (probeRes != null && probeRes.output.contains("__ADAM_VM_MISSING__")) {
+            syncedFileHashes.remove(sandboxId)
+            val fullPlan = computeDeltaSyncPlan(
+                sandboxId = sandboxId,
+                projectId = projectId,
+                files = files,
+                deletedPaths = explicitDeleted,
+                forceFull = true,
+            )
+            deltaFiles = fullPlan.first
+            delClean = fullPlan.second
+            nextHashes = fullPlan.third
+        }
+    }
+
     if (deltaFiles.isEmpty() && delClean.isEmpty()) {
         syncedFileHashes[sandboxId] = projectId to nextHashes
         return lastTb ?: resolveToolboxBaseUrl(sandboxId, apiKey, apiUrl)

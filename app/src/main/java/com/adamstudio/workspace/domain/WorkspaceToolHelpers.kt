@@ -1126,7 +1126,7 @@ object WorkspaceToolHelpers {
                 i += 2
                 continue
             }
-            if (ch == '/' && regexAllowed && next != '/' && next != '*') {
+            if (ch == '/' && regexAllowed && code.getOrNull(i - 1) != '<' && next != '/' && next != '*') {
                 inRegex = true
                 inRegexClass = false
                 i += 1
@@ -1481,16 +1481,18 @@ object WorkspaceToolHelpers {
         val emptyOnClickRegex = Regex("""onClick\s*=\s*\{\s*\(\s*\)\s*=>\s*\{\s*\}\s*\}""")
         val deadHrefRegex = Regex("""href\s*=\s*["']#["']""")
         val declaredPkgDeps = mutableSetOf<String>()
-        files["package.json"]?.content?.let { pkgRaw ->
-            runCatching {
-                val pkgJson = Json.parseToJsonElement(pkgRaw).jsonObject
-                listOf("dependencies", "devDependencies", "peerDependencies").forEach { key ->
-                    (pkgJson[key] as? JsonObject)?.keys?.forEach { dep -> declaredPkgDeps.add(dep) }
+        files.entries
+            .filter { (p, _) -> p == "package.json" || (p.endsWith("/package.json") && p.count { it == '/' } == 1) }
+            .forEach { (pkgPath, pkgFile) ->
+                runCatching {
+                    val pkgJson = Json.parseToJsonElement(pkgFile.content).jsonObject
+                    listOf("dependencies", "devDependencies", "peerDependencies").forEach { key ->
+                        (pkgJson[key] as? JsonObject)?.keys?.forEach { dep -> declaredPkgDeps.add(dep) }
+                    }
+                }.onFailure {
+                    issues.add("$pkgPath bukan JSON valid: ${it.message}")
                 }
-            }.onFailure {
-                issues.add("package.json bukan JSON valid: ${it.message}")
             }
-        }
 
         // SEO & HTML head hygiene check
         files["index.html"]?.content?.let { htmlContent ->

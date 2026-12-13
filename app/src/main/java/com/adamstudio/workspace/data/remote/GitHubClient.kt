@@ -101,7 +101,7 @@ class GitHubClient(
     )
     private val imageAssetExtensions = setOf("png", "jpg", "jpeg", "webp", "gif")
     private val priorityCloneRegex = Regex(
-        """^(package\.json|tsconfig.*\.json|vite\.config\..*|next\.config\..*|tailwind\.config\..*|postcss\.config\..*|index\.html|src/|app/|pages/|components/|lib/|hooks/|api/|server/)""",
+        """^([^/]+/)?(package\.json|tsconfig.*\.json|vite\.config\..*|next\.config\..*|astro\.config\..*|tailwind\.config\..*|postcss\.config\..*|index\.html|requirements\.txt|pyproject\.toml|\.env\.example|(src|app|pages|components|lib|hooks|api|server|frontend|client|backend|web)/)""",
         RegexOption.IGNORE_CASE,
     )
     private val rawFileCache = ConcurrentHashMap<String, Pair<Long, String>>()
@@ -320,8 +320,11 @@ class GitHubClient(
         maxFiles: Int = 1500,
         maxTotalBytes: Int = 25_000_000,
     ): List<Pair<String, String>> {
-        val out = mutableListOf<Pair<String, String>>()
-        var totalBytes = 0
+        val priorityOut = mutableListOf<Pair<String, String>>()
+        val regularOut = mutableListOf<Pair<String, String>>()
+        val regularByteSizes = mutableListOf<Int>()
+        var priorityBytes = 0
+        var regularBytes = 0
         val buffer = ByteArray(8192)
         ZipInputStream(zipBytes.inputStream()).use { zis ->
             while (true) {
@@ -370,13 +373,39 @@ class GitHubClient(
                     String(bytes, StandardCharsets.UTF_8)
                 }
                 val approx = bytes.size
-                if (out.isNotEmpty() && totalBytes + approx > maxTotalBytes) break
-                out.add(relPath to content)
-                totalBytes += approx
-                if (maxFiles > 0 && out.size >= maxFiles) break
+                val isPriority = priorityCloneRegex.containsMatchIn(relPath)
+                if (isPriority) {
+                    while (regularOut.isNotEmpty() && (
+                            priorityBytes + regularBytes + approx > maxTotalBytes ||
+                                (maxFiles > 0 && priorityOut.size + regularOut.size >= maxFiles)
+                            )
+                    ) {
+                        regularOut.removeAt(regularOut.lastIndex)
+                        regularBytes -= regularByteSizes.removeAt(regularByteSizes.lastIndex)
+                    }
+                    val fitsBytes = priorityOut.isEmpty() || (priorityBytes + regularBytes + approx <= maxTotalBytes)
+                    val fitsCount = maxFiles <= 0 || priorityOut.size < maxFiles
+                    if (fitsBytes && fitsCount) {
+                        priorityOut.add(relPath to content)
+                        priorityBytes += approx
+                    }
+                } else {
+                    val fitsBytes = (priorityBytes + regularBytes + approx <= maxTotalBytes)
+                    val fitsCount = maxFiles <= 0 || (priorityOut.size + regularOut.size < maxFiles)
+                    if (fitsBytes && fitsCount) {
+                        regularOut.add(relPath to content)
+                        regularByteSizes.add(approx)
+                        regularBytes += approx
+                    }
+                }
             }
         }
-        return out.sortedWith(
+        val combined = ArrayList<Pair<String, String>>(priorityOut.size + regularOut.size).apply {
+            addAll(priorityOut)
+            addAll(regularOut)
+        }
+        val capped = if (maxFiles > 0 && combined.size > maxFiles) combined.take(maxFiles) else combined
+        return capped.sortedWith(
             compareBy<Pair<String, String>> { if (priorityCloneRegex.containsMatchIn(it.first)) 0 else 1 }
                 .thenBy { it.first }
         )
@@ -395,8 +424,11 @@ class GitHubClient(
         httpClient.newCall(req).executeCancellable(activeCalls) { resp ->
             if (!resp.isSuccessful) return@executeCancellable null
             val bodyStream = resp.body?.byteStream() ?: return@executeCancellable null
-            val out = mutableListOf<Pair<String, String>>()
-            var totalBytes = 0
+            val priorityOut = mutableListOf<Pair<String, String>>()
+            val regularOut = mutableListOf<Pair<String, String>>()
+            val regularByteSizes = mutableListOf<Int>()
+            var priorityBytes = 0
+            var regularBytes = 0
             val buffer = ByteArray(8192)
             ZipInputStream(bodyStream).use { zis ->
                 while (true) {
@@ -448,13 +480,39 @@ class GitHubClient(
                     }
                     putRawCache("$owner/$repo/$branch/$relPath", content)
                     val approx = bytes.size
-                    if (out.isNotEmpty() && totalBytes + approx > maxTotalBytes) break
-                    out.add(relPath to content)
-                    totalBytes += approx
-                    if (maxFiles > 0 && out.size >= maxFiles) break
+                    val isPriority = priorityCloneRegex.containsMatchIn(relPath)
+                    if (isPriority) {
+                        while (regularOut.isNotEmpty() && (
+                                priorityBytes + regularBytes + approx > maxTotalBytes ||
+                                    (maxFiles > 0 && priorityOut.size + regularOut.size >= maxFiles)
+                                )
+                        ) {
+                            regularOut.removeAt(regularOut.lastIndex)
+                            regularBytes -= regularByteSizes.removeAt(regularByteSizes.lastIndex)
+                        }
+                        val fitsBytes = priorityOut.isEmpty() || (priorityBytes + regularBytes + approx <= maxTotalBytes)
+                        val fitsCount = maxFiles <= 0 || priorityOut.size < maxFiles
+                        if (fitsBytes && fitsCount) {
+                            priorityOut.add(relPath to content)
+                            priorityBytes += approx
+                        }
+                    } else {
+                        val fitsBytes = (priorityBytes + regularBytes + approx <= maxTotalBytes)
+                        val fitsCount = maxFiles <= 0 || (priorityOut.size + regularOut.size < maxFiles)
+                        if (fitsBytes && fitsCount) {
+                            regularOut.add(relPath to content)
+                            regularByteSizes.add(approx)
+                            regularBytes += approx
+                        }
+                    }
                 }
             }
-            out.sortedWith(
+            val combined = ArrayList<Pair<String, String>>(priorityOut.size + regularOut.size).apply {
+                addAll(priorityOut)
+                addAll(regularOut)
+            }
+            val capped = if (maxFiles > 0 && combined.size > maxFiles) combined.take(maxFiles) else combined
+            capped.sortedWith(
                 compareBy<Pair<String, String>> { if (priorityCloneRegex.containsMatchIn(it.first)) 0 else 1 }
                     .thenBy { it.first }
             )

@@ -39,6 +39,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.adamstudio.workspace.data.model.VirtualWorkspace
+import com.adamstudio.workspace.data.remote.DAYTONA_INTERNAL_PORTS
 import com.adamstudio.workspace.data.remote.DaytonaVmTelemetry
 import com.adamstudio.workspace.ui.components.PulsingStatusDot
 import com.adamstudio.workspace.ui.components.StudioInputField
@@ -148,7 +149,8 @@ internal fun WorkspaceTerminalSessionStrip(
             }
 
             if (vmTelemetry != null) {
-                val serverUp = vmTelemetry.devServerRunning
+                val badgeText = resolveTerminalServerBadgeText(vmTelemetry, selectedPort)
+                val serverUp = badgeText != "Server OFF"
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = if (serverUp) colors.primary.copy(alpha = 0.14f) else colors.secondary,
@@ -158,12 +160,7 @@ internal fun WorkspaceTerminalSessionStrip(
                     ),
                 ) {
                     Text(
-                        text = if (serverUp) {
-                            val portsStr = vmTelemetry.listeningPorts.firstOrNull()?.let { ":$it" } ?: ":$selectedPort"
-                            "Server $portsStr UP"
-                        } else {
-                            "Server OFF"
-                        },
+                        text = badgeText,
                         fontFamily = JetBrainsMonoFontFamily,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Medium,
@@ -190,6 +187,22 @@ internal fun WorkspaceTerminalSessionStrip(
             }
         }
     }
+}
+
+internal fun resolveTerminalServerBadgeText(
+    vmTelemetry: DaytonaVmTelemetry,
+    selectedPort: Int,
+): String {
+    val appPorts = vmTelemetry.listeningPorts.filter { it !in DAYTONA_INTERNAL_PORTS }
+    val portRunning = selectedPort in appPorts
+    val serverUp = vmTelemetry.devServerRunning || portRunning
+    if (!serverUp) return "Server OFF"
+    val displayPort = when {
+        portRunning -> selectedPort
+        appPorts.isNotEmpty() -> appPorts.first()
+        else -> null
+    }
+    return if (displayPort != null) "Server :$displayPort UP" else "Server UP"
 }
 
 @Composable
