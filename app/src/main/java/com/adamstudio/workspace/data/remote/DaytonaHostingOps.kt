@@ -569,15 +569,22 @@ touch "${'$'}HOST_DIR/stop.flag"
 for pf in "${'$'}HOST_DIR/supervisor.pid" "${'$'}HOST_DIR/app.pid" /tmp/adam-dev.pid; do
   if [ -f "${'$'}pf" ]; then
     OP="${'$'}(cat "${'$'}pf" 2>/dev/null || true)"
-    [ -n "${'$'}OP" ] && kill "${'$'}OP" >/dev/null 2>&1 || true
-    sleep 0.2
-    [ -n "${'$'}OP" ] && kill -9 "${'$'}OP" >/dev/null 2>&1 || true
+    if [ -n "${'$'}OP" ]; then
+      pkill -TERM -P "${'$'}OP" >/dev/null 2>&1 || true
+      kill -TERM -"${'$'}OP" "${'$'}OP" >/dev/null 2>&1 || true
+      sleep 0.2
+      pkill -KILL -P "${'$'}OP" >/dev/null 2>&1 || true
+      kill -KILL -"${'$'}OP" "${'$'}OP" >/dev/null 2>&1 || true
+    fi
     rm -f "${'$'}pf"
   fi
 done
 if command -v fuser >/dev/null 2>&1; then
   fuser -k $port/tcp >/dev/null 2>&1 || true
   ${if (spec.hasBackend && spec.hasFrontend) "fuser -k $effectiveApiPort/tcp >/dev/null 2>&1 || true" else ""}
+elif command -v lsof >/dev/null 2>&1; then
+  lsof -ti tcp:$port | xargs -r kill -9 >/dev/null 2>&1 || true
+  ${if (spec.hasBackend && spec.hasFrontend) "lsof -ti tcp:$effectiveApiPort | xargs -r kill -9 >/dev/null 2>&1 || true" else ""}
 fi
 rm -f "${'$'}HOST_DIR/stop.flag" "${'$'}HOST_DIR/host.log" /tmp/adam-dev.log
 echo "0" > "${'$'}HOST_DIR/restarts.count"

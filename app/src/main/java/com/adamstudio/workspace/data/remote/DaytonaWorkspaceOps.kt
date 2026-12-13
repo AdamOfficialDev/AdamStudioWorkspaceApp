@@ -455,18 +455,18 @@ fi
                 "cd $beDirExpr && if [ -x ./.venv/bin/uvicorn ]; then exec ./.venv/bin/uvicorn $beEntry --host 127.0.0.1 --port $apiPort --reload; " +
                     "else exec python3 -m uvicorn $beEntry --host 127.0.0.1 --port $apiPort --reload; fi"
             beEntry.endsWith(".ts", ignoreCase = true) || beEntry.endsWith(".mts", ignoreCase = true) ->
-                "cd $beDirExpr && PORT=$apiPort API_PORT=$apiPort exec npx tsx $beEntry"
+                "cd $beDirExpr && export PORT=$apiPort API_PORT=$apiPort && exec npx tsx $beEntry"
             else -> {
                 val bePkgPath = if (spec.backendDir == null || spec.backendDir == ".") "package.json" else "${spec.backendDir}/package.json"
                 val bePkg = files.firstOrNull { it.first == bePkgPath }?.second.orEmpty()
                 if (bePkg.contains("\"dev\"") && spec.backendDir != null && spec.backendDir != ".") {
-                    "cd $beDirExpr && PORT=$apiPort API_PORT=$apiPort exec npm run dev"
+                    "cd $beDirExpr && export PORT=$apiPort API_PORT=$apiPort && exec npm run dev"
                 } else {
-                    "cd $beDirExpr && PORT=$apiPort API_PORT=$apiPort exec node $beEntry"
+                    "cd $beDirExpr && export PORT=$apiPort API_PORT=$apiPort && exec node $beEntry"
                 }
             }
         }
-        val feDevCmd = "cd $feDirExpr && API_PORT=$apiPort VITE_API_URL=http://127.0.0.1:$apiPort " +
+        val feDevCmd = "cd $feDirExpr && export API_PORT=$apiPort VITE_API_URL=http://127.0.0.1:$apiPort && " +
             "if [ -f ./node_modules/vite/dist/node/index.js ]; then exec node --input-type=module -e ${shellQuote(viteDevNodeRunner)}; " +
             "elif [ -x ./node_modules/.bin/vite ]; then exec ./node_modules/.bin/vite --host 0.0.0.0 --port $port --strictPort; " +
             "else exec npx vite --host 0.0.0.0 --port $port; fi"
@@ -494,18 +494,18 @@ fi
             WorkspaceRuntimeTopology.ASTRO ->
                 "exec npx astro dev --host 0.0.0.0 --port $port"
             WorkspaceRuntimeTopology.FULLSTACK_VITE_EXPRESS -> if (pkgContent.contains("concurrently") && pkgContent.contains("\"dev\"")) {
-                "PORT=$port HOST=0.0.0.0 API_PORT=$apiPort exec npm run dev"
+                "export PORT=$port HOST=0.0.0.0 API_PORT=$apiPort && exec npm run dev"
             } else {
-                "($beStartDev) & BE_PID=\$!; ($feDevCmd) & FE_PID=\$!; trap 'kill \$BE_PID \$FE_PID >/dev/null 2>&1 || true' TERM INT; wait -n \$BE_PID \$FE_PID; EC=\$?; kill \$BE_PID \$FE_PID >/dev/null 2>&1 || true; exit \$EC"
+                "($beStartDev) & BE_PID=\$!; ($feDevCmd) & FE_PID=\$!; trap 'pkill -P \$BE_PID \$FE_PID >/dev/null 2>&1 || true; kill \$BE_PID \$FE_PID >/dev/null 2>&1 || true' TERM INT; wait -n \$BE_PID \$FE_PID; EC=\$?; pkill -P \$BE_PID \$FE_PID >/dev/null 2>&1 || true; kill \$BE_PID \$FE_PID >/dev/null 2>&1 || true; exit \$EC"
             }
             WorkspaceRuntimeTopology.MULTI_FOLDER_FULLSTACK ->
-                "($beStartDev) & BE_PID=\$!; ($feDevCmd) & FE_PID=\$!; trap 'kill \$BE_PID \$FE_PID >/dev/null 2>&1 || true' TERM INT; wait -n \$BE_PID \$FE_PID; EC=\$?; kill \$BE_PID \$FE_PID >/dev/null 2>&1 || true; exit \$EC"
+                "($beStartDev) & BE_PID=\$!; ($feDevCmd) & FE_PID=\$!; trap 'pkill -P \$BE_PID \$FE_PID >/dev/null 2>&1 || true; kill \$BE_PID \$FE_PID >/dev/null 2>&1 || true' TERM INT; wait -n \$BE_PID \$FE_PID; EC=\$?; pkill -P \$BE_PID \$FE_PID >/dev/null 2>&1 || true; kill \$BE_PID \$FE_PID >/dev/null 2>&1 || true; exit \$EC"
             WorkspaceRuntimeTopology.NODE_API -> if (pkgContent.contains("\"dev\"")) {
-                "PORT=$port HOST=0.0.0.0 API_PORT=$port exec npm run dev"
+                "export PORT=$port HOST=0.0.0.0 API_PORT=$port && exec npm run dev"
             } else if (beEntry.endsWith(".ts", ignoreCase = true) || beEntry.endsWith(".mts", ignoreCase = true)) {
-                "PORT=$port HOST=0.0.0.0 exec npx tsx $beEntry"
+                "export PORT=$port HOST=0.0.0.0 && exec npx tsx $beEntry"
             } else {
-                "PORT=$port HOST=0.0.0.0 exec node $beEntry"
+                "export PORT=$port HOST=0.0.0.0 && exec node $beEntry"
             }
         }
 
@@ -525,13 +525,24 @@ echo "dev" > $appDir/.adam-host/mode
 for pf in $appDir/.adam-host/supervisor.pid $appDir/.adam-host/app.pid /tmp/adam-dev.pid; do
   if [ -f "${'$'}pf" ]; then
     OLD_PID="$(cat "${'$'}pf" 2>/dev/null || true)"
-    if [ -n "${'$'}OLD_PID" ]; then kill "${'$'}OLD_PID" >/dev/null 2>&1 || true; sleep 0.2; kill -9 "${'$'}OLD_PID" >/dev/null 2>&1 || true; fi
+    if [ -n "${'$'}OLD_PID" ]; then
+      pkill -TERM -P "${'$'}OLD_PID" >/dev/null 2>&1 || true
+      kill -TERM -"${'$'}OLD_PID" "${'$'}OLD_PID" >/dev/null 2>&1 || true
+      sleep 0.2
+      pkill -KILL -P "${'$'}OLD_PID" >/dev/null 2>&1 || true
+      kill -KILL -"${'$'}OLD_PID" "${'$'}OLD_PID" >/dev/null 2>&1 || true
+    fi
     rm -f "${'$'}pf"
   fi
 done
 if command -v fuser >/dev/null 2>&1; then
   fuser -k $port/tcp >/dev/null 2>&1 || true
   ${if (spec.hasBackend && spec.hasFrontend) "fuser -k $apiPort/tcp >/dev/null 2>&1 || true" else ""}
+elif command -v lsof >/dev/null 2>&1; then
+  lsof -ti tcp:$port | xargs -r kill -9 >/dev/null 2>&1 || true
+  ${if (spec.hasBackend && spec.hasFrontend) "lsof -ti tcp:$apiPort | xargs -r kill -9 >/dev/null 2>&1 || true" else ""}
+elif command -v ss >/dev/null 2>&1; then
+  ss -tlnp 2>/dev/null | grep -E ":$port\b${if (spec.hasBackend && spec.hasFrontend) "|:$apiPort\b" else ""}" | sed -n 's/.*pid=\([0-9]\+\).*/\1/p' | xargs -r kill -9 >/dev/null 2>&1 || true
 fi
 rm -f /tmp/adam-dev.log
 if command -v setsid >/dev/null 2>&1; then
@@ -542,16 +553,21 @@ fi
 DEV_PID=$!
 echo "${'$'}DEV_PID" > /tmp/adam-dev.pid
 for i in $(seq 1 75); do
-  if ($probeExpr) >/dev/null 2>&1; then
-    $warmupExpr
-    echo "READY port=$port pid=${'$'}DEV_PID stack=${spec.summary} mode=${if (usePreviewBundleServer) "bundle" else "dev"}"
-    tail -n 12 /tmp/adam-dev.log 2>/dev/null || true
-    exit 0
-  fi
   if ! kill -0 ${'$'}DEV_PID 2>/dev/null; then
     echo "Server process exited unexpectedly:"
     cat /tmp/adam-dev.log 2>/dev/null || true
     exit 1
+  fi
+  if ($probeExpr) >/dev/null 2>&1; then
+    $warmupExpr
+    if ! kill -0 ${'$'}DEV_PID 2>/dev/null; then
+      echo "Server process exited unexpectedly:"
+      cat /tmp/adam-dev.log 2>/dev/null || true
+      exit 1
+    fi
+    echo "READY port=$port pid=${'$'}DEV_PID stack=${spec.summary} mode=${if (usePreviewBundleServer) "bundle" else "dev"}"
+    tail -n 12 /tmp/adam-dev.log 2>/dev/null || true
+    exit 0
   fi
   sleep 0.4
 done

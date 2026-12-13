@@ -574,7 +574,27 @@ class DaytonaHostingAndControlTest {
         assertTrue(devOut.ok)
         val devLaunchCmd = executed.lastOrNull { it.contains("/tmp/adam-dev.log") } ?: ""
         assertTrue("Non-concurrently fullstack dev must launch backend + frontend together", devLaunchCmd.contains("BE_PID") && devLaunchCmd.contains("server/index.js") && devLaunchCmd.contains("VITE_API_URL=http://127.0.0.1:3001"))
+        assertTrue("feDevCmd must export env vars before `if` keyword", devLaunchCmd.contains("export API_PORT=3001 VITE_API_URL=http://127.0.0.1:3001 && if "))
         assertFalse("Fullstack dev must NOT misclassify as SPA vite preview", devLaunchCmd.contains("vitePreviewNodeRunner"))
+        // Validate actual outer script syntax with `bash -n` on Linux/macOS host
+        if (System.getProperty("os.name")?.lowercase()?.contains("win") != true) {
+            val outerInner = devLaunchCmd.removePrefix("bash -lc '").removeSuffix("'").replace("'\\''", "'")
+            val proc = ProcessBuilder("bash", "-n").redirectErrorStream(true).start()
+            proc.outputStream.bufferedWriter().use { it.write(outerInner) }
+            val bashOut = proc.inputStream.bufferedReader().readText()
+            assertEquals("Generated startCmd must have valid bash syntax: $bashOut", 0, proc.waitFor())
+
+            val innerMarker = "nohup bash -lc '"
+            val innerStart = outerInner.indexOf(innerMarker)
+            assertTrue("Expected inner bash -lc invocation", innerStart >= 0)
+            val innerEnd = outerInner.indexOf("' > /tmp/adam-dev.log", innerStart + innerMarker.length)
+            assertTrue("Expected inner bash -lc end", innerEnd > innerStart)
+            val runExpr = outerInner.substring(innerStart + innerMarker.length, innerEnd).replace("'\\''", "'")
+            val innerProc = ProcessBuilder("bash", "-n").redirectErrorStream(true).start()
+            innerProc.outputStream.bufferedWriter().use { it.write(runExpr) }
+            val innerOut = innerProc.inputStream.bufferedReader().readText()
+            assertEquals("Inner runExpr must have valid bash syntax: $innerOut", 0, innerProc.waitFor())
+        }
     }
 
     @Test
