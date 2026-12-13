@@ -970,6 +970,9 @@ SUP_ALIVE="0"
 if [ -n "${'$'}SUP_PID" ] && kill -0 "${'$'}SUP_PID" 2>/dev/null; then SUP_ALIVE="1"; fi
 HOST_RESTARTS="${'$'}(cat "${'$'}HOST_DIR/restarts.count" 2>/dev/null || echo '0')"
 TUNNEL_URL="${'$'}(cat "${'$'}HOST_DIR/tunnel.url" 2>/dev/null || echo '')"
+case "${'$'}TUNNEL_URL" in
+  https://api.trycloudflare.com*|https://www.trycloudflare.com*) TUNNEL_URL="" ;;
+esac
 if [ -n "${'$'}TUNNEL_URL" ] && [ -f /tmp/adam-tunnel.pid ]; then
   TP="${'$'}(cat /tmp/adam-tunnel.pid 2>/dev/null || echo '')"
   if [ -z "${'$'}TP" ] || ! kill -0 "${'$'}TP" 2>/dev/null; then TUNNEL_URL=""; fi
@@ -1060,7 +1063,7 @@ echo "GDIRTY=${'$'}GDIRTY"
         hostingMode = map["HOSTMODE"]?.takeIf { it.isNotBlank() },
         hostingSupervisorAlive = supAlive,
         hostingRestartCount = map["HOSTRESTARTS"]?.toIntOrNull() ?: 0,
-        hostingTunnelUrl = map["TUNNELURL"]?.takeIf { it.isNotBlank() },
+        hostingTunnelUrl = sanitizeQuickTunnelUrl(map["TUNNELURL"]),
     )
 }
 

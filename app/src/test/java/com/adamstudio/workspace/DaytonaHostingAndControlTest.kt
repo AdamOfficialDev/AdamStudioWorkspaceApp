@@ -16,6 +16,7 @@ import com.adamstudio.workspace.data.remote.buildSafeEnvLoaderSnippet
 import com.adamstudio.workspace.data.remote.detectPreferredBackendPort
 import com.adamstudio.workspace.data.remote.detectWorkspaceTopology
 import com.adamstudio.workspace.data.remote.executeAgentTool
+import com.adamstudio.workspace.data.remote.sanitizeQuickTunnelUrl
 import com.adamstudio.workspace.domain.WorkspaceEngine
 import java.io.File
 import kotlinx.coroutines.runBlocking
@@ -949,6 +950,74 @@ class DaytonaHostingAndControlTest {
         )
         assertTrue(nodeApiStatus.ok)
         assertTrue("NODE_API with build script must execute npm run build", execCommands.any { it.contains("npm run build 2>&1") })
+    }
+
+    @Test
+    fun sanitizeQuickTunnelUrl_and_startQuickTunnelScript_ignoreApiTrycloudflare() = runBlocking {
+        assertNull(sanitizeQuickTunnelUrl("https://api.trycloudflare.com"))
+        assertNull(sanitizeQuickTunnelUrl("https://api.trycloudflare.com/"))
+        assertNull(sanitizeQuickTunnelUrl("https://www.trycloudflare.com"))
+        assertNull(sanitizeQuickTunnelUrl(""))
+        assertEquals(
+            "https://lucky-breeze-1234.trycloudflare.com",
+            sanitizeQuickTunnelUrl("https://lucky-breeze-1234.trycloudflare.com/"),
+        )
+
+        var capturedCmd = ""
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                val body = when {
+                    req.method == "POST" && path.endsWith("/process/execute") -> {
+                        val buf = Buffer()
+                        req.body?.writeTo(buf)
+                        capturedCmd = JSONObject(buf.readUtf8()).optString("command")
+                        val txt = if (capturedCmd.contains("HOSTMODE=")) {
+                            "NODE=v22\nNPM=10\nPY=3.12\nGIT=2.43\nLOAD=0.1\nMEM=100:2048\nDISK=10%|1G/10G\nDEVPID=1\nDEVALIVE=1\nHOSTMODE=production\nSUPALIVE=1\nSUPPID=1\nHOSTRESTARTS=0\nTUNNELURL=https://api.trycloudflare.com\nPORTS=5173\nFCOUNT=10\nGBRANCH=main\nGDIRTY=0\n"
+                        } else {
+                            "__ADAM_TUNNEL_URL__=https://api.trycloudflare.com\n"
+                        }
+                        JSONObject().put("exitCode", 0).put("result", txt).toString()
+                    }
+                    else -> """{"id":"sb-cf","state":"started"}"""
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val client = DaytonaClient(mockHttp)
+        val failRes = client.startQuickTunnel("sb-cf", 5173, "k", "https://mock.daytona.local/api")
+        assertTrue("Kotlin must reject reserved https://api.trycloudflare.com", failRes.isFailure)
+
+        val telemetry = client.inspectVmTelemetry("sb-cf", apiKey = "k", apiUrl = "https://mock.daytona.local/api").getOrThrow()
+        assertNull("Telemetry must ignore stale api.trycloudflare.com", telemetry.hostingTunnelUrl)
+
+        if (System.getProperty("os.name")?.lowercase()?.contains("win") != true) {
+            val logFile = File.createTempFile("adam-tunnel-test", ".log")
+            try {
+                logFile.writeText(
+                    """
+                    2026-12-13T18:00:00Z INF Requesting new quick Tunnel on trycloudflare.com...
+                    2026-12-13T18:00:01Z INF POST https://api.trycloudflare.com/tunnel
+                    2026-12-13T18:00:02Z INF |  https://solar-pine-9876.trycloudflare.com  |
+                    """.trimIndent(),
+                )
+                val bashSnippet = "grep -oE 'https://[a-zA-Z0-9-]+\\.trycloudflare\\.com' '${logFile.absolutePath}' | grep -Ev '^https://(api|www|update|cdn|dash|developers|blog|support)\\.trycloudflare\\.com$' | tail -n 1"
+                val proc = ProcessBuilder("bash", "-c", bashSnippet).redirectErrorStream(true).start()
+                val extracted = proc.inputStream.bufferedReader().readText().trim()
+                assertEquals(0, proc.waitFor())
+                assertEquals("https://solar-pine-9876.trycloudflare.com", extracted)
+            } finally {
+                logFile.delete()
+            }
+        }
     }
 
     private fun createTempDirCompat(prefix: String): File =

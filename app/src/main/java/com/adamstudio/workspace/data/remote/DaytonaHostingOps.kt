@@ -1285,7 +1285,7 @@ exit 1
     val supPid = tagVal("__ADAM_SUP_PID__=")
     val stackSummary = tagVal("__ADAM_STACK__=").orEmpty()
     val apiPortVal = tagVal("__ADAM_API_PORT__=")?.toIntOrNull()
-    val tunnelVal = tagVal("__ADAM_TUNNEL_URL__=")
+    val tunnelVal = sanitizeQuickTunnelUrl(tagVal("__ADAM_TUNNEL_URL__="))
     val summary = runCatching { getSandboxSummary(sandboxId, apiKey, apiUrl).getOrNull() }.getOrNull()
     val (url, token) = getPreviewUrl(sandboxId, port, apiKey, apiUrl)
     DaytonaHostingStatus(
@@ -1400,7 +1400,7 @@ else
 fi
 echo "${'$'}!" > /tmp/adam-tunnel.pid
 for i in ${'$'}(seq 1 50); do
-  URL="${'$'}(grep -oE 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' /tmp/adam-tunnel.log 2>/dev/null | head -n 1 || true)"
+  URL="${'$'}(grep -oE 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' /tmp/adam-tunnel.log 2>/dev/null | grep -Ev '^https://(api|www|update|cdn|dash|developers|blog|support)\.trycloudflare\.com${'$'}' | tail -n 1 || true)"
   if [ -n "${'$'}URL" ]; then
     printf '%s' "${'$'}URL" > "$hostDir/tunnel.url"
     echo "1" > "$hostDir/tunnel.enabled"
@@ -1413,14 +1413,27 @@ tail -n 25 /tmp/adam-tunnel.log 2>/dev/null || true
 exit 1
 """.trimIndent()
     val res = execCommand(sandboxId, null, cmd, timeoutSec = 90, apiKey = apiKey, apiUrl = apiUrl)
-    val url = res.output.lineSequence()
+    val rawUrl = res.output.lineSequence()
         .firstOrNull { it.startsWith("__ADAM_TUNNEL_URL__=") }
         ?.removePrefix("__ADAM_TUNNEL_URL__=")
         ?.trim()
+    val url = sanitizeQuickTunnelUrl(rawUrl)
     if (res.exitCode != 0 || url.isNullOrBlank()) {
         error("Gagal membuka Cloudflare Quick Tunnel: ${res.output.takeLast(300)}")
     }
     url
+}
+
+internal fun sanitizeQuickTunnelUrl(raw: String?): String? {
+    val trimmed = raw?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() } ?: return null
+    val match = Regex("""^https://([a-zA-Z0-9-]+)\.trycloudflare\.com$""", RegexOption.IGNORE_CASE)
+        .matchEntire(trimmed)
+        ?: return null
+    val sub = match.groupValues[1].lowercase()
+    if (sub in setOf("api", "www", "update", "cdn", "dash", "developers", "blog", "support")) {
+        return null
+    }
+    return "https://${match.groupValues[1]}.trycloudflare.com"
 }
 
 internal suspend fun DaytonaClient.resumeHostingOnBootIfConfiguredImpl(
@@ -1467,7 +1480,7 @@ if [ "${'$'}READY" = "1" ]; then
     fi
     echo "${'$'}!" > /tmp/adam-tunnel.pid
     for j in ${'$'}(seq 1 30); do
-      TURL="${'$'}(grep -oE 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' /tmp/adam-tunnel.log 2>/dev/null | head -n 1 || true)"
+      TURL="${'$'}(grep -oE 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' /tmp/adam-tunnel.log 2>/dev/null | grep -Ev '^https://(api|www|update|cdn|dash|developers|blog|support)\.trycloudflare\.com${'$'}' | tail -n 1 || true)"
       if [ -n "${'$'}TURL" ]; then
         printf '%s' "${'$'}TURL" > "$hostDir/tunnel.url"
         break

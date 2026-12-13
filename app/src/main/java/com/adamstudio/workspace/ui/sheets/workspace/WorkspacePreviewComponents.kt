@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.sp
 import com.adamstudio.workspace.data.model.VirtualWorkspace
 import com.adamstudio.workspace.data.model.VisualTarget
 import com.adamstudio.workspace.domain.StudioFormatUtils
+import com.adamstudio.workspace.data.remote.sanitizeQuickTunnelUrl
 import com.adamstudio.workspace.ui.components.PulsingStatusDot
 import com.adamstudio.workspace.ui.components.StudioAnimatedCopyPill
 import com.adamstudio.workspace.ui.components.StudioGradientHairline
@@ -448,7 +449,8 @@ internal fun WorkspaceCloudUrlBar(
     hostingTunnelUrl: String? = null,
 ) {
     val colors = LocalStudioColors.current
-    AnimatedVisibility(visible = visible && cloudUrlWithToken != null) {
+    val cleanTunnelUrl = sanitizeQuickTunnelUrl(hostingTunnelUrl)
+    AnimatedVisibility(visible = visible && (cloudUrlWithToken != null || cleanTunnelUrl != null)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -496,7 +498,7 @@ internal fun WorkspaceCloudUrlBar(
                 }
             }
             Text(
-                text = hostingTunnelUrl ?: displayUrl,
+                text = cleanTunnelUrl ?: displayUrl,
                 fontFamily = JetBrainsMonoFontFamily,
                 fontSize = 11.sp,
                 color = colors.mutedForeground,
@@ -509,7 +511,7 @@ internal fun WorkspaceCloudUrlBar(
                 idleLabel = "URL",
                 copiedLabel = "Copied",
                 onClick = {
-                    val copyTarget = hostingTunnelUrl ?: cloudUrlWithToken.orEmpty()
+                    val copyTarget = cleanTunnelUrl ?: cloudUrlWithToken.orEmpty()
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     cm.setPrimaryClip(ClipData.newPlainText("daytona-preview-url", copyTarget))
                     onCopiedUrl()
@@ -535,7 +537,7 @@ internal fun WorkspaceCloudUrlBar(
             }
             StudioInteractiveSurface(
                 onClick = {
-                    val targetUrl = hostingTunnelUrl ?: cloudUrlWithToken.orEmpty()
+                    val targetUrl = cleanTunnelUrl ?: cloudUrlWithToken.orEmpty()
                     if (targetUrl.isNotBlank()) {
                         runCatching { uriHandler.openUri(targetUrl) }
                     }

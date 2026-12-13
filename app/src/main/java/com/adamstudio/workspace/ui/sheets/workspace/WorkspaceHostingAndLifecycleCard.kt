@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.adamstudio.workspace.data.model.VirtualWorkspace
 import com.adamstudio.workspace.data.remote.DaytonaVmTelemetry
+import com.adamstudio.workspace.data.remote.sanitizeQuickTunnelUrl
 import com.adamstudio.workspace.ui.components.PulsingStatusDot
 import com.adamstudio.workspace.ui.components.StudioAnimatedCopyPill
 import com.adamstudio.workspace.ui.components.StudioGradientHairline
@@ -103,7 +104,7 @@ internal fun DaytonaHostingAndControlCard(
         preDeployAlwaysOn
     }
     val isPublic = vmTelemetry?.isPublic ?: workspace.hostingPublic
-    val effectiveTunnelUrl = vmTelemetry?.hostingTunnelUrl ?: workspace.hostingTunnelUrl
+    val effectiveTunnelUrl = sanitizeQuickTunnelUrl(vmTelemetry?.hostingTunnelUrl ?: workspace.hostingTunnelUrl)
 
     var copiedUrl by remember { mutableStateOf(false) }
     var copiedSigned by remember { mutableStateOf(false) }
