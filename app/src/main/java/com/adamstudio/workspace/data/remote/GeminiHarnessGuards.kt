@@ -926,6 +926,8 @@ internal data class VisualCaptureIssueSnapshot(
     val unloadedFontCount: Int = 0,
     val deadControlCount: Int = 0,
     val emptySvgCount: Int = 0,
+    val rawHtmlControlCount: Int = 0,
+    val missingCustomScrollbarCount: Int = 0,
 )
 
 internal class BehavioralVerificationTracker {
@@ -969,6 +971,8 @@ internal class BehavioralVerificationTracker {
         var unloadedFonts = 0
         var deadControls = 0
         var emptySvgs = 0
+        var rawHtmlControls = 0
+        var missingScrollbars = 0
         for (i in 0 until captures.length()) {
             val c = captures.optJSONObject(i) ?: continue
             wcag += c.optInt("wcagContrastIssueCount", 0)
@@ -977,6 +981,10 @@ internal class BehavioralVerificationTracker {
             unloadedFonts += c.optInt("unloadedFontCount", 0)
             deadControls += c.optInt("deadControlCount", 0)
             emptySvgs += c.optInt("emptySvgCount", 0)
+            rawHtmlControls += c.optInt("rawHtmlControlCount", 0)
+            if (c.has("hasCustomScrollbar") && !c.optBoolean("hasCustomScrollbar", true)) {
+                missingScrollbars += 1
+            }
         }
         return VisualCaptureIssueSnapshot(
             wcagContrastIssueCount = wcag,
@@ -985,6 +993,8 @@ internal class BehavioralVerificationTracker {
             unloadedFontCount = unloadedFonts,
             deadControlCount = deadControls,
             emptySvgCount = emptySvgs,
+            rawHtmlControlCount = rawHtmlControls,
+            missingCustomScrollbarCount = missingScrollbars,
         )
     }
 
@@ -1204,14 +1214,18 @@ internal class BehavioralVerificationTracker {
                                     snap.placeholderTextCount > 0 ||
                                     snap.unloadedFontCount > 0 ||
                                     snap.deadControlCount >= 2 ||
-                                    snap.emptySvgCount >= 2
+                                    snap.emptySvgCount >= 2 ||
+                                    snap.rawHtmlControlCount > 0 ||
+                                    snap.missingCustomScrollbarCount > 0
                             } else {
                                 snap.wcagContrastIssueCount > base.wcagContrastIssueCount ||
                                     snap.clippedElementCount > base.clippedElementCount ||
                                     snap.placeholderTextCount > base.placeholderTextCount ||
                                     snap.unloadedFontCount > base.unloadedFontCount ||
                                     snap.deadControlCount > base.deadControlCount ||
-                                    snap.emptySvgCount > base.emptySvgCount
+                                    snap.emptySvgCount > base.emptySvgCount ||
+                                    snap.rawHtmlControlCount > base.rawHtmlControlCount ||
+                                    snap.missingCustomScrollbarCount > base.missingCustomScrollbarCount
                             }
                             severe || softRegressionOrNew
                         } else {

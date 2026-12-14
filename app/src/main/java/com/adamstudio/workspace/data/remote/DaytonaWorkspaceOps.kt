@@ -1199,6 +1199,16 @@ for (const f of ['tsconfig.app.json','tsconfig.json']) {
 """
         )
 
+        val modernTailwindB64 = toB64(
+            com.adamstudio.workspace.domain.modernTailwindConfigJs("'./index.html', './src/**/*.{js,ts,jsx,tsx}'"),
+        )
+        val modernCssTwB64 = toB64(
+            com.adamstudio.workspace.domain.modernBaseStylesCss(includeTailwindDirectives = true),
+        )
+        val modernCssPlainB64 = toB64(
+            com.adamstudio.workspace.domain.modernBaseStylesCss(includeTailwindDirectives = false),
+        )
+
         val gitignoreB64 = toB64("node_modules/\ndist/\nbuild/\n.next/\nout/\n.venv/\n__pycache__/\n.env\n.env.local\n.DS_Store\n")
 
         val commonHeader = """
@@ -1254,6 +1264,7 @@ export default defineConfig({
 });
 EOF
 printf '%s' '$patchViteHtmlB64' | base64 -d > index.html
+printf '%s' '$modernCssPlainB64' | base64 -d > src/style.css
 printf '%s' '$gitignoreB64' | base64 -d > .gitignore
 $npmInstallSnippet
 $finalizeStage
@@ -1303,46 +1314,13 @@ export default defineConfig({
   preview: { host: '0.0.0.0', port: $safePort, allowedHosts: true },
 });
 EOF
-cat > tailwind.config.js <<'EOF'
-/** @type {import('tailwindcss').Config} */
-export default {
-  content: ['./index.html', './src/**/*.{js,ts,jsx,tsx}'],
-  theme: { extend: {} },
-  plugins: [],
-};
-EOF
+printf '%s' '$modernTailwindB64' | base64 -d > tailwind.config.js
 cat > postcss.config.js <<'EOF'
 export default {
   plugins: { tailwindcss: {}, autoprefixer: {} },
 };
 EOF
-cat > src/index.css <<'EOF'
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
-
-:root {
-  color-scheme: light dark;
-  --bg: #f8fafc;
-  --surface: #ffffff;
-  --surface-elevated: #f1f5f9;
-  --ink: #0f172a;
-  --ink-muted: #475569;
-  --accent: #0284c7;
-  --border: rgba(15, 23, 42, 0.12);
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #0b0d12;
-    --surface: #121621;
-    --surface-elevated: #1a2030;
-    --ink: #f4f6fb;
-    --ink-muted: #9aa4b8;
-    --accent: #38bdf8;
-    --border: rgba(255, 255, 255, 0.1);
-  }
-}
-EOF
+printf '%s' '$modernCssTwB64' | base64 -d > src/index.css
 mkdir -p server
 cat > server/index.ts <<'EOF'
 import express from 'express';
@@ -1385,46 +1363,13 @@ export default defineConfig({
   preview: { host: '0.0.0.0', port: $safePort, allowedHosts: true },
 });
 EOF
-cat > tailwind.config.js <<'EOF'
-/** @type {import('tailwindcss').Config} */
-export default {
-  content: ['./index.html', './src/**/*.{js,ts,jsx,tsx}'],
-  theme: { extend: {} },
-  plugins: [],
-};
-EOF
+printf '%s' '$modernTailwindB64' | base64 -d > tailwind.config.js
 cat > postcss.config.js <<'EOF'
 export default {
   plugins: { tailwindcss: {}, autoprefixer: {} },
 };
 EOF
-cat > src/index.css <<'EOF'
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
-
-:root {
-  color-scheme: light dark;
-  --bg: #f8fafc;
-  --surface: #ffffff;
-  --surface-elevated: #f1f5f9;
-  --ink: #0f172a;
-  --ink-muted: #475569;
-  --accent: #0284c7;
-  --border: rgba(15, 23, 42, 0.12);
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #0b0d12;
-    --surface: #121621;
-    --surface-elevated: #1a2030;
-    --ink: #f4f6fb;
-    --ink-muted: #9aa4b8;
-    --accent: #38bdf8;
-    --border: rgba(255, 255, 255, 0.1);
-  }
-}
-EOF
+printf '%s' '$modernCssTwB64' | base64 -d > src/index.css
 mkdir -p server
 cat > server/db.ts <<'EOF'
 import Database from 'better-sqlite3';
@@ -1615,58 +1560,13 @@ export default defineConfig({
   preview: { host: '0.0.0.0', port: $safePort, allowedHosts: true },
 });
 EOF
-cat > tailwind.config.js <<'EOF'
-/** @type {import('tailwindcss').Config} */
-export default {
-  content: ['./index.html', './src/**/*.{js,ts,jsx,tsx}'],
-  theme: { extend: {} },
-  plugins: [],
-};
-EOF
+printf '%s' '$modernTailwindB64' | base64 -d > tailwind.config.js
 cat > postcss.config.js <<'EOF'
 export default {
   plugins: { tailwindcss: {}, autoprefixer: {} },
 };
 EOF
-cat > src/index.css <<'EOF'
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
-
-:root {
-  color-scheme: light dark;
-  --bg: #f8fafc;
-  --surface: #ffffff;
-  --surface-elevated: #f1f5f9;
-  --ink: #0f172a;
-  --ink-muted: #475569;
-  --accent: #0284c7;
-  --border: rgba(15, 23, 42, 0.12);
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #0b0d12;
-    --surface: #121621;
-    --surface-elevated: #1a2030;
-    --ink: #f4f6fb;
-    --ink-muted: #9aa4b8;
-    --accent: #38bdf8;
-    --border: rgba(255, 255, 255, 0.1);
-  }
-}
-
-html { scroll-behavior: smooth; }
-body {
-  margin: 0;
-  font-family: 'Plus Jakarta Sans', Inter, system-ui, -apple-system, sans-serif;
-  background-color: var(--bg);
-  color: var(--ink);
-  -webkit-font-smoothing: antialiased;
-}
-@media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
-}
-EOF
+printf '%s' '$modernCssTwB64' | base64 -d > src/index.css
 printf '%s' '$patchViteHtmlB64' | base64 -d > index.html
 printf '%s' '$gitignoreB64' | base64 -d > .gitignore
 $npmInstallSnippet

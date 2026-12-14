@@ -1561,6 +1561,14 @@ object WorkspaceToolHelpers {
                     if (deadHrefCount >= 2) {
                         warnings.add("$path memiliki $deadHrefCount tautan placeholder `href=\"#\"` — arahkan ke route/section nyata atau aksi state.")
                     }
+                    val isTestUiFile = Regex("""(\.test\.|\.spec\.|/__tests__/)""", RegexOption.IGNORE_CASE).containsMatchIn(path)
+                    if (!isTestUiFile) {
+                        val rawSelectCount = Regex("""<select\b""", RegexOption.IGNORE_CASE).findAll(file.content).count()
+                        val hasCustomListbox = Regex("""role\s*=\s*["']listbox["']|aria-haspopup\s*=\s*["']listbox["']""", RegexOption.IGNORE_CASE).containsMatchIn(file.content)
+                        if (rawSelectCount > 0 && !hasCustomListbox) {
+                            warnings.add("$path memakai tag `<select>` HTML native ($rawSelectCount×) — ganti ke komponen popover/listbox kustom (`role=\"listbox\"`, keyboard Arrow/Escape) agar UI modern dan tidak kaku.")
+                        }
+                    }
                 }
 
                 val isToolingConfigFile = Regex(
@@ -1582,6 +1590,17 @@ object WorkspaceToolHelpers {
                         }
                     }
                 }
+            }
+        }
+
+        // Check custom scrollbar CSS when project already contains CSS stylesheets
+        val cssEntries = files.entries.filter { (p, _) -> p.endsWith(".css", true) || p.endsWith(".scss", true) }
+        if (cssEntries.isNotEmpty() && uiCodeCount > 0) {
+            val cssCorpus = cssEntries.joinToString("\n") { it.value.content }
+            val hasCustomScrollbarCss = cssCorpus.contains("scrollbar-width", ignoreCase = true) ||
+                cssCorpus.contains("-webkit-scrollbar", ignoreCase = true)
+            if (!hasCustomScrollbarCss) {
+                warnings.add("Stylesheet proyek belum mendefinisikan custom thin scrollbar (`scrollbar-width: thin` / `::-webkit-scrollbar`) — pastikan panel scroll tidak memakai scrollbar OS default.")
             }
         }
 

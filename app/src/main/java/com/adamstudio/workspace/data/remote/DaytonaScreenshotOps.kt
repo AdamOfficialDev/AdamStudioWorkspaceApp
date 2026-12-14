@@ -227,6 +227,8 @@ echo "__HOST_MODE__=${'$'}HOST_MODE"
                 placeholderTextCount = obj.optInt("placeholderTextCount", 0),
                 interactiveProbeNote = obj.optString("interactiveProbeNote", "").takeIf { it.isNotBlank() },
                 domAuditWarnings = domWarnings,
+                rawHtmlControlCount = obj.optInt("rawHtmlControlCount", 0),
+                hasCustomScrollbar = obj.optBoolean("hasCustomScrollbar", true),
             )
         }
 
@@ -690,6 +692,10 @@ $JS_ACQUIRE_WARM_BROWSER
         if (missingLabelCount > 0) domAuditWarnings.push(missingLabelCount + ' input form tanpa label A11y');
         if (wcag.wcagContrastIssueCount > 0) domAuditWarnings.push(wcag.wcagContrastIssueCount + ' teks kontras WCAG rendah (' + wcag.wcagContrastDetails.join(', ') + ')');
         if (wcag.placeholderTextCount > 0) domAuditWarnings.push(wcag.placeholderTextCount + ' teks placeholder (Lorem/Insert)');
+        if (wcag.rawSelectCount > 0) domAuditWarnings.push(wcag.rawSelectCount + ' kontrol <select> HTML native terdeteksi — ganti ke custom popover dropdown');
+        if (wcag.hasCustomScrollbar === false) domAuditWarnings.push('Scrollbar OS default terdeteksi — tambahkan custom thin scrollbar di CSS');
+        if (domNodeCount > 2200) domAuditWarnings.push('DOM terlalu padat (' + domNodeCount + ' node) — pertimbangkan paginasi/content-visibility: auto');
+        if (loadTimeMs > 3500) domAuditWarnings.push('Waktu muat lambat (' + loadTimeMs + 'ms) — periksa bundle/lazy-load');
 
         return {
           title: document.title || '',
@@ -712,6 +718,8 @@ $JS_ACQUIRE_WARM_BROWSER
           wcagContrastIssueCount: wcag.wcagContrastIssueCount,
           wcagContrastDetails: wcag.wcagContrastDetails,
           placeholderTextCount: wcag.placeholderTextCount,
+          rawHtmlControlCount: wcag.rawSelectCount || 0,
+          hasCustomScrollbar: wcag.hasCustomScrollbar !== false,
           domAuditWarnings,
         };
       });
@@ -782,6 +790,8 @@ $JS_ACQUIRE_WARM_BROWSER
         wcagContrastIssueCount: metrics.wcagContrastIssueCount,
         wcagContrastDetails: metrics.wcagContrastDetails,
         placeholderTextCount: metrics.placeholderTextCount,
+        rawHtmlControlCount: metrics.rawHtmlControlCount,
+        hasCustomScrollbar: metrics.hasCustomScrollbar,
         interactiveProbeNote,
         domAuditWarnings: metrics.domAuditWarnings,
       });

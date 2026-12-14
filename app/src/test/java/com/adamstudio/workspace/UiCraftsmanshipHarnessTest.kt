@@ -1,0 +1,491 @@
+package com.adamstudio.workspace
+
+import com.adamstudio.workspace.data.model.AppSettings
+import com.adamstudio.workspace.data.model.BuilderMode
+import com.adamstudio.workspace.data.model.ChatMessage
+import com.adamstudio.workspace.data.model.EmergentClarification
+import com.adamstudio.workspace.data.model.EmergentPlan
+import com.adamstudio.workspace.data.model.GroundingMetadataInfo
+import com.adamstudio.workspace.data.model.PersonaCatalog
+import com.adamstudio.workspace.data.model.TokenUsage
+import com.adamstudio.workspace.data.model.ToolTraceItem
+import com.adamstudio.workspace.data.model.VirtualWorkspace
+import com.adamstudio.workspace.data.model.WorkspaceFile
+import com.adamstudio.workspace.data.remote.AgentSkillDomain
+import com.adamstudio.workspace.data.remote.AgentSkillRouter
+import com.adamstudio.workspace.data.remote.AgentToolResult
+import com.adamstudio.workspace.data.remote.BehavioralVerificationTracker
+import com.adamstudio.workspace.data.remote.DaytonaClient
+import com.adamstudio.workspace.data.remote.GeminiEngine
+import com.adamstudio.workspace.data.remote.GeminiStreamCallbacks
+import com.adamstudio.workspace.data.remote.GeminiSubAgentRunner
+import com.adamstudio.workspace.data.remote.GitHubClient
+import com.adamstudio.workspace.data.remote.JS_DOM_CONTRAST_AND_PLACEHOLDER
+import com.adamstudio.workspace.data.remote.KeyPoolCooldownManager
+import com.adamstudio.workspace.data.remote.buildDaytonaDeclarations
+import com.adamstudio.workspace.data.remote.buildSmartScreenshotRunnerJs
+import com.adamstudio.workspace.data.remote.runIsolatedSubAgent
+import com.adamstudio.workspace.domain.WorkspaceEngine
+import com.adamstudio.workspace.domain.WorkspaceSelfReviewEngine
+import com.adamstudio.workspace.domain.WorkspaceToolHelpers
+import kotlinx.coroutines.runBlocking
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class UiCraftsmanshipHarnessTest {
+
+    @Test
+    fun skillRouterAndPersonas_enforceModernCustomControlsScrollbarAndGpuPerf() {
+        val routeUmkm = AgentSkillRouter.route(
+            builderMode = BuilderMode.EMERGENT,
+            latestUserPrompt = "Buatkan website UMKM kopi lengkap dengan katalog, filter dropdown, dan checkout",
+            workspace = null,
+            githubProject = null,
+        )
+        assertTrue(AgentSkillDomain.UI_DESIGN in routeUmkm.activeDomains)
+        assertTrue(AgentSkillDomain.FRONTEND_MODULAR in routeUmkm.activeDomains)
+        assertTrue(routeUmkm.systemSection.contains("ZERO RAW HTML CONTROLS"))
+        assertTrue(routeUmkm.systemSection.contains("""role="listbox""""))
+        assertTrue(routeUmkm.systemSection.contains("scrollbar-width: thin"))
+        assertTrue(routeUmkm.systemSection.contains("content-visibility: auto"))
+        assertTrue(routeUmkm.systemSection.contains("prefers-reduced-motion"))
+
+        // Backend CLI prompt must still skip UI_DESIGN
+        val cliRoute = AgentSkillRouter.route(
+            builderMode = BuilderMode.EMERGENT,
+            latestUserPrompt = "Buatkan aplikasi CLI queue worker dengan Redis untuk memproses webhook JSON",
+            workspace = null,
+            githubProject = null,
+        )
+        assertFalse(AgentSkillDomain.UI_DESIGN in cliRoute.activeDomains)
+
+        // Check emergent persona includes The Smartest Web Builder UI & performance baseline
+        val emergentPreset = PersonaCatalog.PRESETS.first { it.id == "emergent" }
+        assertTrue(emergentPreset.systemInstruction.contains("The Smartest Web Builder"))
+        assertTrue(emergentPreset.systemInstruction.contains("custom popover"))
+        assertTrue(emergentPreset.systemInstruction.contains("custom thin scrollbar"))
+    }
+
+    @Test
+    fun templatesAndScaffolder_emitLayeredCssWithCustomScrollbarAndGpuKeyframes() {
+        val (reactWs, _) = WorkspaceEngine.initProjectTemplate(
+            WorkspaceEngine.createEmptyWorkspace(),
+            "vite-react-ts",
+            "Kopi Nusantara",
+        )
+        val indexCss = reactWs.files["src/index.css"]?.content.orEmpty()
+        val tailwindCfg = reactWs.files["tailwind.config.js"]?.content.orEmpty()
+
+        assertTrue(indexCss.contains("@layer base"))
+        assertTrue(indexCss.contains("scrollbar-width: thin"))
+        assertTrue(indexCss.contains("::-webkit-scrollbar"))
+        assertTrue(indexCss.contains("--scrollbar-thumb"))
+        assertTrue(indexCss.contains("prefers-reduced-motion: reduce"))
+        assertTrue(indexCss.contains("@keyframes adamEnter"))
+        assertTrue(tailwindCfg.contains("enter: 'enter 200ms"))
+        assertTrue(tailwindCfg.contains("boxShadow"))
+
+        val (vanillaWs, _) = WorkspaceEngine.initProjectTemplate(
+            WorkspaceEngine.createEmptyWorkspace(),
+            "vite-vanilla-ts",
+            "Portofolio Studio",
+        )
+        val vanillaCss = vanillaWs.files["src/style.css"]?.content.orEmpty()
+        assertTrue(vanillaCss.contains("scrollbar-width: thin"))
+        assertTrue(vanillaCss.contains("::-webkit-scrollbar"))
+        assertFalse(vanillaCss.contains("@tailwind base"))
+
+        val (staticWs, _) = WorkspaceEngine.initProjectTemplate(
+            WorkspaceEngine.createEmptyWorkspace(),
+            "static-html",
+            "Landing UMKM",
+        )
+        val staticCss = staticWs.files["styles.css"]?.content.orEmpty()
+        assertTrue(staticCss.contains("scrollbar-width: thin"))
+        assertTrue(staticCss.contains("prefers-reduced-motion: reduce"))
+
+        // Runnable fallback scaffolding must also inject modern CSS + Tailwind config
+        val runnable = WorkspaceEngine.scaffoldRunnableProjectFiles(
+            rawFiles = mapOf(
+                "src/App.tsx" to WorkspaceFile("src/App.tsx", "export default function App(){return <main>Hi</main>}", "tsx"),
+            ),
+            projectTitle = "Demo",
+        ).toMap()
+        assertTrue(runnable["src/index.css"].orEmpty().contains("scrollbar-width: thin"))
+        assertTrue(runnable["src/index.css"].orEmpty().contains("@layer base"))
+        assertTrue(runnable["tailwind.config.js"].orEmpty().contains("pop: 'pop 160ms"))
+    }
+
+    @Test
+    fun subAgentRunner_injectsDesignContractAndUiCraftsmanshipForFrontendWorkers() = runBlocking {
+        var capturedSystemText = ""
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val buf = okio.Buffer()
+                req.body?.writeTo(buf)
+                val body = JSONObject(buf.readUtf8())
+                capturedSystemText = body.optJSONObject("systemInstruction")
+                    ?.optJSONArray("parts")
+                    ?.optJSONObject(0)
+                    ?.optString("text")
+                    .orEmpty()
+                val sse = "data: " + JSONObject().put(
+                    "candidates",
+                    JSONArray().put(
+                        JSONObject().put(
+                            "content",
+                            JSONObject().put(
+                                "parts",
+                                JSONArray().put(JSONObject().put("text", "Selesai mengaudit FilterDropdown.tsx")),
+                            ),
+                        ).put("finishReason", "STOP"),
+                    ),
+                ).toString() + "\n\n"
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(sse.toResponseBody("text/event-stream".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val engine = GeminiEngine(
+            keyPoolManager = KeyPoolCooldownManager({ null }, {}, mockHttp),
+            gitHubClient = GitHubClient(mockHttp),
+            daytonaClient = DaytonaClient(mockHttp),
+            streamClient = mockHttp,
+            quickClient = mockHttp,
+        )
+        val ws = VirtualWorkspace(
+            files = mapOf(
+                "src/components/FilterDropdown.tsx" to WorkspaceFile(
+                    "src/components/FilterDropdown.tsx",
+                    "export function FilterDropdown() { return <div />; }",
+                    "tsx",
+                ),
+            ),
+            plan = EmergentPlan(
+                title = "Toko Kopi Modern",
+                summary = "E-commerce kopi spesialti dengan custom filter & checkout",
+                designContract = "Warm cream #FAF7F2, espresso accent #7C2D12, Fraunces + Plus Jakarta Sans, 12px radius, custom popover select & 6px scrollbar",
+            ),
+        )
+
+        val rolePrompt = GeminiSubAgentRunner.buildRoleSystemPrompt("worker_implementer", listOf("src/components/FilterDropdown.tsx"))
+        assertTrue(rolePrompt.contains("custom popover/listbox"))
+        assertTrue(rolePrompt.contains("custom thin scrollbar"))
+
+        val res = engine.runIsolatedSubAgent(
+            role = "worker_implementer",
+            goal = "Bangun FilterDropdown aksesibel dengan custom popover listbox",
+            scopePaths = listOf("src/components/FilterDropdown.tsx"),
+            maxRounds = 2,
+            preferredModel = "gemini-2.5-flash",
+            workspace = ws,
+            githubProject = null,
+            attachmentFiles = emptyMap(),
+            settings = AppSettings(apiKey = "AIzaSyMockTestKeyForSubAgent12345"),
+            latestUserPrompt = "Buatkan UI filter modern tanpa dropdown HTML mentah",
+            onUsage = {},
+            onStatus = {},
+        )
+        assertTrue(res.ok)
+        assertTrue(capturedSystemText.contains("Design Contract: Warm cream #FAF7F2"))
+        assertTrue(capturedSystemText.contains("ZERO RAW HTML CONTROLS"))
+        assertTrue(capturedSystemText.contains("scrollbar-width: thin"))
+    }
+
+    @Test
+    fun staticVerifierAndSelfReview_detectRawHtmlControlsMissingScrollbarCssAndPerfAntipatterns() {
+        val rawHtmlWs = VirtualWorkspace(
+            files = mapOf(
+                "package.json" to WorkspaceFile(
+                    "package.json",
+                    """{"name":"umkm-ui","dependencies":{"react":"^18.3.1"}}""",
+                    "json",
+                ),
+                "index.html" to WorkspaceFile(
+                    "index.html",
+                    """<!doctype html><html lang="id"><head><meta name="description" content="Toko"><title>Toko Kopi</title></head><body><div id="root"></div></body></html>""",
+                    "html",
+                ),
+                "src/index.css" to WorkspaceFile(
+                    "src/index.css",
+                    "body { margin: 0; font-family: sans-serif; }",
+                    "css",
+                ),
+                "src/App.tsx" to WorkspaceFile(
+                    "src/App.tsx",
+                    """
+                        export default function App() {
+                          const alertUser = () => window.alert("Halo");
+                          return (
+                            <main>
+                              <label htmlFor="kat">Kategori</label>
+                              <select id="kat" className="transition-all"><option>Kopi</option></select>
+                              <button className="transition-all" onClick={alertUser}>A</button>
+                              <button className="transition-all" onClick={alertUser}>B</button>
+                            </main>
+                          );
+                        }
+                    """.trimIndent(),
+                    "tsx",
+                ),
+            ),
+        )
+
+        val (staticOk, staticMap) = WorkspaceToolHelpers.verifyWorkspaceProject(rawHtmlWs.files)
+        assertTrue(staticOk)
+        @Suppress("UNCHECKED_CAST")
+        val staticWarnings = staticMap["warnings"] as List<String>
+        assertTrue(staticWarnings.any { it.contains("<select>") })
+        assertTrue(staticWarnings.any { it.contains("custom thin scrollbar") })
+
+        val review = WorkspaceSelfReviewEngine.analyze(rawHtmlWs)
+        assertTrue(review.suggestions.any { it.contains("<select>") })
+        assertTrue(review.suggestions.any { it.contains("window.alert") })
+        assertTrue(review.suggestions.any { it.contains("transition-all") })
+        assertTrue(review.suggestions.any { it.contains("custom thin scrollbar") })
+        assertTrue(review.readinessScore < 100)
+    }
+
+    @Test
+    fun browserDomAuditAndVisualTracker_flagRawSelectAndDefaultScrollbarUntilFixed() {
+        assertTrue(JS_DOM_CONTRAST_AND_PLACEHOLDER.contains("rawSelectCount"))
+        assertTrue(JS_DOM_CONTRAST_AND_PLACEHOLDER.contains("hasCustomScrollbar"))
+        assertTrue(JS_DOM_CONTRAST_AND_PLACEHOLDER.contains("scrollbar-width"))
+
+        val ssRunner = buildSmartScreenshotRunnerJs(
+            targetUrl = "http://127.0.0.1:5173/",
+            vpJson = """["desktop","mobile"]""",
+            captureScope = "auto",
+            selector = null,
+            textTarget = null,
+            scrollPercent = null,
+            actionsJson = "[]",
+        )
+        assertTrue(ssRunner.contains("rawHtmlControlCount"))
+        assertTrue(ssRunner.contains("hasCustomScrollbar"))
+        assertTrue(ssRunner.contains("domNodeCount > 2200"))
+
+        val tracker = BehavioralVerificationTracker()
+        val mutating = setOf("workspace_write_file", "workspace_patch_file")
+
+        // Dirty capture with raw <select> + OS scrollbar triggers pending fix
+        val dirtyPayload = JSONObject()
+            .put("ok", true)
+            .put("phase", "check")
+            .put(
+                "captures",
+                JSONArray().put(
+                    JSONObject()
+                        .put("viewport", "desktop")
+                        .put("horizontalOverflowPx", 0)
+                        .put("rootTextLength", 320)
+                        .put("brokenImageCount", 0)
+                        .put("clsScore", 0.01)
+                        .put("rawHtmlControlCount", 2)
+                        .put("hasCustomScrollbar", false),
+                ),
+            )
+        tracker.recordToolOutcome(
+            "sandbox_capture_screenshot",
+            JSONObject().put("phase", "check"),
+            AgentToolResult(true, dirtyPayload),
+            mutating,
+        )
+        assertTrue(tracker.visualIssuesPendingInRun)
+        assertFalse(tracker.browserQaPassedInRun)
+
+        // Fixed capture passes visual QA cleanly
+        val cleanPayload = JSONObject()
+            .put("ok", true)
+            .put("phase", "after")
+            .put(
+                "captures",
+                JSONArray().put(
+                    JSONObject()
+                        .put("viewport", "desktop")
+                        .put("horizontalOverflowPx", 0)
+                        .put("rootTextLength", 320)
+                        .put("brokenImageCount", 0)
+                        .put("clsScore", 0.01)
+                        .put("rawHtmlControlCount", 0)
+                        .put("hasCustomScrollbar", true),
+                ),
+            )
+        tracker.recordToolOutcome(
+            "sandbox_capture_screenshot",
+            JSONObject().put("phase", "after"),
+            AgentToolResult(true, cleanPayload),
+            mutating,
+        )
+        assertFalse(tracker.visualIssuesPendingInRun)
+        assertTrue(tracker.browserQaPassedInRun)
+    }
+
+    @Test
+    fun coreEngineHarness_enforcesFreehandPerfectionismAndLibraryAdoptionAcrossAllPersonas() = runBlocking {
+        val capturedSystems = mutableListOf<String>()
+        var lastErrorMsg = ""
+
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val buf = okio.Buffer()
+                req.body?.writeTo(buf)
+                val rawBody = buf.readUtf8()
+                if (rawBody.startsWith("{")) {
+                    val body = JSONObject(rawBody)
+                    val sysText = body.optJSONObject("systemInstruction")
+                        ?.optJSONArray("parts")
+                        ?.optJSONObject(0)
+                        ?.optString("text")
+                        .orEmpty()
+                    if (sysText.isNotBlank()) {
+                        capturedSystems.add(sysText)
+                    }
+                }
+                val sse = "data: " + JSONObject().put(
+                    "candidates",
+                    JSONArray().put(
+                        JSONObject().put(
+                            "content",
+                            JSONObject().put(
+                                "parts",
+                                JSONArray().put(JSONObject().put("text", "OK")),
+                            ),
+                        ).put("finishReason", "STOP"),
+                    ),
+                ).toString() + "\n\n"
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(sse.toResponseBody("text/event-stream".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val engine = GeminiEngine(
+            keyPoolManager = KeyPoolCooldownManager({ null }, {}, mockHttp),
+            gitHubClient = GitHubClient(mockHttp),
+            daytonaClient = DaytonaClient(mockHttp),
+            streamClient = mockHttp,
+            quickClient = mockHttp,
+        )
+
+        val noopCallbacks = object : GeminiStreamCallbacks {
+            override fun onDelta(text: String) {}
+            override fun onThought(text: String) {}
+            override fun onStatus(message: String) {}
+            override fun onToolEvent(event: ToolTraceItem) {}
+            override fun onClarification(clarification: EmergentClarification) {}
+            override fun onPlan(plan: EmergentPlan) {}
+            override fun onWorkspaceChanged(workspace: VirtualWorkspace) {}
+            override fun onGrounding(grounding: GroundingMetadataInfo) {}
+            override fun onUsage(usage: TokenUsage) {}
+            override fun onFinish(usedModel: String, finishReason: String?) {}
+            override fun onError(message: String, retryable: Boolean) {
+                lastErrorMsg = message
+            }
+        }
+
+        // Even with non-designer "Executive Brief" persona, Emergent engine injects full Freehand UI/UX & library ownership
+        val concisePreset = PersonaCatalog.PRESETS.first { it.id == "concise" }
+        val existingWs = VirtualWorkspace(
+            daytonaSandboxId = "sb-mock-123",
+            vmBacked = true,
+            files = mapOf(
+                "package.json" to WorkspaceFile("package.json", """{"name":"web","dependencies":{"react":"^18.3.1"}}""", "json"),
+                "src/App.tsx" to WorkspaceFile("src/App.tsx", "export default function App(){return <div/>}", "tsx"),
+            ),
+        )
+        engine.runChatStream(
+            model = "gemini-2.5-flash",
+            messages = listOf(
+                ChatMessage(
+                    id = "m1",
+                    role = "user",
+                    content = "Audit dan upgrade tampilan UI/UX website ini biar lebih modern dan smooth",
+                ),
+            ),
+            settings = AppSettings(
+                apiKey = "AIzaSyMockTestKeyForCoreHarness1234",
+                daytonaApiKey = "daytona-mock-key-1234",
+                demoMode = false,
+                autoFallbackOnOverload = false,
+            ),
+            builderMode = BuilderMode.EMERGENT,
+            workspaceInitial = existingWs,
+            githubProject = null,
+            sessionSystemInstruction = concisePreset.systemInstruction,
+            continueFrom = null,
+            callbacks = noopCallbacks,
+        )
+
+        val capturedEmergentSystem = capturedSystems.lastOrNull().orEmpty()
+        assertTrue("count=${capturedSystems.size}, err=$lastErrorMsg", capturedEmergentSystem.contains("AKTIF UNTUK SEMUA MODEL & SEMUA PERSONA"))
+        assertTrue(capturedEmergentSystem.contains("Proactive Library & Architecture Excellence"))
+        assertTrue(capturedEmergentSystem.contains("FREEHAND OWNERSHIP"))
+        assertTrue(capturedEmergentSystem.contains("FREEHAND LIBRARY UPGRADE"))
+        assertTrue(capturedEmergentSystem.contains("FREEHAND PACKAGE INSTALLATION"))
+        assertTrue(capturedEmergentSystem.contains("EVALUASI 2 LAPIS SAAT MELIHAT SCREENSHOT"))
+        assertTrue(capturedEmergentSystem.contains("FREEHAND PRODUCT OWNERSHIP & PROACTIVE LIBRARY ADOPTION"))
+        assertTrue(capturedEmergentSystem.contains("Scope Bedah vs Upgrade Freehand"))
+
+        // Even with "Principal Engineer" persona in CHAT mode, UI prompt activates engine-level UI craftsmanship & library awareness
+        val engineerPreset = PersonaCatalog.PRESETS.first { it.id == "engineer" }
+        engine.runChatStream(
+            model = "gemini-2.5-flash",
+            messages = listOf(
+                ChatMessage(
+                    id = "m2",
+                    role = "user",
+                    content = "Buatkan UI dashboard analytics modern dengan grafik dan custom dropdown",
+                ),
+            ),
+            settings = AppSettings(
+                apiKey = "AIzaSyMockTestKeyForCoreHarness1234",
+                demoMode = false,
+                autoFallbackOnOverload = false,
+            ),
+            builderMode = BuilderMode.CHAT,
+            workspaceInitial = null,
+            githubProject = null,
+            sessionSystemInstruction = engineerPreset.systemInstruction,
+            continueFrom = null,
+            callbacks = noopCallbacks,
+        )
+
+        val capturedChatSystem = capturedSystems.lastOrNull().orEmpty()
+        assertTrue(capturedChatSystem.contains("AKTIF UNTUK SEMUA MODEL & SEMUA PERSONA"))
+        assertTrue(capturedChatSystem.contains("Freehand Perfectionist UI/UX & Zero-Lag Craftsmanship"))
+        assertTrue(capturedChatSystem.contains("FREEHAND PERFECTIONIST STANDARD"))
+        assertTrue(capturedChatSystem.contains("ZERO RAW HTML CONTROLS"))
+
+        // Tool declarations & sub-agent prompts also empower freehand library installation
+        val daytonaDecls = buildDaytonaDeclarations()
+        val installPkgDecl = daytonaDecls.first { it.optString("name") == "sandbox_install_packages" }
+        assertTrue(installPkgDecl.optString("description").contains("tanpa whitelist kaku"))
+        val ssDecl = daytonaDecls.first { it.optString("name") == "sandbox_capture_screenshot" }
+        assertTrue(ssDecl.optString("description").contains("kritik estetika & UX perfeksionis"))
+
+        val workerPrompt = GeminiSubAgentRunner.buildRoleSystemPrompt("worker_implementer", listOf("src/components/ChartPanel.tsx"))
+        assertTrue(workerPrompt.contains("sandbox_install_packages"))
+        val qaPrompt = GeminiSubAgentRunner.buildRoleSystemPrompt("qa_reviewer", emptyList())
+        assertTrue(qaPrompt.contains("rekomendasikan library"))
+    }
+}

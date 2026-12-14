@@ -429,19 +429,7 @@ export default defineConfig({
             val shouldScaffoldTailwind = !pkgExists || hasTailwindV3Deps
             val hasTailwindConfig = listOf("tailwind.config.js", "tailwind.config.ts", "tailwind.config.mjs", "tailwind.config.cjs").any { resultMap.containsKey(it) }
             if (shouldScaffoldTailwind && !hasTailwindConfig) {
-                resultMap["tailwind.config.js"] = """/** @type {import('tailwindcss').Config} */
-export default {
-  content: [
-    "./index.html",
-    "./*.{js,ts,jsx,tsx}",
-    "./src/**/*.{js,ts,jsx,tsx}",
-  ],
-  theme: {
-    extend: {},
-  },
-  plugins: [],
-};
-"""
+                resultMap["tailwind.config.js"] = modernTailwindConfigJs("'./index.html', './*.{js,ts,jsx,tsx}', './src/**/*.{js,ts,jsx,tsx}'")
             }
             val hasPostcssConfig = listOf("postcss.config.js", "postcss.config.cjs", "postcss.config.mjs").any { resultMap.containsKey(it) }
             if (shouldScaffoldTailwind && !hasPostcssConfig) {
@@ -454,57 +442,7 @@ export default {
 """
             }
             if (!pkgExists && !resultMap.containsKey("src/index.css") && !resultMap.containsKey("src/styles.css") && !resultMap.containsKey("index.css")) {
-                resultMap["src/index.css"] = """@tailwind base;
-@tailwind components;
-@tailwind utilities;
-
-:root {
-  --bg: #f8fafc;
-  --surface: #ffffff;
-  --surface-elevated: #f1f5f9;
-  --ink: #0f172a;
-  --ink-muted: #475569;
-  --accent: #0284c7;
-  --border: rgba(15, 23, 42, 0.1);
-  color-scheme: light dark;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #0b0d12;
-    --surface: #121621;
-    --surface-elevated: #1a2030;
-    --ink: #f4f6fb;
-    --ink-muted: #9aa4b8;
-    --accent: #38bdf8;
-    --border: rgba(255, 255, 255, 0.1);
-  }
-}
-
-html {
-  scroll-behavior: smooth;
-}
-
-body {
-  margin: 0;
-  font-family: 'Plus Jakarta Sans', Inter, system-ui, -apple-system, sans-serif;
-  background-color: var(--bg);
-  color: var(--ink);
-  -webkit-font-smoothing: antialiased;
-}
-
-img {
-  max-width: 100%;
-  height: auto;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
-    animation-duration: 0.01ms !important;
-    transition-duration: 0.01ms !important;
-    scroll-behavior: auto !important;
-  }
-}
-"""
+                resultMap["src/index.css"] = modernBaseStylesCss(includeTailwindDirectives = true)
             }
             if (!resultMap.containsKey("index.html")) {
                 val safeDesc = (projectTitle ?: "Emergent App") + " — website modern dengan UI presisi, UX responsif, dan performa tinggi."

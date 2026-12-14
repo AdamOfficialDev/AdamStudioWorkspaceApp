@@ -1,6 +1,7 @@
 package com.adamstudio.workspace.data.remote
 
 import com.adamstudio.workspace.data.model.AppSettings
+import com.adamstudio.workspace.data.model.BuilderMode
 import com.adamstudio.workspace.data.model.EmergentClarification
 import com.adamstudio.workspace.data.model.EmergentPlan
 import com.adamstudio.workspace.data.model.GitHubProjectContext
@@ -167,15 +168,24 @@ internal object GeminiSubAgentRunner {
             listOf(
                 "- Kamu hanya diizinkan menulis/mem-patch file di dalam `scopePaths`: ${cleanScope.joinToString(", ")}.",
                 "- Dilarang memanggil `delegate_subagent` atau mengarang isi kode/baris yang belum dibaca.",
+                "- Khusus modul UI/frontend: patuhi Design Contract, hindari kontrol HTML mentah (`<select>` polos, scrollbar OS default, `window.alert`), gunakan custom popover/listbox + custom thin scrollbar + micro-interaction GPU-friendly (`transform`/`opacity`), responsif 360px–1440px tanpa overflow horizontal, serta 4 state UI (Loading, Empty, Error, Success). Kamu juga bebas memakai `sandbox_install_packages` (jika tersedia) bila komponen butuh library modern (`motion`, `@radix-ui/*`, `recharts`, `sonner`, dll.) agar kualitasnya flagship dan tetap ringan (`React.lazy` bila berat).",
                 "- Selesaikan perubahan seefisien mungkin, verifikasi, lalu rangkum file yang diubah beserta hasil verifikasi.",
             )
         } else {
+            val uiAuditLine = if (isQaOrArch) {
+                listOf(
+                    "- Untuk file UI/CSS, audit juga apakah ada `<select>` HTML mentah, scrollbar OS default tanpa custom thin scrollbar, animasi layout non-GPU, atau overflow horizontal, pastikan 4 state UI (Loading, Empty, Error, Success) tersedia, serta rekomendasikan library UI/animasi/chart/tabel modern (`motion`, `@radix-ui/*`, `recharts`, `sonner`, `@tanstack/react-table`, dll.) jika masih terlihat standar.",
+                )
+            } else {
+                emptyList()
+            }
             listOf(
                 if (isQaOrArch) {
                     "- Kamu berjalan di konteks terisolasi READ-ONLY (boleh menjalankan `workspace_verify_project`, dilarang mengubah file atau memperbarui `project_memory`). Dilarang mengarang isi kode atau nomor baris yang belum dibaca."
                 } else {
                     "- Kamu berjalan di konteks terisolasi READ-ONLY (hanya boleh `workspace_verify_project(checkType=\"static\")` dan `project_memory(action=\"read\")`, dilarang mengubah file). Dilarang mengarang isi kode atau nomor baris yang belum kamu baca."
                 },
+            ) + uiAuditLine + listOf(
                 "- Gunakan tool inspeksi secara efisien (maksimal 2-5 putaran), lalu berikan laporan terstruktur ringkas dengan rujukan `path:Lstart-Lend`, temuan prioritas (Critical/Warning/Info), dan rekomendasi aksi konkret untuk agent utama.",
             )
         }
@@ -282,7 +292,19 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
             if (p.filesContract.isNotEmpty()) {
                 appendLine("Files Contract: ${p.filesContract.joinToString(", ")}")
             }
+            p.designContract?.takeIf { it.isNotBlank() }?.let { appendLine("Design Contract: ${it.take(500)}") }
             p.apiContract?.takeIf { it.isNotBlank() }?.let { appendLine("API Contract: ${it.take(500)}") }
+        }
+        val touchesUi = cleanScope.any { AgentSkillRouter.isFrontendScopePath(it) } ||
+            !subWorkingWs.plan?.designContract.isNullOrBlank() ||
+            AgentSkillDomain.UI_DESIGN in AgentSkillRouter.route(
+                builderMode = BuilderMode.EMERGENT,
+                latestUserPrompt = "$latestUserPrompt\n$cleanGoal",
+                workspace = subWorkingWs,
+                githubProject = githubProject,
+            ).activeDomains
+        if (touchesUi && normRole in setOf("worker_implementer", "qa_reviewer", "architect_planner")) {
+            appendLine("\n${AgentSkillRouter.buildSubAgentUiGuidance()}")
         }
         if (githubProject != null) {
             appendLine("\nGitHub Terhubung: ${githubProject.owner}/${githubProject.repo} (${githubProject.branch})")

@@ -299,6 +299,35 @@ object WorkspaceSelfReviewEngine {
                     score -= 2
                 }
             }
+            val rawSelectCount = Regex("""<select\b""", RegexOption.IGNORE_CASE).findAll(allUiText).count()
+            val hasCustomListboxUi = Regex("""role\s*=\s*["']listbox["']|aria-haspopup\s*=\s*["']listbox["']""", RegexOption.IGNORE_CASE).containsMatchIn(allUiText)
+            if (rawSelectCount > 0 && !hasCustomListboxUi) {
+                suggestions.add("Terdeteksi $rawSelectCount elemen `<select>` HTML native tanpa custom listbox — ganti dengan custom popover dropdown (`role=\"listbox\"`) agar UI modern & interaktif.")
+                score -= 2
+            }
+            if (Regex("""\bwindow\.(?:alert|confirm|prompt)\s*\(""").containsMatchIn(allUiText)) {
+                suggestions.add("Hindari `window.alert`/`confirm`/`prompt` bawaan browser — gunakan modal/toast UI non-blocking kustom.")
+                score -= 2
+            }
+            val transitionAllCount = Regex("""\btransition-all\b""").findAll(allUiText).count()
+            if (transitionAllCount >= 3) {
+                suggestions.add("Gunakan `transition-transform` / `transition-opacity` / `transition-colors` (GPU-friendly) alih-alih `transition-all` ($transitionAllCount×) untuk menjaga animasi 60fps tanpa lag.")
+                score -= 1
+            }
+            val backdropBlurCount = Regex("""\bbackdrop-blur(?:-[a-z0-9\[\]]+)?\b""").findAll(allUiText).count()
+            if (backdropBlurCount >= 8) {
+                suggestions.add("Pemakaian `backdrop-blur` berulang ($backdropBlurCount×) berisiko membebani FPS scroll — batasi pada header, popover, atau modal saja.")
+                score -= 1
+            }
+        }
+
+        val cssFiles = files.entries.filter { (p, _) -> p.endsWith(".css", true) || p.endsWith(".scss", true) }
+        if (cssFiles.isNotEmpty() && uiWithNetworkOrForm.isNotEmpty()) {
+            val cssCorpus = cssFiles.joinToString("\n") { it.value.content }
+            if (!cssCorpus.contains("scrollbar-width", ignoreCase = true) && !cssCorpus.contains("-webkit-scrollbar", ignoreCase = true)) {
+                suggestions.add("Tambahkan aturan custom thin scrollbar (`scrollbar-width: thin` & `::-webkit-scrollbar`) di CSS agar panel scroll tampil rapi dan menyatu dengan tema.")
+                score -= 2
+            }
         }
 
         val clampedScore = score.coerceIn(0, 100)

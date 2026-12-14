@@ -168,6 +168,8 @@ data class DaytonaScreenshotCapture(
     val placeholderTextCount: Int = 0,
     val interactiveProbeNote: String? = null,
     val domAuditWarnings: List<String> = emptyList(),
+    val rawHtmlControlCount: Int = 0,
+    val hasCustomScrollbar: Boolean = true,
 )
 
 data class DaytonaScreenshotResult(
@@ -250,6 +252,8 @@ data class DaytonaE2eResult(
     val wcagContrastIssueCount: Int = 0,
     val placeholderTextCount: Int = 0,
     val domAuditWarnings: List<String> = emptyList(),
+    val rawHtmlControlCount: Int = 0,
+    val hasCustomScrollbar: Boolean = true,
     val serverLogTail: String? = null,
     val message: String? = null,
     val output: String? = null,

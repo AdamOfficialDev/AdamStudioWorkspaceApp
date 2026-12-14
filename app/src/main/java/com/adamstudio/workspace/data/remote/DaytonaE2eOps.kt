@@ -274,9 +274,50 @@ function auditWcagAndPlaceholders() {
     }
   }
 
+  let rawSelectCount = 0;
+  for (const selEl of Array.from(document.querySelectorAll('select'))) {
+    const st = window.getComputedStyle(selEl);
+    if (st.display === 'none' || st.visibility === 'hidden') continue;
+    if (selEl.getAttribute('aria-hidden') === 'true' || selEl.getAttribute('data-adam-custom-select') === '1') continue;
+    const r = selEl.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0) rawSelectCount += 1;
+  }
+
+  const docHeightNow = Math.max(
+    document.documentElement ? document.documentElement.scrollHeight : 0,
+    document.body ? document.body.scrollHeight : 0
+  );
+  const needsScroll = docHeightNow > window.innerHeight + 120;
+  let hasCustomScrollbar = !needsScroll;
+  if (needsScroll) {
+    try {
+      const rootSb = window.getComputedStyle(document.documentElement).scrollbarWidth;
+      const bodySb = document.body ? window.getComputedStyle(document.body).scrollbarWidth : 'auto';
+      if (rootSb === 'thin' || rootSb === 'none' || bodySb === 'thin' || bodySb === 'none') {
+        hasCustomScrollbar = true;
+      } else {
+        for (const sheet of Array.from(document.styleSheets || [])) {
+          try {
+            const rules = sheet.cssRules || [];
+            for (const rule of Array.from(rules)) {
+              const cssText = String(rule.cssText || '');
+              if (cssText.includes('scrollbar-width') || cssText.includes('-webkit-scrollbar')) {
+                hasCustomScrollbar = true;
+                break;
+              }
+            }
+          } catch {}
+          if (hasCustomScrollbar) break;
+        }
+      }
+    } catch {
+      hasCustomScrollbar = true;
+    }
+  }
+
   const bodyText = ((document.body && document.body.innerText) || '').replace(/\s+/g, ' ');
   const phMatches = bodyText.match(/(?:lorem ipsum|dolor sit amet|consectetur adipiscing|\[insert [a-z0-9 _-]{2,28}\])/gi) || [];
-  return { wcagContrastIssueCount, wcagContrastDetails, placeholderTextCount: phMatches.length };
+  return { wcagContrastIssueCount, wcagContrastDetails, placeholderTextCount: phMatches.length, rawSelectCount, hasCustomScrollbar };
 }
 """
 
@@ -814,6 +855,8 @@ node /tmp/adam-e2e-runner.cjs
         val horizontalOverflowPx = parsed.optInt("horizontalOverflowPx", 0)
         val wcagContrastIssueCount = parsed.optInt("wcagContrastIssueCount", 0)
         val placeholderTextCount = parsed.optInt("placeholderTextCount", 0)
+        val rawHtmlControlCount = parsed.optInt("rawHtmlControlCount", 0)
+        val hasCustomScrollbar = parsed.optBoolean("hasCustomScrollbar", true)
         val rawCls = parsed.optDouble("clsScore", 0.0)
         val clsScore = if (rawCls.isNaN()) 0.0 else rawCls
         val loadTimeMs = parsed.optLong("loadTimeMs", 0L)
@@ -890,6 +933,8 @@ node /tmp/adam-e2e-runner.cjs
             wcagContrastIssueCount = wcagContrastIssueCount,
             placeholderTextCount = placeholderTextCount,
             domAuditWarnings = domAuditWarnings,
+            rawHtmlControlCount = rawHtmlControlCount,
+            hasCustomScrollbar = hasCustomScrollbar,
             message = summaryMsg,
         )
     }.getOrElse { e ->
@@ -1079,6 +1124,8 @@ async function runSingleAssertion(page, a, vpPrefix, results, vars) {
   let maxLoadMs = 0;
   let maxWcagIssues = 0;
   let maxPlaceholderIssues = 0;
+  let maxRawHtmlControls = 0;
+  let allHaveCustomScrollbar = true;
   const allDomWarnings = [];
   const viewportsTested = [];
 
@@ -1307,6 +1354,8 @@ async function runSingleAssertion(page, a, vpPrefix, results, vars) {
           if (clsScore > 0.25) domAuditWarnings.push('CLS tinggi (' + clsScore + ')');
           if (wcag.wcagContrastIssueCount > 0) domAuditWarnings.push(wcag.wcagContrastIssueCount + ' teks kontras WCAG rendah (' + wcag.wcagContrastDetails.join(', ') + ')');
           if (wcag.placeholderTextCount > 0) domAuditWarnings.push(wcag.placeholderTextCount + ' teks placeholder (Lorem/Insert)');
+          if (wcag.rawSelectCount > 0) domAuditWarnings.push(wcag.rawSelectCount + ' kontrol <select> HTML native terdeteksi — ganti ke custom popover dropdown');
+          if (wcag.hasCustomScrollbar === false) domAuditWarnings.push('Scrollbar OS default terdeteksi — tambahkan custom thin scrollbar di CSS');
           return {
             textPreview,
             brokenImageCount,
@@ -1316,6 +1365,8 @@ async function runSingleAssertion(page, a, vpPrefix, results, vars) {
             loadTimeMs,
             wcagContrastIssueCount: wcag.wcagContrastIssueCount,
             placeholderTextCount: wcag.placeholderTextCount,
+            rawHtmlControlCount: wcag.rawSelectCount || 0,
+            hasCustomScrollbar: wcag.hasCustomScrollbar !== false,
             domAuditWarnings,
           };
         }).catch(() => null);
@@ -1328,6 +1379,8 @@ async function runSingleAssertion(page, a, vpPrefix, results, vars) {
           maxLoadMs = Math.max(maxLoadMs, evalRes.loadTimeMs || 0);
           maxWcagIssues = Math.max(maxWcagIssues, evalRes.wcagContrastIssueCount || 0);
           maxPlaceholderIssues = Math.max(maxPlaceholderIssues, evalRes.placeholderTextCount || 0);
+          maxRawHtmlControls = Math.max(maxRawHtmlControls, evalRes.rawHtmlControlCount || 0);
+          if (evalRes.hasCustomScrollbar === false) allHaveCustomScrollbar = false;
           for (const w of (evalRes.domAuditWarnings || [])) {
             allDomWarnings.push(vpPrefix + w);
           }
@@ -1469,6 +1522,8 @@ async function runSingleAssertion(page, a, vpPrefix, results, vars) {
     loadTimeMs: maxLoadMs,
     wcagContrastIssueCount: maxWcagIssues,
     placeholderTextCount: maxPlaceholderIssues,
+    rawHtmlControlCount: maxRawHtmlControls,
+    hasCustomScrollbar: allHaveCustomScrollbar,
     domAuditWarnings: allDomWarnings,
   }));
   console.log('__ADAM_E2E_END__');

@@ -102,21 +102,7 @@ export default defineConfig({
   </body>
 </html>
 """
-            templateFiles["src/style.css"] = """${semanticCssRoot()}
-* { box-sizing: border-box; }
-html { scroll-behavior: smooth; }
-body {
-  margin: 0;
-  font-family: 'Plus Jakarta Sans', Inter, system-ui, sans-serif;
-  background: var(--bg);
-  color: var(--ink);
-  -webkit-font-smoothing: antialiased;
-}
-img { max-width: 100%; height: auto; display: block; }
-@media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
-}
-"""
+            templateFiles["src/style.css"] = modernBaseStylesCss(includeTailwindDirectives = false)
             templateFiles["src/main.ts"] = """import './style.css';
 
 const app = document.querySelector<HTMLDivElement>('#app');
@@ -198,8 +184,29 @@ const config: Config = {
       colors: {
         bg: 'var(--bg)',
         surface: 'var(--surface)',
+        'surface-elevated': 'var(--surface-elevated)',
         ink: 'var(--ink)',
+        'ink-muted': 'var(--ink-muted)',
         accent: 'var(--accent)',
+        'accent-soft': 'var(--accent-soft)',
+        border: 'var(--border)',
+      },
+      boxShadow: {
+        soft: 'var(--shadow-soft)',
+      },
+      keyframes: {
+        enter: {
+          from: { opacity: '0', transform: 'translate3d(0, 8px, 0)' },
+          to: { opacity: '1', transform: 'translate3d(0, 0, 0)' },
+        },
+        pop: {
+          from: { opacity: '0', transform: 'translate3d(0, -4px, 0) scale(0.98)' },
+          to: { opacity: '1', transform: 'translate3d(0, 0, 0) scale(1)' },
+        },
+      },
+      animation: {
+        enter: 'enter 200ms cubic-bezier(0.22, 1, 0.36, 1) both',
+        pop: 'pop 160ms cubic-bezier(0.22, 1, 0.36, 1) both',
       },
     },
   },
@@ -211,21 +218,7 @@ export default config;
   plugins: { tailwindcss: {}, autoprefixer: {} },
 };
 """
-            templateFiles["src/app/globals.css"] = """@tailwind base;
-@tailwind components;
-@tailwind utilities;
-
-${semanticCssRoot()}
-
-html { scroll-behavior: smooth; }
-body {
-  background-color: var(--bg);
-  color: var(--ink);
-}
-@media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
-}
-"""
+            templateFiles["src/app/globals.css"] = modernBaseStylesCss(includeTailwindDirectives = true)
             templateFiles["src/app/layout.tsx"] = """import type { Metadata } from 'next';
 import { Plus_Jakarta_Sans } from 'next/font/google';
 import './globals.css';
@@ -353,13 +346,7 @@ export default defineConfig({
   "include": ["src", "server"]
 }
 """
-            templateFiles["tailwind.config.js"] = """/** @type {import('tailwindcss').Config} */
-export default {
-  content: ['./index.html', './src/**/*.{js,ts,jsx,tsx}'],
-  theme: { extend: {} },
-  plugins: [],
-};
-"""
+            templateFiles["tailwind.config.js"] = modernTailwindConfigJs("'./index.html', './src/**/*.{js,ts,jsx,tsx}'")
             templateFiles["postcss.config.js"] = """export default {
   plugins: { tailwindcss: {}, autoprefixer: {} },
 };
@@ -381,24 +368,7 @@ export default {
   </body>
 </html>
 """
-            templateFiles["src/index.css"] = """@tailwind base;
-@tailwind components;
-@tailwind utilities;
-
-${semanticCssRoot()}
-
-html { scroll-behavior: smooth; }
-body {
-  margin: 0;
-  font-family: 'Plus Jakarta Sans', Inter, system-ui, sans-serif;
-  background-color: var(--bg);
-  color: var(--ink);
-  -webkit-font-smoothing: antialiased;
-}
-@media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
-}
-"""
+            templateFiles["src/index.css"] = modernBaseStylesCss(includeTailwindDirectives = true)
             templateFiles["src/main.tsx"] = """import React from 'react';
 import ReactDOM from 'react-dom/client';
 import './index.css';
@@ -567,13 +537,7 @@ export default defineConfig({
   "include": ["src", "server"]
 }
 """
-            templateFiles["tailwind.config.js"] = """/** @type {import('tailwindcss').Config} */
-export default {
-  content: ['./index.html', './src/**/*.{js,ts,jsx,tsx}'],
-  theme: { extend: {} },
-  plugins: [],
-};
-"""
+            templateFiles["tailwind.config.js"] = modernTailwindConfigJs("'./index.html', './src/**/*.{js,ts,jsx,tsx}'")
             templateFiles["postcss.config.js"] = """export default {
   plugins: { tailwindcss: {}, autoprefixer: {} },
 };
@@ -595,24 +559,7 @@ export default {
   </body>
 </html>
 """
-            templateFiles["src/index.css"] = """@tailwind base;
-@tailwind components;
-@tailwind utilities;
-
-${semanticCssRoot()}
-
-html { scroll-behavior: smooth; }
-body {
-  margin: 0;
-  font-family: 'Plus Jakarta Sans', Inter, system-ui, sans-serif;
-  background-color: var(--bg);
-  color: var(--ink);
-  -webkit-font-smoothing: antialiased;
-}
-@media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
-}
-"""
+            templateFiles["src/index.css"] = modernBaseStylesCss(includeTailwindDirectives = true)
             templateFiles["src/main.tsx"] = """import React from 'react';
 import ReactDOM from 'react-dom/client';
 import './index.css';
@@ -922,21 +869,7 @@ __pycache__/
   </body>
 </html>
 """
-            templateFiles["styles.css"] = """${semanticCssRoot()}
-* { box-sizing: border-box; }
-html { scroll-behavior: smooth; }
-body {
-  margin: 0;
-  font-family: 'Plus Jakarta Sans', Inter, system-ui, sans-serif;
-  background: var(--bg);
-  color: var(--ink);
-  -webkit-font-smoothing: antialiased;
-}
-img { max-width: 100%; height: auto; display: block; }
-@media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
-}
-"""
+            templateFiles["styles.css"] = modernBaseStylesCss(includeTailwindDirectives = false)
             templateFiles["app.js"] = """document.addEventListener('DOMContentLoaded', () => {
   console.log('$slug initialized');
 });
@@ -1013,14 +946,64 @@ export default function App() {
     return nextWs to addedPaths
 }
 
-private fun semanticCssRoot(): String = """:root {
+internal fun modernTailwindConfigJs(contentGlobs: String): String = """/** @type {import('tailwindcss').Config} */
+export default {
+  content: [$contentGlobs],
+  theme: {
+    extend: {
+      colors: {
+        bg: 'var(--bg)',
+        surface: 'var(--surface)',
+        'surface-elevated': 'var(--surface-elevated)',
+        ink: 'var(--ink)',
+        'ink-muted': 'var(--ink-muted)',
+        accent: 'var(--accent)',
+        'accent-soft': 'var(--accent-soft)',
+        border: 'var(--border)',
+      },
+      boxShadow: {
+        soft: 'var(--shadow-soft)',
+      },
+      keyframes: {
+        enter: {
+          from: { opacity: '0', transform: 'translate3d(0, 8px, 0)' },
+          to: { opacity: '1', transform: 'translate3d(0, 0, 0)' },
+        },
+        pop: {
+          from: { opacity: '0', transform: 'translate3d(0, -4px, 0) scale(0.98)' },
+          to: { opacity: '1', transform: 'translate3d(0, 0, 0) scale(1)' },
+        },
+        shimmer: {
+          '0%, 100%': { opacity: '0.55' },
+          '50%': { opacity: '0.9' },
+        },
+      },
+      animation: {
+        enter: 'enter 200ms cubic-bezier(0.22, 1, 0.36, 1) both',
+        pop: 'pop 160ms cubic-bezier(0.22, 1, 0.36, 1) both',
+        shimmer: 'shimmer 1.6s ease-in-out infinite',
+      },
+    },
+  },
+  plugins: [],
+};
+"""
+
+internal fun semanticCssRoot(): String = """:root {
   --bg: #f8fafc;
   --surface: #ffffff;
   --surface-elevated: #f1f5f9;
   --ink: #0f172a;
   --ink-muted: #475569;
   --accent: #0284c7;
-  --border: rgba(15, 23, 42, 0.1);
+  --accent-soft: rgba(2, 132, 199, 0.12);
+  --border: rgba(15, 23, 42, 0.11);
+  --ring: rgba(2, 132, 199, 0.35);
+  --scrollbar-thumb: rgba(100, 116, 139, 0.34);
+  --scrollbar-thumb-hover: rgba(71, 85, 105, 0.56);
+  --radius-control: 0.75rem;
+  --radius-card: 1rem;
+  --shadow-soft: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px -12px rgba(15, 23, 42, 0.12);
   color-scheme: light dark;
 }
 @media (prefers-color-scheme: dark) {
@@ -1031,9 +1014,137 @@ private fun semanticCssRoot(): String = """:root {
     --ink: #f4f6fb;
     --ink-muted: #9aa4b8;
     --accent: #38bdf8;
-    --border: rgba(255, 255, 255, 0.1);
+    --accent-soft: rgba(56, 189, 248, 0.15);
+    --border: rgba(255, 255, 255, 0.11);
+    --ring: rgba(56, 189, 248, 0.4);
+    --scrollbar-thumb: rgba(148, 163, 184, 0.28);
+    --scrollbar-thumb-hover: rgba(148, 163, 184, 0.48);
+    --shadow-soft: 0 1px 2px rgba(0, 0, 0, 0.28), 0 12px 28px -12px rgba(0, 0, 0, 0.55);
   }
 }"""
+
+internal fun modernBaseStylesCss(includeTailwindDirectives: Boolean = true): String {
+    val twPrefix = if (includeTailwindDirectives) {
+        "@tailwind base;\n@tailwind components;\n@tailwind utilities;\n\n"
+    } else {
+        ""
+    }
+    val baseElementRules = """* {
+  box-sizing: border-box;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+*::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar-thumb);
+  border-radius: 9999px;
+  border: 1px solid transparent;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background-color: var(--scrollbar-thumb-hover);
+}
+
+html {
+  scroll-behavior: smooth;
+  text-rendering: optimizeLegibility;
+}
+
+body {
+  margin: 0;
+  font-family: 'Plus Jakarta Sans', Inter, system-ui, -apple-system, sans-serif;
+  background-color: var(--bg);
+  color: var(--ink);
+  -webkit-font-smoothing: antialiased;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+::selection {
+  background-color: var(--accent-soft);
+  color: var(--ink);
+}
+
+img {
+  max-width: 100%;
+  height: auto;
+}
+
+:is(a, button, input, textarea, select, [tabindex]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+:is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), textarea, select) {
+  background-color: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  transition: border-color 160ms ease, box-shadow 160ms ease, background-color 160ms ease;
+}
+
+:is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), textarea, select):focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--ring);
+  outline: none;
+}
+
+select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 2.25rem;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0.75rem center;
+  background-size: 1rem 1rem;
+  cursor: pointer;
+}"""
+    val wrappedBase = if (includeTailwindDirectives) {
+        "@layer base {\n${baseElementRules.prependIndent("  ")}\n}"
+    } else {
+        baseElementRules
+    }
+    return """${twPrefix}${semanticCssRoot()}
+
+$wrappedBase
+
+.adam-interactive {
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease, background-color 160ms ease, border-color 160ms ease;
+}
+.adam-interactive:active {
+  transform: scale(0.98);
+}
+.adam-below-fold {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 560px;
+}
+
+@keyframes adamEnter {
+  from { opacity: 0; transform: translate3d(0, 8px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+@keyframes adamPop {
+  from { opacity: 0; transform: translate3d(0, -4px, 0) scale(0.98); }
+  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes adamShimmer {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 0.9; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+"""
+}
 
 private const val DEFAULT_NODE_GITIGNORE = """node_modules/
 dist/

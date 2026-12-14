@@ -375,6 +375,8 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                     if (cap.unloadedFontCount > 0) issueBadges.add("Font err ${cap.unloadedFontCount}")
                     if (cap.wcagContrastIssueCount > 0) issueBadges.add("WCAG ${cap.wcagContrastIssueCount}")
                     if (cap.placeholderTextCount > 0) issueBadges.add("Placeholder ${cap.placeholderTextCount}")
+                    if (cap.rawHtmlControlCount > 0) issueBadges.add("RawSelect ${cap.rawHtmlControlCount}")
+                    if (!cap.hasCustomScrollbar) issueBadges.add("OS-Scrollbar")
                     if (cap.consoleErrors.isNotEmpty() || cap.pageErrors.isNotEmpty()) {
                         issueBadges.add("Err ${cap.consoleErrors.size + cap.pageErrors.size}")
                     }
@@ -446,6 +448,8 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                         .put("wcagContrastIssueCount", cap.wcagContrastIssueCount)
                         .put("wcagContrastDetails", JSONArray(cap.wcagContrastDetails))
                         .put("placeholderTextCount", cap.placeholderTextCount)
+                        .put("rawHtmlControlCount", cap.rawHtmlControlCount)
+                        .put("hasCustomScrollbar", cap.hasCustomScrollbar)
                         .put("clsScore", cap.clsScore)
                         .put("loadTimeMs", cap.loadTimeMs)
                         .put("domNodeCount", cap.domNodeCount)
@@ -475,6 +479,8 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                     it.unloadedFontCount > 0 ||
                     it.wcagContrastIssueCount > 0 ||
                     it.placeholderTextCount > 0 ||
+                    it.rawHtmlControlCount > 0 ||
+                    !it.hasCustomScrollbar ||
                     it.clsScore > 0.25
             }
             val firstSections = res.captures.firstOrNull { it.discoveredSections.isNotEmpty() }?.discoveredSections.orEmpty()
@@ -485,6 +491,11 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
             val avgLoadMs = res.captures.map { it.loadTimeMs }.filter { it > 0L }.average().takeIf { !it.isNaN() }?.toLong() ?: 0L
             val qaAuditHeadline = "overflow=${maxOverflow}px, brokenImg=$maxBrokenImg, cls=${String.format(java.util.Locale.US, "%.2f", maxCls)}" +
                 if (avgLoadMs > 0L) ", load=${avgLoadMs}ms" else ""
+            val critiqueDirective = if (phase == "before" || phase == "check" || hasIssues) {
+                "Evaluasi visual screenshot secara perfeksionis (bukan sekadar metrik hijau): cek apakah tipografi, depth, spacing, custom controls, dan micro-interaction sudah berkelas flagship. Bila terasa masih datar/standar atau butuh komponen kaya fitur (chart, tabel, motion, popover/drawer/toast), kamu bebas penuh memasang library via `sandbox_install_packages` lalu polish sebelum screenshot `after`."
+            } else {
+                ""
+            }
             val resultJson = JSONObject()
                 .put("ok", true)
                 .put("phase", phase)
@@ -495,6 +506,11 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                 .put("hasVisualOrRuntimeIssues", hasIssues)
                 .put("qaAuditHeadline", qaAuditHeadline)
                 .put("captures", metricsArr)
+                .apply {
+                    if (critiqueDirective.isNotBlank()) {
+                        put("perfectionistVisualDirective", critiqueDirective)
+                    }
+                }
                 .put("summary", "$phaseBadge ${res.captures.size} viewport WebP (${totalBytes / 1024} KB) • $qaAuditHeadline${matchedSummary?.let { " • $it" }.orEmpty()}")
             AgentToolResult(true, resultJson, multimodalList)
         }
@@ -738,6 +754,8 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                 .put("horizontalOverflowPx", res.horizontalOverflowPx)
                 .put("wcagContrastIssueCount", res.wcagContrastIssueCount)
                 .put("placeholderTextCount", res.placeholderTextCount)
+                .put("rawHtmlControlCount", res.rawHtmlControlCount)
+                .put("hasCustomScrollbar", res.hasCustomScrollbar)
                 .put("clsScore", res.clsScore)
                 .put("loadTimeMs", res.loadTimeMs)
                 .put("domAuditWarnings", JSONArray(res.domAuditWarnings))
