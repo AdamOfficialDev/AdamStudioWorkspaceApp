@@ -55,13 +55,24 @@ internal object GeminiSubAgentRunner {
     )
 
     val QA_VERIFY_TOOLS = setOf("workspace_verify_project", "sandbox_check_project")
-    val WORKER_WRITE_TOOLS = setOf("workspace_write_file", "workspace_patch_file", "workspace_verify_project")
+    val WORKER_WRITE_TOOLS = setOf(
+        "workspace_write_file",
+        "workspace_write_files",
+        "workspace_patch_file",
+        "workspace_patch_files",
+        "workspace_delete_file",
+        "workspace_verify_project",
+    )
 
     fun allowedToolsForRole(role: String, daytonaActive: Boolean = false): Set<String> = when (role.trim().lowercase()) {
         "qa_reviewer", "architect_planner" ->
             SUBAGENT_ALLOWED_TOOLS + setOf("workspace_verify_project") + if (daytonaActive) setOf("sandbox_check_project") else emptySet()
         "worker_implementer" ->
-            SUBAGENT_ALLOWED_TOOLS + WORKER_WRITE_TOOLS
+            SUBAGENT_ALLOWED_TOOLS + WORKER_WRITE_TOOLS + if (daytonaActive) {
+                setOf("sandbox_check_project", "sandbox_run_command", "sandbox_read_logs", "sandbox_install_packages")
+            } else {
+                emptySet()
+            }
         else -> SUBAGENT_ALLOWED_TOOLS
     }
 
@@ -82,11 +93,12 @@ internal object GeminiSubAgentRunner {
         daytonaActive: Boolean = hasDaytonaLogs,
     ): JSONArray {
         val allowedSet = allowedToolsForRole(role, daytonaActive)
+        val exposeGitHub = hasGitHubTools && !daytonaActive
         val allowedDecls = buildList {
             addAll(buildCodeIntelDeclarations())
             addAll(buildWorkspaceDeclarations(daytonaActive = daytonaActive))
             addAll(buildWebResearchDeclarations())
-            if (hasGitHubTools) addAll(buildGitHubDeclarations())
+            if (exposeGitHub) addAll(buildGitHubDeclarations())
             if (hasDaytonaLogs || daytonaActive) addAll(buildDaytonaDeclarations())
         }.filter { decl ->
             decl.optString("name") in allowedSet
@@ -94,6 +106,23 @@ internal object GeminiSubAgentRunner {
         return JSONArray().apply {
             allowedDecls.forEach { put(it) }
         }
+    }
+
+    internal fun collectWriteTargetPaths(toolName: String, args: JSONObject): List<String> = when (toolName) {
+        "workspace_write_file", "workspace_patch_file", "workspace_delete_file" -> {
+            val p = WorkspaceEngine.normalizeWorkspacePath(args.optString("path"))
+            if (p.isNotBlank()) listOf(p) else emptyList()
+        }
+        "workspace_write_files", "workspace_patch_files" -> {
+            val arr = args.optJSONArray("files") ?: return emptyList()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val p = WorkspaceEngine.normalizeWorkspacePath(arr.optJSONObject(i)?.optString("path").orEmpty())
+                    if (p.isNotBlank()) add(p)
+                }
+            }
+        }
+        else -> emptyList()
     }
 
     internal fun isPathWithinScope(rawPath: String, cleanScope: List<String>): Boolean {
@@ -212,8 +241,8 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
     var subWorkingWs = workspace.copy()
     val stagedFiles = linkedSetOf<String>()
     val isWorkerRole = normRole == "worker_implementer"
-    val hasGitHubTools = githubProject != null && githubProject.agenticToolsEnabled
     val daytonaActive = settings.daytonaApiKey.isNotBlank()
+    val hasGitHubTools = githubProject != null && githubProject.agenticToolsEnabled && !daytonaActive
     val hasDaytonaLogs = daytonaActive && !subWorkingWs.daytonaSandboxId.isNullOrBlank()
     val allowedToolSet = GeminiSubAgentRunner.allowedToolsForRole(normRole, daytonaActive = daytonaActive)
     val declarations = GeminiSubAgentRunner.buildSubAgentAllowedDeclarationsForRole(
@@ -264,7 +293,17 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
     val citedFiles = linkedSetOf<String>()
     val toolFindings = mutableListOf<String>()
     val readCache = HashMap<String, JSONObject>()
-    val subMutatingTools = if (isWorkerRole) setOf("workspace_write_file", "workspace_patch_file") else emptySet()
+    val subMutatingTools = if (isWorkerRole) {
+        setOf(
+            "workspace_write_file",
+            "workspace_write_files",
+            "workspace_patch_file",
+            "workspace_patch_files",
+            "workspace_delete_file",
+        ) + if (daytonaActive) setOf("sandbox_run_command", "sandbox_install_packages") else emptySet()
+    } else {
+        emptySet()
+    }
     val doomLoopTracker = AgentDoomLoopTracker(mutatingTools = subMutatingTools)
     val toolTurnIndexPairs = mutableListOf<Pair<Int, Int>>()
     val reportBuffer = StringBuilder()
@@ -389,10 +428,20 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
         val batchPreps = result.functionCalls.map { fc ->
             coroutineContext.ensureActive()
             val blockedByRole = fc.name !in allowedToolSet
-            val scopeError: String? = if (!blockedByRole && isWorkerRole && fc.name in setOf("workspace_write_file", "workspace_patch_file")) {
-                val targetPath = WorkspaceEngine.normalizeWorkspacePath(fc.args.optString("path"))
-                if (!GeminiSubAgentRunner.isPathWithinScope(targetPath, cleanScope)) {
-                    "Sub-agent worker_implementer diblokir: path '$targetPath' berada di luar scopePaths (${cleanScope.joinToString(", ")})."
+            val scopeError: String? = if (!blockedByRole && isWorkerRole && fc.name in setOf(
+                    "workspace_write_file",
+                    "workspace_write_files",
+                    "workspace_patch_file",
+                    "workspace_patch_files",
+                    "workspace_delete_file",
+                )
+            ) {
+                val targetPaths = GeminiSubAgentRunner.collectWriteTargetPaths(fc.name, fc.args)
+                val outside = targetPaths.firstOrNull { !GeminiSubAgentRunner.isPathWithinScope(it, cleanScope) }
+                if (targetPaths.isEmpty()) {
+                    "Sub-agent worker_implementer diblokir: tidak ada target path valid pada `${fc.name}`."
+                } else if (outside != null) {
+                    "Sub-agent worker_implementer diblokir: path '$outside' berada di luar scopePaths (${cleanScope.joinToString(", ")})."
                 } else {
                     null
                 }
@@ -515,7 +564,8 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
         if (abortedByDoomLoop) break
     }
 
-    if (isWorkerRole && stagedFiles.isNotEmpty()) {
+    val wsUpdated = isWorkerRole && (stagedFiles.isNotEmpty() || subWorkingWs != workspace)
+    if (wsUpdated) {
         onWorkspaceUpdate(subWorkingWs)
     }
 
@@ -555,6 +605,7 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
         .put("citedFiles", JSONArray(citedList))
         .put("stagedFiles", JSONArray(stagedList))
         .put("stagedFileCount", stagedList.size)
+        .put("workspaceUpdated", wsUpdated)
         .put("report", reportText)
         .apply {
             if (!lastError.isNullOrBlank()) put("error", lastError)
@@ -641,11 +692,30 @@ private suspend fun GeminiEngine.executeSubAgentCall(
                 onPlan = { /* Sub-agent never mutates plan */ },
                 onStatus = { msg -> onStatus("Sub-agent [$normRole]: $msg") },
             )
-            if (isWorkerRole && res.ok && fc.name in setOf("workspace_write_file", "workspace_patch_file")) {
-                val p = WorkspaceEngine.normalizeWorkspacePath(fc.args.optString("path"))
-                if (p.isNotBlank()) {
-                    stagedFiles.add(p)
-                    readCache.clear()
+            if (isWorkerRole && res.ok) {
+                when (fc.name) {
+                    "workspace_write_file", "workspace_patch_file", "workspace_delete_file" -> {
+                        val p = WorkspaceEngine.normalizeWorkspacePath(fc.args.optString("path"))
+                        if (p.isNotBlank()) {
+                            stagedFiles.add(p)
+                            readCache.clear()
+                        }
+                    }
+                    "workspace_write_files", "workspace_patch_files" -> {
+                        val paths = GeminiSubAgentRunner.collectWriteTargetPaths(fc.name, fc.args)
+                        if (paths.isNotEmpty()) {
+                            stagedFiles.addAll(paths)
+                            readCache.clear()
+                        }
+                    }
+                    "sandbox_install_packages" -> {
+                        val m = WorkspaceEngine.normalizeWorkspacePath(res.json.optString("manifestPath"))
+                        if (m.isNotBlank()) stagedFiles.add(m)
+                        readCache.clear()
+                    }
+                    "sandbox_run_command" -> {
+                        if (res.json.optInt("syncedFromVm", 0) > 0) readCache.clear()
+                    }
                 }
             }
             res

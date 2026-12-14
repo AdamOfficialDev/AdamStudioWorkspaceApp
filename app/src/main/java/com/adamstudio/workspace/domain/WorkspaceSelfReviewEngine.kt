@@ -39,7 +39,7 @@ object WorkspaceSelfReviewEngine {
         """(?i)(?:(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+)?(/(?:api|v[1-9]\d*|auth|health|graphql)(?:/[A-Za-z0-9_:${'$'}{}.,-]+)*)"""
     )
     private val codeFileRegex = Regex("""\.(tsx?|jsx?|mts|cts|mjs|cjs)$""", RegexOption.IGNORE_CASE)
-    private val moduleFolderRegex = Regex("""^(?:src/|app/)?(components|hooks|pages|routes|controllers|services|middleware|utils|lib|context|store)/.+\.(tsx?|jsx?|ts|js|mjs|py)$""", RegexOption.IGNORE_CASE)
+    private val moduleFolderRegex = Regex("""^(?:(?:frontend|client|web|app|backend|server|api)/)?(?:src/|app/)?(components|hooks|pages|routes|controllers|services|middleware|utils|lib|context|store)/.+\.(tsx?|jsx?|ts|js|mjs|py)$""", RegexOption.IGNORE_CASE)
     private val frameworkEntryRegex = Regex("""(^|/)(layout|page|loading|error|not-found|route|middleware|__init__|main|server|app)\.(tsx?|jsx?|mjs|py)$""", RegexOption.IGNORE_CASE)
     private val testFileRegex = Regex("""(\.test\.|\.spec\.|/__tests__/|test_[^/]+\.py$|_test\.py$)""", RegexOption.IGNORE_CASE)
     private val pythonThirdPartyHintRegex = Regex("""^\s*(?:from|import)\s+([A-Za-z_][A-Za-z0-9_]*)""")
@@ -132,47 +132,78 @@ object WorkspaceSelfReviewEngine {
             }
         }
 
-        // 4. package.json / requirements.txt dependency coverage & import graph for orphan detection
-        val declaredDeps = mutableSetOf<String>()
-        val hasPkgJson = files.containsKey("package.json")
-        if (hasPkgJson) {
-            runCatching {
-                val pkgObj = Json.parseToJsonElement(files["package.json"]!!.content) as? JsonObject
-                listOf("dependencies", "devDependencies", "peerDependencies").forEach { sec ->
-                    (pkgObj?.get(sec) as? JsonObject)?.keys?.forEach { declaredDeps.add(it) }
+        // 4. package.json / requirements.txt dependency coverage (multi-folder/monorepo aware) & import graph
+        val nodeDepsByRoot = linkedMapOf<String, Set<String>>()
+        val allDeclaredNodeDeps = mutableSetOf<String>()
+        files.entries
+            .filter { (p, _) -> p == "package.json" || (p.endsWith("/package.json") && p.count { it == '/' } == 1) }
+            .forEach { (pkgPath, wf) ->
+                val root = if (pkgPath == "package.json") "." else pkgPath.substringBefore('/')
+                val deps = mutableSetOf<String>()
+                runCatching {
+                    val pkgObj = Json.parseToJsonElement(wf.content) as? JsonObject
+                    listOf("dependencies", "devDependencies", "peerDependencies").forEach { sec ->
+                        (pkgObj?.get(sec) as? JsonObject)?.keys?.forEach { dep ->
+                            deps.add(dep)
+                            allDeclaredNodeDeps.add(dep)
+                        }
+                    }
                 }
+                nodeDepsByRoot[root] = deps
             }
-        }
-        val hasReqTxt = files.containsKey("requirements.txt")
-        val declaredPyDeps = mutableSetOf<String>()
-        if (hasReqTxt) {
-            files["requirements.txt"]!!.content.lineSequence().forEach { ln ->
-                val clean = ln.substringBefore('#').trim()
-                if (clean.isNotEmpty()) {
-                    val pkgName = clean.split(Regex("[=<>!~\\[]"), limit = 2).first().trim().lowercase().replace('-', '_')
-                    if (pkgName.isNotEmpty()) declaredPyDeps.add(pkgName)
+        val hasAnyPkgJson = nodeDepsByRoot.isNotEmpty() || allKnownPaths.any { it == "package.json" || (it.endsWith("/package.json") && it.count { ch -> ch == '/' } == 1) }
+
+        val pyDepsByRoot = linkedMapOf<String, Set<String>>()
+        files.entries
+            .filter { (p, _) -> p == "requirements.txt" || (p.endsWith("/requirements.txt") && p.count { it == '/' } == 1) }
+            .forEach { (reqPath, wf) ->
+                val root = if (reqPath == "requirements.txt") "." else reqPath.substringBefore('/')
+                val deps = mutableSetOf<String>()
+                wf.content.lineSequence().forEach { ln ->
+                    val clean = ln.substringBefore('#').trim()
+                    if (clean.isNotEmpty()) {
+                        val pkgName = clean.split(Regex("[=<>!~\\[]"), limit = 2).first().trim().lowercase().replace('-', '_')
+                        if (pkgName.isNotEmpty()) deps.add(pkgName)
+                    }
                 }
+                pyDepsByRoot[root] = deps
             }
-        }
 
         val missingDepsSet = linkedSetOf<String>()
         val incomingEdges = HashMap<String, Int>()
-        val fileKeys = files.keys
         val uiWithNetworkOrForm = mutableListOf<Pair<String, String>>()
+
+        fun resolveNodeDepsForFile(filePath: String): Set<String>? {
+            val topDir = if ('/' in filePath) filePath.substringBefore('/') else "."
+            return nodeDepsByRoot[topDir] ?: nodeDepsByRoot["."]
+        }
+
+        fun resolvePyDepsForFile(filePath: String): Set<String>? {
+            val topDir = if ('/' in filePath) filePath.substringBefore('/') else "."
+            return pyDepsByRoot[topDir] ?: pyDepsByRoot["."]
+        }
 
         for ((path, wf) in files) {
             val isTest = testFileRegex.containsMatchIn(path)
             if (path.endsWith(".py", true)) {
-                val pyBaseDirs = files.keys.filter { it.endsWith(".py", true) }
-                    .map { it.substringBefore('/').removeSuffix(".py").lowercase() }.toSet()
+                val pyTopDir = if ('/' in path) path.substringBefore('/') else null
+                val pyBaseDirs = allKnownPaths.filter { it.endsWith(".py", true) }
+                    .flatMap { p ->
+                        val rel = if (pyTopDir != null && p.startsWith("$pyTopDir/")) p.removePrefix("$pyTopDir/") else p
+                        listOf(
+                            p.substringBefore('/').removeSuffix(".py").lowercase(),
+                            rel.substringBefore('/').removeSuffix(".py").lowercase(),
+                        )
+                    }.toSet()
+                val declaredPyForFile = resolvePyDepsForFile(path)
                 wf.content.lineSequence().forEach { ln ->
                     val pm = pythonThirdPartyHintRegex.find(ln) ?: return@forEach
                     val mod = pm.groupValues[1].trim()
                     val modNorm = mod.lowercase()
-                    if (hasReqTxt && !isTest && modNorm !in pythonStdlibAndLocalSkip && modNorm !in pyBaseDirs && modNorm !in declaredPyDeps) {
+                    if (declaredPyForFile != null && !isTest && modNorm !in pythonStdlibAndLocalSkip && modNorm !in pyBaseDirs && modNorm !in declaredPyForFile) {
                         missingDepsSet.add(mod)
                     }
-                    files.keys.filter { it.endsWith(".py", true) && it != path && it.contains(mod, ignoreCase = true) }.forEach { target ->
+                    allKnownPaths.filter { it.endsWith(".py", true) && it != path && it.contains(mod, ignoreCase = true) }.forEach { target ->
                         incomingEdges[target] = (incomingEdges[target] ?: 0) + 1
                     }
                 }
@@ -183,17 +214,18 @@ object WorkspaceSelfReviewEngine {
                 uiWithNetworkOrForm.add(path to wf.content)
             }
 
+            val declaredForFile = resolveNodeDepsForFile(path)
             WorkspaceToolHelpers.importSpecifierRegex.findAll(wf.content).forEach { m ->
                 val spec = m.groupValues[1].ifBlank { m.groupValues[2] }.ifBlank { m.groupValues[3] }.trim()
                 if (spec.isBlank()) return@forEach
                 if (spec.startsWith(".") || spec.startsWith("@/")) {
-                    val resolved = WorkspaceToolHelpers.resolveWorkspaceImportPath(path, spec, fileKeys)
+                    val resolved = WorkspaceToolHelpers.resolveWorkspaceImportPath(path, spec, allKnownPaths)
                     if (resolved != null && resolved != path) {
                         incomingEdges[resolved] = (incomingEdges[resolved] ?: 0) + 1
                     }
-                } else if (hasPkgJson && !spec.startsWith("http://") && !spec.startsWith("https://") && !spec.startsWith("node:")) {
+                } else if (hasAnyPkgJson && declaredForFile != null && !spec.startsWith("http://") && !spec.startsWith("https://") && !spec.startsWith("node:")) {
                     val pkg = WorkspaceToolHelpers.extractPackageName(spec)
-                    if (pkg.isNotBlank() && pkg !in WorkspaceToolHelpers.nodeBuiltinModules && pkg !in declaredDeps) {
+                    if (pkg.isNotBlank() && pkg !in WorkspaceToolHelpers.nodeBuiltinModules && pkg !in declaredForFile) {
                         if (!isTest) missingDepsSet.add(pkg)
                     }
                 }
@@ -207,7 +239,7 @@ object WorkspaceSelfReviewEngine {
         }
 
         // 5. Unwired / orphan module detection under modular folders
-        val isNextJs = "next" in declaredDeps
+        val isNextJs = "next" in allDeclaredNodeDeps
         val unwiredModules = files.keys
             .filter { p ->
                 moduleFolderRegex.containsMatchIn(p) &&

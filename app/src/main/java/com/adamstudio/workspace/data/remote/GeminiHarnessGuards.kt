@@ -81,7 +81,7 @@ internal class AgentDoomLoopTracker(
         if (ok) {
             consecutiveFailuresBySig.remove(sig)
             totalFailuresBySig.remove(sig)
-            if (toolName in mutatingTools) {
+            if (isActionAwareMutatingToolCall(toolName, args, mutatingTools)) {
                 // Code state changed, so verify/check/e2e/edit failures & read counters from prior revision can reset cleanly
                 val keysToClear = consecutiveFailuresBySig.keys.filter { k ->
                     k.startsWith("workspace_verify_project::") ||
@@ -176,7 +176,7 @@ internal class AgentDoomLoopTracker(
         private val DEFAULT_MUTATING_TOOLS = setOf(
             "workspace_init_project", "workspace_write_file", "workspace_write_files",
             "workspace_patch_file", "workspace_patch_files", "workspace_delete_file", "workspace_rollback",
-            "sandbox_clone_github", "sandbox_run_command",
+            "sandbox_clone_github", "sandbox_run_command", "sandbox_install_packages",
         )
 
         private val HIGH_IMPACT_FAILURE_TOOLS = setOf(
@@ -188,6 +188,8 @@ internal class AgentDoomLoopTracker(
             "workspace_verify_project",
             "sandbox_check_project",
             "sandbox_run_command",
+            "sandbox_install_packages",
+            "sandbox_git",
             "sandbox_e2e_verify",
         )
 
@@ -776,6 +778,28 @@ internal class AgentWorkingScratchpad {
                     }
                 }
             }
+            "sandbox_install_packages" -> {
+                if (result.ok) {
+                    val manifest = result.json.optString("manifestPath").trim()
+                    if (manifest.isNotBlank()) touchedFiles[manifest] = "packages-installed"
+                }
+            }
+            "sandbox_env" -> {
+                if (result.ok && args.optString("action", "list").trim().lowercase() in setOf("set", "unset")) {
+                    val target = result.json.optString("targetFile", ".env").ifBlank { ".env" }
+                    touchedFiles[target] = "env-updated"
+                }
+            }
+            "sandbox_sync_vm" -> {
+                if (result.ok && args.optString("direction", "pull").trim().lowercase() == "pull") {
+                    result.json.optJSONArray("pulledPaths")?.let { arr ->
+                        for (i in 0 until arr.length()) {
+                            val p = com.adamstudio.workspace.domain.WorkspaceEngine.normalizeWorkspacePath(arr.optString(i))
+                            if (p.isNotBlank()) inspectedFiles[p] = "vm-pulled"
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -917,10 +941,13 @@ internal class BehavioralVerificationTracker {
     ) {
         val ok = result.ok
         val stagedArr = result.json.optJSONArray("stagedFiles")
-        val subAgentWroteFiles = ok && toolName == "delegate_subagent" && (stagedArr?.length() ?: 0) > 0
+        val subAgentWroteFiles = ok && toolName == "delegate_subagent" && (
+            (stagedArr?.length() ?: 0) > 0 || result.json.optBoolean("workspaceUpdated", false)
+            )
         if (ok && (
-                toolName in setOf("workspace_init_project", "workspace_write_file", "workspace_write_files", "workspace_patch_file", "workspace_patch_files") ||
+                toolName in setOf("workspace_init_project", "workspace_write_file", "workspace_write_files", "workspace_patch_file", "workspace_patch_files", "sandbox_install_packages") ||
                     (toolName == "workspace_rollback" && result.json.optBoolean("changed", false)) ||
+                    (toolName == "sandbox_sync_vm" && args.optString("direction", "pull").trim().lowercase() == "pull" && result.json.optInt("pulledCount", 0) > 0) ||
                     subAgentWroteFiles
                 )
         ) {
@@ -949,7 +976,7 @@ internal class BehavioralVerificationTracker {
                 mutatingTools = mutatingTools,
             )
         }
-        if (ok && (toolName in mutatingTools || subAgentWroteFiles)) {
+        if (ok && (isActionAwareMutatingToolCall(toolName, args, mutatingTools) || subAgentWroteFiles)) {
             testPassedInRun = false
             e2ePassedInRun = false
             hasSelfReviewBlockers = false
@@ -1006,12 +1033,18 @@ internal class BehavioralVerificationTracker {
     }
 
     fun hasRealTestScript(workspace: com.adamstudio.workspace.data.model.VirtualWorkspace?): Boolean {
-        val pkgRaw = workspace?.files?.get("package.json")?.content ?: return false
-        return runCatching {
-            val scripts = JSONObject(pkgRaw).optJSONObject("scripts") ?: return@runCatching false
-            val testScript = scripts.optString("test", "").trim()
-            testScript.isNotBlank() && !testScript.contains("no test specified", ignoreCase = true)
-        }.getOrDefault(false)
+        val files = workspace?.files ?: return false
+        return files.entries.any { (path, wf) ->
+            if (path == "package.json" || path.endsWith("/package.json")) {
+                runCatching {
+                    val scripts = JSONObject(wf.content).optJSONObject("scripts") ?: return@runCatching false
+                    val testScript = scripts.optString("test", "").trim()
+                    testScript.isNotBlank() && !testScript.contains("no test specified", ignoreCase = true)
+                }.getOrDefault(false)
+            } else {
+                false
+            }
+        }
     }
 
     fun missingGateRequirements(
@@ -1085,7 +1118,11 @@ internal object GranularReadCacheHelper {
                         if (p.isNotBlank()) out.add(p)
                     }
                 }
-                out
+                if (out.isEmpty() && result.json.optBoolean("workspaceUpdated", false)) {
+                    null
+                } else {
+                    out
+                }
             }
             "workspace_write_files", "workspace_patch_files" -> {
                 val out = linkedSetOf<String>()
@@ -1108,8 +1145,16 @@ internal object GranularReadCacheHelper {
                 }
                 out.ifEmpty { null }
             }
+            "sandbox_install_packages" -> {
+                val manifest = com.adamstudio.workspace.domain.WorkspaceEngine.normalizeWorkspacePath(
+                    result.json.optString("manifestPath"),
+                )
+                if (manifest.isNotBlank()) setOf(manifest) else null
+            }
             // Global mutators invalidate everything
-            "workspace_init_project", "workspace_rollback", "sandbox_clone_github", "sandbox_run_command", "project_memory_update" -> null
+            "workspace_init_project", "workspace_rollback", "sandbox_clone_github", "sandbox_run_command",
+            "sandbox_sync_vm", "sandbox_git", "sandbox_env", "sandbox_e2e_verify",
+            "sandbox_process_control", "sandbox_start_preview", "project_memory_update" -> null
             else -> emptySet()
         }
     }

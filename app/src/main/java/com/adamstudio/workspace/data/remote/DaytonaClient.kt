@@ -19,6 +19,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
@@ -931,6 +932,94 @@ class DaytonaClient(
         scrollPercent = scrollPercent,
         captureScope = captureScope,
         actions = actions,
+        apiKey = apiKey,
+        apiUrl = apiUrl,
+    )
+
+    suspend fun manageSandboxEnv(
+        sandboxId: String?,
+        projectId: String = "",
+        action: String,
+        targetFile: String = ".env",
+        vars: Map<String, String> = emptyMap(),
+        keys: List<String> = emptyList(),
+        apiKey: String,
+        apiUrl: String? = null,
+    ): Result<JSONObject> = manageSandboxEnvImpl(
+        sandboxId = sandboxId,
+        projectId = projectId,
+        action = action,
+        targetFile = targetFile,
+        vars = vars,
+        keys = keys,
+        apiKey = apiKey,
+        apiUrl = apiUrl,
+    )
+
+    suspend fun installPackagesInSandbox(
+        sandboxId: String?,
+        projectId: String = "",
+        manager: String,
+        packages: List<String>,
+        dev: Boolean = false,
+        subdir: String = "",
+        apiKey: String,
+        apiUrl: String? = null,
+    ): Result<JSONObject> = installPackagesInSandboxImpl(
+        sandboxId = sandboxId,
+        projectId = projectId,
+        manager = manager,
+        packages = packages,
+        dev = dev,
+        subdir = subdir,
+        apiKey = apiKey,
+        apiUrl = apiUrl,
+    )
+
+    suspend fun runSandboxGit(
+        sandboxId: String?,
+        projectId: String = "",
+        action: String,
+        branch: String = "",
+        create: Boolean = false,
+        message: String = "",
+        paths: List<String> = emptyList(),
+        remote: String = "origin",
+        limit: Int = 10,
+        githubToken: String = "",
+        apiKey: String,
+        apiUrl: String? = null,
+    ): Result<JSONObject> = runSandboxGitImpl(
+        sandboxId = sandboxId,
+        projectId = projectId,
+        action = action,
+        branch = branch,
+        create = create,
+        message = message,
+        paths = paths,
+        remote = remote,
+        limit = limit,
+        githubToken = githubToken,
+        apiKey = apiKey,
+        apiUrl = apiUrl,
+    )
+
+    suspend fun inspectSqliteDb(
+        sandboxId: String?,
+        projectId: String = "",
+        action: String,
+        dbPath: String = "",
+        sql: String = "",
+        maxRows: Int = 50,
+        apiKey: String,
+        apiUrl: String? = null,
+    ): Result<JSONObject> = inspectSqliteDbImpl(
+        sandboxId = sandboxId,
+        projectId = projectId,
+        action = action,
+        dbPath = dbPath,
+        sql = sql,
+        maxRows = maxRows,
         apiKey = apiKey,
         apiUrl = apiUrl,
     )

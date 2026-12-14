@@ -72,6 +72,51 @@ object WorkspaceEngine {
             ?: keys.first()
     }
 
+    fun detectAllNodeRootDirs(
+        files: Map<String, WorkspaceFile>,
+        vmFileTree: List<String> = emptyList(),
+    ): List<String> {
+        val allPaths = (files.keys + vmFileTree)
+            .map { normalizeWorkspacePath(it) }
+            .filter { it.isNotBlank() }
+            .toSet()
+        val roots = linkedSetOf<String>()
+        if ("package.json" in allPaths) roots.add(".")
+        val preferredOrder = listOf("frontend", "client", "web", "app", "backend", "server", "api")
+        preferredOrder.forEach { dir ->
+            if ("$dir/package.json" in allPaths) roots.add(dir)
+        }
+        allPaths.filter { p ->
+            p.endsWith("/package.json") && p.count { ch -> ch == '/' } == 1
+        }.map { it.substringBefore('/') }
+            .sorted()
+            .forEach { roots.add(it) }
+        return roots.toList()
+    }
+
+    fun detectAllPythonRootDirs(
+        files: Map<String, WorkspaceFile>,
+        vmFileTree: List<String> = emptyList(),
+    ): List<String> {
+        val allPaths = (files.keys + vmFileTree)
+            .map { normalizeWorkspacePath(it) }
+            .filter { it.isNotBlank() }
+            .toSet()
+        val roots = linkedSetOf<String>()
+        if ("requirements.txt" in allPaths || "pyproject.toml" in allPaths) roots.add(".")
+        val preferredOrder = listOf("backend", "server", "api", "app")
+        preferredOrder.forEach { dir ->
+            if ("$dir/requirements.txt" in allPaths || "$dir/pyproject.toml" in allPaths) roots.add(dir)
+        }
+        allPaths.filter { p ->
+            p.count { ch -> ch == '/' } == 1 &&
+                (p.endsWith("/requirements.txt") || p.endsWith("/pyproject.toml"))
+        }.map { it.substringBefore('/') }
+            .sorted()
+            .forEach { roots.add(it) }
+        return roots.toList()
+    }
+
     fun detectPrimaryNodeRootDir(files: Map<String, WorkspaceFile>): String? {
         if (files.containsKey("package.json")) return "."
         val preferredSubfolders = listOf("frontend", "client", "web", "app")

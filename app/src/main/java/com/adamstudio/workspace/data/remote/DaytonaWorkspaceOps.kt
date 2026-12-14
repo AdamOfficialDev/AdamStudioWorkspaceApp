@@ -151,6 +151,25 @@ internal fun pickVmSyncSentinels(paths: Iterable<String>): List<String> {
     return out.toList()
 }
 
+internal data class DaytonaSyncOutcome(
+    val toolboxBaseUrl: String,
+    val deltaPaths: List<String>,
+    val deletedPathsCount: Int,
+)
+
+private val SERVER_OR_CONFIG_PATH_RX = Regex(
+    """^(?:server|backend|api)/|\.(?:py|mjs|cjs)$|(^|/)package\.json$|(^|/)\.env|^vite\.config|^next\.config|^tsconfig""",
+    RegexOption.IGNORE_CASE,
+)
+
+internal fun touchesBackendOrServerConfig(
+    paths: List<String>,
+    deletedPaths: List<String> = emptyList(),
+): Boolean = (paths + deletedPaths).any { raw ->
+    val clean = raw.replace('\\', '/').trimStart('/')
+    clean.isNotBlank() && SERVER_OR_CONFIG_PATH_RX.containsMatchIn(clean)
+}
+
 internal suspend fun DaytonaClient.syncFilesImpl(
     sandboxId: String,
     toolboxBaseUrl: String? = null,
@@ -162,7 +181,31 @@ internal suspend fun DaytonaClient.syncFilesImpl(
     forceFull: Boolean = false,
     apiKey: String,
     apiUrl: String? = null,
-): String {
+): String = syncFilesWithOutcomeImpl(
+    sandboxId = sandboxId,
+    toolboxBaseUrl = toolboxBaseUrl,
+    files = files,
+    deletedPaths = deletedPaths,
+    allowEmpty = allowEmpty,
+    appDir = appDir,
+    projectId = projectId,
+    forceFull = forceFull,
+    apiKey = apiKey,
+    apiUrl = apiUrl,
+).toolboxBaseUrl
+
+internal suspend fun DaytonaClient.syncFilesWithOutcomeImpl(
+    sandboxId: String,
+    toolboxBaseUrl: String? = null,
+    files: List<Pair<String, String>>,
+    deletedPaths: List<String> = emptyList(),
+    allowEmpty: Boolean = false,
+    appDir: String = "\$HOME/adam-app",
+    projectId: String = "",
+    forceFull: Boolean = false,
+    apiKey: String,
+    apiUrl: String? = null,
+): DaytonaSyncOutcome {
     val explicitDeleted = deletedPaths.map { it.replace('\\', '/').trimStart('/') }.filter { it.isNotBlank() && !it.contains("..") }
     if (files.isEmpty() && explicitDeleted.isEmpty() && !allowEmpty) {
         throw IllegalStateException("Tidak ada file untuk disinkronkan ke Daytona.")
@@ -244,7 +287,8 @@ internal suspend fun DaytonaClient.syncFilesImpl(
 
     if (deltaFiles.isEmpty() && delClean.isEmpty()) {
         syncedFileHashes[sandboxId] = projectId to nextHashes
-        return lastTb ?: resolveToolboxBaseUrl(sandboxId, apiKey, apiUrl)
+        val tbOut = lastTb ?: resolveToolboxBaseUrl(sandboxId, apiKey, apiUrl)
+        return DaytonaSyncOutcome(tbOut, emptyList(), 0)
     }
 
     val needPrep = forceFull || syncedFileHashes[sandboxId]?.first != projectId
@@ -410,7 +454,12 @@ for it in items:
         if (res.exitCode != 0) throw IllegalStateException("Gagal sync ke Daytona: ${res.output}")
     }
     syncedFileHashes[sandboxId] = projectId to nextHashes
-    return lastTb ?: resolveToolboxBaseUrl(sandboxId, apiKey, apiUrl)
+    val tbOut = lastTb ?: resolveToolboxBaseUrl(sandboxId, apiKey, apiUrl)
+    return DaytonaSyncOutcome(
+        toolboxBaseUrl = tbOut,
+        deltaPaths = deltaFiles.map { it.first },
+        deletedPathsCount = delClean.size,
+    )
 }
 
 internal suspend fun DaytonaClient.getPreviewUrlImpl(

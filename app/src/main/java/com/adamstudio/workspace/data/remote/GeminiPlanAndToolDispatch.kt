@@ -62,6 +62,86 @@ internal fun buildVmBundleStatsSnippet(): String {
     return "node -e \"$js\" 2>/dev/null || true"
 }
 
+internal fun sanitizeVmSubdir(raw: String): String? {
+    val clean = raw.trim().replace('\\', '/').trim('/')
+    if (clean.isEmpty() || clean == ".") return "."
+    if (clean.split('/').any { it == ".." || it.isBlank() }) return null
+    if (!Regex("""^[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*$""").matches(clean)) return null
+    return clean
+}
+
+internal fun buildPolyglotVmCheckCommand(
+    nodeRoots: List<String>,
+    pythonRoots: List<String>,
+    checkType: String = "all",
+    subdirFilter: String? = null,
+    customCmd: String = "",
+    okMarker: String = "__ADAM_CHECK_OK__",
+): String {
+    val pathBootstrap = "export PATH=\"/usr/local/bin:\${'$'}HOME/.local/bin:\${'$'}PATH\"; " +
+        "if ! command -v node >/dev/null 2>&1 && [ -s \"\${'$'}HOME/.nvm/nvm.sh\" ]; then . \"\${'$'}HOME/.nvm/nvm.sh\" >/dev/null 2>&1 || true; fi"
+    if (customCmd.isNotBlank()) {
+        val cdSuffix = if (!subdirFilter.isNullOrBlank() && subdirFilter != ".") "/$subdirFilter" else ""
+        return "$pathBootstrap\ncd \"\${'$'}HOME/adam-app$cdSuffix\" && { $customCmd; } 2>&1"
+    }
+
+    val runTsc = checkType == "all" || checkType == "typecheck"
+    val runLint = checkType == "all" || checkType == "lint"
+    val runBuild = checkType == "all" || checkType == "build"
+    val runTest = checkType == "test"
+
+    val effNodeRoots = if (!subdirFilter.isNullOrBlank() && subdirFilter != ".") {
+        val exact = nodeRoots.filter { it == subdirFilter }
+        if (exact.isNotEmpty()) exact else if (pythonRoots.none { it == subdirFilter }) listOf(subdirFilter) else emptyList()
+    } else {
+        nodeRoots
+    }
+    val effPyRoots = if (!subdirFilter.isNullOrBlank() && subdirFilter != ".") {
+        pythonRoots.filter { it == subdirFilter }
+    } else {
+        pythonRoots
+    }
+
+    return buildString {
+        appendLine(pathBootstrap)
+        effNodeRoots.forEach { rootDir ->
+            val targetExpr = if (rootDir == ".") "\"\${'$'}HOME/adam-app\"" else "\"\${'$'}HOME/adam-app/$rootDir\""
+            appendLine("if [ -f $targetExpr/package.json ]; then (")
+            appendLine("  echo \"=== NODE CHECK [$rootDir] ===\"")
+            appendLine("  cd $targetExpr || exit 1")
+            appendLine(buildVmNpmSyncSnippet())
+            if (runTsc) {
+                appendLine("  if [ -f tsconfig.app.json ] && [ -x ./node_modules/.bin/tsc ]; then ./node_modules/.bin/tsc -p tsconfig.app.json --noEmit 2>&1 || exit 2; if [ -f tsconfig.node.json ]; then ./node_modules/.bin/tsc -p tsconfig.node.json --noEmit 2>&1 || exit 2; fi; elif [ -f tsconfig.json ] && [ -x ./node_modules/.bin/tsc ]; then ./node_modules/.bin/tsc --noEmit 2>&1 || exit 2; fi")
+            }
+            if (runLint) {
+                appendLine("  if [ -x ./node_modules/.bin/eslint ] && ls eslint.config.* .eslintrc* >/dev/null 2>&1; then ./node_modules/.bin/eslint . --quiet --format unix 2>&1 || exit 4; elif node -e \"const p=JSON.parse(require('fs').readFileSync('package.json','utf8'));process.exit(p.scripts&&p.scripts.lint?0:1)\" 2>/dev/null; then npm run lint 2>&1 || exit 4; fi")
+            }
+            if (runBuild) {
+                appendLine("  if node -e \"const p=JSON.parse(require('fs').readFileSync('package.json','utf8'));process.exit(p.scripts&&p.scripts.build?0:1)\" 2>/dev/null; then npm run build 2>&1 || exit 3; ${buildVmBundleStatsSnippet()}; fi")
+            }
+            if (runTest) {
+                appendLine("  if node -e \"const p=JSON.parse(require('fs').readFileSync('package.json','utf8'));process.exit(p.scripts&&p.scripts.test?0:1)\" 2>/dev/null; then CI=true npm test -- --watchAll=false --run 2>&1 || CI=true npm test 2>&1 || exit 5; else echo 'NO_TEST_SCRIPT'; fi")
+            }
+            appendLine(") || exit ${'$'}?; fi")
+        }
+        effPyRoots.forEach { pyDir ->
+            val targetExpr = if (pyDir == ".") "\"\${'$'}HOME/adam-app\"" else "\"\${'$'}HOME/adam-app/$pyDir\""
+            appendLine("if [ -f $targetExpr/requirements.txt ] || [ -f $targetExpr/pyproject.toml ]; then (")
+            appendLine("  echo \"=== PYTHON CHECK [$pyDir] ===\"")
+            appendLine("  cd $targetExpr || exit 1")
+            appendLine("  PY_BIN=\"\${'$'}([ -x .venv/bin/python ] && echo .venv/bin/python || command -v python3 || command -v python)\"")
+            if (runTsc || runLint || runBuild) {
+                appendLine("  if [ -n \"\${'$'}PY_BIN\" ]; then \"\${'$'}PY_BIN\" -m compileall -q . 2>&1 || exit 2; fi")
+            }
+            if (runTest) {
+                appendLine("  if [ -x .venv/bin/pytest ] || command -v pytest >/dev/null 2>&1; then ( .venv/bin/pytest -q 2>&1 || pytest -q 2>&1 ) || exit 5; else echo 'NO_PYTEST'; fi")
+            }
+            appendLine(") || exit ${'$'}?; fi")
+        }
+        appendLine("echo \"$okMarker\"")
+    }.trimIndent()
+}
+
 internal fun WorkspaceToolHelpers.ProductionBundleReport.toJson(): JSONObject = JSONObject()
     .put("available", available)
     .put("totalJsKb", totalJsKb)
@@ -887,7 +967,20 @@ internal suspend fun GeminiEngine.executeAgentTool(
 
         "workspace_patch_file" -> {
             val p = WorkspaceEngine.normalizeWorkspacePath(args.optString("path"))
-            val existing = ws.files[p]?.content ?: return AgentToolResult(false, JSONObject().put("error", "File $p tidak ditemukan di workspace."))
+            var existing = ws.files[p]?.content
+            if (existing == null && settings.daytonaApiKey.isNotBlank() && !ws.daytonaSandboxId.isNullOrBlank()) {
+                existing = daytonaClient.readFile(
+                    sandboxId = ws.daytonaSandboxId,
+                    filePath = p,
+                    startLine = 1,
+                    endLine = null,
+                    apiKey = settings.daytonaApiKey,
+                    apiUrl = settings.daytonaApiUrl,
+                ).getOrNull()?.first
+            }
+            if (existing == null) {
+                return AgentToolResult(false, JSONObject().put("error", "File $p tidak ditemukan di workspace maupun Daytona VM."))
+            }
             val patchesArr = args.optJSONArray("patches")
             val res = if (patchesArr != null && patchesArr.length() > 0) {
                 val hunks = (0 until patchesArr.length()).mapNotNull { idx ->
@@ -958,9 +1051,19 @@ internal suspend fun GeminiEngine.executeAgentTool(
                     skippedPaths.add(p)
                     continue
                 }
-                val existing = stagedEntries.lastOrNull { it.first == p }?.second ?: ws.files[p]?.content
+                var existing = stagedEntries.lastOrNull { it.first == p }?.second ?: ws.files[p]?.content
+                if (existing == null && settings.daytonaApiKey.isNotBlank() && !ws.daytonaSandboxId.isNullOrBlank()) {
+                    existing = daytonaClient.readFile(
+                        sandboxId = ws.daytonaSandboxId,
+                        filePath = p,
+                        startLine = 1,
+                        endLine = null,
+                        apiKey = settings.daytonaApiKey,
+                        apiUrl = settings.daytonaApiUrl,
+                    ).getOrNull()?.first
+                }
                 if (existing == null) {
-                    patchFailures.add("$p: file tidak ditemukan di workspace")
+                    patchFailures.add("$p: file tidak ditemukan di workspace maupun Daytona VM")
                     continue
                 }
                 val patchesArr = item.optJSONArray("patches")
@@ -1071,20 +1174,33 @@ internal suspend fun GeminiEngine.executeAgentTool(
             var workingWs = ws
             val (staticOk, reportMap) = WorkspaceToolHelpers.verifyWorkspaceProject(workingWs.files, daytonaActive = daytonaActive)
             val reportJson = JSONObject(reportMap)
-            val combinedIssues = mutableListOf<String>()
+            val rawStaticIssues = mutableListOf<String>()
             reportJson.optJSONArray("issues")?.let { arr ->
-                for (i in 0 until arr.length()) arr.optString(i).takeIf { it.isNotBlank() }?.let { combinedIssues.add(it) }
+                for (i in 0 until arr.length()) arr.optString(i).takeIf { it.isNotBlank() }?.let { rawStaticIssues.add(it) }
+            }
+            val softVmImportOrPkgIssues = mutableListOf<String>()
+            val hardStaticBlockers = mutableListOf<String>()
+            rawStaticIssues.forEach { msg ->
+                val isSoftImportMiss = msg.contains("yang tidak ada di workspace.", ignoreCase = true) ||
+                    msg.contains("tidak tersedia di bundle inti", ignoreCase = true)
+                if (daytonaActive && isSoftImportMiss) {
+                    softVmImportOrPkgIssues.add(msg)
+                } else {
+                    hardStaticBlockers.add(msg)
+                }
             }
             var warningCount = reportJson.optJSONArray("warnings")?.length() ?: 0
 
             var buildCheckPassed = true
+            var vmBuildRan = false
             var vmBuildOutput = ""
             var bundleReport = WorkspaceToolHelpers.ProductionBundleReport()
-            val primaryNodeDir = WorkspaceEngine.detectPrimaryNodeRootDir(workingWs.files)
-            val primaryPyDir = WorkspaceEngine.detectPrimaryPythonRootDir(workingWs.files)
-            val hasPkgOrReq = primaryNodeDir != null || primaryPyDir != null
-            if (staticOk && daytonaActive && hasPkgOrReq) {
-                onStatus("Menjalankan verifikasi typecheck, lint & build di Daytona VM…")
+            val nodeRoots = WorkspaceEngine.detectAllNodeRootDirs(workingWs.files, workingWs.vmFileTree)
+            val pythonRoots = WorkspaceEngine.detectAllPythonRootDirs(workingWs.files, workingWs.vmFileTree)
+            val hasPkgOrReq = nodeRoots.isNotEmpty() || pythonRoots.isNotEmpty()
+            if (hardStaticBlockers.isEmpty() && daytonaActive && hasPkgOrReq) {
+                vmBuildRan = true
+                onStatus("Menjalankan verifikasi poliglot typecheck, lint & build di Daytona VM…")
                 val runBuildRes = runCatching {
                     val sbId = daytonaClient.ensureSandbox(workingWs.daytonaSandboxId, workingWs.projectId.orEmpty(), settings.daytonaApiKey, settings.daytonaApiUrl).getOrThrow()
                     val filesToSync = WorkspaceEngine.scaffoldRunnableProjectFiles(workingWs.files, workingWs.plan?.title, port = workingWs.selectedPort)
@@ -1097,55 +1213,18 @@ internal suspend fun GeminiEngine.executeAgentTool(
                         apiKey = settings.daytonaApiKey,
                         apiUrl = settings.daytonaApiUrl,
                     )
-                    val pathBootstrap = "export PATH=\"/usr/local/bin:\${'$'}HOME/.local/bin:\${'$'}PATH\"; " +
-                        "if ! command -v node >/dev/null 2>&1 && [ -s \"\${'$'}HOME/.nvm/nvm.sh\" ]; then . \"\${'$'}HOME/.nvm/nvm.sh\" >/dev/null 2>&1 || true; fi"
-                    val verifyCwd = when {
-                        primaryNodeDir != null && primaryNodeDir != "." -> "\$HOME/adam-app/$primaryNodeDir"
-                        primaryNodeDir == null && primaryPyDir != null && primaryPyDir != "." -> "\$HOME/adam-app/$primaryPyDir"
-                        else -> "\$HOME/adam-app"
-                    }
-                    val verifyCmd = if (primaryNodeDir == null && primaryPyDir != null) {
-                        val safeCd = if (primaryPyDir == ".") "\${'$'}HOME/adam-app" else "\${'$'}HOME/adam-app/${primaryPyDir}"
-                        """
-$pathBootstrap
-cd "$safeCd"
-if command -v python3 >/dev/null 2>&1; then
-  python3 -m compileall -q . 2>&1 || exit 2
-fi
-echo "__ADAM_VERIFY_BUILD_OK__"
-""".trimIndent()
-                    } else {
-                        val safeCd = if (primaryNodeDir.isNullOrBlank() || primaryNodeDir == ".") "\${'$'}HOME/adam-app" else "\${'$'}HOME/adam-app/$primaryNodeDir"
-                        """
-$pathBootstrap
-cd "$safeCd"
-${buildVmNpmSyncSnippet()}
-if [ -f tsconfig.app.json ] && [ -x ./node_modules/.bin/tsc ]; then
-  ./node_modules/.bin/tsc -p tsconfig.app.json --noEmit 2>&1 || exit 2
-  if [ -f tsconfig.node.json ]; then
-    ./node_modules/.bin/tsc -p tsconfig.node.json --noEmit 2>&1 || exit 2
-  fi
-elif [ -f tsconfig.json ] && [ -x ./node_modules/.bin/tsc ]; then
-  ./node_modules/.bin/tsc --noEmit 2>&1 || exit 2
-fi
-if [ -x ./node_modules/.bin/eslint ] && ls eslint.config.* .eslintrc* >/dev/null 2>&1; then
-  ./node_modules/.bin/eslint . --quiet --format unix 2>&1 || exit 4
-elif node -e "const p=JSON.parse(require('fs').readFileSync('package.json','utf8'));process.exit(p.scripts&&p.scripts.lint?0:1)" 2>/dev/null; then
-  npm run lint 2>&1 || exit 4
-fi
-if node -e "const p=JSON.parse(require('fs').readFileSync('package.json','utf8'));process.exit(p.scripts&&p.scripts.build?0:1)" 2>/dev/null; then
-  npm run build 2>&1 || exit 3
-  ${buildVmBundleStatsSnippet()}
-fi
-echo "__ADAM_VERIFY_BUILD_OK__"
-""".trimIndent()
-                    }
+                    val verifyCmd = buildPolyglotVmCheckCommand(
+                        nodeRoots = nodeRoots,
+                        pythonRoots = pythonRoots,
+                        checkType = "all",
+                        okMarker = "__ADAM_VERIFY_BUILD_OK__",
+                    )
                     val exec = daytonaClient.execCommand(
                         sandboxId = sbId,
                         toolboxBaseUrl = tb,
                         command = verifyCmd,
-                        cwd = verifyCwd,
-                        timeoutSec = 180,
+                        cwd = "\$HOME/adam-app",
+                        timeoutSec = 240,
                         apiKey = settings.daytonaApiKey,
                         apiUrl = settings.daytonaApiUrl,
                     )
@@ -1189,17 +1268,32 @@ echo "__ADAM_VERIFY_BUILD_OK__"
                     if (exec.exitCode != 0 || !exec.output.contains("__ADAM_VERIFY_BUILD_OK__")) {
                         buildCheckPassed = false
                         val label = if (exec.exitCode == 4) "ESLint" else "tsc/build"
-                        combinedIssues.add("Daytona VM $label gagal (exit ${exec.exitCode}): ${vmBuildOutput.takeLast(500)}")
+                        hardStaticBlockers.add("Daytona VM $label gagal (exit ${exec.exitCode}): ${vmBuildOutput.takeLast(500)}")
                     }
                 }.onFailure { err ->
                     buildCheckPassed = false
-                    combinedIssues.add("Gagal menjalankan verifikasi build di Daytona VM: ${err.message ?: "error"}")
+                    hardStaticBlockers.add("Gagal menjalankan verifikasi build di Daytona VM: ${err.message ?: "error"}")
                 }
             }
 
-            val finalOk = staticOk && buildCheckPassed
+            val combinedIssues = mutableListOf<String>().apply { addAll(hardStaticBlockers) }
+            if (softVmImportOrPkgIssues.isNotEmpty()) {
+                if (vmBuildRan && buildCheckPassed) {
+                    val warnArr = reportJson.optJSONArray("warnings") ?: JSONArray().also { reportJson.put("warnings", it) }
+                    softVmImportOrPkgIssues.forEach { msg ->
+                        warnArr.put("$msg (terverifikasi lolos compiler VM)")
+                    }
+                    warningCount = warnArr.length()
+                } else {
+                    combinedIssues.addAll(softVmImportOrPkgIssues)
+                }
+            }
+
+            val finalOk = combinedIssues.isEmpty() && buildCheckPassed
             reportJson.put("ok", finalOk)
             reportJson.put("issues", JSONArray(combinedIssues))
+            reportJson.put("nodeRootsChecked", JSONArray(nodeRoots))
+            reportJson.put("pythonRootsChecked", JSONArray(pythonRoots))
             if (vmBuildOutput.isNotBlank()) {
                 reportJson.put("vmBuildOutput", vmBuildOutput)
             }
@@ -1235,7 +1329,7 @@ echo "__ADAM_VERIFY_BUILD_OK__"
             val warnSuffix = if (warningCount > 0) " ($warningCount catatan kualitas)" else ""
             val bundleSuffix = bundleReport.toCompactSummary().takeIf { it.isNotBlank() }?.let { " | $it" }.orEmpty()
             val summary = if (finalOk) {
-                if (daytonaActive && workingWs.files.containsKey("package.json")) {
+                if (vmBuildRan) {
                     "Verifikasi statis & build VM lolos$warnSuffix$bundleSuffix"
                 } else {
                     "Verifikasi statis lolos$warnSuffix"

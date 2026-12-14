@@ -27,8 +27,9 @@ internal suspend fun DaytonaClient.capturePreviewScreenshotsImpl(
         val safePort = port.coerceIn(1024, 65535)
         val cleanRoute = if (route.isBlank()) "/" else if (route.startsWith("/")) route else "/$route"
 
+        var syncOutcome: DaytonaSyncOutcome? = null
         if (files.isNotEmpty() || deletedPaths.isNotEmpty()) {
-            tb = syncFiles(
+            syncOutcome = syncFilesWithOutcomeImpl(
                 sandboxId = sbId,
                 toolboxBaseUrl = tb,
                 files = files,
@@ -38,9 +39,10 @@ internal suspend fun DaytonaClient.capturePreviewScreenshotsImpl(
                 apiKey = apiKey,
                 apiUrl = apiUrl,
             )
+            tb = syncOutcome.toolboxBaseUrl
         }
 
-        // Ensure local dev/preview server is listening on 127.0.0.1:$safePort before taking screenshots
+        // Ensure local dev/preview server is listening and fresh on 127.0.0.1:$safePort before taking screenshots
         val probeAliveCmd = """
 $DAYTONA_PATH_BOOTSTRAP
 if command -v curl >/dev/null 2>&1; then
@@ -51,10 +53,27 @@ elif command -v node >/dev/null 2>&1; then
 else
   echo "__DEAD__"
 fi
+HOST_MODE="${'$'}(cat "${'$'}HOME/adam-app/.adam-host/mode" 2>/dev/null || echo 'dev')"
+echo "__HOST_MODE__=${'$'}HOST_MODE"
 """.trimIndent()
         val probeRes = execCommand(sbId, tb, probeAliveCmd, timeoutSec = 20, apiKey = apiKey, apiUrl = apiUrl)
         tb = probeRes.toolboxBaseUrl
-        if (!probeRes.output.contains("__ALIVE__")) {
+        val serverAlive = probeRes.output.contains("__ALIVE__")
+        val hostMode = probeRes.output.lineSequence()
+            .firstOrNull { it.startsWith("__HOST_MODE__=") }
+            ?.removePrefix("__HOST_MODE__=")
+            ?.trim()
+            ?.lowercase()
+            ?: "dev"
+        val changedDeltaPaths = syncOutcome?.deltaPaths.orEmpty()
+        val hasChangedFiles = changedDeltaPaths.isNotEmpty() || (syncOutcome?.deletedPathsCount ?: 0) > 0
+        val needRebuildRestart = !serverAlive || (
+            hasChangedFiles && (
+                hostMode == "production" ||
+                    touchesBackendOrServerConfig(changedDeltaPaths, deletedPaths)
+                )
+            )
+        if (needRebuildRestart) {
             val deployRes = deployAndPreview(
                 sandboxId = sbId,
                 projectId = projectId,

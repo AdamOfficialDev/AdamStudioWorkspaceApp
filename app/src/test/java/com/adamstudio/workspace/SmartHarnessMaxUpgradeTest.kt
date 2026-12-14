@@ -80,8 +80,9 @@ class SmartHarnessMaxUpgradeTest {
     @Test
     fun hybridTsCodeIntelAndWarmPlaywrightConstantsAreWired() {
         assertEquals("v2", CODE_INTEL_VERSION)
-        assertEquals("ts-v1", TS_INTEL_VERSION)
+        assertEquals("ts-v2", TS_INTEL_VERSION)
         assertTrue(adamTsIntelJs.contains("createSourceFile"))
+        assertTrue(adamTsIntelJs.contains("apiEndpoints"))
         assertTrue(adamTsIntelJs.contains("typescript-ast"))
         assertTrue(JS_ACQUIRE_WARM_BROWSER.contains(".adam-pw-ws.json"))
         assertTrue(JS_ACQUIRE_WARM_BROWSER.contains("pw.chromium.connect"))

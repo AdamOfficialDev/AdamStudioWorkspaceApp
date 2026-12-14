@@ -44,6 +44,19 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
     return when (name) {
         "sandbox_clone_github" -> {
             if (settings.daytonaApiKey.isBlank()) return AgentToolResult(false, JSONObject().put("error", "DAYTONA_API_KEY belum diisi."))
+            val forceReset = args.optBoolean("forceReset", false)
+            if (!forceReset && ws.vmBacked && (ws.files.isNotEmpty() || ws.vmFileTree.isNotEmpty())) {
+                val existingTotal = maxOf(ws.vmTotalFiles, ws.vmFileTree.size, ws.files.size)
+                return AgentToolResult(
+                    true,
+                    JSONObject()
+                        .put("ok", true)
+                        .put("skipped", true)
+                        .put("sandboxId", ws.daytonaSandboxId.orEmpty())
+                        .put("totalFiles", existingTotal)
+                        .put("summary", "Repo sudah tersinkron di Daytona VM ($existingTotal file). Gunakan forceReset=true hanya jika ingin clone ulang."),
+                )
+            }
             val owner = args.optString("owner").ifBlank { githubProject?.owner.orEmpty() }
             val repo = args.optString("repo").ifBlank { githubProject?.repo.orEmpty() }
             val branch = args.optString("branch").ifBlank { githubProject?.branch ?: "main" }
@@ -82,14 +95,26 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
         "sandbox_run_command" -> {
             if (settings.daytonaApiKey.isBlank()) return AgentToolResult(false, JSONObject().put("error", "DAYTONA_API_KEY belum diisi."))
             val cmd = args.optString("command")
+            val rawCwd = args.optString("cwd", "").trim()
+            val cleanCwd = sanitizeVmSubdir(rawCwd)
+                ?: return AgentToolResult(
+                    false,
+                    JSONObject()
+                        .put("ok", false)
+                        .put("error", "Path cwd tidak valid: '$rawCwd'. Gunakan path relatif di dalam ~/adam-app.")
+                        .put("summary", "cwd tidak valid"),
+                )
+            val timeoutSec = args.optInt("timeoutSec", 120).coerceIn(10, 300)
+            val readOnlyCmd = isReadOnlySandboxCommand(cmd)
             onStatus("Menjalankan di Daytona VM: ${cmd.take(50)}…")
             val sbId = daytonaClient.ensureSandbox(ws.daytonaSandboxId, ws.projectId.orEmpty(), settings.daytonaApiKey, settings.daytonaApiUrl).getOrThrow()
-            val filesToSync = if (ws.files.isNotEmpty()) {
+            val shouldSyncBeforeRun = !readOnlyCmd || !ws.vmBacked || ws.deletedPaths.isNotEmpty()
+            val filesToSync = if (shouldSyncBeforeRun && ws.files.isNotEmpty()) {
                 WorkspaceEngine.scaffoldRunnableProjectFiles(ws.files, ws.plan?.title)
             } else {
                 emptyList()
             }
-            val tb = if (filesToSync.isNotEmpty() || ws.deletedPaths.isNotEmpty()) {
+            val tb = if (shouldSyncBeforeRun && (filesToSync.isNotEmpty() || ws.deletedPaths.isNotEmpty())) {
                 daytonaClient.syncFiles(
                     sandboxId = sbId,
                     files = filesToSync,
@@ -102,10 +127,29 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
             } else {
                 daytonaClient.resolveToolboxBaseUrl(sbId, settings.daytonaApiKey, settings.daytonaApiUrl)
             }
-            val exec = daytonaClient.execCommand(sbId, tb, cmd, cwd = "\$HOME/adam-app", apiKey = settings.daytonaApiKey, apiUrl = settings.daytonaApiUrl)
-            var nextWs = ws.copy(daytonaSandboxId = sbId, vmBacked = true)
+            val targetCwd = if (cleanCwd == ".") "\$HOME/adam-app" else "\$HOME/adam-app/$cleanCwd"
+            val wrappedCmd = buildString {
+                appendLine(DAYTONA_PATH_BOOTSTRAP)
+                appendLine("[ -d \"\$HOME/adam-app/.venv/bin\" ] && export PATH=\"\$HOME/adam-app/.venv/bin:\$PATH\"")
+                appendLine("[ -d .venv/bin ] && export PATH=\"\$PWD/.venv/bin:\$PATH\"")
+                append(cmd)
+            }
+            val exec = daytonaClient.execCommand(
+                sandboxId = sbId,
+                toolboxBaseUrl = tb,
+                command = wrappedCmd,
+                cwd = targetCwd,
+                timeoutSec = timeoutSec,
+                apiKey = settings.daytonaApiKey,
+                apiUrl = settings.daytonaApiUrl,
+            )
+            var nextWs = ws.copy(
+                daytonaSandboxId = sbId,
+                vmBacked = true,
+                deletedPaths = if (shouldSyncBeforeRun) emptyList() else ws.deletedPaths,
+            )
             var pulledCount = 0
-            if (exec.exitCode == 0 && !isReadOnlySandboxCommand(cmd)) {
+            if (!readOnlyCmd) {
                 val knownHashes = nextWs.files.entries.associate { (path, file) ->
                     WorkspaceEngine.normalizeWorkspacePath(path) to daytonaClient.contentSha256Hex(file.content)
                 }
@@ -133,6 +177,7 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                 exec.exitCode == 0,
                 JSONObject()
                     .put("exitCode", exec.exitCode)
+                    .put("cwd", cleanCwd)
                     .put("syncedFromVm", pulledCount)
                     .put("output", exec.output.takeLast(6000))
                     .put("summary", if (pulledCount > 0) "Exit ${exec.exitCode} (+$pulledCount file sync)" else "Exit ${exec.exitCode}"),
@@ -233,8 +278,17 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
         "sandbox_check_project" -> {
             if (settings.daytonaApiKey.isBlank()) return AgentToolResult(false, JSONObject().put("error", "DAYTONA_API_KEY belum diisi."))
             val checkType = args.optString("checkType", "all").trim().lowercase().ifBlank { "all" }
+            val rawSubdir = args.optString("subdir", "").trim()
+            val cleanSubdir = if (rawSubdir.isNotBlank()) {
+                sanitizeVmSubdir(rawSubdir) ?: return AgentToolResult(
+                    false,
+                    JSONObject().put("ok", false).put("error", "Subdir tidak valid: '$rawSubdir'.").put("summary", "Subdir tidak valid"),
+                )
+            } else {
+                null
+            }
             val customCmd = args.optString("command").trim()
-            onStatus("Menjalankan check ($checkType) di Daytona VM…")
+            onStatus("Menjalankan check ($checkType${cleanSubdir?.let { " • $it" }.orEmpty()}) di Daytona VM…")
             val sbId = daytonaClient.ensureSandbox(ws.daytonaSandboxId, ws.projectId.orEmpty(), settings.daytonaApiKey, settings.daytonaApiUrl).getOrThrow()
             val filesToSync = if (ws.files.isNotEmpty()) {
                 WorkspaceEngine.scaffoldRunnableProjectFiles(ws.files, ws.plan?.title, port = ws.selectedPort)
@@ -254,41 +308,16 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
             } else {
                 daytonaClient.resolveToolboxBaseUrl(sbId, settings.daytonaApiKey, settings.daytonaApiUrl)
             }
-            val pathBootstrap = "export PATH=\"/usr/local/bin:\${'$'}HOME/.local/bin:\${'$'}PATH\"; " +
-                "if ! command -v node >/dev/null 2>&1 && [ -s \"\${'$'}HOME/.nvm/nvm.sh\" ]; then . \"\${'$'}HOME/.nvm/nvm.sh\" >/dev/null 2>&1 || true; fi"
-            val checkCmd = if (customCmd.isNotBlank()) {
-                "$pathBootstrap\ncd ${'$'}HOME/adam-app\n$customCmd 2>&1"
-            } else {
-                val runTsc = checkType == "all" || checkType == "typecheck"
-                val runLint = checkType == "all" || checkType == "lint"
-                val runBuild = checkType == "all" || checkType == "build"
-                val runTest = checkType == "test"
-                buildString {
-                    appendLine(pathBootstrap)
-                    appendLine("cd ${'$'}HOME/adam-app")
-                    appendLine(
-                        "if [ ! -f package.json ] && [ -f requirements.txt ]; then " +
-                            "PY_BIN=\"\${'$'}([ -x .venv/bin/python ] && echo .venv/bin/python || command -v python3 || command -v python)\"; " +
-                            (if (runTsc || runLint || runBuild) "\"${'$'}PY_BIN\" -m compileall -q . 2>&1 || exit 2; " else "") +
-                            (if (runTest) "if [ -x .venv/bin/pytest ] || command -v pytest >/dev/null 2>&1; then ( .venv/bin/pytest -q 2>&1 || pytest -q 2>&1 ) || exit 4; else echo 'NO_PYTEST'; fi; " else "") +
-                            "echo \"__ADAM_CHECK_OK__\"; exit 0; fi"
-                    )
-                    appendLine(buildVmNpmSyncSnippet())
-                    if (runTsc) {
-                        appendLine("if [ -f tsconfig.app.json ] && [ -x ./node_modules/.bin/tsc ]; then ./node_modules/.bin/tsc -p tsconfig.app.json --noEmit 2>&1 || exit 2; if [ -f tsconfig.node.json ]; then ./node_modules/.bin/tsc -p tsconfig.node.json --noEmit 2>&1 || exit 2; fi; elif [ -f tsconfig.json ] && [ -x ./node_modules/.bin/tsc ]; then ./node_modules/.bin/tsc --noEmit 2>&1 || exit 2; fi")
-                    }
-                    if (runLint) {
-                        appendLine("if [ -x ./node_modules/.bin/eslint ] && ls eslint.config.* .eslintrc* >/dev/null 2>&1; then ./node_modules/.bin/eslint . --quiet --format unix 2>&1 || exit 5; elif node -e \"const p=JSON.parse(require('fs').readFileSync('package.json','utf8'));process.exit(p.scripts&&p.scripts.lint?0:1)\" 2>/dev/null; then npm run lint 2>&1 || exit 5; fi")
-                    }
-                    if (runBuild) {
-                        appendLine("if node -e \"const p=JSON.parse(require('fs').readFileSync('package.json','utf8'));process.exit(p.scripts&&p.scripts.build?0:1)\" 2>/dev/null; then npm run build 2>&1 || exit 3; ${buildVmBundleStatsSnippet()}; fi")
-                    }
-                    if (runTest) {
-                        appendLine("if node -e \"const p=JSON.parse(require('fs').readFileSync('package.json','utf8'));process.exit(p.scripts&&p.scripts.test?0:1)\" 2>/dev/null; then CI=true npm test -- --watchAll=false --run 2>&1 || CI=true npm test 2>&1 || exit 4; else echo 'NO_TEST_SCRIPT'; fi")
-                    }
-                    appendLine("echo \"__ADAM_CHECK_OK__\"")
-                }.trimIndent()
-            }
+            val nodeRoots = WorkspaceEngine.detectAllNodeRootDirs(ws.files, ws.vmFileTree)
+            val pythonRoots = WorkspaceEngine.detectAllPythonRootDirs(ws.files, ws.vmFileTree)
+            val checkCmd = buildPolyglotVmCheckCommand(
+                nodeRoots = nodeRoots,
+                pythonRoots = pythonRoots,
+                checkType = checkType,
+                subdirFilter = cleanSubdir,
+                customCmd = customCmd,
+                okMarker = "__ADAM_CHECK_OK__",
+            )
             val exec = daytonaClient.execCommand(
                 sandboxId = sbId,
                 toolboxBaseUrl = tb,
@@ -418,8 +447,14 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                 apiKey = settings.daytonaApiKey,
                 apiUrl = settings.daytonaApiUrl,
             )
-            if (res.sandboxId != null && (!ws.vmBacked || ws.daytonaSandboxId != res.sandboxId)) {
-                onWorkspaceUpdate(ws.copy(daytonaSandboxId = res.sandboxId, vmBacked = true))
+            if (res.sandboxId != null && (!ws.vmBacked || ws.daytonaSandboxId != res.sandboxId || (res.ok && ws.deletedPaths.isNotEmpty()))) {
+                onWorkspaceUpdate(
+                    ws.copy(
+                        daytonaSandboxId = res.sandboxId,
+                        vmBacked = true,
+                        deletedPaths = if (res.ok) emptyList() else ws.deletedPaths,
+                    ),
+                )
             }
             if (!res.ok || res.captures.isEmpty()) {
                 return AgentToolResult(
@@ -764,8 +799,14 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                 apiKey = settings.daytonaApiKey,
                 apiUrl = settings.daytonaApiUrl,
             )
-            if (res.sandboxId != null && (!ws.vmBacked || ws.daytonaSandboxId != res.sandboxId)) {
-                onWorkspaceUpdate(ws.copy(daytonaSandboxId = res.sandboxId, vmBacked = true))
+            if (res.sandboxId != null && (!ws.vmBacked || ws.daytonaSandboxId != res.sandboxId || (res.ok && ws.deletedPaths.isNotEmpty()))) {
+                onWorkspaceUpdate(
+                    ws.copy(
+                        daytonaSandboxId = res.sandboxId,
+                        vmBacked = true,
+                        deletedPaths = if (res.ok) emptyList() else ws.deletedPaths,
+                    ),
+                )
             }
 
             var autoServerLogTail: String? = null
@@ -845,6 +886,627 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                 respJson.put("listeningPorts", JSONArray(autoListeningPorts))
             }
             AgentToolResult(res.ok, respJson)
+        }
+
+        "sandbox_env" -> {
+            if (settings.daytonaApiKey.isBlank()) {
+                return AgentToolResult(false, JSONObject().put("error", "DAYTONA_API_KEY belum diisi."))
+            }
+            val action = args.optString("action", "list").trim().lowercase()
+            val targetFile = args.optString("targetFile", ".env").ifBlank { ".env" }
+            val varsMap = buildMap<String, String> {
+                val obj = args.optJSONObject("vars")
+                if (obj != null) {
+                    val keysIter = obj.keys()
+                    while (keysIter.hasNext()) {
+                        val k = keysIter.next()
+                        if (!obj.isNull(k)) put(k, obj.optString(k, ""))
+                    }
+                }
+            }
+            val keysList = buildList<String> {
+                val arr = args.optJSONArray("keys")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        arr.optString(i).trim().takeIf { it.isNotBlank() }?.let(::add)
+                    }
+                }
+            }
+            onStatus("Mengelola $targetFile ($action) di Daytona VM…")
+            val res = daytonaClient.manageSandboxEnv(
+                sandboxId = ws.daytonaSandboxId,
+                projectId = ws.projectId.orEmpty(),
+                action = action,
+                targetFile = targetFile,
+                vars = varsMap,
+                keys = keysList,
+                apiKey = settings.daytonaApiKey,
+                apiUrl = settings.daytonaApiUrl,
+            )
+            res.fold(
+                onSuccess = { json ->
+                    val sbId = json.optString("sandboxId").takeIf { it.isNotBlank() }
+                    if (sbId != null && (!ws.vmBacked || ws.daytonaSandboxId != sbId)) {
+                        onWorkspaceUpdate(ws.copy(daytonaSandboxId = sbId, vmBacked = true))
+                    }
+                    AgentToolResult(json.optBoolean("ok", true), json)
+                },
+                onFailure = { e ->
+                    AgentToolResult(
+                        false,
+                        JSONObject()
+                            .put("ok", false)
+                            .put("error", e.message ?: "Gagal mengelola .env di VM")
+                            .put("summary", e.message?.take(80) ?: "Env gagal"),
+                    )
+                },
+            )
+        }
+
+        "sandbox_process_control" -> {
+            if (settings.daytonaApiKey.isBlank()) {
+                return AgentToolResult(false, JSONObject().put("error", "DAYTONA_API_KEY belum diisi."))
+            }
+            val action = args.optString("action", "status").trim().lowercase()
+            val port = args.optInt("port", ws.selectedPort).coerceIn(1024, 65535)
+            onStatus("Kontrol proses server ($action, port $port) di Daytona VM…")
+            val sbId = daytonaClient.ensureSandbox(
+                sandboxId = ws.daytonaSandboxId,
+                projectId = ws.projectId.orEmpty(),
+                apiKey = settings.daytonaApiKey,
+                apiUrl = settings.daytonaApiUrl,
+            ).getOrElse { e ->
+                return AgentToolResult(
+                    false,
+                    JSONObject().put("ok", false).put("error", e.message ?: "Sandbox tidak tersedia").put("summary", "Sandbox error"),
+                )
+            }
+            when (action) {
+                "status" -> {
+                    val telemetry = daytonaClient.inspectVmTelemetry(
+                        sandboxId = sbId,
+                        targetPort = port,
+                        apiKey = settings.daytonaApiKey,
+                        apiUrl = settings.daytonaApiUrl,
+                    ).getOrElse { e ->
+                        return AgentToolResult(
+                            false,
+                            JSONObject().put("ok", false).put("error", e.message ?: "Telemetry gagal").put("summary", "Status gagal"),
+                        )
+                    }
+                    if (!ws.vmBacked || ws.daytonaSandboxId != sbId) {
+                        onWorkspaceUpdate(ws.copy(daytonaSandboxId = sbId, vmBacked = true))
+                    }
+                    AgentToolResult(
+                        true,
+                        JSONObject()
+                            .put("ok", true)
+                            .put("sandboxId", sbId)
+                            .put("port", port)
+                            .put("devServerRunning", telemetry.devServerRunning)
+                            .put("devServerPid", telemetry.devServerPid ?: "")
+                            .put("listeningPorts", JSONArray(telemetry.listeningPorts))
+                            .put("hostingMode", telemetry.hostingMode ?: ws.hostingMode)
+                            .put("hostingSupervisorAlive", telemetry.hostingSupervisorAlive)
+                            .put("hostingRestartCount", telemetry.hostingRestartCount)
+                            .put("hostingTunnelUrl", telemetry.hostingTunnelUrl ?: "")
+                            .put("memoryUsedMb", telemetry.memoryUsedMb)
+                            .put("memoryTotalMb", telemetry.memoryTotalMb)
+                            .put("diskUsedPct", telemetry.diskUsedPct)
+                            .put(
+                                "summary",
+                                "Server ${if (telemetry.devServerRunning || telemetry.hostingSupervisorAlive) "aktif" else "mati"} • port=${telemetry.listeningPorts.joinToString(",")}",
+                            ),
+                    )
+                }
+
+                "stop" -> {
+                    val status = daytonaClient.stopHostingService(
+                        sandboxId = sbId,
+                        port = port,
+                        apiKey = settings.daytonaApiKey,
+                        apiUrl = settings.daytonaApiUrl,
+                    )
+                    onWorkspaceUpdate(
+                        ws.copy(
+                            daytonaSandboxId = sbId,
+                            vmBacked = true,
+                            hostingMode = "stopped",
+                            hostingTunnelUrl = null,
+                        ),
+                    )
+                    AgentToolResult(
+                        status.ok,
+                        JSONObject()
+                            .put("ok", status.ok)
+                            .put("sandboxId", sbId)
+                            .put("mode", status.mode)
+                            .put("port", port)
+                            .put("supervisorAlive", status.supervisorAlive)
+                            .put("summary", status.message ?: "Service dihentikan"),
+                    )
+                }
+
+                "restart" -> {
+                    val restarted = daytonaClient.restartHostingService(
+                        sandboxId = sbId,
+                        port = port,
+                        apiKey = settings.daytonaApiKey,
+                        apiUrl = settings.daytonaApiUrl,
+                    )
+                    if (restarted.ok) {
+                        onWorkspaceUpdate(
+                            ws.copy(
+                                daytonaSandboxId = sbId,
+                                daytonaPreviewUrl = restarted.hostingUrl ?: ws.daytonaPreviewUrl,
+                                daytonaPreviewToken = restarted.previewToken ?: ws.daytonaPreviewToken,
+                                selectedPort = port,
+                                deployNonce = ws.deployNonce + 1,
+                                vmBacked = true,
+                                hostingMode = restarted.mode,
+                                hostingTunnelUrl = restarted.tunnelUrl ?: ws.hostingTunnelUrl,
+                            ),
+                        )
+                        AgentToolResult(
+                            true,
+                            JSONObject()
+                                .put("ok", true)
+                                .put("sandboxId", sbId)
+                                .put("mode", restarted.mode)
+                                .put("port", port)
+                                .put("previewUrl", restarted.hostingUrl)
+                                .put("tunnelUrl", restarted.tunnelUrl)
+                                .put("supervisorAlive", restarted.supervisorAlive)
+                                .put("summary", restarted.message ?: "Production Host direstart"),
+                        )
+                    } else {
+                        val filesToDeploy = if (ws.files.isNotEmpty()) {
+                            WorkspaceEngine.scaffoldRunnableProjectFiles(ws.files, ws.plan?.title, port = port)
+                        } else {
+                            emptyList()
+                        }
+                        val dep = daytonaClient.deployAndPreview(
+                            sandboxId = sbId,
+                            projectId = ws.projectId.orEmpty(),
+                            files = filesToDeploy,
+                            deletedPaths = ws.deletedPaths,
+                            port = port,
+                            preferBundle = false,
+                            apiKey = settings.daytonaApiKey,
+                            apiUrl = settings.daytonaApiUrl,
+                        )
+                        if (dep.ok && !dep.previewUrl.isNullOrBlank()) {
+                            onWorkspaceUpdate(
+                                ws.copy(
+                                    daytonaSandboxId = dep.sandboxId ?: sbId,
+                                    daytonaPreviewUrl = dep.previewUrl,
+                                    daytonaPreviewToken = dep.previewToken,
+                                    selectedPort = port,
+                                    deployNonce = ws.deployNonce + 1,
+                                    vmBacked = true,
+                                    deletedPaths = emptyList(),
+                                    hostingMode = "dev",
+                                ),
+                            )
+                        }
+                        AgentToolResult(
+                            dep.ok,
+                            JSONObject()
+                                .put("ok", dep.ok)
+                                .put("sandboxId", dep.sandboxId ?: sbId)
+                                .put("mode", "dev")
+                                .put("port", port)
+                                .put("previewUrl", dep.previewUrl)
+                                .put("output", dep.output?.takeLast(2500))
+                                .put("summary", dep.message ?: "Dev server direstart di :$port"),
+                        )
+                    }
+                }
+
+                "tunnel" -> {
+                    val tunnelRes = daytonaClient.startQuickTunnel(
+                        sandboxId = sbId,
+                        port = port,
+                        apiKey = settings.daytonaApiKey,
+                        apiUrl = settings.daytonaApiUrl,
+                    )
+                    tunnelRes.fold(
+                        onSuccess = { url ->
+                            onWorkspaceUpdate(
+                                ws.copy(
+                                    daytonaSandboxId = sbId,
+                                    vmBacked = true,
+                                    hostingTunnelUrl = url,
+                                ),
+                            )
+                            AgentToolResult(
+                                true,
+                                JSONObject()
+                                    .put("ok", true)
+                                    .put("sandboxId", sbId)
+                                    .put("port", port)
+                                    .put("tunnelUrl", url)
+                                    .put("summary", "Quick Tunnel aktif: $url"),
+                            )
+                        },
+                        onFailure = { e ->
+                            AgentToolResult(
+                                false,
+                                JSONObject()
+                                    .put("ok", false)
+                                    .put("sandboxId", sbId)
+                                    .put("error", e.message ?: "Gagal membuka tunnel")
+                                    .put("summary", "Tunnel gagal"),
+                            )
+                        },
+                    )
+                }
+
+                else -> AgentToolResult(
+                    false,
+                    JSONObject().put("ok", false).put("error", "Action sandbox_process_control tidak dikenal: '$action'.").put("summary", "Action tidak valid"),
+                )
+            }
+        }
+
+        "sandbox_install_packages" -> {
+            if (settings.daytonaApiKey.isBlank()) {
+                return AgentToolResult(false, JSONObject().put("error", "DAYTONA_API_KEY belum diisi."))
+            }
+            val manager = args.optString("manager", "npm").trim().lowercase()
+            val dev = args.optBoolean("dev", false)
+            val subdir = args.optString("subdir", "").trim()
+            val pkgs = buildList {
+                val arr = args.optJSONArray("packages")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        arr.optString(i).trim().takeIf { it.isNotBlank() }?.let(::add)
+                    }
+                }
+            }
+            onStatus("Menginstal ${pkgs.size} paket ($manager) di Daytona VM…")
+            val res = daytonaClient.installPackagesInSandbox(
+                sandboxId = ws.daytonaSandboxId,
+                projectId = ws.projectId.orEmpty(),
+                manager = manager,
+                packages = pkgs,
+                dev = dev,
+                subdir = subdir,
+                apiKey = settings.daytonaApiKey,
+                apiUrl = settings.daytonaApiUrl,
+            )
+            res.fold(
+                onSuccess = { json ->
+                    val sbId = json.optString("sandboxId").takeIf { it.isNotBlank() } ?: ws.daytonaSandboxId
+                    val manifestPath = WorkspaceEngine.normalizeWorkspacePath(json.optString("manifestPath"))
+                    val manifestContent = json.optString("manifestContent")
+                    var nextWs = ws.copy(daytonaSandboxId = sbId, vmBacked = true)
+                    if (json.optBoolean("ok", false) && manifestPath.isNotBlank() && manifestContent.isNotBlank()) {
+                        nextWs = WorkspaceEngine.upsertWorkspaceFile(nextWs, manifestPath, manifestContent)
+                        if (sbId != null) {
+                            daytonaClient.updateSyncedFileHash(sbId, nextWs.projectId.orEmpty(), manifestPath, manifestContent)
+                        }
+                    }
+                    if (sbId != null) {
+                        runCatching {
+                            val (treePaths, _) = daytonaClient.listTree(
+                                sandboxId = sbId,
+                                apiKey = settings.daytonaApiKey,
+                                apiUrl = settings.daytonaApiUrl,
+                            )
+                            if (treePaths.isNotEmpty()) {
+                                nextWs = nextWs.copy(vmFileTree = treePaths, vmTotalFiles = treePaths.size)
+                            }
+                        }
+                    }
+                    onWorkspaceUpdate(nextWs)
+                    AgentToolResult(json.optBoolean("ok", false), json)
+                },
+                onFailure = { e ->
+                    AgentToolResult(
+                        false,
+                        JSONObject()
+                            .put("ok", false)
+                            .put("error", e.message ?: "Gagal install paket")
+                            .put("summary", e.message?.take(80) ?: "Install paket gagal"),
+                    )
+                },
+            )
+        }
+
+        "sandbox_git" -> {
+            if (settings.daytonaApiKey.isBlank()) {
+                return AgentToolResult(false, JSONObject().put("error", "DAYTONA_API_KEY belum diisi."))
+            }
+            val action = args.optString("action", "status").trim().lowercase()
+            val branch = args.optString("branch", "").trim()
+            val create = args.optBoolean("create", false)
+            val message = args.optString("message", "").trim()
+            val remote = args.optString("remote", "origin").trim().ifBlank { "origin" }
+            val limit = args.optInt("limit", 10).coerceIn(1, 50)
+            val paths = buildList {
+                val arr = args.optJSONArray("paths")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        arr.optString(i).trim().takeIf { it.isNotBlank() }?.let(::add)
+                    }
+                }
+            }
+            onStatus("Menjalankan git $action di Daytona VM…")
+            val res = daytonaClient.runSandboxGit(
+                sandboxId = ws.daytonaSandboxId,
+                projectId = ws.projectId.orEmpty(),
+                action = action,
+                branch = branch,
+                create = create,
+                message = message,
+                paths = paths,
+                remote = remote,
+                limit = limit,
+                githubToken = settings.githubToken,
+                apiKey = settings.daytonaApiKey,
+                apiUrl = settings.daytonaApiUrl,
+            )
+            res.fold(
+                onSuccess = { json ->
+                    val sbId = json.optString("sandboxId").takeIf { it.isNotBlank() } ?: ws.daytonaSandboxId
+                    var nextWs = ws.copy(daytonaSandboxId = sbId, vmBacked = true)
+                    if (json.optBoolean("ok", false) && action == "checkout" && sbId != null) {
+                        var syncedCount = 0
+                        daytonaClient.pullTreeAndFiles(
+                            sandboxId = sbId,
+                            maxFiles = 500,
+                            apiKey = settings.daytonaApiKey,
+                            apiUrl = settings.daytonaApiUrl,
+                        ).onSuccess { (allPaths, pulledFiles) ->
+                            nextWs = WorkspaceEngine.mergeWorkspaceFiles(
+                                workspace = nextWs,
+                                entries = pulledFiles,
+                                clearDeletedPaths = true,
+                                replaceProjectFiles = true,
+                            ).copy(vmFileTree = allPaths, vmTotalFiles = allPaths.size)
+                            daytonaClient.markSyncedFiles(sbId, nextWs.projectId.orEmpty(), pulledFiles)
+                            syncedCount = pulledFiles.size
+                        }
+                        json.put("syncedFromVm", syncedCount)
+                    }
+                    onWorkspaceUpdate(nextWs)
+                    AgentToolResult(json.optBoolean("ok", false), json)
+                },
+                onFailure = { e ->
+                    AgentToolResult(
+                        false,
+                        JSONObject()
+                            .put("ok", false)
+                            .put("error", e.message ?: "Gagal menjalankan git $action")
+                            .put("summary", e.message?.take(80) ?: "Git gagal"),
+                    )
+                },
+            )
+        }
+
+        "sandbox_db_inspect" -> {
+            if (settings.daytonaApiKey.isBlank()) {
+                return AgentToolResult(false, JSONObject().put("error", "DAYTONA_API_KEY belum diisi."))
+            }
+            val action = args.optString("action", "tables").trim().lowercase()
+            val dbPath = args.optString("dbPath", "").trim()
+            val sql = args.optString("sql", "").trim()
+            val maxRows = args.optInt("maxRows", 50).coerceIn(1, 200)
+            onStatus("Menginspeksi SQLite ($action) read-only di Daytona VM…")
+            val res = daytonaClient.inspectSqliteDb(
+                sandboxId = ws.daytonaSandboxId,
+                projectId = ws.projectId.orEmpty(),
+                action = action,
+                dbPath = dbPath,
+                sql = sql,
+                maxRows = maxRows,
+                apiKey = settings.daytonaApiKey,
+                apiUrl = settings.daytonaApiUrl,
+            )
+            res.fold(
+                onSuccess = { json ->
+                    val sbId = json.optString("sandboxId").takeIf { it.isNotBlank() }
+                    if (sbId != null && (!ws.vmBacked || ws.daytonaSandboxId != sbId)) {
+                        onWorkspaceUpdate(ws.copy(daytonaSandboxId = sbId, vmBacked = true))
+                    }
+                    AgentToolResult(json.optBoolean("ok", false), json)
+                },
+                onFailure = { e ->
+                    AgentToolResult(
+                        false,
+                        JSONObject()
+                            .put("ok", false)
+                            .put("error", e.message ?: "Gagal menginspeksi SQLite")
+                            .put("summary", e.message?.take(80) ?: "DB inspect gagal"),
+                    )
+                },
+            )
+        }
+
+        "sandbox_sync_vm" -> {
+            if (settings.daytonaApiKey.isBlank()) {
+                return AgentToolResult(false, JSONObject().put("error", "DAYTONA_API_KEY belum diisi."))
+            }
+            val direction = args.optString("direction", "pull").trim().lowercase()
+            val dir = args.optString("dir", "").trim()
+            val force = args.optBoolean("force", false)
+            val explicitPaths = buildList {
+                val arr = args.optJSONArray("paths")
+                if (arr != null) {
+                    for (i in 0 until minOf(arr.length(), 30)) {
+                        val norm = WorkspaceEngine.normalizeWorkspacePath(arr.optString(i))
+                        if (norm.isNotBlank() && !norm.contains("..")) add(norm)
+                    }
+                }
+            }.distinct()
+
+            if (direction == "push") {
+                onStatus("Menyinkronkan perubahan workspace ke Daytona VM…")
+                if (explicitPaths.isNotEmpty()) {
+                    val sbId = daytonaClient.ensureSandbox(
+                        sandboxId = ws.daytonaSandboxId,
+                        projectId = ws.projectId.orEmpty(),
+                        apiKey = settings.daytonaApiKey,
+                        apiUrl = settings.daytonaApiUrl,
+                    ).getOrElse { e ->
+                        return AgentToolResult(false, JSONObject().put("ok", false).put("error", e.message ?: "Sandbox error"))
+                    }
+                    val selectedFiles = explicitPaths.mapNotNull { p -> ws.files[p]?.let { p to it.content } }
+                    val selectedDeletes = explicitPaths.filter { it in ws.deletedPaths || it !in ws.files }
+                    daytonaClient.syncFiles(
+                        sandboxId = sbId,
+                        files = selectedFiles,
+                        deletedPaths = selectedDeletes,
+                        allowEmpty = selectedDeletes.isNotEmpty(),
+                        projectId = ws.projectId.orEmpty(),
+                        forceFull = force,
+                        apiKey = settings.daytonaApiKey,
+                        apiUrl = settings.daytonaApiUrl,
+                    )
+                    val updatedTree = ((ws.vmFileTree - selectedDeletes.toSet()) + selectedFiles.map { it.first }).distinct().sorted()
+                    onWorkspaceUpdate(
+                        ws.copy(
+                            daytonaSandboxId = sbId,
+                            vmBacked = true,
+                            deletedPaths = ws.deletedPaths - selectedDeletes.toSet(),
+                            vmFileTree = updatedTree,
+                            vmTotalFiles = maxOf(updatedTree.size, ws.vmTotalFiles),
+                        ),
+                    )
+                    AgentToolResult(
+                        true,
+                        JSONObject()
+                            .put("ok", true)
+                            .put("direction", "push")
+                            .put("sandboxId", sbId)
+                            .put("pushedCount", selectedFiles.size)
+                            .put("deletedCount", selectedDeletes.size)
+                            .put("pulledCount", 0)
+                            .put("summary", "Push ${selectedFiles.size} file ke VM selesai"),
+                    )
+                } else {
+                    val (syncedWs, warn) = syncWorkspaceWriteThroughToVm(
+                        ws = ws,
+                        settings = settings,
+                        onStatus = onStatus,
+                        forceFull = force,
+                    )
+                    onWorkspaceUpdate(syncedWs)
+                    AgentToolResult(
+                        warn == null,
+                        JSONObject()
+                            .put("ok", warn == null)
+                            .put("direction", "push")
+                            .put("sandboxId", syncedWs.daytonaSandboxId.orEmpty())
+                            .put("pushedCount", syncedWs.files.size)
+                            .put("pulledCount", 0)
+                            .put("summary", warn ?: "Push workspace (${syncedWs.files.size} file) ke VM selesai"),
+                    )
+                }
+            } else if (direction == "pull") {
+                val cleanDir = if (dir.isNotBlank()) {
+                    sanitizeVmSubdir(dir)?.takeIf { it != "." } ?: if (dir == ".") "" else return AgentToolResult(
+                        false,
+                        JSONObject().put("ok", false).put("error", "Path dir tidak valid: '$dir'.").put("summary", "dir tidak valid"),
+                    )
+                } else {
+                    ""
+                }
+                onStatus("Menarik file & tree terbaru dari Daytona VM…")
+                val sbId = daytonaClient.ensureSandbox(
+                    sandboxId = ws.daytonaSandboxId,
+                    projectId = ws.projectId.orEmpty(),
+                    apiKey = settings.daytonaApiKey,
+                    apiUrl = settings.daytonaApiUrl,
+                ).getOrElse { e ->
+                    return AgentToolResult(false, JSONObject().put("ok", false).put("error", e.message ?: "Sandbox error"))
+                }
+                var nextWs = ws.copy(daytonaSandboxId = sbId, vmBacked = true)
+                var pulledCount = 0
+                val pulledPathsList = mutableListOf<String>()
+                val failedPathsList = mutableListOf<String>()
+
+                if (explicitPaths.isNotEmpty()) {
+                    var tb = daytonaClient.resolveToolboxBaseUrl(sbId, settings.daytonaApiKey, settings.daytonaApiUrl)
+                    for (p in explicitPaths) {
+                        val readRes = daytonaClient.readFile(
+                            sandboxId = sbId,
+                            toolboxBaseUrl = tb,
+                            filePath = p,
+                            apiKey = settings.daytonaApiKey,
+                            apiUrl = settings.daytonaApiUrl,
+                        )
+                        readRes.onSuccess { (content, _) ->
+                            nextWs = WorkspaceEngine.upsertWorkspaceFile(nextWs, p, content)
+                            daytonaClient.updateSyncedFileHash(sbId, nextWs.projectId.orEmpty(), p, content)
+                            pulledCount += 1
+                            pulledPathsList.add(p)
+                        }.onFailure {
+                            failedPathsList.add(p)
+                        }
+                    }
+                    runCatching {
+                        val (allTree, _) = daytonaClient.listTree(sbId, tb, dir = cleanDir, apiKey = settings.daytonaApiKey, apiUrl = settings.daytonaApiUrl)
+                        if (allTree.isNotEmpty()) {
+                            val mergedTree = (nextWs.vmFileTree + allTree + pulledPathsList).distinct().sorted()
+                            nextWs = nextWs.copy(vmFileTree = mergedTree, vmTotalFiles = maxOf(mergedTree.size, nextWs.vmTotalFiles))
+                        }
+                    }
+                } else {
+                    val knownHashes = nextWs.files.entries.associate { (path, file) ->
+                        WorkspaceEngine.normalizeWorkspacePath(path) to daytonaClient.contentSha256Hex(file.content)
+                    }
+                    val pullRes = daytonaClient.pullTreeAndFiles(
+                        sandboxId = sbId,
+                        maxFiles = 500,
+                        knownFileHashes = knownHashes,
+                        apiKey = settings.daytonaApiKey,
+                        apiUrl = settings.daytonaApiUrl,
+                    )
+                    pullRes.onFailure { e ->
+                        return AgentToolResult(
+                            false,
+                            JSONObject().put("ok", false).put("error", e.message ?: "Gagal pull dari VM").put("summary", "Pull gagal"),
+                        )
+                    }
+                    val (allPaths, pulledFiles) = pullRes.getOrThrow()
+                    val filteredPulled = if (cleanDir.isNotBlank()) {
+                        pulledFiles.filter { (p, _) -> p == cleanDir || p.startsWith("$cleanDir/") }
+                    } else {
+                        pulledFiles
+                    }
+                    nextWs = nextWs.copy(vmFileTree = allPaths, vmTotalFiles = allPaths.size)
+                    for ((p, content) in filteredPulled) {
+                        val clean = WorkspaceEngine.normalizeWorkspacePath(p)
+                        if (clean.isNotBlank() && nextWs.files[clean]?.content != content) {
+                            nextWs = WorkspaceEngine.upsertWorkspaceFile(nextWs, clean, content)
+                            daytonaClient.updateSyncedFileHash(sbId, nextWs.projectId.orEmpty(), clean, content)
+                            pulledCount += 1
+                            pulledPathsList.add(clean)
+                        }
+                    }
+                }
+                onWorkspaceUpdate(nextWs)
+                val ok = explicitPaths.isEmpty() || pulledCount > 0 || failedPathsList.isEmpty()
+                AgentToolResult(
+                    ok,
+                    JSONObject()
+                        .put("ok", ok)
+                        .put("direction", "pull")
+                        .put("sandboxId", sbId)
+                        .put("pulledCount", pulledCount)
+                        .put("pulledPaths", JSONArray(pulledPathsList.take(40)))
+                        .put("failedPaths", JSONArray(failedPathsList))
+                        .put("totalVmFiles", nextWs.vmTotalFiles)
+                        .put("summary", "Pull VM selesai (+$pulledCount file, ${nextWs.vmTotalFiles} total tree)"),
+                )
+            } else {
+                AgentToolResult(
+                    false,
+                    JSONObject().put("ok", false).put("error", "Direction sandbox_sync_vm tidak valid: '$direction'. Gunakan 'pull' atau 'push'."),
+                )
+            }
         }
 
         else -> null

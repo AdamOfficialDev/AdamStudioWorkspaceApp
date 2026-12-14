@@ -89,7 +89,9 @@ internal suspend fun GeminiEngine.executeWave2HarnessTool(
                     .put("error", "Checkpoint store hanya tersedia di sesi agent aktif.")
                     .put("summary", "Rollback tidak tersedia"),
             )
-        val targetId = args.optString("checkpointId", "last_checkpoint").ifBlank { "last_checkpoint" }
+        val targetId = args.optString("checkpointId").trim()
+            .ifBlank { args.optString("target").trim() }
+            .ifBlank { "last_checkpoint" }
         val pathsFilter = args.optJSONArray("paths")?.let { arr ->
             (0 until arr.length()).mapNotNull { idx ->
                 if (arr.isNull(idx)) null else arr.optString(idx).trim().takeIf { it.isNotBlank() }
@@ -132,8 +134,15 @@ internal suspend fun GeminiEngine.executeWave2HarnessTool(
             verifiedCommand = verifiedCmd,
         ).fold(
             onSuccess = { res ->
-                onWorkspaceUpdate(res.updatedWorkspace)
-                AgentToolResult(true, res.toJson())
+                val (syncedWs, vmWarn) = syncWorkspaceWriteThroughToVm(
+                    ws = res.updatedWorkspace,
+                    settings = settings,
+                    onStatus = onStatus,
+                )
+                onWorkspaceUpdate(syncedWs)
+                val outJson = res.toJson().put("vmSynced", syncedWs.vmBacked)
+                if (vmWarn != null) outJson.put("vmSyncWarning", vmWarn)
+                AgentToolResult(true, outJson)
             },
             onFailure = { err ->
                 AgentToolResult(
@@ -209,8 +218,13 @@ internal suspend fun GeminiEngine.executeWave2HarnessTool(
         }
 
         val actualPath = com.adamstudio.workspace.domain.WebAssetGenerator.normalizeAssetPath(rawTarget, kind, resolvedFormat)
-        val nextWs = com.adamstudio.workspace.domain.WorkspaceEngine.upsertWorkspaceFile(ws, actualPath, finalContent)
-        onWorkspaceUpdate(nextWs)
+        val rawNextWs = com.adamstudio.workspace.domain.WorkspaceEngine.upsertWorkspaceFile(ws, actualPath, finalContent)
+        val (syncedWs, vmWarn) = syncWorkspaceWriteThroughToVm(
+            ws = rawNextWs,
+            settings = settings,
+            onStatus = onStatus,
+        )
+        onWorkspaceUpdate(syncedWs)
         val publicUrl = if (actualPath.startsWith("public/")) "/" + actualPath.removePrefix("public/") else "/$actualPath"
         val out = JSONObject()
             .put("ok", true)
@@ -219,8 +233,10 @@ internal suspend fun GeminiEngine.executeWave2HarnessTool(
             .put("kind", kind)
             .put("format", resolvedFormat)
             .put("bytes", finalContent.length)
+            .put("vmSynced", syncedWs.vmBacked)
             .put("summary", "Generated $resolvedFormat asset at $actualPath")
         if (rasterFallbackNote != null) out.put("note", rasterFallbackNote)
+        if (vmWarn != null) out.put("vmSyncWarning", vmWarn)
         AgentToolResult(true, out)
     }
 

@@ -13,7 +13,7 @@ import org.json.JSONObject
 import java.net.URLEncoder
 
 internal const val CODE_INTEL_VERSION = "v2"
-internal const val TS_INTEL_VERSION = "ts-v1"
+internal const val TS_INTEL_VERSION = "ts-v2"
 
 internal val adamTsIntelJs = """
 const fs = require('fs');
@@ -159,8 +159,15 @@ function extractAstInfo(ts, relPath, text) {
     ts.forEachChild(node, (ch) => visit(ch, depth + 1));
   }
   visit(sf, 0);
+  const API_ROUTE_RX = /['"`](\/(?:api|v[1-9]\d*|auth|graphql)(?:\/[A-Za-z0-9_:${'$'}{}.,-]+)*)['"`]/g;
+  const apiSet = new Set();
+  let rm;
+  while ((rm = API_ROUTE_RX.exec(text)) !== null) {
+    if (rm[1]) apiSet.add(rm[1]);
+    if (apiSet.size >= 24) break;
+  }
   symbols.sort((a, b) => a.startLine - b.startLine);
-  return { symbols: symbols.slice(0, 4000), imports, totalLines: lines.length, lines };
+  return { symbols: symbols.slice(0, 4000), imports, apiEndpoints: Array.from(apiSet), totalLines: lines.length, lines };
 }
 
 function handleQuery(ts, payload) {
@@ -359,8 +366,11 @@ function handleTrace(ts, payload) {
     }
   }
   const nodes = [];
+  const allApiLinks = new Set();
   for (const [p, hop] of visited.entries()) {
     const info = infoMap.get(p);
+    const eps = info ? (info.apiEndpoints || []) : [];
+    for (const ep of eps) allApiLinks.add(ep);
     nodes.push({
       path: p,
       role: roles.get(p) || 'related',
@@ -369,9 +379,10 @@ function handleTrace(ts, payload) {
       symbols: (info ? info.symbols : []).slice(0, 25).map((s) => ({ name: s.name, kind: s.kind, signature: s.signature, startLine: s.startLine, endLine: s.endLine })),
       imports: fwd.get(p) || [],
       importedBy: rev.get(p) || [],
+      apiEndpoints: eps,
     });
   }
-  console.log(JSON.stringify({ ok: true, engine: 'typescript-ast', query, entryFiles: ordered, nodes }));
+  console.log(JSON.stringify({ ok: true, engine: 'typescript-ast', query, entryFiles: ordered, apiLinks: Array.from(allApiLinks), nodes }));
 }
 
 (function main() {

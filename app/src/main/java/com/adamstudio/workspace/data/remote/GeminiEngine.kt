@@ -108,7 +108,7 @@ class GeminiEngine(
         "   - Untuk proyek/website baru dari nol (atau workspace belum punya `package.json`/`requirements.txt`/config), WAJIB panggil `workspace_init_project` 1x di awal dengan memilih template tepat (`vite-react-ts`, `vite-vanilla-ts`, `nextjs-app`, `fullstack-vite-express`, `fullstack-vite-sqlite`, `node-express-api`, `python-fastapi`, atau `static-html`), mengisi `projectTitle`, serta memasang `extraDependencies` sekaligus.",
         "   - DILARANG menulis `package.json`, `vite.config.*`, `tsconfig.json`, `tailwind.config.*`, `postcss.config.*`, `requirements.txt`, atau `index.html` standar satu per satu. Gunakan `overwrite: true` hanya jika ingin mereset bersih workspace saat berganti stack.",
         "3. INSPECT PINTAR TANPA BUTA KONTEKS: Mulai dengan `code_trace_feature(featureQuery)` (1x panggilan melacak grafik import/caller/API route + cuplikan simbol lintas file secara lengkap!), atau `code_locate` + `code_outline` + `code_read_symbol` (untuk fungsi besar di file ribuan baris) + `workspace_read_files` (baca hingga 16 file paralel). File <1.500 baris bisa langsung dibaca penuh dalam 1x panggil.",
-        "4. BUILD & MULTI-FILE PATCH PRESISI (VM-FIRST WRITE-THROUGH): Ketika Daytona VM aktif, setiap `workspace_write_file`, `workspace_write_files`, `workspace_patch_file`, `workspace_patch_files`, dan `workspace_delete_file` otomatis tersinkron langsung ke disk VM (`~/adam-app`) sekaligus IDE. Gunakan `workspace_write_files` (hingga 16 file paralel) untuk modul baru, `workspace_patch_file` / `workspace_patch_files` untuk patch atomik lintas file. Untuk app React baru gunakan entry src/App.tsx dan pecah komponen/types/hooks ke modul terpisah. Untuk ilustrasi hero, logo, ikon, avatar, favicon, atau pattern, panggil `generate_web_asset`. Jika respons tool mengembalikan `callerUsages`, `impactedFiles`, atau `qaTargets`, periksa dan perbarui file pemanggil terkait serta fokuskan QA pada target terdampak.",
+        "4. BUILD & MULTI-FILE PATCH PRESISI (VM-FIRST WRITE-THROUGH): Ketika Daytona VM aktif, setiap `workspace_write_file`, `workspace_write_files`, `workspace_patch_file`, `workspace_patch_files`, dan `workspace_delete_file` otomatis tersinkron langsung ke disk VM (`~/adam-app`) sekaligus IDE. Gunakan `workspace_write_files` (hingga 16 file paralel) untuk modul baru, `workspace_patch_file` / `workspace_patch_files` untuk patch atomik lintas file. Untuk app React baru gunakan entry src/App.tsx dan pecah komponen/types/hooks ke modul terpisah. Untuk ilustrasi hero, logo, ikon, avatar, favicon, atau pattern, panggil `generate_web_asset`. Untuk manajemen `.env`, paket `npm`/`pip`, Git VM, DB SQLite, proses server, dan sinkronisasi file VM↔IDE gunakan tool khusus `sandbox_env`, `sandbox_install_packages`, `sandbox_git`, `sandbox_db_inspect`, `sandbox_process_control`, dan `sandbox_sync_vm`. Jika respons tool mengembalikan `callerUsages`, `impactedFiles`, atau `qaTargets`, periksa dan perbarui file pemanggil terkait serta fokuskan QA pada target terdampak.",
         "5. PROGRESS TRACKING: Update progres setiap task via `emergent_update_task`.",
         "6. HARD VERIFICATION & THE KING OF WEB BUILDER QA:",
         "   - WAJIB panggil `workspace_verify_project` setelah seluruh perubahan kode selesai (memeriksa import lokal, export, SEO `<html lang>`/`<meta description>`, A11y `<img alt>`/label, anti-CLS, keamanan secret, anti-monolith, serta `tsc`/ESLint/`npm run build` + audit ukuran bundle JS/CSS di VM). Perhatikan array `warnings` dan `bundleStats` (jika chunk JS utama > 350 KB, pecah dengan `React.lazy`). Jika proyek memiliki script test di `package.json`, jalankan `sandbox_check_project(checkType=\"test\")`.",
@@ -167,24 +167,16 @@ class GeminiEngine(
                 currentWorkspace.vmFileTree.isNotEmpty() ||
                 !currentWorkspace.daytonaSandboxId.isNullOrBlank()
             )
-        val hasCodeIntelTools = isEmergent || hasGitHubTools || hasWorkspaceContext || hasLargeAttachment
-
-        val activeDeclarations = JSONArray().apply {
-            if (hasCodeIntelTools) buildCodeIntelDeclarations().forEach { put(it) }
-            if (hasGitHubTools) buildGitHubDeclarations().forEach { put(it) }
-            if (isEmergent) buildWorkspaceDeclarations(daytonaActive = daytonaActive).forEach { put(it) }
-            if (isEmergent) buildWebResearchDeclarations().forEach { put(it) }
-            if (isEmergent || hasCodeIntelTools) buildSubAgentDeclarations().forEach { put(it) }
-            if (isEmergent && daytonaActive) buildDaytonaDeclarations().forEach { put(it) }
-        }
+        val hasCodeIntelToolsInitial = isEmergent || hasGitHubTools || hasWorkspaceContext || hasLargeAttachment
 
         val daytonaHint = if (isEmergent && daytonaActive) {
             listOf(
                 "[DAYTONA CLOUD SANDBOX AKTIF — MODE FULL-STACK VM]",
-                "- Tool `sandbox_run_command`, `sandbox_check_project`, `sandbox_start_preview`, `sandbox_read_logs`, `sandbox_e2e_verify`, `sandbox_clone_github`, dan `sandbox_capture_screenshot` tersedia.",
+                "- Tool inti VM: `sandbox_run_command`, `sandbox_check_project`, `sandbox_start_preview`, `sandbox_read_logs`, `sandbox_e2e_verify`, dan `sandbox_capture_screenshot` (`sandbox_clone_github` tersedia jika repo belum ada di VM).",
+                "- Tool khusus VM baru: `sandbox_env` (kelola `.env` aman/masked), `sandbox_process_control` (`status`/`restart`/`stop`/`tunnel`), `sandbox_install_packages` (`npm`/`pip` + auto-sync manifest), `sandbox_git` (`status`/`diff`/`log`/`branch`/`checkout`/`commit`/`push`), `sandbox_db_inspect` (read-only SQLite `tables`/`schema`/`query`), dan `sandbox_sync_vm` (`pull`/`push` IDE↔VM).",
                 "- Untuk men-hosting proyek siap-pakai (baik SPA, Fullstack Frontend+Backend, multi-folder `frontend/`+`backend/`, Next.js, Node API, atau Python FastAPI), panggil `sandbox_start_preview(mode=\"production\", alwaysOn=true, makePublic=true, startTunnel=...)` — otomatis membangun production bundle, mengaktifkan unified `/api` reverse proxy + crash-recovery supervisor, Always-On VM, dan opsional Cloudflare Quick Tunnel.",
-                "- Kamu bebas memasang paket npm melalui `workspace_init_project(extraDependencies=...)` atau `sandbox_run_command(\"npm install ...\")`.",
-                "- `workspace_verify_project` dan `sandbox_check_project` menjalankan cek TypeScript (`tsc --noEmit`), ESLint (bila terkonfigurasi), `npm run build`, atau test di dalam Daytona VM dengan output diagnostik terstruktur.",
+                "- Gunakan `sandbox_install_packages` untuk menambah paket `npm` atau `pip` tanpa repot mengedit manifest manual; gunakan `sandbox_env` untuk variabel rahasia `.env` (nilai tidak dibuka di response).",
+                "- `workspace_verify_project` dan `sandbox_check_project` menjalankan cek poliglot lintas folder (`frontend/`, `backend/`, root) untuk TypeScript (`tsc --noEmit`), ESLint, `npm run build`, Python `compileall`/`pytest` di dalam Daytona VM dengan output diagnostik terstruktur.",
                 "- Gunakan `sandbox_e2e_verify` untuk uji klik/form/navigasi/persistensi (`reload`, `goto`, `wait_for`, `elementCount`, `viewports`), serta smoke-test API berantai (`apiChecks` dengan `headers`, `jsonHasKeys`, `jsonContains`, `extract` -> `{{var}}`, atau `mode=\"api_only\"` untuk backend murni). Log server otomatis dilampirkan jika E2E gagal pada API/500.",
                 "- Gunakan `sandbox_capture_screenshot` (default Desktop 1440x900 & Mobile 390x844, otomatis WebP; Tablet hanya bila perlu) HANYA saat membangun/mengubah UI web, memeriksa bug tampilan, atau diminta user (lewati untuk tugas backend/logic/API/tanya-jawab murni). Hindari pemanggilan berulang sebelum selesai mengedit; fokus pada pass Before/After yang ringkas dan selalu bidik bagian relevan memakai `selector`, `textTarget`, `route`, `scrollPercent`, `captureScope`, dan `actions`.",
             ).joinToString("\n")
@@ -199,7 +191,7 @@ class GeminiEngine(
             ""
         }
 
-        val codeIntelHint = if (hasCodeIntelTools) {
+        val codeIntelHint = if (hasCodeIntelToolsInitial) {
             listOf(
                 "[FAST SMART CODE INTELLIGENCE AKTIF — GRAPH TRACER & FULL CONTEXT]",
                 "- Gunakan `code_trace_feature(featureQuery)` untuk langsung memetakan grafik dependensi penuh sebuah fitur (simbol, import maju/mundur, endpoint `/api/*`, pemanggil lintas file, dan isi kode relevan sekaligus dalam 1 langkah).",
@@ -346,6 +338,32 @@ class GeminiEngine(
             }
         }
 
+        val wsAfterSetup = currentWorkspace
+        val hasWorkspaceAfterSetup = wsAfterSetup != null && (
+            wsAfterSetup.files.isNotEmpty() ||
+                wsAfterSetup.vmFileTree.isNotEmpty() ||
+                !wsAfterSetup.daytonaSandboxId.isNullOrBlank()
+            )
+        val hasCodeIntelTools = isEmergent || hasGitHubTools || hasWorkspaceAfterSetup || hasLargeAttachment
+        val (isRepoAlreadyClonedInVm, exposeGitHubApiTools) = resolveEmergentToolExposure(
+            isEmergent = isEmergent,
+            daytonaActive = daytonaActive,
+            hasGitHubProject = githubProject != null,
+            hasGitHubTools = hasGitHubTools,
+            workspace = currentWorkspace,
+        )
+
+        val activeDeclarations = JSONArray().apply {
+            if (hasCodeIntelTools) buildCodeIntelDeclarations().forEach { put(it) }
+            if (exposeGitHubApiTools) buildGitHubDeclarations().forEach { put(it) }
+            if (isEmergent) buildWorkspaceDeclarations(daytonaActive = daytonaActive).forEach { put(it) }
+            if (isEmergent) buildWebResearchDeclarations().forEach { put(it) }
+            if (isEmergent || hasCodeIntelTools) buildSubAgentDeclarations().forEach { put(it) }
+            if (isEmergent && daytonaActive) {
+                buildDaytonaDeclarations(alreadyCloned = isRepoAlreadyClonedInVm).forEach { put(it) }
+            }
+        }
+
         val activePlanHint = if (isEmergent) {
             buildActivePlanSystemSection(
                 plan = currentWorkspace?.plan,
@@ -383,7 +401,8 @@ class GeminiEngine(
             isEmergent &&
             daytonaActive &&
             githubProject != null &&
-            currentWorkspace?.files.isNullOrEmpty()
+            currentWorkspace?.files.isNullOrEmpty() &&
+            !isRepoAlreadyClonedInVm
         ) {
             "[ATURAN REPO GITHUB TERHUBUNG — WAJIB CLONE SEBELUM EDIT/DEPLOY]\n" +
                 "- Repository `${githubProject.owner}/${githubProject.repo}` (branch `${githubProject.branch}`) sudah terhubung, tetapi file workspace lokal & Daytona VM masih kosong.\n" +
@@ -418,12 +437,12 @@ class GeminiEngine(
             "project_memory_read", "workspace_self_review", "workspace_diff",
         )
         val parallelizableReadOnlyTools = readOnlyTools + setOf(
-            "web_search_docs", "web_fetch_url", "delegate_subagent",
+            "web_search_docs", "web_fetch_url", "delegate_subagent", "sandbox_db_inspect",
         )
         val mutatingTools = setOf(
             "workspace_init_project", "workspace_write_file", "workspace_write_files",
             "workspace_patch_file", "workspace_patch_files", "workspace_delete_file", "workspace_rollback",
-            "sandbox_clone_github", "sandbox_run_command",
+            "sandbox_clone_github", "sandbox_run_command", "sandbox_install_packages",
         )
         val readCache = HashMap<String, JSONObject>()
         val doomLoopTracker = AgentDoomLoopTracker(mutatingTools)
@@ -916,8 +935,12 @@ class GeminiEngine(
                     if (readOnlyTools.contains(fc.name) && execOutput.ok) {
                         readCache[cacheKey] = execOutput.json
                     }
-                    val subAgentStaged = fc.name == "delegate_subagent" && execOutput.json.optInt("stagedFileCount", 0) > 0
-                    if (mutatingTools.contains(fc.name) || fc.name == "project_memory_update" || fc.name == "generate_web_asset" || subAgentStaged) {
+                    val subAgentStaged = fc.name == "delegate_subagent" && (
+                        execOutput.json.optInt("stagedFileCount", 0) > 0 ||
+                            execOutput.json.optBoolean("workspaceUpdated", false)
+                        )
+                    val isDynamicMutating = isActionAwareMutatingToolCall(fc.name, fc.args, mutatingTools)
+                    if (isDynamicMutating || fc.name in setOf("project_memory_update", "generate_web_asset", "sandbox_e2e_verify", "sandbox_process_control", "sandbox_start_preview") || subAgentStaged) {
                         val mutatedPaths = GranularReadCacheHelper.extractMutatedPaths(fc.name, fc.args, execOutput)
                         GranularReadCacheHelper.invalidate(readCache, mutatedPaths)
                     }
@@ -1182,6 +1205,24 @@ private data class QuadPrep(
     val cachedJson: JSONObject?,
 )
 
+internal fun isActionAwareMutatingToolCall(
+    toolName: String,
+    args: JSONObject,
+    mutatingTools: Set<String> = setOf(
+        "workspace_init_project", "workspace_write_file", "workspace_write_files",
+        "workspace_patch_file", "workspace_patch_files", "workspace_delete_file", "workspace_rollback",
+        "sandbox_clone_github", "sandbox_run_command", "sandbox_install_packages",
+    ),
+): Boolean {
+    if (toolName in mutatingTools) return true
+    return when (toolName) {
+        "sandbox_sync_vm" -> args.optString("direction", "pull").trim().lowercase() == "pull"
+        "sandbox_env" -> args.optString("action", "list").trim().lowercase() in setOf("set", "unset")
+        "sandbox_git" -> args.optString("action", "status").trim().lowercase() == "checkout"
+        else -> false
+    }
+}
+
 internal fun updateVerifiedStateAfterTool(
     currentVerified: Boolean,
     toolName: String,
@@ -1190,10 +1231,10 @@ internal fun updateVerifiedStateAfterTool(
     mutatingTools: Set<String> = setOf(
         "workspace_init_project", "workspace_write_file", "workspace_write_files",
         "workspace_patch_file", "workspace_patch_files", "workspace_delete_file", "workspace_rollback",
-        "sandbox_clone_github", "sandbox_run_command",
+        "sandbox_clone_github", "sandbox_run_command", "sandbox_install_packages",
     ),
 ): Boolean {
-    if (ok && toolName in mutatingTools) {
+    if (ok && isActionAwareMutatingToolCall(toolName, args, mutatingTools)) {
         return false
     }
     return when (toolName) {
@@ -1209,4 +1250,18 @@ internal fun updateVerifiedStateAfterTool(
         }
         else -> currentVerified
     }
+}
+
+internal fun resolveEmergentToolExposure(
+    isEmergent: Boolean,
+    daytonaActive: Boolean,
+    hasGitHubProject: Boolean,
+    hasGitHubTools: Boolean,
+    workspace: VirtualWorkspace?,
+): Pair<Boolean, Boolean> {
+    val isRepoAlreadyClonedInVm = hasGitHubProject &&
+        workspace?.vmBacked == true &&
+        (workspace.files.isNotEmpty() || workspace.vmFileTree.isNotEmpty())
+    val exposeGitHubApiTools = hasGitHubTools && !(isEmergent && daytonaActive)
+    return isRepoAlreadyClonedInVm to exposeGitHubApiTools
 }
