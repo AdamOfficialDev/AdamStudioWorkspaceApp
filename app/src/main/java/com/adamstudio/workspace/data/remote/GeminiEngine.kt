@@ -108,7 +108,7 @@ class GeminiEngine(
         "   - Untuk proyek/website baru dari nol (atau workspace belum punya `package.json`/`requirements.txt`/config), WAJIB panggil `workspace_init_project` 1x di awal dengan memilih template tepat (`vite-react-ts`, `vite-vanilla-ts`, `nextjs-app`, `fullstack-vite-express`, `fullstack-vite-sqlite`, `node-express-api`, `python-fastapi`, atau `static-html`), mengisi `projectTitle`, serta memasang `extraDependencies` sekaligus.",
         "   - DILARANG menulis `package.json`, `vite.config.*`, `tsconfig.json`, `tailwind.config.*`, `postcss.config.*`, `requirements.txt`, atau `index.html` standar satu per satu. Gunakan `overwrite: true` hanya jika ingin mereset bersih workspace saat berganti stack.",
         "3. INSPECT PINTAR TANPA BUTA KONTEKS: Mulai dengan `code_trace_feature(featureQuery)` (1x panggilan melacak grafik import/caller/API route + cuplikan simbol lintas file secara lengkap!), atau `code_locate` + `code_outline` + `code_read_symbol` (untuk fungsi besar di file ribuan baris) + `workspace_read_files` (baca hingga 16 file paralel). File <1.500 baris bisa langsung dibaca penuh dalam 1x panggil.",
-        "4. BUILD & MULTI-FILE PATCH PRESISI: Gunakan `workspace_write_files` (hingga 16 file paralel dalam 1 putaran) untuk membuat modul/komponen baru, `workspace_patch_file` (multi-hunk) untuk mengedit 1 file, dan `workspace_patch_files` untuk mem-patch hingga 16 file sekaligus secara atomik agar seluruh file pemanggil yang terhubung diperbarui serempak! Untuk app React baru gunakan entry src/App.tsx dan pecah komponen/types/hooks ke modul terpisah. Untuk ilustrasi hero, logo, ikon, avatar, favicon, atau pattern, panggil `generate_web_asset` alih-alih menulis URL eksternal rapuh atau `<svg>` kosong. Jika respons tool mengembalikan `callerUsages`, `impactedFiles`, atau `qaTargets`, periksa dan perbarui file pemanggil terkait serta fokuskan QA pada target terdampak.",
+        "4. BUILD & MULTI-FILE PATCH PRESISI (VM-FIRST WRITE-THROUGH): Ketika Daytona VM aktif, setiap `workspace_write_file`, `workspace_write_files`, `workspace_patch_file`, `workspace_patch_files`, dan `workspace_delete_file` otomatis tersinkron langsung ke disk VM (`~/adam-app`) sekaligus IDE. Gunakan `workspace_write_files` (hingga 16 file paralel) untuk modul baru, `workspace_patch_file` / `workspace_patch_files` untuk patch atomik lintas file. Untuk app React baru gunakan entry src/App.tsx dan pecah komponen/types/hooks ke modul terpisah. Untuk ilustrasi hero, logo, ikon, avatar, favicon, atau pattern, panggil `generate_web_asset`. Jika respons tool mengembalikan `callerUsages`, `impactedFiles`, atau `qaTargets`, periksa dan perbarui file pemanggil terkait serta fokuskan QA pada target terdampak.",
         "5. PROGRESS TRACKING: Update progres setiap task via `emergent_update_task`.",
         "6. HARD VERIFICATION & THE KING OF WEB BUILDER QA:",
         "   - WAJIB panggil `workspace_verify_project` setelah seluruh perubahan kode selesai (memeriksa import lokal, export, SEO `<html lang>`/`<meta description>`, A11y `<img alt>`/label, anti-CLS, keamanan secret, anti-monolith, serta `tsc`/ESLint/`npm run build` + audit ukuran bundle JS/CSS di VM). Perhatikan array `warnings` dan `bundleStats` (jika chunk JS utama > 350 KB, pecah dengan `React.lazy`). Jika proyek memiliki script test di `package.json`, jalankan `sandbox_check_project(checkType=\"test\")`.",
@@ -218,6 +218,134 @@ class GeminiEngine(
         } == true
         val isResumeTurn = !continueFrom.isNullOrBlank() || isContinuationUserText(latestUserPrompt)
         val explicitResetRequested = isExplicitPlanResetText(latestUserPrompt)
+
+        val checkpointStore = WorkspaceCheckpointStore().apply {
+            currentWorkspace?.let { ws ->
+                hydrateFrom(ws.persistedCheckpoints)
+                ensureBaseline(ws)
+            }
+        }
+        fun syncCheckpointsToWorkspace(ws: VirtualWorkspace?): VirtualWorkspace? {
+            if (ws == null) return null
+            val persisted = checkpointStore.toPersistedList()
+            return if (ws.persistedCheckpoints != persisted) {
+                ws.copy(persistedCheckpoints = persisted)
+            } else {
+                ws
+            }
+        }
+
+        // Emergent.sh VM-First pre-turn setup:
+        // 1) If GitHub repo is connected & local workspace is empty -> auto-clone directly inside Daytona VM before Round 0.
+        // 2) If building from scratch (non-pure-question) & VM sandbox isn't attached yet -> auto-provision sandbox upfront.
+        // 3) If local workspace has unsynced files -> sync them to VM upfront so VM & IDE start 100% aligned.
+        val isPureQuestionOnlyTurn = !hasVisualTarget &&
+            Regex("""^(apa\s+itu|jelaskan|bagaimana\s+cara|kenapa|mengapa|what\s+is|how\s+does|explain|audit\s+saja|review\s+saja)\b""", RegexOption.IGNORE_CASE)
+                .containsMatchIn(latestUserPrompt.trim()) &&
+            !Regex("""\b(buat|buatkan|ubah|edit|perbaiki|fix|bangun|tambah|refactor|clone|klon)\b""", RegexOption.IGNORE_CASE)
+                .containsMatchIn(latestUserPrompt.trim())
+
+        if (isEmergent && daytonaActive && currentWorkspace != null) {
+            val wsNow = currentWorkspace
+            if (githubProject != null && wsNow.files.isEmpty()) {
+                val traceId = StudioFormatUtils.generateId()
+                val startedAt = System.currentTimeMillis()
+                callbacks.onStatus("Menyiapkan VM & meng-clone ${githubProject.owner}/${githubProject.repo}…")
+                callbacks.onToolEvent(
+                    ToolTraceItem(
+                        id = traceId,
+                        name = "sandbox_clone_github",
+                        argsSummary = "${githubProject.owner}/${githubProject.repo}@${githubProject.branch}",
+                        status = "running",
+                        startedAt = startedAt,
+                    ),
+                )
+                val cloneOut = daytonaClient.cloneGitHubIntoSandbox(
+                    sandboxId = wsNow.daytonaSandboxId,
+                    projectId = wsNow.projectId.orEmpty(),
+                    owner = githubProject.owner,
+                    repo = githubProject.repo,
+                    branch = githubProject.branch,
+                    githubToken = settings.githubToken,
+                    apiKey = settings.daytonaApiKey,
+                    apiUrl = settings.daytonaApiUrl,
+                )
+                val duration = System.currentTimeMillis() - startedAt
+                if (cloneOut.ok) {
+                    val baseWs = wsNow.copy(
+                        daytonaSandboxId = cloneOut.sandboxId,
+                        vmBacked = true,
+                        vmTotalFiles = cloneOut.totalFiles,
+                    )
+                    val clonedWs = WorkspaceEngine.mergeWorkspaceFiles(
+                        workspace = baseWs,
+                        entries = cloneOut.files,
+                        clearDeletedPaths = true,
+                        replaceProjectFiles = true,
+                    ).copy(vmFileTree = cloneOut.allPaths)
+                    checkpointStore.saveCheckpoint("github-clone", clonedWs, autoCreated = true)
+                    val syncedCloned = syncCheckpointsToWorkspace(clonedWs) ?: clonedWs
+                    currentWorkspace = syncedCloned
+                    callbacks.onWorkspaceChanged(syncedCloned)
+                    callbacks.onToolEvent(
+                        ToolTraceItem(
+                            id = traceId,
+                            name = "sandbox_clone_github",
+                            argsSummary = "${githubProject.owner}/${githubProject.repo}@${githubProject.branch}",
+                            status = "done",
+                            resultSummary = "VM Clone ${cloneOut.files.size}/${cloneOut.totalFiles} file",
+                            durationMs = duration,
+                        ),
+                    )
+                } else {
+                    callbacks.onToolEvent(
+                        ToolTraceItem(
+                            id = traceId,
+                            name = "sandbox_clone_github",
+                            argsSummary = "${githubProject.owner}/${githubProject.repo}@${githubProject.branch}",
+                            status = "error",
+                            resultSummary = (cloneOut.message ?: "Clone VM gagal").take(140),
+                            durationMs = duration,
+                        ),
+                    )
+                }
+            } else if (!isPureQuestionOnlyTurn || wsNow.files.isNotEmpty() || wsNow.deletedPaths.isNotEmpty()) {
+                if (wsNow.daytonaSandboxId.isNullOrBlank()) {
+                    callbacks.onStatus("Menyiapkan Daytona VM (daytona-large)…")
+                    daytonaClient.ensureSandbox(
+                        sandboxId = null,
+                        projectId = wsNow.projectId.orEmpty(),
+                        apiKey = settings.daytonaApiKey,
+                        apiUrl = settings.daytonaApiUrl,
+                    ).onSuccess { sbId ->
+                        var provisionedWs = wsNow.copy(daytonaSandboxId = sbId)
+                        if (provisionedWs.files.isNotEmpty() || provisionedWs.deletedPaths.isNotEmpty()) {
+                            val (syncedWs, _) = syncWorkspaceWriteThroughToVm(
+                                ws = provisionedWs.copy(vmBacked = false),
+                                settings = settings,
+                                onStatus = { callbacks.onStatus(it) },
+                                forceFull = true,
+                            )
+                            provisionedWs = syncedWs
+                        }
+                        val syncedCp = syncCheckpointsToWorkspace(provisionedWs) ?: provisionedWs
+                        currentWorkspace = syncedCp
+                        callbacks.onWorkspaceChanged(syncedCp)
+                    }
+                } else if (!wsNow.vmBacked && (wsNow.files.isNotEmpty() || wsNow.deletedPaths.isNotEmpty())) {
+                    val (syncedWs, _) = syncWorkspaceWriteThroughToVm(
+                        ws = wsNow,
+                        settings = settings,
+                        onStatus = { callbacks.onStatus(it) },
+                        forceFull = true,
+                    )
+                    val syncedCp = syncCheckpointsToWorkspace(syncedWs) ?: syncedWs
+                    currentWorkspace = syncedCp
+                    callbacks.onWorkspaceChanged(syncedCp)
+                }
+            }
+        }
+
         val activePlanHint = if (isEmergent) {
             buildActivePlanSystemSection(
                 plan = currentWorkspace?.plan,
@@ -251,6 +379,19 @@ class GeminiEngine(
 
         val projectMemorySection = ProjectMemoryEngine.buildMemorySystemSection(currentWorkspace, githubProject)
 
+        val emergentGithubCloneHint = if (
+            isEmergent &&
+            daytonaActive &&
+            githubProject != null &&
+            currentWorkspace?.files.isNullOrEmpty()
+        ) {
+            "[ATURAN REPO GITHUB TERHUBUNG — WAJIB CLONE SEBELUM EDIT/DEPLOY]\n" +
+                "- Repository `${githubProject.owner}/${githubProject.repo}` (branch `${githubProject.branch}`) sudah terhubung, tetapi file workspace lokal & Daytona VM masih kosong.\n" +
+                "- Sebelum membaca sebagian file, mengedit, atau menjalankan preview/build, WAJIB panggil `sandbox_clone_github(owner=\"${githubProject.owner}\", repo=\"${githubProject.repo}\", branch=\"${githubProject.branch}\")` terlebih dahulu agar seluruh codebase tersedia identik di Emergent IDE dan Daytona VM (`~/adam-app`)."
+        } else {
+            ""
+        }
+
         val sysPrompt = listOfNotNull(
             universalMasterSkill,
             if (isEmergent) emergentAgentSkill else null,
@@ -259,6 +400,7 @@ class GeminiEngine(
             activePlanHint.ifBlank { null },
             codeIntelHint.ifBlank { null },
             daytonaHint.ifBlank { null },
+            emergentGithubCloneHint.ifBlank { null },
             sessionSystemInstruction?.takeIf { it.isNotBlank() } ?: settings.systemInstruction.takeIf { it.isNotBlank() },
             gitHubClient.buildProjectSystemSection(githubProject).ifBlank { null },
             preFlightHints.ifBlank { null },
@@ -283,21 +425,6 @@ class GeminiEngine(
             "workspace_patch_file", "workspace_patch_files", "workspace_delete_file", "workspace_rollback",
             "sandbox_clone_github", "sandbox_run_command",
         )
-        val checkpointStore = WorkspaceCheckpointStore().apply {
-            currentWorkspace?.let { ws ->
-                hydrateFrom(ws.persistedCheckpoints)
-                ensureBaseline(ws)
-            }
-        }
-        fun syncCheckpointsToWorkspace(ws: VirtualWorkspace?): VirtualWorkspace? {
-            if (ws == null) return null
-            val persisted = checkpointStore.toPersistedList()
-            return if (ws.persistedCheckpoints != persisted) {
-                ws.copy(persistedCheckpoints = persisted)
-            } else {
-                ws
-            }
-        }
         val readCache = HashMap<String, JSONObject>()
         val doomLoopTracker = AgentDoomLoopTracker(mutatingTools)
         val scratchpad = AgentWorkingScratchpad()

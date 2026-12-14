@@ -526,6 +526,7 @@ internal fun StudioViewModel.startAssistantGeneration(
             refreshForegroundServiceNotification(detailHint = detail, force = forceNotif)
         }
 
+        var shouldAutoSyncToVmAfterStream = false
         try {
             if (isNewConversation && activeConversationId.value == targetConvId) {
                 settingsStore.saveActiveConversationId(targetConvId)
@@ -825,15 +826,10 @@ internal fun StudioViewModel.startAssistantGeneration(
                     }
                 }
             }
-            if (workingConv.builderMode == BuilderMode.EMERGENT &&
+            shouldAutoSyncToVmAfterStream = workingConv.builderMode == BuilderMode.EMERGENT &&
                 currentCfg.daytonaApiKey.isNotBlank() &&
                 postWsFiles.isNotEmpty() &&
                 workspaceChangedThisTurn
-            ) {
-                viewModelScope.launch {
-                    autoSyncWorkspaceToDaytonaIfNeededImpl(targetConvId, triggerReason = "emergent-turn")
-                }
-            }
             refreshKeyPoolStatus(probe = false)
 
             val finalSnapshotContent = synchronized(streamLock) { contentBuf.toString() }
@@ -906,6 +902,11 @@ internal fun StudioViewModel.startAssistantGeneration(
                 sessionRegistry.clearStreamStateIfMatches(targetConvId, assistantMsgId)
             }
             refreshForegroundServiceNotification(force = true)
+            if (shouldAutoSyncToVmAfterStream) {
+                viewModelScope.launch {
+                    autoSyncWorkspaceToDaytonaIfNeededImpl(targetConvId, triggerReason = "emergent-turn")
+                }
+            }
         }
     }
 }

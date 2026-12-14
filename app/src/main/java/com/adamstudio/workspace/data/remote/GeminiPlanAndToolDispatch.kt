@@ -749,18 +749,27 @@ internal suspend fun GeminiEngine.executeAgentTool(
                 extraDependencies = extraDeps,
                 overwrite = overwrite,
             )
-            onWorkspaceUpdate(nextWs)
-            checkpointStore?.saveCheckpoint("init-$template", nextWs, autoCreated = true)
+            val (syncedInitWs, initSyncWarn) = if (daytonaActive && daytonaFailureMsg == null) {
+                syncWorkspaceWriteThroughToVm(nextWs, settings, onStatus, forceFull = overwrite)
+            } else {
+                nextWs to null
+            }
+            onWorkspaceUpdate(syncedInitWs)
+            checkpointStore?.saveCheckpoint("init-$template", syncedInitWs, autoCreated = true)
             val resp = JSONObject()
                 .put("ok", true)
                 .put("mode", "instant-template")
                 .put("template", template)
                 .put("installDeps", false)
                 .put("overwrite", overwrite)
+                .put("vmSynced", syncedInitWs.vmBacked)
                 .put("files", JSONArray(addedPaths))
                 .put("summary", "Init $template (${addedPaths.size} file)")
             if (!overwrite && alreadyInitialized) {
                 resp.put("alreadyInitialized", true)
+            }
+            if (initSyncWarn != null) {
+                resp.put("vmSyncWarning", initSyncWarn)
             }
             if (daytonaFailureMsg != null) {
                 resp.put("fallbackFromDaytona", true)
@@ -778,7 +787,8 @@ internal suspend fun GeminiEngine.executeAgentTool(
             if (p.isBlank()) return AgentToolResult(false, JSONObject().put("error", "Path file wajib diisi."))
             val isManualConfigBeforeInit = !ws.files.containsKey("package.json") && !ws.files.containsKey("requirements.txt") &&
                 p in setOf("package.json", "vite.config.ts", "vite.config.js", "tsconfig.json", "tailwind.config.js", "postcss.config.js")
-            val nextWs = WorkspaceEngine.upsertWorkspaceFile(ws, p, content)
+            val rawNextWs = WorkspaceEngine.upsertWorkspaceFile(ws, p, content)
+            val (nextWs, vmSyncWarn) = syncWorkspaceWriteThroughToVm(rawNextWs, settings, onStatus)
             onWorkspaceUpdate(nextWs)
             val impacted = WorkspaceToolHelpers.findFileDependents(nextWs.files, listOf(p))[p].orEmpty()
             val callerRefs = WorkspaceToolHelpers.findDependentUsageLines(nextWs.files, listOf(p))
@@ -788,8 +798,10 @@ internal suspend fun GeminiEngine.executeAgentTool(
                 .put("ok", true)
                 .put("path", p)
                 .put("bytes", content.length)
+                .put("vmSynced", nextWs.vmBacked)
                 .put("syntaxCheckOk", inlineIssues.isEmpty())
                 .put("summary", if (inlineIssues.isEmpty()) "Write $p" else "Write $p (${inlineIssues.size} catatan sintaks/keamanan)")
+            if (vmSyncWarn != null) resp.put("vmSyncWarning", vmSyncWarn)
             if (impacted.isNotEmpty()) resp.put("impactedFiles", JSONArray(impacted))
             if (callerRefs.isNotEmpty()) resp.put("callerUsages", JSONArray(callerRefs))
             if (qaTargets.isNotEmpty()) resp.put("qaTargets", JSONArray(qaTargets))
@@ -834,6 +846,8 @@ internal suspend fun GeminiEngine.executeAgentTool(
             if (writtenPaths.isEmpty()) {
                 return AgentToolResult(false, JSONObject().put("error", "Tidak ada path file yang valid di 'files'."))
             }
+            val (syncedBatchWs, vmSyncWarn) = syncWorkspaceWriteThroughToVm(nextWs, settings, onStatus)
+            nextWs = syncedBatchWs
             onWorkspaceUpdate(nextWs)
             val impactedMap = WorkspaceToolHelpers.findFileDependents(nextWs.files, writtenPaths)
             val allImpacted = impactedMap.values.flatten().filterNot { it in writtenPaths }.distinct()
@@ -843,6 +857,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
                 .put("ok", true)
                 .put("written", detailsArr)
                 .put("count", writtenPaths.size)
+                .put("vmSynced", nextWs.vmBacked)
                 .put("syntaxCheckOk", inlineWarnings.isEmpty())
                 .put(
                     "summary",
@@ -852,6 +867,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
                         "Batch write ${writtenPaths.size} file (${skippedPaths.size} file dilewati >$maxWriteBatch)"
                     },
                 )
+            if (vmSyncWarn != null) resp.put("vmSyncWarning", vmSyncWarn)
             if (allImpacted.isNotEmpty()) resp.put("impactedFiles", JSONArray(allImpacted))
             if (callerRefs.isNotEmpty()) resp.put("callerUsages", JSONArray(callerRefs))
             if (qaTargets.isNotEmpty()) resp.put("qaTargets", JSONArray(qaTargets))
@@ -895,7 +911,8 @@ internal suspend fun GeminiEngine.executeAgentTool(
             }
             res.fold(
                 onSuccess = { nextContent ->
-                    val nextWs = WorkspaceEngine.upsertWorkspaceFile(ws, p, nextContent)
+                    val rawNextWs = WorkspaceEngine.upsertWorkspaceFile(ws, p, nextContent)
+                    val (nextWs, vmSyncWarn) = syncWorkspaceWriteThroughToVm(rawNextWs, settings, onStatus)
                     onWorkspaceUpdate(nextWs)
                     val impacted = WorkspaceToolHelpers.findFileDependents(nextWs.files, listOf(p))[p].orEmpty()
                     val callerRefs = WorkspaceToolHelpers.findDependentUsageLines(nextWs.files, listOf(p))
@@ -905,8 +922,10 @@ internal suspend fun GeminiEngine.executeAgentTool(
                     val resp = JSONObject()
                         .put("ok", true)
                         .put("path", p)
+                        .put("vmSynced", nextWs.vmBacked)
                         .put("syntaxCheckOk", inlineIssues.isEmpty())
                         .put("summary", if (inlineIssues.isEmpty()) "Patched $p$hunkLabel" else "Patched $p$hunkLabel (${inlineIssues.size} catatan sintaks)")
+                    if (vmSyncWarn != null) resp.put("vmSyncWarning", vmSyncWarn)
                     if (impacted.isNotEmpty()) resp.put("impactedFiles", JSONArray(impacted))
                     if (callerRefs.isNotEmpty()) resp.put("callerUsages", JSONArray(callerRefs))
                     if (qaTargets.isNotEmpty()) resp.put("qaTargets", JSONArray(qaTargets))
@@ -996,7 +1015,8 @@ internal suspend fun GeminiEngine.executeAgentTool(
                 return AgentToolResult(false, JSONObject().put("error", "Tidak ada patch valid untuk diterapkan."))
             }
 
-            val nextWs = WorkspaceEngine.mergeWorkspaceFiles(ws, stagedEntries)
+            val rawNextWs = WorkspaceEngine.mergeWorkspaceFiles(ws, stagedEntries)
+            val (nextWs, vmSyncWarn) = syncWorkspaceWriteThroughToVm(rawNextWs, settings, onStatus)
             onWorkspaceUpdate(nextWs)
             val patchedPaths = stagedEntries.map { it.first }.distinct()
             val impactedMap = WorkspaceToolHelpers.findFileDependents(nextWs.files, patchedPaths)
@@ -1007,6 +1027,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
                 .put("ok", true)
                 .put("patched", detailsArr)
                 .put("count", patchedPaths.size)
+                .put("vmSynced", nextWs.vmBacked)
                 .put("syntaxCheckOk", inlineWarnings.isEmpty())
                 .put(
                     "summary",
@@ -1016,6 +1037,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
                         "Batch patch ${patchedPaths.size} file (${skippedPaths.size} dilewati >$maxPatchBatch)"
                     },
                 )
+            if (vmSyncWarn != null) resp.put("vmSyncWarning", vmSyncWarn)
             if (allImpacted.isNotEmpty()) resp.put("impactedFiles", JSONArray(allImpacted))
             if (callerRefs.isNotEmpty()) resp.put("callerUsages", JSONArray(callerRefs))
             if (qaTargets.isNotEmpty()) resp.put("qaTargets", JSONArray(qaTargets))
@@ -1031,8 +1053,15 @@ internal suspend fun GeminiEngine.executeAgentTool(
         "workspace_delete_file" -> {
             val p = WorkspaceEngine.normalizeWorkspacePath(args.optString("path"))
             val impactedBeforeDelete = WorkspaceToolHelpers.findFileDependents(ws.files, listOf(p))[p].orEmpty()
-            onWorkspaceUpdate(WorkspaceEngine.removeWorkspaceFile(ws, p))
-            val resp = JSONObject().put("ok", true).put("path", p).put("summary", "Deleted $p")
+            val rawNextWs = WorkspaceEngine.removeWorkspaceFile(ws, p)
+            val (nextWs, vmSyncWarn) = syncWorkspaceWriteThroughToVm(rawNextWs, settings, onStatus)
+            onWorkspaceUpdate(nextWs)
+            val resp = JSONObject()
+                .put("ok", true)
+                .put("path", p)
+                .put("vmSynced", nextWs.vmBacked)
+                .put("summary", "Deleted $p")
+            if (vmSyncWarn != null) resp.put("vmSyncWarning", vmSyncWarn)
             if (impactedBeforeDelete.isNotEmpty()) resp.put("impactedFiles", JSONArray(impactedBeforeDelete))
             okRes(resp)
         }
@@ -1341,3 +1370,71 @@ internal fun resetVmSyncStateForLocalTemplateInit(
     }
     return ws.copy(vmBacked = false)
 }
+
+internal suspend fun GeminiEngine.syncWorkspaceWriteThroughToVm(
+    ws: VirtualWorkspace,
+    settings: AppSettings,
+    onStatus: (String) -> Unit = {},
+    forceFull: Boolean = false,
+): Pair<VirtualWorkspace, String?> {
+    if (settings.daytonaApiKey.isBlank()) {
+        return ws to null
+    }
+    if (ws.files.isEmpty() && ws.deletedPaths.isEmpty()) {
+        return ws to null
+    }
+    var resolvedSbId: String? = ws.daytonaSandboxId
+    return try {
+        val sbId = daytonaClient.ensureSandbox(
+            sandboxId = ws.daytonaSandboxId,
+            projectId = ws.projectId.orEmpty(),
+            apiKey = settings.daytonaApiKey,
+            apiUrl = settings.daytonaApiUrl,
+        ).getOrThrow().also { resolvedSbId = it }
+
+        val hasRunnableManifest = WorkspaceEngine.detectPrimaryNodeRootDir(ws.files) != null ||
+            WorkspaceEngine.detectPrimaryPythonRootDir(ws.files) != null
+        val filesToSync = when {
+            ws.files.isEmpty() -> emptyList()
+            hasRunnableManifest -> WorkspaceEngine.scaffoldRunnableProjectFiles(
+                rawFiles = ws.files,
+                projectTitle = ws.plan?.title,
+                port = ws.selectedPort,
+            )
+            else -> ws.files.values.map { it.path to it.content }
+        }
+        val needFull = forceFull || !ws.vmBacked || ws.daytonaSandboxId != sbId
+        if (ws.daytonaSandboxId.isNullOrBlank()) {
+            onStatus("Menyambungkan sandbox Daytona ($sbId) & menyinkronkan file…")
+        }
+        daytonaClient.syncFiles(
+            sandboxId = sbId,
+            files = filesToSync,
+            deletedPaths = ws.deletedPaths,
+            allowEmpty = ws.deletedPaths.isNotEmpty(),
+            projectId = ws.projectId.orEmpty(),
+            forceFull = needFull,
+            apiKey = settings.daytonaApiKey,
+            apiUrl = settings.daytonaApiUrl,
+        )
+        val syncedPathSet = filesToSync.map { WorkspaceEngine.normalizeWorkspacePath(it.first) }.filter { it.isNotBlank() }
+        val delSet = ws.deletedPaths.map { WorkspaceEngine.normalizeWorkspacePath(it) }.toSet()
+        val updatedTree = ((ws.vmFileTree - delSet) + syncedPathSet).distinct().sorted()
+        ws.copy(
+            daytonaSandboxId = sbId,
+            vmBacked = true,
+            deletedPaths = emptyList(),
+            vmFileTree = updatedTree,
+            vmTotalFiles = maxOf(updatedTree.size, ws.vmTotalFiles),
+        ) to null
+    } catch (e: CancellationException) {
+        throw e
+    } catch (t: Throwable) {
+        resolvedSbId?.takeIf { it.isNotBlank() }?.let { daytonaClient.syncedFileHashes.remove(it) }
+        ws.copy(
+            daytonaSandboxId = resolvedSbId ?: ws.daytonaSandboxId,
+            vmBacked = false,
+        ) to (t.message?.take(180) ?: "Gagal write-through sync ke Daytona VM")
+    }
+}
+

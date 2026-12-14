@@ -131,7 +131,7 @@ internal fun StudioViewModel.updateWorkspaceFileContentImpl(path: String, conten
             val nextWs = WorkspaceEngine.upsertWorkspaceFile(latest.workspace, path, content)
             latest.copy(workspace = nextWs, updatedAt = System.currentTimeMillis())
         }
-        if (conv.workspace?.daytonaSandboxId != null) {
+        if (conv.workspace?.daytonaSandboxId != null || conv.builderMode == BuilderMode.EMERGENT) {
             scheduleDebouncedVmSyncImpl(targetId, delayMs = 1500L)
         }
     }
@@ -145,7 +145,7 @@ internal fun StudioViewModel.createWorkspaceFileImpl(path: String) {
             val nextWs = WorkspaceEngine.upsertWorkspaceFile(latest.workspace, path, "")
             latest.copy(workspace = nextWs, updatedAt = System.currentTimeMillis())
         }
-        if (conv.workspace?.daytonaSandboxId != null) {
+        if (conv.workspace?.daytonaSandboxId != null || conv.builderMode == BuilderMode.EMERGENT) {
             scheduleDebouncedVmSyncImpl(targetId, delayMs = 800L)
         }
     }
@@ -159,7 +159,7 @@ internal fun StudioViewModel.deleteWorkspaceFileImpl(path: String) {
             val nextWs = WorkspaceEngine.removeWorkspaceFile(latest.workspace, path)
             latest.copy(workspace = nextWs, updatedAt = System.currentTimeMillis())
         }
-        if (conv.workspace?.daytonaSandboxId != null) {
+        if (conv.workspace?.daytonaSandboxId != null || conv.builderMode == BuilderMode.EMERGENT) {
             scheduleDebouncedVmSyncImpl(targetId, delayMs = 800L)
         }
     }
@@ -184,7 +184,7 @@ internal fun StudioViewModel.renameWorkspaceFileImpl(oldPath: String, newRawPath
             latest.copy(workspace = nextWs, updatedAt = System.currentTimeMillis())
         }
         showToast("Dipindahkan ke $cleanNew")
-        if (ws.daytonaSandboxId != null) {
+        if (ws.daytonaSandboxId != null || conv.builderMode == BuilderMode.EMERGENT) {
             scheduleDebouncedVmSyncImpl(targetId, delayMs = 800L)
         }
     }
@@ -234,7 +234,7 @@ internal fun StudioViewModel.scaffoldWorkspaceConfigsImpl() {
             showToast("Konfigurasi runnable (Vite/TS/Tailwind) sudah lengkap")
         } else {
             showToast("$addedCount file konfigurasi proyek ditambahkan")
-            if (ws.daytonaSandboxId != null) {
+            if (ws.daytonaSandboxId != null || conv.builderMode == BuilderMode.EMERGENT) {
                 scheduleDebouncedVmSyncImpl(targetId, delayMs = 600L)
             }
         }

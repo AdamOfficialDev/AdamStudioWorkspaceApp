@@ -6,6 +6,7 @@ import com.adamstudio.workspace.data.remote.DaytonaCreateSandboxRequest
 import com.adamstudio.workspace.data.remote.DaytonaSandboxSummary
 import com.adamstudio.workspace.data.remote.detectWorkspaceTopology
 import com.adamstudio.workspace.data.remote.ensureCriticalVmFilesSynced
+import com.adamstudio.workspace.data.remote.isReadOnlySandboxCommand
 import com.adamstudio.workspace.data.remote.resumeHostingOnBootIfConfiguredImpl
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.domain.WorkspaceEngine
@@ -196,22 +197,82 @@ Adam Studio Cloud Shell — Perintah Lokal & VM:
                     },
                 )
                 updateTerminalCwdFor(targetConvId, nextCwd)
-                updateConversationById(targetConvId, fallback = conv) { latest ->
-                    val latestWs = latest.workspace ?: currentWs
-                    latest.copy(
-                        workspace = latestWs.copy(
-                            daytonaSandboxId = sbId,
-                            vmBacked = true,
-                            deletedPaths = emptyList(),
+                var pulledCount = 0
+                var removedCount = 0
+                if (!isReadOnlySandboxCommand(clean)) {
+                    val baseWsForPull = conversations.value.find { it.id == targetConvId }?.workspace ?: currentWs
+                    val knownHashes = baseWsForPull.files.entries.associate { (path, file) ->
+                        WorkspaceEngine.normalizeWorkspacePath(path) to daytonaClient.contentSha256Hex(file.content)
+                    }
+                    daytonaClient.pullTreeAndFiles(
+                        sandboxId = sbId,
+                        toolboxBaseUrl = exec.toolboxBaseUrl,
+                        maxFiles = 500,
+                        knownFileHashes = knownHashes,
+                        apiKey = cfg.daytonaApiKey,
+                        apiUrl = cfg.daytonaApiUrl,
+                    ).onSuccess { (allPaths, pulledFiles) ->
+                        updateConversationById(targetConvId, fallback = conv) { latest ->
+                            var updatedWs = (latest.workspace ?: baseWsForPull).copy(
+                                daytonaSandboxId = sbId,
+                                vmBacked = true,
+                                deletedPaths = emptyList(),
+                            )
+                            if (allPaths.isNotEmpty()) {
+                                updatedWs = updatedWs.copy(
+                                    vmFileTree = allPaths,
+                                    vmTotalFiles = allPaths.size,
+                                )
+                            }
+                            if (exec.exitCode == 0 && allPaths.isNotEmpty() && allPaths.size < 1950) {
+                                val vmSet = allPaths.toSet()
+                                val toRemove = updatedWs.files.keys.filter { k ->
+                                    k !in vmSet && !k.startsWith(".adam/") && k != "ADAM.md" && k != ".cursorrules"
+                                }
+                                if (toRemove.isNotEmpty()) {
+                                    val nextMap = updatedWs.files.toMutableMap().apply {
+                                        toRemove.forEach { remove(it) }
+                                    }
+                                    updatedWs = updatedWs.copy(files = nextMap)
+                                    removedCount = toRemove.size
+                                }
+                            }
+                            for ((p, content) in pulledFiles) {
+                                val cleanPath = WorkspaceEngine.normalizeWorkspacePath(p)
+                                if (cleanPath.isNotBlank() && updatedWs.files[cleanPath]?.content != content) {
+                                    updatedWs = WorkspaceEngine.upsertWorkspaceFile(updatedWs, cleanPath, content)
+                                    daytonaClient.updateSyncedFileHash(sbId, updatedWs.projectId.orEmpty(), cleanPath, content)
+                                    pulledCount += 1
+                                }
+                            }
+                            latest.copy(workspace = updatedWs)
+                        }
+                    }
+                } else {
+                    updateConversationById(targetConvId, fallback = conv) { latest ->
+                        val latestWs = latest.workspace ?: currentWs
+                        latest.copy(
+                            workspace = latestWs.copy(
+                                daytonaSandboxId = sbId,
+                                vmBacked = true,
+                                deletedPaths = emptyList(),
+                            )
                         )
-                    )
+                    }
                 }
-                Triple(exec, activeCwd, nextCwd)
+                Triple(exec, activeCwd, Triple(nextCwd, pulledCount, removedCount))
             }
             val duration = System.currentTimeMillis() - started
-            outRes.onSuccess { (exec, usedCwd, nextCwd) ->
+            outRes.onSuccess { (exec, usedCwd, syncMeta) ->
+                val (nextCwd, pulledCount, removedCount) = syncMeta
+                val syncNote = buildList {
+                    if (pulledCount > 0) add("+$pulledCount file di-pull ke IDE")
+                    if (removedCount > 0) add("-$removedCount file dihapus di IDE")
+                }.joinToString(", ")
                 val baseBody = when {
+                    exec.output.isNotBlank() && syncNote.isNotBlank() -> "${exec.output}\n[Sync VM -> IDE: $syncNote]"
                     exec.output.isNotBlank() -> exec.output
+                    syncNote.isNotBlank() -> "[Sync VM -> IDE: $syncNote]"
                     usedCwd != nextCwd -> "Direktori kerja berpindah ke $nextCwd"
                     else -> "(selesai, exit ${exec.exitCode})"
                 }
@@ -1381,6 +1442,13 @@ internal suspend fun StudioViewModel.autoSyncWorkspaceToDaytonaIfNeededImpl(
     val initialWs = initialConv.workspace ?: return
     if (initialWs.files.isEmpty() && initialWs.deletedPaths.isEmpty()) return
 
+    if (sessionRegistry.isStreaming(targetConvId) || streamHandles.containsKey(targetConvId)) {
+        repeat(10) {
+            if (!sessionRegistry.isStreaming(targetConvId) && !streamHandles.containsKey(targetConvId)) return@repeat
+            delay(100)
+        }
+    }
+    if (sessionRegistry.isStreaming(targetConvId) || streamHandles.containsKey(targetConvId)) return
     if (sessionRegistry.isDaytonaBusy(targetConvId)) {
         repeat(20) {
             if (!sessionRegistry.isDaytonaBusy(targetConvId)) return@repeat

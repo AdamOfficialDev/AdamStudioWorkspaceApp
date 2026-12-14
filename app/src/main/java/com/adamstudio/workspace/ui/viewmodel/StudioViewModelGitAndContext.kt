@@ -34,10 +34,11 @@ internal suspend fun StudioViewModel.connectGitHubRepoImpl(
     val originComposer = sessionRegistry.getComposerState(originKey)
     val res = gitHubClient.getRepoTree(owner, repo, branch, settings.value.githubToken)
     res.onSuccess { ctx ->
-        if (startConv != null) {
+        val prevGh = startConv?.githubProject
+        val targetConv = if (startConv != null) {
             updateConversationById(startConv.id, fallback = startConv) { latest ->
                 latest.copy(githubProject = ctx, updatedAt = System.currentTimeMillis())
-            }
+            } ?: startConv.copy(githubProject = ctx)
         } else {
             val created = Conversation(
                 id = StudioFormatUtils.generateId(),
@@ -57,6 +58,17 @@ internal suspend fun StudioViewModel.connectGitHubRepoImpl(
                 syncActiveSessionUiState()
                 settingsStore.saveActiveConversationId(created.id)
             }
+            created
+        }
+
+        val repoChanged = prevGh?.owner != ctx.owner || prevGh.repo != ctx.repo || prevGh.branch != ctx.branch
+        if (targetConv.builderMode == BuilderMode.EMERGENT &&
+            (repoChanged || targetConv.workspace?.files.isNullOrEmpty())
+        ) {
+            cloneGitHubRepoIntoEmergentWorkspaceImpl(
+                targetConvIdOverride = targetConv.id,
+                openWorkspaceSheet = false,
+            )
         }
     }
     return res
@@ -77,23 +89,133 @@ internal fun StudioViewModel.pinGitHubFilesToContextImpl(paths: List<String>) {
     }
 }
 
-internal fun StudioViewModel.cloneGitHubRepoIntoEmergentWorkspaceImpl() {
-    val conv = activeConversation.value ?: return
+internal fun StudioViewModel.cloneGitHubRepoIntoEmergentWorkspaceImpl(
+    targetConvIdOverride: String? = null,
+    openWorkspaceSheet: Boolean = true,
+) {
+    val conv = if (targetConvIdOverride != null) {
+        conversations.value.find { it.id == targetConvIdOverride } ?: activeConversation.value
+    } else {
+        activeConversation.value
+    } ?: return
     val gh = conv.githubProject ?: return
     val targetConvId = conv.id
     viewModelScope.launch {
-        showToast("Mengklon ${gh.owner}/${gh.repo} ke Workspace…")
+        if (sessionRegistry.isDaytonaBusy(targetConvId)) {
+            repeat(40) {
+                if (!sessionRegistry.isDaytonaBusy(targetConvId)) return@repeat
+                delay(500)
+            }
+        }
+        val latestBeforeClone = conversations.value.find { it.id == targetConvId } ?: conv
+        val latestGh = latestBeforeClone.githubProject ?: gh
+        val wsSnapshot = latestBeforeClone.workspace ?: WorkspaceEngine.createEmptyWorkspace()
+        val cfg = settings.value
+
+        if (cfg.daytonaApiKey.isNotBlank() && !sessionRegistry.isDaytonaBusy(targetConvId)) {
+            showToast("Meng-clone ${latestGh.owner}/${latestGh.repo} langsung di Daytona VM…")
+            if (openWorkspaceSheet) {
+                setWorkspaceSheetOpenFor(targetConvId, true)
+            }
+            setDaytonaBusyFor(targetConvId, true, "Clone ${latestGh.owner}/${latestGh.repo} di Daytona VM…")
+            val entryId = StudioFormatUtils.generateId()
+            val started = System.currentTimeMillis()
+            appendTerminalEntry(
+                TerminalEntry(
+                    id = entryId,
+                    kind = "running",
+                    command = "git clone ${latestGh.owner}/${latestGh.repo} (${latestGh.branch})",
+                    output = "Menyiapkan sandbox Daytona & menjalankan git clone di ~/adam-app…",
+                    cwd = "~/adam-app",
+                ),
+                convId = targetConvId,
+            )
+            fun updateTerm(transform: (TerminalEntry) -> TerminalEntry) {
+                val updated = (terminalEntriesByConv[targetConvId] ?: defaultTerminalWelcomeEntries()).map { entry ->
+                    if (entry.id == entryId) transform(entry) else entry
+                }
+                terminalEntriesByConv[targetConvId] = updated
+                if (targetConvId == currentSessionKey()) {
+                    _terminalEntries.value = updated
+                }
+            }
+
+            val vmCloneOut = try {
+                daytonaClient.cloneGitHubIntoSandbox(
+                    sandboxId = wsSnapshot.daytonaSandboxId,
+                    projectId = wsSnapshot.projectId.orEmpty(),
+                    owner = latestGh.owner,
+                    repo = latestGh.repo,
+                    branch = latestGh.branch,
+                    githubToken = cfg.githubToken,
+                    maxWorkspaceFiles = 1500,
+                    apiKey = cfg.daytonaApiKey,
+                    apiUrl = cfg.daytonaApiUrl,
+                )
+            } finally {
+                setDaytonaBusyFor(targetConvId, false)
+            }
+            val duration = System.currentTimeMillis() - started
+
+            if (vmCloneOut.ok && vmCloneOut.files.isNotEmpty()) {
+                withContext(Dispatchers.Default) {
+                    updateConversationById(targetConvId, fallback = latestBeforeClone) { latest ->
+                        val baseWs = (latest.workspace ?: wsSnapshot).copy(
+                            daytonaSandboxId = vmCloneOut.sandboxId,
+                            vmBacked = true,
+                            vmTotalFiles = vmCloneOut.totalFiles,
+                        )
+                        val mergedWs = WorkspaceEngine.mergeWorkspaceFiles(
+                            workspace = baseWs,
+                            entries = vmCloneOut.files,
+                            clearDeletedPaths = true,
+                            replaceProjectFiles = true,
+                        ).copy(
+                            vmFileTree = vmCloneOut.allPaths.ifEmpty { vmCloneOut.files.map { it.first }.sorted() },
+                            vmTotalFiles = vmCloneOut.totalFiles,
+                        )
+                        latest.copy(
+                            builderMode = BuilderMode.EMERGENT,
+                            workspace = mergedWs,
+                            updatedAt = System.currentTimeMillis(),
+                        )
+                    }
+                }
+                updateTerm { entry ->
+                    entry.copy(
+                        kind = "success",
+                        output = "Daytona VM ${vmCloneOut.sandboxId} clone selesai: ${vmCloneOut.files.size}/${vmCloneOut.totalFiles} file siap di VM & Emergent IDE.",
+                        durationMs = duration,
+                        exitCode = 0,
+                    )
+                }
+                showToast("${vmCloneOut.files.size} file tersinkron di Daytona VM & IDE!")
+                inspectDaytonaVmImpl(silent = true, targetConversationId = targetConvId)
+                return@launch
+            } else {
+                updateTerm { entry ->
+                    entry.copy(
+                        kind = "info",
+                        output = "Clone langsung di VM gagal (${vmCloneOut.message ?: "error"}); mencoba fallback zipball GitHub…",
+                        durationMs = duration,
+                    )
+                }
+            }
+        }
+
+        // Fallback (when DAYTONA_API_KEY is empty OR VM direct git clone failed): clone via GitHub zipball then sync to VM if available
+        showToast("Mengklon ${latestGh.owner}/${latestGh.repo} ke Workspace…")
         val res = gitHubClient.cloneRepoFiles(
-            owner = gh.owner,
-            repo = gh.repo,
-            branch = gh.branch,
-            token = settings.value.githubToken,
+            owner = latestGh.owner,
+            repo = latestGh.repo,
+            branch = latestGh.branch,
+            token = cfg.githubToken,
             maxFiles = 1500,
         )
         res.onSuccess { files ->
             var previousVmPaths: List<String> = emptyList()
             val savedConv = withContext(Dispatchers.Default) {
-                updateConversationById(targetConvId, fallback = conv) { latest ->
+                updateConversationById(targetConvId, fallback = latestBeforeClone) { latest ->
                     val oldWs = latest.workspace
                     if (oldWs != null) {
                         previousVmPaths = (oldWs.vmFileTree + oldWs.files.keys).distinct()
@@ -117,11 +239,12 @@ internal fun StudioViewModel.cloneGitHubRepoIntoEmergentWorkspaceImpl() {
 
             var currentConv = savedConv
             val ws = currentConv.workspace ?: WorkspaceEngine.createEmptyWorkspace()
-            setWorkspaceSheetOpenFor(targetConvId, true)
+            if (openWorkspaceSheet) {
+                setWorkspaceSheetOpenFor(targetConvId, true)
+            }
 
-            val cfg = settings.value
-            val repoNote = if (gh.totalFiles > files.size) {
-                "${files.size}/${gh.totalFiles} file siap di Emergent IDE"
+            val repoNote = if (latestGh.totalFiles > files.size) {
+                "${files.size}/${latestGh.totalFiles} file siap di Emergent IDE"
             } else {
                 "${files.size} file siap di Emergent IDE"
             }
@@ -148,7 +271,7 @@ internal fun StudioViewModel.cloneGitHubRepoIntoEmergentWorkspaceImpl() {
                 TerminalEntry(
                     id = entryId,
                     kind = "running",
-                    command = "daytona provision & sync (${gh.owner}/${gh.repo})",
+                    command = "daytona provision & sync (${latestGh.owner}/${latestGh.repo})",
                     output = "Membuat / menyambungkan sandbox Daytona (daytona-large)…",
                     cwd = "~/adam-app",
                 ),
@@ -192,7 +315,7 @@ internal fun StudioViewModel.cloneGitHubRepoIntoEmergentWorkspaceImpl() {
                     val runnableFiles = withContext(Dispatchers.Default) {
                         WorkspaceEngine.scaffoldRunnableProjectFiles(
                             rawFiles = midWs.files,
-                            projectTitle = midWs.plan?.title ?: gh.repo,
+                            projectTitle = midWs.plan?.title ?: latestGh.repo,
                             port = midWs.selectedPort,
                         )
                     }

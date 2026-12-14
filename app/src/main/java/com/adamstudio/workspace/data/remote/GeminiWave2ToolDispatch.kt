@@ -97,10 +97,19 @@ internal suspend fun GeminiEngine.executeWave2HarnessTool(
         }
         onStatus("Memulihkan workspace ke checkpoint '$targetId'…")
         val rollback = store.rollbackTo(target = targetId, currentWs = ws, pathsFilter = pathsFilter)
+        val resJson = rollback.toJson()
         if (rollback.ok && rollback.changed) {
-            onWorkspaceUpdate(rollback.restoredWorkspace)
+            val (syncedWs, vmWarn) = syncWorkspaceWriteThroughToVm(
+                ws = rollback.restoredWorkspace.copy(vmBacked = false),
+                settings = settings,
+                onStatus = onStatus,
+                forceFull = true,
+            )
+            onWorkspaceUpdate(syncedWs)
+            resJson.put("vmSynced", syncedWs.vmBacked)
+            if (vmWarn != null) resJson.put("vmSyncWarning", vmWarn)
         }
-        AgentToolResult(rollback.ok, rollback.toJson())
+        AgentToolResult(rollback.ok, resJson)
     }
 
     "project_memory_read" -> {
