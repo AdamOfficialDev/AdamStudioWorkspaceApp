@@ -488,4 +488,194 @@ class UiCraftsmanshipHarnessTest {
         val qaPrompt = GeminiSubAgentRunner.buildRoleSystemPrompt("qa_reviewer", emptyList())
         assertTrue(qaPrompt.contains("rekomendasikan library"))
     }
+
+    @Test
+    fun smartScreenshotRunner_includesLcpLongTaskDistortionTapTargetOverlapAndComboboxProbes() {
+        val ssRunner = buildSmartScreenshotRunnerJs(
+            targetUrl = "http://127.0.0.1:5173/",
+            vpJson = """["desktop","mobile"]""",
+            captureScope = "auto",
+            selector = null,
+            textTarget = null,
+            scrollPercent = null,
+            actionsJson = "[]",
+        )
+        assertTrue(ssRunner.contains("largest-contentful-paint"))
+        assertTrue(ssRunner.contains("__adamLcpMs"))
+        assertTrue(ssRunner.contains("longtask"))
+        assertTrue(ssRunner.contains("__adamMaxLongTaskMs"))
+        assertTrue(ssRunner.contains("distortedImageCount"))
+        assertTrue(ssRunner.contains("smallTapTargetCount"))
+        assertTrue(ssRunner.contains("overlapIssueCount"))
+        assertTrue(ssRunner.contains("data-adam-combo-probe"))
+
+        val tracker = BehavioralVerificationTracker()
+        val mutating = setOf("workspace_write_file", "workspace_patch_file")
+
+        val jankAndOverlapPayload = JSONObject()
+            .put("ok", true)
+            .put("phase", "check")
+            .put(
+                "captures",
+                JSONArray().put(
+                    JSONObject()
+                        .put("viewport", "mobile")
+                        .put("horizontalOverflowPx", 0)
+                        .put("rootTextLength", 450)
+                        .put("brokenImageCount", 0)
+                        .put("clsScore", 0.02)
+                        .put("rawHtmlControlCount", 0)
+                        .put("hasCustomScrollbar", true)
+                        .put("distortedImageCount", 1)
+                        .put("overlapIssueCount", 1)
+                        .put("maxLongTaskMs", 280),
+                ),
+            )
+        tracker.recordToolOutcome(
+            "sandbox_capture_screenshot",
+            JSONObject().put("phase", "check"),
+            AgentToolResult(true, jankAndOverlapPayload),
+            mutating,
+        )
+        assertTrue(tracker.visualIssuesPendingInRun)
+        assertFalse(tracker.browserQaPassedInRun)
+
+        val fixedPayload = JSONObject()
+            .put("ok", true)
+            .put("phase", "after")
+            .put(
+                "captures",
+                JSONArray().put(
+                    JSONObject()
+                        .put("viewport", "mobile")
+                        .put("horizontalOverflowPx", 0)
+                        .put("rootTextLength", 450)
+                        .put("brokenImageCount", 0)
+                        .put("clsScore", 0.01)
+                        .put("rawHtmlControlCount", 0)
+                        .put("hasCustomScrollbar", true)
+                        .put("distortedImageCount", 0)
+                        .put("overlapIssueCount", 0)
+                        .put("smallTapTargetCount", 0)
+                        .put("maxLongTaskMs", 40),
+                ),
+            )
+        tracker.recordToolOutcome(
+            "sandbox_capture_screenshot",
+            JSONObject().put("phase", "after"),
+            AgentToolResult(true, fixedPayload),
+            mutating,
+        )
+        assertFalse(tracker.visualIssuesPendingInRun)
+        assertTrue(tracker.browserQaPassedInRun)
+    }
+
+    @Test
+    fun templatesAndRunnableScaffold_emitManualChunksCnHelperOverflowClipAndTouchHygiene() {
+        val templatesToCheck = listOf("vite-react-ts", "fullstack-vite-express", "fullstack-vite-sqlite")
+        for (tpl in templatesToCheck) {
+            val (ws, _) = WorkspaceEngine.initProjectTemplate(
+                WorkspaceEngine.createEmptyWorkspace(),
+                tpl,
+                "Studio Modern",
+            )
+            val viteCfg = ws.files["vite.config.ts"]?.content.orEmpty()
+            val cnTs = ws.files["src/lib/cn.ts"]?.content.orEmpty()
+            val css = ws.files["src/index.css"]?.content.orEmpty()
+
+            assertTrue("manualChunks missing in $tpl", viteCfg.contains("manualChunks"))
+            assertTrue("react-vendor missing in $tpl", viteCfg.contains("react-vendor"))
+            assertTrue("motion-vendor missing in $tpl", viteCfg.contains("motion-vendor"))
+            assertTrue("src/lib/cn.ts missing in $tpl", cnTs.contains("twMerge(clsx(inputs))"))
+            assertTrue("overflow-x: clip missing in $tpl", css.contains("overflow-x: clip"))
+            assertTrue("touch-action: manipulation missing in $tpl", css.contains("touch-action: manipulation"))
+        }
+
+        val runnable = WorkspaceEngine.scaffoldRunnableProjectFiles(
+            rawFiles = mapOf(
+                "src/App.tsx" to WorkspaceFile("src/App.tsx", "export default function App(){return <main>OK</main>}", "tsx"),
+            ),
+            projectTitle = "Fallback Check",
+        ).toMap()
+        assertTrue(runnable["vite.config.ts"].orEmpty().contains("manualChunks"))
+        assertTrue(runnable["src/lib/cn.ts"].orEmpty().contains("export function cn"))
+    }
+
+    @Test
+    fun staticVerifierAndSelfReview_catchLayoutKeyframesStickyOverflowHiddenAndUncroppedImages() {
+        val jankWs = VirtualWorkspace(
+            files = mapOf(
+                "package.json" to WorkspaceFile("package.json", """{"name":"jank-ui","dependencies":{"react":"^18.3.1"}}""", "json"),
+                "index.html" to WorkspaceFile(
+                    "index.html",
+                    """<!doctype html><html lang="id"><head><meta name="description" content="Demo"><title>Demo UI</title></head><body><div id="root"></div></body></html>""",
+                    "html",
+                ),
+                "src/index.css" to WorkspaceFile(
+                    "src/index.css",
+                    """
+                        * { scrollbar-width: thin; }
+                        @keyframes slidePanel {
+                          from { width: 0px; left: -20px; }
+                          to { width: 240px; left: 0px; }
+                        }
+                    """.trimIndent(),
+                    "css",
+                ),
+                "src/App.tsx" to WorkspaceFile(
+                    "src/App.tsx",
+                    """
+                        export default function App() {
+                          return (
+                            <div className="overflow-x-hidden">
+                              <header className="sticky top-0">Nav</header>
+                              <img src="/hero.jpg" alt="Produk kopi spesialti" className="w-64 h-40" />
+                            </div>
+                          );
+                        }
+                    """.trimIndent(),
+                    "tsx",
+                ),
+            ),
+        )
+
+        val (_, staticMap) = WorkspaceToolHelpers.verifyWorkspaceProject(jankWs.files)
+        @Suppress("UNCHECKED_CAST")
+        val staticWarnings = staticMap["warnings"] as List<String>
+        assertTrue(staticWarnings.any { it.contains("overflow-x-clip") })
+        assertTrue(staticWarnings.any { it.contains("object-cover") })
+        assertTrue(staticWarnings.any { it.contains("@keyframes") })
+
+        val review = WorkspaceSelfReviewEngine.analyze(jankWs)
+        assertTrue(review.suggestions.any { it.contains("overflow-x-clip") })
+        assertTrue(review.suggestions.any { it.contains("object-cover") })
+        assertTrue(review.suggestions.any { it.contains("@keyframes") })
+    }
+
+    @Test
+    fun skillRouter_injectsDomainArchetypesAndChatCanvasNativePolish() {
+        val emergentRoute = AgentSkillRouter.route(
+            builderMode = BuilderMode.EMERGENT,
+            latestUserPrompt = "Bangun SaaS Analytics Dashboard dengan sidebar sticky dan landing page",
+            workspace = null,
+            githubProject = null,
+        )
+        assertTrue(emergentRoute.systemSection.contains("Domain-Aware UX & Motion Archetypes"))
+        assertTrue(emergentRoute.systemSection.contains("SaaS / Fintech / Dashboard Analytics"))
+        assertTrue(emergentRoute.systemSection.contains("Landing / UMKM / Editorial / Brand"))
+        assertTrue(emergentRoute.systemSection.contains("Interactive Tool / Kanban / Workspace"))
+        assertTrue(emergentRoute.systemSection.contains("overflow-x: clip"))
+        assertTrue(emergentRoute.systemSection.contains("manualChunks"))
+        assertTrue(emergentRoute.systemSection.contains("src/lib/cn.ts"))
+
+        val chatRoute = AgentSkillRouter.route(
+            builderMode = BuilderMode.CHAT,
+            latestUserPrompt = "Buatkan UI landing page UMKM kopi modern",
+            workspace = null,
+            githubProject = null,
+        )
+        assertTrue(chatRoute.systemSection.contains("MODE CHAT HTML ARTIFACT CANVAS"))
+        assertTrue(chatRoute.systemSection.contains("IntersectionObserver"))
+        assertTrue(chatRoute.systemSection.contains("touch-action: manipulation"))
+    }
 }

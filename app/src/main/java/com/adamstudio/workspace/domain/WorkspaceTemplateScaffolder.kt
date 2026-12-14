@@ -295,35 +295,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
                         .put("vite", "^5.4.14"),
                 )
             templateFiles["package.json"] = pkg.toString(2) + "\n"
-            templateFiles["vite.config.ts"] = """import { defineConfig } from 'vite';
-import react from '@vitejs/plugin-react';
-import path from 'path';
-
-export default defineConfig({
-  plugins: [react()],
-  resolve: {
-    alias: {
-      '@': path.resolve(__dirname, './src'),
-    },
-  },
-  server: {
-    host: '0.0.0.0',
-    port: $safePort,
-    allowedHosts: true,
-    proxy: {
-      '/api': {
-        target: 'http://127.0.0.1:$safeApiPort',
-        changeOrigin: true,
-      },
-    },
-  },
-  preview: {
-    host: '0.0.0.0',
-    port: $safePort,
-    allowedHosts: true,
-  },
-});
-"""
+            templateFiles["vite.config.ts"] = modernViteReactConfigTs(safePort, safeApiPort)
+            templateFiles["src/lib/cn.ts"] = modernCnHelperTs()
             templateFiles["tsconfig.json"] = """{
   "compilerOptions": {
     "target": "ES2022",
@@ -486,35 +459,8 @@ app.listen(apiPort, '0.0.0.0', () => {
                         .put("vitest", "^2.1.8"),
                 )
             templateFiles["package.json"] = pkg.toString(2) + "\n"
-            templateFiles["vite.config.ts"] = """import { defineConfig } from 'vite';
-import react from '@vitejs/plugin-react';
-import path from 'path';
-
-export default defineConfig({
-  plugins: [react()],
-  resolve: {
-    alias: {
-      '@': path.resolve(__dirname, './src'),
-    },
-  },
-  server: {
-    host: '0.0.0.0',
-    port: $safePort,
-    allowedHosts: true,
-    proxy: {
-      '/api': {
-        target: 'http://127.0.0.1:$safeApiPort',
-        changeOrigin: true,
-      },
-    },
-  },
-  preview: {
-    host: '0.0.0.0',
-    port: $safePort,
-    allowedHosts: true,
-  },
-});
-"""
+            templateFiles["vite.config.ts"] = modernViteReactConfigTs(safePort, safeApiPort)
+            templateFiles["src/lib/cn.ts"] = modernCnHelperTs()
             templateFiles["tsconfig.json"] = """{
   "compilerOptions": {
     "target": "ES2022",
@@ -946,6 +892,75 @@ export default function App() {
     return nextWs to addedPaths
 }
 
+internal fun modernViteReactConfigTs(port: Int, apiProxyPort: Int? = null): String {
+    val proxyBlock = if (apiProxyPort != null) {
+        """,
+    proxy: {
+      '/api': {
+        target: 'http://127.0.0.1:$apiProxyPort',
+        changeOrigin: true,
+      },
+    }"""
+    } else {
+        ""
+    }
+    return """import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+import path from 'path';
+
+export default defineConfig({
+  plugins: [react()],
+  resolve: {
+    alias: {
+      '@': path.resolve(__dirname, './src'),
+    },
+  },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return;
+          if (id.includes('/node_modules/react-dom/') || id.includes('/node_modules/react/') || id.includes('/node_modules/scheduler/')) {
+            return 'react-vendor';
+          }
+          if (id.includes('/node_modules/framer-motion/') || id.includes('/node_modules/motion/')) {
+            return 'motion-vendor';
+          }
+          if (id.includes('/node_modules/recharts/') || id.includes('/node_modules/d3-')) {
+            return 'charts-vendor';
+          }
+          if (id.includes('/node_modules/@radix-ui/')) {
+            return 'radix-vendor';
+          }
+          if (id.includes('/node_modules/lucide-react/')) {
+            return 'icons-vendor';
+          }
+        },
+      },
+    },
+  },
+  server: {
+    host: '0.0.0.0',
+    port: $port,
+    allowedHosts: true$proxyBlock,
+  },
+  preview: {
+    host: '0.0.0.0',
+    port: $port,
+    allowedHosts: true,
+  },
+});
+"""
+}
+
+internal fun modernCnHelperTs(): String = """import { clsx, type ClassValue } from 'clsx';
+import { twMerge } from 'tailwind-merge';
+
+export function cn(...inputs: ClassValue[]) {
+  return twMerge(clsx(inputs));
+}
+"""
+
 internal fun modernTailwindConfigJs(contentGlobs: String): String = """/** @type {import('tailwindcss').Config} */
 export default {
   content: [$contentGlobs],
@@ -1057,6 +1072,7 @@ html {
 
 body {
   margin: 0;
+  overflow-x: clip;
   font-family: 'Plus Jakarta Sans', Inter, system-ui, -apple-system, sans-serif;
   background-color: var(--bg);
   color: var(--ink);
@@ -1072,6 +1088,11 @@ body {
 img {
   max-width: 100%;
   height: auto;
+}
+
+a, button, [role="button"], [role="tab"], [role="option"], summary {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
 }
 
 :is(a, button, input, textarea, select, [tabindex]):focus-visible {

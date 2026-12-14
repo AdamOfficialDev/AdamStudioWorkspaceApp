@@ -319,6 +319,24 @@ object WorkspaceSelfReviewEngine {
                 suggestions.add("Pemakaian `backdrop-blur` berulang ($backdropBlurCount×) berisiko membebani FPS scroll — batasi pada header, popover, atau modal saja.")
                 score -= 1
             }
+            val hasStickyInUi = Regex("""\bsticky\b|position\s*:\s*sticky\b""", RegexOption.IGNORE_CASE).containsMatchIn(allUiText)
+            val hasOverflowXHiddenInUi = Regex("""\boverflow-x-hidden\b|overflow-x\s*:\s*hidden\b""", RegexOption.IGNORE_CASE).containsMatchIn(allUiText)
+            if (hasStickyInUi && hasOverflowXHiddenInUi) {
+                suggestions.add("Terdeteksi `overflow-x-hidden` bersama elemen `sticky` — ganti ke `overflow-x-clip` (`overflow-x: clip`) agar `position: sticky` tetap bekerja.")
+                score -= 2
+            }
+            val unstyledImgCount = Regex("""<img\b([^>]*?)>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+                .findAll(allUiText)
+                .count { m ->
+                    val attrs = m.groupValues[1]
+                    val hasBoxSizing = Regex("""\b(?:aspect-|w-\d|w-\[|h-\d|h-\[|width\s*=|height\s*=)""", RegexOption.IGNORE_CASE).containsMatchIn(attrs)
+                    val hasObjectFit = Regex("""\b(?:object-cover|object-contain|object-scale-down|object-fit)\b""", RegexOption.IGNORE_CASE).containsMatchIn(attrs)
+                    hasBoxSizing && !hasObjectFit
+                }
+            if (unstyledImgCount > 0) {
+                suggestions.add("Terdeteksi $unstyledImgCount `<img>` berukuran tetap tanpa `object-cover`/`object-contain` — tambahkan `object-cover` agar gambar tidak gepeng/terdistorsi.")
+                score -= 2
+            }
         }
 
         val cssFiles = files.entries.filter { (p, _) -> p.endsWith(".css", true) || p.endsWith(".scss", true) }
@@ -326,6 +344,19 @@ object WorkspaceSelfReviewEngine {
             val cssCorpus = cssFiles.joinToString("\n") { it.value.content }
             if (!cssCorpus.contains("scrollbar-width", ignoreCase = true) && !cssCorpus.contains("-webkit-scrollbar", ignoreCase = true)) {
                 suggestions.add("Tambahkan aturan custom thin scrollbar (`scrollbar-width: thin` & `::-webkit-scrollbar`) di CSS agar panel scroll tampil rapi dan menyatu dengan tema.")
+                score -= 2
+            }
+            val hasLayoutKeyframe = Regex("""@keyframes\s+[^{]+\{[\s\S]*?(?:^|[;\s{])(?:width|height|top|left|right|bottom|margin(?:-[a-z]+)?|padding(?:-[a-z]+)?)\s*:""", setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE))
+                .containsMatchIn(cssCorpus)
+            if (hasLayoutKeyframe) {
+                suggestions.add("Terdeteksi `@keyframes` yang menganimasikan properti layout (`width`/`height`/`top`/`left`/`margin`) — ganti ke `transform` & `opacity` agar animasi tetap 60fps tanpa layout thrashing.")
+                score -= 2
+            }
+            val allUiCorpus = uiWithNetworkOrForm.joinToString("\n") { it.second }
+            if (Regex("""\bsticky\b|position\s*:\s*sticky\b""", RegexOption.IGNORE_CASE).containsMatchIn(allUiCorpus) &&
+                Regex("""overflow-x\s*:\s*hidden\b""", RegexOption.IGNORE_CASE).containsMatchIn(cssCorpus)
+            ) {
+                suggestions.add("CSS memakai `overflow-x: hidden` bersama komponen `sticky` — ganti ke `overflow-x: clip` agar `position: sticky` berfungsi.")
                 score -= 2
             }
         }

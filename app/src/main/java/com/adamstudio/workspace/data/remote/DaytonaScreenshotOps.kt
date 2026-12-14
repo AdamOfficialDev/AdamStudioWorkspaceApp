@@ -229,6 +229,12 @@ echo "__HOST_MODE__=${'$'}HOST_MODE"
                 domAuditWarnings = domWarnings,
                 rawHtmlControlCount = obj.optInt("rawHtmlControlCount", 0),
                 hasCustomScrollbar = obj.optBoolean("hasCustomScrollbar", true),
+                lcpMs = obj.optLong("lcpMs", 0L),
+                longTaskCount = obj.optInt("longTaskCount", 0),
+                maxLongTaskMs = obj.optInt("maxLongTaskMs", 0),
+                distortedImageCount = obj.optInt("distortedImageCount", 0),
+                smallTapTargetCount = obj.optInt("smallTapTargetCount", 0),
+                overlapIssueCount = obj.optInt("overlapIssueCount", 0),
             )
         }
 
@@ -324,14 +330,38 @@ $JS_ACQUIRE_WARM_BROWSER
       const page = await context.newPage();
       await page.addInitScript(() => {
         window.__adamCls = 0;
+        window.__adamLcpMs = 0;
+        window.__adamLongTaskCount = 0;
+        window.__adamMaxLongTaskMs = 0;
         try {
           if (typeof PerformanceObserver !== 'undefined') {
-            const obs = new PerformanceObserver((list) => {
+            const clsObs = new PerformanceObserver((list) => {
               for (const entry of list.getEntries()) {
                 if (!entry.hadRecentInput) window.__adamCls += entry.value;
               }
             });
-            obs.observe({ type: 'layout-shift', buffered: true });
+            clsObs.observe({ type: 'layout-shift', buffered: true });
+
+            const lcpObs = new PerformanceObserver((list) => {
+              const entries = list.getEntries();
+              if (entries && entries.length) {
+                const last = entries[entries.length - 1];
+                const t = last.renderTime || last.loadTime || last.startTime || 0;
+                if (t > 0) window.__adamLcpMs = Math.round(t);
+              }
+            });
+            lcpObs.observe({ type: 'largest-contentful-paint', buffered: true });
+
+            const ltObs = new PerformanceObserver((list) => {
+              for (const entry of list.getEntries()) {
+                const dur = Math.round(entry.duration || 0);
+                if (dur >= 50) {
+                  window.__adamLongTaskCount += 1;
+                  if (dur > window.__adamMaxLongTaskMs) window.__adamMaxLongTaskMs = dur;
+                }
+              }
+            });
+            ltObs.observe({ type: 'longtask', buffered: true });
           }
         } catch {}
       });
@@ -583,6 +613,43 @@ $JS_ACQUIRE_WARM_BROWSER
         }
       }
 
+      if (vpName === 'desktop' && actions.length === 0 && !targetSelector && !targetText && targetScrollPct === null) {
+        try {
+          const hasComboProbe = await page.evaluate(() => {
+            const triggers = Array.from(document.querySelectorAll('[aria-haspopup="listbox"], [role="combobox"], [aria-haspopup="menu"]'));
+            for (const el of triggers) {
+              const st = window.getComputedStyle(el);
+              if (st.display === 'none' || st.visibility === 'hidden') continue;
+              const r = el.getBoundingClientRect();
+              if (r.width < 16 || r.height < 16) continue;
+              el.setAttribute('data-adam-combo-probe', '1');
+              return true;
+            }
+            return false;
+          });
+          if (hasComboProbe) {
+            const errBefore = pageErrors.length + consoleErrors.length;
+            const comboLoc = page.locator('[data-adam-combo-probe="1"]').first();
+            await comboLoc.click({ timeout: 2000 });
+            await page.waitForTimeout(180);
+            const openListbox = await page.locator('[role="listbox"], [role="menu"]').count().catch(() => 0);
+            await page.keyboard.press('Escape').catch(() => {});
+            await page.waitForTimeout(160);
+            const comboExpandedAfterEsc = await comboLoc.getAttribute('aria-expanded').catch(() => null);
+            await page.evaluate(() => {
+              document.querySelectorAll('[data-adam-combo-probe]').forEach((n) => n.removeAttribute('data-adam-combo-probe'));
+            }).catch(() => {});
+            const errDelta = (pageErrors.length + consoleErrors.length) - errBefore;
+            const comboStatus = errDelta === 0
+              ? ('Custom dropdown probe OK (listbox=' + openListbox + (comboExpandedAfterEsc ? ', escExpanded=' + comboExpandedAfterEsc : '') + ')')
+              : ('Custom dropdown probe memicu ' + errDelta + ' error');
+            interactiveProbeNote = interactiveProbeNote ? (interactiveProbeNote + '; ' + comboStatus) : comboStatus;
+          }
+        } catch {
+          interactiveProbeNote = interactiveProbeNote || '';
+        }
+      }
+
       const metrics = await page.evaluate(() => {
         const docEl = document.documentElement;
         const body = document.body;
@@ -591,14 +658,69 @@ $JS_ACQUIRE_WARM_BROWSER
         const textLen = ((root && root.innerText) || '').trim().length;
 
         const brokenImgUrls = [];
+        let distortedImageCount = 0;
         for (const img of Array.from(document.querySelectorAll('img'))) {
           const st = window.getComputedStyle(img);
           if (st.display === 'none' || st.visibility === 'hidden') continue;
           if (!img.complete || img.naturalWidth === 0) {
             const u = img.currentSrc || img.getAttribute('src') || '(no-src)';
             if (brokenImgUrls.length < 8) brokenImgUrls.push(String(u).slice(0, 120));
+          } else if (img.naturalHeight > 0) {
+            const r = img.getBoundingClientRect();
+            if (r.width >= 32 && r.height >= 32) {
+              const naturalRatio = img.naturalWidth / img.naturalHeight;
+              const renderRatio = r.width / r.height;
+              const ratioSkew = Math.max(naturalRatio / renderRatio, renderRatio / naturalRatio);
+              const fit = (st.objectFit || '').toLowerCase();
+              if (ratioSkew > 1.45 && fit !== 'cover' && fit !== 'contain' && fit !== 'scale-down') {
+                distortedImageCount += 1;
+              }
+            }
           }
         }
+
+        let smallTapTargetCount = 0;
+        if (window.innerWidth <= 500) {
+          const tapEls = Array.from(document.querySelectorAll('button, a, [role="button"], [role="tab"], input, select')).slice(0, 180);
+          for (const el of tapEls) {
+            const st = window.getComputedStyle(el);
+            if (st.display === 'none' || st.visibility === 'hidden' || st.pointerEvents === 'none') continue;
+            if (el.tagName === 'A' && el.closest('p')) continue;
+            const r = el.getBoundingClientRect();
+            if (r.width <= 0 || r.height <= 0) continue;
+            if (r.width < 36 || r.height < 36) {
+              smallTapTargetCount += 1;
+            }
+          }
+        }
+
+        let overlapIssueCount = 0;
+        try {
+          const overlapCandidates = Array.from(document.querySelectorAll('h1, h2, h3, button, [role="button"], a.btn, input, textarea, [role="combobox"]'))
+            .filter((el) => {
+              const st = window.getComputedStyle(el);
+              if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return false;
+              const r = el.getBoundingClientRect();
+              return r.width >= 20 && r.height >= 16 && r.bottom > 0 && r.top < window.innerHeight;
+            })
+            .slice(0, 90);
+          const rects = overlapCandidates.map((el) => ({ el, r: el.getBoundingClientRect() }));
+          for (let i = 0; i < rects.length; i += 1) {
+            for (let j = i + 1; j < rects.length; j += 1) {
+              const a = rects[i];
+              const b = rects[j];
+              if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
+              const ix = Math.max(0, Math.min(a.r.right, b.r.right) - Math.max(a.r.left, b.r.left));
+              const iy = Math.max(0, Math.min(a.r.bottom, b.r.bottom) - Math.max(a.r.top, b.r.top));
+              const interArea = ix * iy;
+              if (interArea <= 0) continue;
+              const minArea = Math.min(a.r.width * a.r.height, b.r.width * b.r.height);
+              if (minArea > 0 && interArea / minArea > 0.25) {
+                overlapIssueCount += 1;
+              }
+            }
+          }
+        } catch {}
 
         let emptySvgCount = 0;
         for (const svg of Array.from(document.querySelectorAll('svg'))) {
@@ -680,14 +802,22 @@ $JS_ACQUIRE_WARM_BROWSER
 
         const domNodeCount = document.querySelectorAll('*').length;
         const clsScore = Number(((window.__adamCls || 0)).toFixed(3));
+        const lcpMs = Number(window.__adamLcpMs || 0);
+        const longTaskCount = Number(window.__adamLongTaskCount || 0);
+        const maxLongTaskMs = Number(window.__adamMaxLongTaskMs || 0);
         $JS_DOM_CONTRAST_AND_PLACEHOLDER
         const wcag = auditWcagAndPlaceholders();
         const domAuditWarnings = [];
         if (brokenImgUrls.length > 0) domAuditWarnings.push(brokenImgUrls.length + ' gambar rusak/gagal dimuat');
+        if (distortedImageCount > 0) domAuditWarnings.push(distortedImageCount + ' gambar terdistorsi/gepeng tanpa object-fit: cover');
+        if (smallTapTargetCount > 0) domAuditWarnings.push(smallTapTargetCount + ' tombol/kontrol mobile < 36px (rawan salah sentuh)');
+        if (overlapIssueCount > 0) domAuditWarnings.push(overlapIssueCount + ' elemen interaktif/heading saling menumpuk (overlap > 25%)');
         if (emptySvgCount > 0) domAuditWarnings.push(emptySvgCount + ' SVG kosong/0px');
         if (clippedDetails.length > 0) domAuditWarnings.push('Teks terpotong pada ' + clippedDetails.join(', '));
         if (unloadedFontCount > 0) domAuditWarnings.push(unloadedFontCount + ' custom font gagal dimuat');
         if (clsScore > 0.25) domAuditWarnings.push('CLS tinggi (' + clsScore + ' > 0.25)');
+        if (lcpMs > 2500) domAuditWarnings.push('LCP lambat (' + lcpMs + 'ms > 2500ms) — periksa hero image preload/chunk JS');
+        if (maxLongTaskMs >= 200 || longTaskCount >= 3) domAuditWarnings.push('Main-thread jank: ' + longTaskCount + ' Long Task (maks ' + maxLongTaskMs + 'ms)');
         if (deadControlCount >= 2) domAuditWarnings.push(deadControlCount + ' kontrol/tautan placeholder (#)');
         if (missingLabelCount > 0) domAuditWarnings.push(missingLabelCount + ' input form tanpa label A11y');
         if (wcag.wcagContrastIssueCount > 0) domAuditWarnings.push(wcag.wcagContrastIssueCount + ' teks kontras WCAG rendah (' + wcag.wcagContrastDetails.join(', ') + ')');
@@ -705,6 +835,9 @@ $JS_ACQUIRE_WARM_BROWSER
           docHeight: Math.max(docEl ? docEl.scrollHeight : 0, body ? body.scrollHeight : 0, window.innerHeight),
           brokenImageCount: brokenImgUrls.length,
           brokenImageUrls: brokenImgUrls,
+          distortedImageCount,
+          smallTapTargetCount,
+          overlapIssueCount,
           emptySvgCount,
           clippedElementCount: clippedDetails.length,
           clippedDetails,
@@ -713,6 +846,9 @@ $JS_ACQUIRE_WARM_BROWSER
           unloadedFontCount,
           clsScore,
           loadTimeMs,
+          lcpMs,
+          longTaskCount,
+          maxLongTaskMs,
           domNodeCount,
           heavyAssetCount,
           wcagContrastIssueCount: wcag.wcagContrastIssueCount,
@@ -777,6 +913,9 @@ $JS_ACQUIRE_WARM_BROWSER
         actionErrors,
         brokenImageCount: metrics.brokenImageCount,
         brokenImageUrls: metrics.brokenImageUrls,
+        distortedImageCount: metrics.distortedImageCount,
+        smallTapTargetCount: metrics.smallTapTargetCount,
+        overlapIssueCount: metrics.overlapIssueCount,
         emptySvgCount: metrics.emptySvgCount,
         clippedElementCount: metrics.clippedElementCount,
         clippedDetails: metrics.clippedDetails,
@@ -785,6 +924,9 @@ $JS_ACQUIRE_WARM_BROWSER
         unloadedFontCount: metrics.unloadedFontCount,
         clsScore: metrics.clsScore,
         loadTimeMs: metrics.loadTimeMs,
+        lcpMs: metrics.lcpMs,
+        longTaskCount: metrics.longTaskCount,
+        maxLongTaskMs: metrics.maxLongTaskMs,
         domNodeCount: metrics.domNodeCount,
         heavyAssetCount: metrics.heavyAssetCount,
         wcagContrastIssueCount: metrics.wcagContrastIssueCount,

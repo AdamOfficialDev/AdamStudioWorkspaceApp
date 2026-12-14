@@ -928,6 +928,9 @@ internal data class VisualCaptureIssueSnapshot(
     val emptySvgCount: Int = 0,
     val rawHtmlControlCount: Int = 0,
     val missingCustomScrollbarCount: Int = 0,
+    val distortedImageCount: Int = 0,
+    val smallTapTargetCount: Int = 0,
+    val overlapIssueCount: Int = 0,
 )
 
 internal class BehavioralVerificationTracker {
@@ -973,6 +976,9 @@ internal class BehavioralVerificationTracker {
         var emptySvgs = 0
         var rawHtmlControls = 0
         var missingScrollbars = 0
+        var distortedImages = 0
+        var smallTaps = 0
+        var overlaps = 0
         for (i in 0 until captures.length()) {
             val c = captures.optJSONObject(i) ?: continue
             wcag += c.optInt("wcagContrastIssueCount", 0)
@@ -982,6 +988,9 @@ internal class BehavioralVerificationTracker {
             deadControls += c.optInt("deadControlCount", 0)
             emptySvgs += c.optInt("emptySvgCount", 0)
             rawHtmlControls += c.optInt("rawHtmlControlCount", 0)
+            distortedImages += c.optInt("distortedImageCount", 0)
+            smallTaps += c.optInt("smallTapTargetCount", 0)
+            overlaps += c.optInt("overlapIssueCount", 0)
             if (c.has("hasCustomScrollbar") && !c.optBoolean("hasCustomScrollbar", true)) {
                 missingScrollbars += 1
             }
@@ -995,6 +1004,9 @@ internal class BehavioralVerificationTracker {
             emptySvgCount = emptySvgs,
             rawHtmlControlCount = rawHtmlControls,
             missingCustomScrollbarCount = missingScrollbars,
+            distortedImageCount = distortedImages,
+            smallTapTargetCount = smallTaps,
+            overlapIssueCount = overlaps,
         )
     }
 
@@ -1008,9 +1020,13 @@ internal class BehavioralVerificationTracker {
             val overflow = c.optInt("horizontalOverflowPx", 0)
             val rootLen = c.optInt("rootTextLength", 1)
             val brokenImg = c.optInt("brokenImageCount", 0)
+            val overlap = c.optInt("overlapIssueCount", 0)
+            val distorted = c.optInt("distortedImageCount", 0)
+            val maxLongTaskMs = c.optInt("maxLongTaskMs", 0)
             val cls = c.optDouble("clsScore", 0.0)
             if (consoleErrs > 0 || pageErrs > 0 || httpErrs > 0 || actErrs > 0 ||
-                overflow > 0 || rootLen == 0 || brokenImg > 0 || (!cls.isNaN() && cls > 0.25)
+                overflow > 0 || rootLen == 0 || brokenImg > 0 || overlap > 0 || distorted > 0 ||
+                maxLongTaskMs >= 250 || (!cls.isNaN() && cls > 0.25)
             ) {
                 return true
             }
@@ -1216,7 +1232,10 @@ internal class BehavioralVerificationTracker {
                                     snap.deadControlCount >= 2 ||
                                     snap.emptySvgCount >= 2 ||
                                     snap.rawHtmlControlCount > 0 ||
-                                    snap.missingCustomScrollbarCount > 0
+                                    snap.missingCustomScrollbarCount > 0 ||
+                                    snap.distortedImageCount > 0 ||
+                                    snap.overlapIssueCount > 0 ||
+                                    snap.smallTapTargetCount >= 3
                             } else {
                                 snap.wcagContrastIssueCount > base.wcagContrastIssueCount ||
                                     snap.clippedElementCount > base.clippedElementCount ||
@@ -1225,7 +1244,10 @@ internal class BehavioralVerificationTracker {
                                     snap.deadControlCount > base.deadControlCount ||
                                     snap.emptySvgCount > base.emptySvgCount ||
                                     snap.rawHtmlControlCount > base.rawHtmlControlCount ||
-                                    snap.missingCustomScrollbarCount > base.missingCustomScrollbarCount
+                                    snap.missingCustomScrollbarCount > base.missingCustomScrollbarCount ||
+                                    snap.distortedImageCount > base.distortedImageCount ||
+                                    snap.overlapIssueCount > base.overlapIssueCount ||
+                                    snap.smallTapTargetCount > base.smallTapTargetCount
                             }
                             severe || softRegressionOrNew
                         } else {

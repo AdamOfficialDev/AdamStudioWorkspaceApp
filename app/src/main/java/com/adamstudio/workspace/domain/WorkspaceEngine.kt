@@ -378,29 +378,7 @@ object WorkspaceEngine {
             }
             val hasViteConfig = listOf("vite.config.ts", "vite.config.js", "vite.config.mts", "vite.config.mjs", "vite.config.cjs").any { resultMap.containsKey(it) }
             if (!hasViteConfig) {
-                resultMap["vite.config.ts"] = """import { defineConfig } from 'vite';
-import react from '@vitejs/plugin-react';
-import path from 'path';
-
-export default defineConfig({
-  plugins: [react()],
-  resolve: {
-    alias: {
-      '@': path.resolve(__dirname, './src'),
-    },
-  },
-  server: {
-    host: '0.0.0.0',
-    port: $safePort,
-    allowedHosts: true,
-  },
-  preview: {
-    host: '0.0.0.0',
-    port: $safePort,
-    allowedHosts: true,
-  },
-});
-"""
+                resultMap["vite.config.ts"] = modernViteReactConfigTs(safePort)
             }
             if (!resultMap.containsKey("tsconfig.json") && !resultMap.containsKey("tsconfig.app.json")) {
                 resultMap["tsconfig.json"] = """{
@@ -443,6 +421,12 @@ export default defineConfig({
             }
             if (!pkgExists && !resultMap.containsKey("src/index.css") && !resultMap.containsKey("src/styles.css") && !resultMap.containsKey("index.css")) {
                 resultMap["src/index.css"] = modernBaseStylesCss(includeTailwindDirectives = true)
+            }
+            val canScaffoldCnHelper = (!pkgExists || ("clsx" in pkgDeps && "tailwind-merge" in pkgDeps)) &&
+                !resultMap.containsKey("src/lib/cn.ts") &&
+                !resultMap.containsKey("src/lib/utils.ts")
+            if (canScaffoldCnHelper) {
+                resultMap["src/lib/cn.ts"] = modernCnHelperTs()
             }
             if (!resultMap.containsKey("index.html")) {
                 val safeDesc = (projectTitle ?: "Emergent App") + " — website modern dengan UI presisi, UX responsif, dan performa tinggi."

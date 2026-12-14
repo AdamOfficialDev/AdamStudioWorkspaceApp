@@ -371,12 +371,16 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                     val issueBadges = mutableListOf<String>()
                     if (cap.horizontalOverflowPx > 0) issueBadges.add("Overflow ${cap.horizontalOverflowPx}px")
                     if (cap.brokenImageCount > 0) issueBadges.add("Img rusak ${cap.brokenImageCount}")
+                    if (cap.distortedImageCount > 0) issueBadges.add("Img distorsi ${cap.distortedImageCount}")
+                    if (cap.overlapIssueCount > 0) issueBadges.add("Overlap ${cap.overlapIssueCount}")
+                    if (cap.smallTapTargetCount > 0) issueBadges.add("Tap<36px ${cap.smallTapTargetCount}")
                     if (cap.clippedElementCount > 0) issueBadges.add("Clip ${cap.clippedElementCount}")
                     if (cap.unloadedFontCount > 0) issueBadges.add("Font err ${cap.unloadedFontCount}")
                     if (cap.wcagContrastIssueCount > 0) issueBadges.add("WCAG ${cap.wcagContrastIssueCount}")
                     if (cap.placeholderTextCount > 0) issueBadges.add("Placeholder ${cap.placeholderTextCount}")
                     if (cap.rawHtmlControlCount > 0) issueBadges.add("RawSelect ${cap.rawHtmlControlCount}")
                     if (!cap.hasCustomScrollbar) issueBadges.add("OS-Scrollbar")
+                    if (cap.maxLongTaskMs >= 200 || cap.longTaskCount >= 3) issueBadges.add("Jank ${cap.maxLongTaskMs}ms")
                     if (cap.consoleErrors.isNotEmpty() || cap.pageErrors.isNotEmpty()) {
                         issueBadges.add("Err ${cap.consoleErrors.size + cap.pageErrors.size}")
                     }
@@ -386,6 +390,7 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                         append(issueBadges.joinToString(" • "))
                     }
                     append(" • CLS ${String.format(java.util.Locale.US, "%.2f", cap.clsScore)}")
+                    if (cap.lcpMs > 0L) append(" • LCP ${cap.lcpMs}ms")
                     if (cap.loadTimeMs > 0L) append(" • ${cap.loadTimeMs}ms")
                 }
 
@@ -414,7 +419,7 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                 }
 
                 val targetDesc = cap.matchedTarget?.let { " | target=$it" }.orEmpty()
-                val caption = "[Screenshot $phaseBadge • $vpLabel ($finalMime, ${finalSize / 1024} KB) | route=$route | mode=${cap.captureMode}$targetDesc | scrollY=${cap.scrollY}/${cap.documentHeight} | overflowPx=${cap.horizontalOverflowPx} | brokenImg=${cap.brokenImageCount} | clipped=${cap.clippedElementCount} | wcagLow=${cap.wcagContrastIssueCount} | cls=${cap.clsScore} | loadMs=${cap.loadTimeMs} | consoleErrors=${cap.consoleErrors.size} | pageErrors=${cap.pageErrors.size} | httpErrors=${cap.httpErrors.size}]"
+                val caption = "[Screenshot $phaseBadge • $vpLabel ($finalMime, ${finalSize / 1024} KB) | route=$route | mode=${cap.captureMode}$targetDesc | scrollY=${cap.scrollY}/${cap.documentHeight} | overflowPx=${cap.horizontalOverflowPx} | brokenImg=${cap.brokenImageCount} | distortedImg=${cap.distortedImageCount} | overlap=${cap.overlapIssueCount} | smallTap=${cap.smallTapTargetCount} | clipped=${cap.clippedElementCount} | wcagLow=${cap.wcagContrastIssueCount} | cls=${cap.clsScore} | lcpMs=${cap.lcpMs} | longTasks=${cap.longTaskCount}(max=${cap.maxLongTaskMs}ms) | loadMs=${cap.loadTimeMs} | consoleErrors=${cap.consoleErrors.size} | pageErrors=${cap.pageErrors.size} | httpErrors=${cap.httpErrors.size}]"
                 multimodalList.add(
                     AgentMultimodalImage(
                         mimeType = finalMime,
@@ -439,6 +444,9 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                         .put("rootTextLength", cap.rootTextLength)
                         .put("brokenImageCount", cap.brokenImageCount)
                         .put("brokenImageUrls", JSONArray(cap.brokenImageUrls))
+                        .put("distortedImageCount", cap.distortedImageCount)
+                        .put("smallTapTargetCount", cap.smallTapTargetCount)
+                        .put("overlapIssueCount", cap.overlapIssueCount)
                         .put("emptySvgCount", cap.emptySvgCount)
                         .put("clippedElementCount", cap.clippedElementCount)
                         .put("clippedDetails", JSONArray(cap.clippedDetails))
@@ -452,6 +460,9 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                         .put("hasCustomScrollbar", cap.hasCustomScrollbar)
                         .put("clsScore", cap.clsScore)
                         .put("loadTimeMs", cap.loadTimeMs)
+                        .put("lcpMs", cap.lcpMs)
+                        .put("longTaskCount", cap.longTaskCount)
+                        .put("maxLongTaskMs", cap.maxLongTaskMs)
                         .put("domNodeCount", cap.domNodeCount)
                         .put("heavyAssetCount", cap.heavyAssetCount)
                         .put("interactiveProbeNote", cap.interactiveProbeNote ?: "")
@@ -473,6 +484,8 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                     it.actionErrors.isNotEmpty() ||
                     it.rootTextLength == 0 ||
                     it.brokenImageCount > 0 ||
+                    it.distortedImageCount > 0 ||
+                    it.overlapIssueCount > 0 ||
                     it.emptySvgCount >= 2 ||
                     it.clippedElementCount > 0 ||
                     it.deadControlCount >= 2 ||
@@ -481,16 +494,20 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                     it.placeholderTextCount > 0 ||
                     it.rawHtmlControlCount > 0 ||
                     !it.hasCustomScrollbar ||
-                    it.clsScore > 0.25
+                    it.clsScore > 0.25 ||
+                    it.maxLongTaskMs >= 200 ||
+                    it.longTaskCount >= 3
             }
             val firstSections = res.captures.firstOrNull { it.discoveredSections.isNotEmpty() }?.discoveredSections.orEmpty()
             val matchedSummary = res.captures.firstOrNull { !it.matchedTarget.isNullOrBlank() }?.matchedTarget
             val maxOverflow = res.captures.maxOfOrNull { it.horizontalOverflowPx } ?: 0
             val maxBrokenImg = res.captures.maxOfOrNull { it.brokenImageCount } ?: 0
             val maxCls = res.captures.maxOfOrNull { it.clsScore } ?: 0.0
+            val maxLcp = res.captures.maxOfOrNull { it.lcpMs } ?: 0L
             val avgLoadMs = res.captures.map { it.loadTimeMs }.filter { it > 0L }.average().takeIf { !it.isNaN() }?.toLong() ?: 0L
             val qaAuditHeadline = "overflow=${maxOverflow}px, brokenImg=$maxBrokenImg, cls=${String.format(java.util.Locale.US, "%.2f", maxCls)}" +
-                if (avgLoadMs > 0L) ", load=${avgLoadMs}ms" else ""
+                (if (maxLcp > 0L) ", lcp=${maxLcp}ms" else "") +
+                (if (avgLoadMs > 0L) ", load=${avgLoadMs}ms" else "")
             val critiqueDirective = if (phase == "before" || phase == "check" || hasIssues) {
                 "Evaluasi visual screenshot secara perfeksionis (bukan sekadar metrik hijau): cek apakah tipografi, depth, spacing, custom controls, dan micro-interaction sudah berkelas flagship. Bila terasa masih datar/standar atau butuh komponen kaya fitur (chart, tabel, motion, popover/drawer/toast), kamu bebas penuh memasang library via `sandbox_install_packages` lalu polish sebelum screenshot `after`."
             } else {

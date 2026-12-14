@@ -1531,16 +1531,25 @@ object WorkspaceToolHelpers {
             if (path.endsWith(".html", ignoreCase = true) || Regex("""\.(tsx|jsx)$""", RegexOption.IGNORE_CASE).containsMatchIn(path)) {
                 var missingAltCount = 0
                 var unsizedImgCount = 0
+                var uncroppedImgCount = 0
                 imgTagRegex.findAll(file.content).forEach { m ->
                     val attrs = m.groupValues[1]
                     if (!imgAltAttrRegex.containsMatchIn(attrs)) missingAltCount += 1
-                    if (!imgSizeHintRegex.containsMatchIn(attrs)) unsizedImgCount += 1
+                    val hasSizeHint = imgSizeHintRegex.containsMatchIn(attrs)
+                    if (!hasSizeHint) {
+                        unsizedImgCount += 1
+                    } else if (!Regex("""\b(?:object-cover|object-contain|object-scale-down|object-fit)\b""", RegexOption.IGNORE_CASE).containsMatchIn(attrs)) {
+                        uncroppedImgCount += 1
+                    }
                 }
                 if (missingAltCount > 0) {
                     warnings.add("$path memiliki $missingAltCount tag `<img>` tanpa atribut `alt` (aksesibilitas).")
                 }
                 if (unsizedImgCount > 0) {
                     warnings.add("$path memiliki $unsizedImgCount `<img>` tanpa ukuran/rasio aspek (`width`/`height` atau `aspect-*`) — berisiko CLS.")
+                }
+                if (uncroppedImgCount > 0) {
+                    warnings.add("$path memiliki $uncroppedImgCount `<img>` berukuran tetap tanpa `object-cover`/`object-contain` — berisiko distorsi rasio aspek.")
                 }
             }
             if (codeExtRegex.containsMatchIn(path)) {
@@ -1593,7 +1602,16 @@ object WorkspaceToolHelpers {
             }
         }
 
-        // Check custom scrollbar CSS when project already contains CSS stylesheets
+        // Check custom scrollbar, non-GPU keyframes, and sticky vs overflow-x-hidden in CSS & UI files
+        val uiAndCssCorpus = files.entries
+            .filter { (p, _) -> p.endsWith(".tsx", true) || p.endsWith(".jsx", true) || p.endsWith(".html", true) || p.endsWith(".css", true) || p.endsWith(".scss", true) }
+            .joinToString("\n") { it.value.content }
+        if (Regex("""\bsticky\b|position\s*:\s*sticky\b""", RegexOption.IGNORE_CASE).containsMatchIn(uiAndCssCorpus) &&
+            Regex("""\boverflow-x-hidden\b|overflow-x\s*:\s*hidden\b""", RegexOption.IGNORE_CASE).containsMatchIn(uiAndCssCorpus)
+        ) {
+            warnings.add("Terdeteksi `overflow-x-hidden` bersama elemen `sticky` — gunakan `overflow-x-clip` (`overflow-x: clip`) agar `position: sticky` tetap bekerja normal.")
+        }
+
         val cssEntries = files.entries.filter { (p, _) -> p.endsWith(".css", true) || p.endsWith(".scss", true) }
         if (cssEntries.isNotEmpty() && uiCodeCount > 0) {
             val cssCorpus = cssEntries.joinToString("\n") { it.value.content }
@@ -1601,6 +1619,11 @@ object WorkspaceToolHelpers {
                 cssCorpus.contains("-webkit-scrollbar", ignoreCase = true)
             if (!hasCustomScrollbarCss) {
                 warnings.add("Stylesheet proyek belum mendefinisikan custom thin scrollbar (`scrollbar-width: thin` / `::-webkit-scrollbar`) — pastikan panel scroll tidak memakai scrollbar OS default.")
+            }
+            val hasLayoutKeyframe = Regex("""@keyframes\s+[^{]+\{[\s\S]*?(?:^|[;\s{])(?:width|height|top|left|right|bottom|margin(?:-[a-z]+)?|padding(?:-[a-z]+)?)\s*:""", setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE))
+                .containsMatchIn(cssCorpus)
+            if (hasLayoutKeyframe) {
+                warnings.add("Terdeteksi `@keyframes` menganimasikan properti layout (`width`/`height`/`top`/`left`/`margin`) — ubah ke `transform` & `opacity` agar animasi 60fps bebas jank.")
             }
         }
 

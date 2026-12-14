@@ -170,6 +170,12 @@ data class DaytonaScreenshotCapture(
     val domAuditWarnings: List<String> = emptyList(),
     val rawHtmlControlCount: Int = 0,
     val hasCustomScrollbar: Boolean = true,
+    val lcpMs: Long = 0L,
+    val longTaskCount: Int = 0,
+    val maxLongTaskMs: Int = 0,
+    val distortedImageCount: Int = 0,
+    val smallTapTargetCount: Int = 0,
+    val overlapIssueCount: Int = 0,
 )
 
 data class DaytonaScreenshotResult(
