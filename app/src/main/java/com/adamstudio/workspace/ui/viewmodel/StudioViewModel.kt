@@ -27,6 +27,7 @@ import com.adamstudio.workspace.data.model.ThemeSkin
 import com.adamstudio.workspace.data.model.VisualTarget
 import com.adamstudio.workspace.data.remote.DaytonaClient
 import com.adamstudio.workspace.data.remote.DaytonaCreateSandboxRequest
+import com.adamstudio.workspace.data.remote.DaytonaHostingHealth
 import com.adamstudio.workspace.data.remote.DaytonaSandboxSummary
 import com.adamstudio.workspace.data.remote.DaytonaVmTelemetry
 import com.adamstudio.workspace.data.remote.GeminiEngine
@@ -1109,12 +1110,20 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun restartHostingService(port: Int = 5173) = restartHostingServiceImpl(port)
     fun stopHostingService(port: Int = 5173) = stopHostingServiceImpl(port)
     fun startQuickTunnel(port: Int = 5173) = startQuickTunnelImpl(port)
+    fun stopQuickTunnel() = stopQuickTunnelImpl()
+    suspend fun checkHostingHealth(port: Int = 5173): Result<DaytonaHostingHealth> = checkHostingHealthImpl(port)
+    fun updateCloudflareTunnelConfig(token: String, customUrl: String, allowFallback: Boolean) =
+        updateCloudflareTunnelConfigImpl(token, customUrl, allowFallback)
     fun updateSandboxAutoStop(intervalMinutes: Int) = updateSandboxAutoStopImpl(intervalMinutes)
     fun updateSandboxAutoArchive(intervalMinutes: Int) = updateSandboxAutoArchiveImpl(intervalMinutes)
     fun updateSandboxAutoDelete(intervalMinutes: Int) = updateSandboxAutoDeleteImpl(intervalMinutes)
     fun updateSandboxPublic(isPublic: Boolean) = updateSandboxPublicImpl(isPublic)
+    fun startActiveSandbox() = startActiveSandboxImpl()
     fun restartActiveSandbox() = restartActiveSandboxImpl()
     fun archiveActiveSandbox() = archiveActiveSandboxImpl()
+    fun detachDaytonaSandbox() = detachDaytonaSandboxImpl()
+    suspend fun archiveDaytonaSandboxById(sandboxId: String): Boolean = archiveDaytonaSandboxByIdImpl(sandboxId)
+    suspend fun stopIdleDaytonaSandboxes(sandboxIds: List<String>): Int = stopIdleDaytonaSandboxesImpl(sandboxIds)
     suspend fun createCustomDaytonaSandbox(request: DaytonaCreateSandboxRequest): Result<String> =
         createCustomDaytonaSandboxImpl(request)
     suspend fun generateSignedPreviewUrl(

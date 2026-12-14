@@ -639,6 +639,7 @@ internal fun buildTerminalQuickCommands(
         QuickCommandCategory.VM_PORTS -> listOf(
             "ss -tlnp",
             "tail -n 60 /tmp/adam-dev.log",
+            "tail -n 30 /tmp/adam-tunnel.log",
             "ps aux | head -n 16",
             "curl -I http://127.0.0.1:$selectedPort",
             "fuser -k $selectedPort/tcp || true",

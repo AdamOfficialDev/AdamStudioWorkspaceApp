@@ -12,12 +12,14 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
 import com.adamstudio.workspace.data.model.EmergentPlan
 import com.adamstudio.workspace.data.model.EmergentPlanTask
 import com.adamstudio.workspace.data.model.VirtualWorkspace
 import com.adamstudio.workspace.data.model.WorkspaceFile
 import com.adamstudio.workspace.data.remote.DaytonaCreateSandboxRequest
+import com.adamstudio.workspace.data.remote.DaytonaHostingHealth
 import com.adamstudio.workspace.data.remote.DaytonaSandboxSummary
 import com.adamstudio.workspace.data.remote.DaytonaVmTelemetry
 import com.adamstudio.workspace.ui.sheets.workspace.WorkspaceVmControlTab
@@ -470,5 +472,252 @@ class DaytonaHostingUiRobolectricTest {
         composeTestRule.waitForIdle()
         assertEquals(2, readEnvCalls)
         composeTestRule.onNodeWithTag("telemetry_env_saved_badge").assertDoesNotExist()
+    }
+
+    @Test
+    fun enhancedHostingControls_portSelectorTunnelConfigStopHealthAndStoppedRecovery_workEndToEnd() {
+        var selectedPortState by mutableIntStateOf(5173)
+        var stoppedTunnel = false
+        var startedActiveVm = false
+        var detachedVm = false
+        var savedTunnelConfig: Triple<String, String, Boolean>? = null
+
+        val ws = VirtualWorkspace(
+            projectId = "proj-enh",
+            files = linkedMapOf("index.html" to WorkspaceFile("index.html", "<h1>Hi</h1>", "html")),
+            daytonaSandboxId = "sb-enh-1",
+            daytonaPreviewUrl = "https://5173-sb-enh-1.daytona.app",
+            selectedPort = 5173,
+            hostingMode = "production",
+            hostingTunnelUrl = "https://swift.lhr.life",
+            hostingTunnelProvider = "localhost.run",
+        )
+        val stoppedTelemetry = DaytonaVmTelemetry(
+            sandboxId = "sb-enh-1",
+            state = "stopped",
+            isPublic = true,
+            autoStopInterval = 0,
+            hostingMode = "stopped",
+            hostingTunnelUrl = "https://swift.lhr.life",
+            hostingTunnelProvider = "localhost.run",
+            listeningPorts = listOf(3001, 5173),
+        )
+
+        composeTestRule.setContent {
+            AdamStudioTheme {
+                WorkspaceVmControlTab(
+                    workspace = ws,
+                    vmTelemetry = stoppedTelemetry,
+                    vmTelemetryLoading = false,
+                    daytonaBusy = false,
+                    hasDaytonaKey = true,
+                    selectedPort = selectedPortState,
+                    totalLines = 12,
+                    onSelectPort = { selectedPortState = it },
+                    onDeployPreview = {},
+                    onSyncToDaytona = {},
+                    onPullFromDaytona = {},
+                    onStopSandbox = {},
+                    onInspectVm = {},
+                    onOpenDaytonaSettings = {},
+                    onListSandboxes = { emptyList() },
+                    onAttachSandbox = { _, _ -> },
+                    onStartSandbox = { true },
+                    onDeleteSandbox = { true },
+                    onReadVmEnv = { Result.success("") },
+                    onSaveVmEnv = { Result.success(Unit) },
+                    onStopQuickTunnel = { stoppedTunnel = true },
+                    onCheckHostingHealth = { port ->
+                        Result.success(
+                            DaytonaHostingHealth(
+                                ok = true,
+                                sandboxId = "sb-enh-1",
+                                port = port,
+                                httpStatus = 200,
+                                latencyMs = 14L,
+                                listening = true,
+                                detail = "HTTP 200 (14ms) di :$port",
+                            ),
+                        )
+                    },
+                    onStartActiveSandbox = { startedActiveVm = true },
+                    onDetachSandbox = { detachedVm = true },
+                    onUpdateTunnelConfig = { tok, url, fb ->
+                        savedTunnelConfig = Triple(tok, url, fb)
+                    },
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("hosting_tunnel_provider_badge").assertIsDisplayed()
+        composeTestRule.onNodeWithText("LOCALHOST.RUN").assertIsDisplayed()
+
+        // Inline port switching
+        composeTestRule.onNodeWithTag("hosting_port_chip_3001").performScrollTo().performClick()
+        assertEquals(3001, selectedPortState)
+
+        // Custom port entry
+        composeTestRule.onNodeWithTag("hosting_custom_port_button").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("hosting_custom_port_input").performScrollTo().performTextReplacement("4200")
+        composeTestRule.onNodeWithTag("hosting_custom_port_apply").performScrollTo().performClick()
+        assertEquals(4200, selectedPortState)
+
+        // Health check probe
+        composeTestRule.onNodeWithTag("hosting_health_check_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("hosting_health_result_badge").performScrollTo().assertIsDisplayed()
+
+        // Stop active tunnel
+        composeTestRule.onNodeWithTag("hosting_stop_tunnel_button").performScrollTo().performClick()
+        assertTrue(stoppedTunnel)
+
+        // Stopped VM recovery + Detach
+        composeTestRule.onNodeWithTag("vm_start_button").performScrollTo().performClick()
+        assertTrue(startedActiveVm)
+        composeTestRule.onNodeWithTag("vm_detach_button").performScrollTo().performClick()
+        assertTrue(detachedVm)
+
+        // Tunnel config modal -> Named Tunnel -> save
+        composeTestRule.onNodeWithTag("hosting_tunnel_config_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("tunnel_mode_named").performClick()
+        composeTestRule.onNodeWithTag("tunnel_config_token_input").performTextInput("named-tok-999")
+        composeTestRule.onNodeWithTag("tunnel_config_url_input").performTextInput("https://my.app.dev")
+        composeTestRule.onNodeWithTag("tunnel_config_fallback_switch").performClick()
+        composeTestRule.onNodeWithTag("tunnel_config_save_button").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(Triple("named-tok-999", "https://my.app.dev", false), savedTunnelConfig)
+    }
+
+    @Test
+    fun enhancedVmFleet_summaryFilterSearchArchiveCloneAutoArchiveAndStopIdle_workEndToEnd() {
+        var archivedId: String? = null
+        var stoppedIdleIds: List<String> = emptyList()
+        var submittedClone: DaytonaCreateSandboxRequest? = null
+
+        val ws = VirtualWorkspace(
+            projectId = "proj-fleet-2",
+            files = linkedMapOf("index.html" to WorkspaceFile("index.html", "<h1>Fleet</h1>", "html")),
+            daytonaSandboxId = "sb-active",
+            selectedPort = 5173,
+        )
+        val fleet = listOf(
+            DaytonaSandboxSummary(
+                id = "sb-active",
+                name = "primary-vm",
+                state = "started",
+                cpu = 2,
+                memory = 4,
+                disk = 20,
+                snapshot = "daytona-large",
+                isPublic = true,
+                autoStopInterval = 0,
+                autoArchiveInterval = 1440,
+                autoDeleteInterval = -1,
+                labels = mapOf("adamProjectId" to "proj-fleet-2"),
+            ),
+            DaytonaSandboxSummary(
+                id = "sb-idle-run",
+                name = "worker-idle",
+                state = "started",
+                cpu = 4,
+                memory = 8,
+                disk = 40,
+                snapshot = "daytona-medium",
+                isPublic = false,
+                autoStopInterval = 15,
+            ),
+            DaytonaSandboxSummary(
+                id = "sb-stopped-old",
+                name = "legacy-box",
+                state = "stopped",
+                cpu = 1,
+                memory = 2,
+                disk = 10,
+                snapshot = "daytona-small",
+                isPublic = true,
+            ),
+        )
+
+        composeTestRule.setContent {
+            AdamStudioTheme {
+                WorkspaceVmControlTab(
+                    workspace = ws,
+                    vmTelemetry = null,
+                    vmTelemetryLoading = false,
+                    daytonaBusy = false,
+                    hasDaytonaKey = true,
+                    selectedPort = 5173,
+                    totalLines = 3,
+                    onSelectPort = {},
+                    onDeployPreview = {},
+                    onSyncToDaytona = {},
+                    onPullFromDaytona = {},
+                    onStopSandbox = {},
+                    onInspectVm = {},
+                    onOpenDaytonaSettings = {},
+                    onListSandboxes = { fleet },
+                    onAttachSandbox = { _, _ -> },
+                    onStartSandbox = { true },
+                    onDeleteSandbox = { true },
+                    onReadVmEnv = { Result.success("") },
+                    onSaveVmEnv = { Result.success(Unit) },
+                    onArchiveSandboxById = { id ->
+                        archivedId = id
+                        true
+                    },
+                    onStopIdleSandboxes = { ids ->
+                        stoppedIdleIds = ids
+                        ids.size
+                    },
+                    onCreateCustomSandbox = { req ->
+                        submittedClone = req
+                        Result.success("sb-cloned")
+                    },
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("fleet_summary_bar").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("2 Aktif").assertIsDisplayed()
+        composeTestRule.onNodeWithText("1 Stopped").assertIsDisplayed()
+
+        // Filter to Stopped/Archived and test Archive action on stopped VM
+        composeTestRule.onNodeWithTag("fleet_filter_stopped").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("fleet_sandbox_card_sb-stopped-old").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("fleet_sandbox_card_sb-active").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("fleet_archive_button_sb-stopped-old").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals("sb-stopped-old", archivedId)
+
+        // Filter to Project Ini
+        composeTestRule.onNodeWithTag("fleet_filter_project").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("fleet_project_badge_sb-active").performScrollTo().assertIsDisplayed()
+
+        // Reset filter to All, search for worker-idle, clone it with custom auto-archive 60m
+        composeTestRule.onNodeWithTag("fleet_filter_all").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("fleet_search_input").performScrollTo().performTextReplacement("worker-idle")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("fleet_clone_button_sb-idle-run").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("custom_vm_autoarchive_60").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("custom_vm_submit_button").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals("worker-idle-copy", submittedClone?.name)
+        assertEquals(60, submittedClone?.autoArchiveInterval)
+        assertEquals(4, submittedClone?.cpu)
+
+        // Bulk stop idle (must exclude sb-active and include only sb-idle-run)
+        composeTestRule.onNodeWithTag("fleet_stop_idle_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("fleet_confirm_stop_idle_button").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(listOf("sb-idle-run"), stoppedIdleIds)
     }
 }

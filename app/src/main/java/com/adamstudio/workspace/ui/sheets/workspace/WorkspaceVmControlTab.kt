@@ -25,6 +25,7 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
 import com.adamstudio.workspace.data.model.VirtualWorkspace
 import com.adamstudio.workspace.data.remote.DaytonaCreateSandboxRequest
+import com.adamstudio.workspace.data.remote.DaytonaHostingHealth
 import com.adamstudio.workspace.data.remote.DaytonaSandboxSummary
 import com.adamstudio.workspace.data.remote.DaytonaVmTelemetry
 import com.adamstudio.workspace.ui.components.EmergentPlanCard
@@ -66,17 +67,27 @@ fun WorkspaceVmControlTab(
     onStopHostingService: (Int) -> Unit = {},
     onFetchHostLogs: () -> Unit = {},
     onStartQuickTunnel: (Int) -> Unit = {},
+    onStopQuickTunnel: () -> Unit = {},
+    onCheckHostingHealth: (suspend (Int) -> Result<DaytonaHostingHealth>)? = null,
     onUpdateAutoStop: (Int) -> Unit = {},
     onUpdateAutoArchive: (Int) -> Unit = {},
     onUpdateAutoDelete: (Int) -> Unit = {},
     onUpdateSandboxPublic: (Boolean) -> Unit = {},
+    onStartActiveSandbox: () -> Unit = {},
     onRestartSandbox: () -> Unit = {},
     onArchiveSandbox: () -> Unit = {},
+    onDetachSandbox: () -> Unit = {},
+    onArchiveSandboxById: (suspend (String) -> Boolean)? = null,
+    onStopIdleSandboxes: (suspend (List<String>) -> Int)? = null,
     onGenerateSignedUrl: suspend (Int) -> Result<Pair<String, String?>> = { Result.failure(UnsupportedOperationException("Belum tersedia")) },
     onResolvePortUrl: suspend (Int) -> Result<String> = { Result.failure(UnsupportedOperationException("Belum tersedia")) },
     onCreateCustomSandbox: suspend (DaytonaCreateSandboxRequest) -> Result<String> = { Result.failure(UnsupportedOperationException("Belum tersedia")) },
     onListSandboxesResult: (suspend () -> Result<List<DaytonaSandboxSummary>>)? = null,
     onStopSandboxById: (suspend (String) -> Boolean)? = null,
+    cloudflareTunnelToken: String = "",
+    cloudflareTunnelUrl: String = "",
+    cloudflareTunnelFallback: Boolean = true,
+    onUpdateTunnelConfig: (String, String, Boolean) -> Unit = { _, _, _ -> },
     onOpenFilesTab: () -> Unit = {},
     onShowToast: (String) -> Unit = {},
 ) {
@@ -95,6 +106,7 @@ fun WorkspaceVmControlTab(
     var confirmDeleteSandbox by remember { mutableStateOf<String?>(null) }
 
     var showCustomVmDialog by remember { mutableStateOf(false) }
+    var customVmInitialSeed by remember { mutableStateOf<DaytonaCreateSandboxRequest?>(null) }
     var creatingCustomVm by remember { mutableStateOf(false) }
     var createCustomVmError by remember { mutableStateOf<String?>(null) }
 
@@ -184,20 +196,29 @@ fun WorkspaceVmControlTab(
                 vmTelemetry = vmTelemetry,
                 daytonaBusy = daytonaBusy,
                 selectedPort = selectedPort,
+                onSelectPort = onSelectPort,
                 onDeployProductionHost = onDeployProductionHost,
                 onDeployDevPreview = onDeployPreview,
                 onRestartHostingService = onRestartHostingService,
                 onStopHostingService = onStopHostingService,
                 onFetchHostLogs = onFetchHostLogs,
                 onStartQuickTunnel = onStartQuickTunnel,
+                onStopQuickTunnel = onStopQuickTunnel,
+                onCheckHostingHealth = onCheckHostingHealth,
                 onUpdateAutoStop = onUpdateAutoStop,
                 onUpdateAutoArchive = onUpdateAutoArchive,
                 onUpdateAutoDelete = onUpdateAutoDelete,
                 onUpdateSandboxPublic = onUpdateSandboxPublic,
+                onStartActiveSandbox = onStartActiveSandbox,
                 onRestartSandbox = onRestartSandbox,
                 onArchiveSandbox = onArchiveSandbox,
                 onStopSandbox = onStopSandbox,
+                onDetachSandbox = onDetachSandbox,
                 onGenerateSignedUrl = onGenerateSignedUrl,
+                cloudflareTunnelToken = cloudflareTunnelToken,
+                cloudflareTunnelUrl = cloudflareTunnelUrl,
+                cloudflareTunnelFallback = cloudflareTunnelFallback,
+                onUpdateTunnelConfig = onUpdateTunnelConfig,
                 onShowToast = onShowToast,
             )
 
@@ -319,9 +340,54 @@ fun WorkspaceVmControlTab(
                         }
                     }
                 },
+                onArchiveSandbox = onArchiveSandboxById?.let { archiveFn ->
+                    { sbId: String ->
+                        if (sbId !in busySandboxIds) {
+                            scope.launch {
+                                busySandboxIds = busySandboxIds + sbId
+                                val ok = runCatching { archiveFn(sbId) }.getOrDefault(false)
+                                if (ok) {
+                                    refreshSandboxes()
+                                }
+                                busySandboxIds = busySandboxIds - sbId
+                            }
+                        }
+                    }
+                },
                 onAttachSandbox = onAttachSandbox,
+                onDetachSandbox = if (hasVmActive) onDetachSandbox else null,
+                onCloneSandbox = { sb ->
+                    customVmInitialSeed = DaytonaCreateSandboxRequest(
+                        name = sb.name?.takeIf { it.isNotBlank() }?.let { "$it-copy" },
+                        snapshot = sb.snapshot,
+                        isPublic = sb.isPublic,
+                        autoStopInterval = sb.autoStopInterval ?: 0,
+                        autoArchiveInterval = sb.autoArchiveInterval,
+                        autoDeleteInterval = sb.autoDeleteInterval ?: -1,
+                        cpu = sb.cpu,
+                        memory = sb.memory,
+                        disk = sb.disk,
+                    )
+                    createCustomVmError = null
+                    showCustomVmDialog = true
+                },
+                onStopIdleSandboxes = onStopIdleSandboxes?.let { stopIdleFn ->
+                    { ids: List<String> ->
+                        if (ids.isNotEmpty()) {
+                            scope.launch {
+                                busySandboxIds = busySandboxIds + ids
+                                val count = runCatching { stopIdleFn(ids) }.getOrDefault(0)
+                                if (count > 0) {
+                                    refreshSandboxes()
+                                }
+                                busySandboxIds = busySandboxIds - ids.toSet()
+                            }
+                        }
+                    }
+                },
                 onRequestDeleteSandbox = { confirmDeleteSandbox = it },
                 onOpenCreateCustomSandbox = {
+                    customVmInitialSeed = null
                     createCustomVmError = null
                     showCustomVmDialog = true
                 },
@@ -360,6 +426,7 @@ fun WorkspaceVmControlTab(
         visible = showCustomVmDialog,
         creating = creatingCustomVm,
         errorMessage = createCustomVmError,
+        initialSeed = customVmInitialSeed,
         onDismiss = { if (!creatingCustomVm) showCustomVmDialog = false },
         onCreate = { req ->
             if (!creatingCustomVm) {

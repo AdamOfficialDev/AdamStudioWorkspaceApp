@@ -44,6 +44,7 @@ class SettingsStore(
                 apiKey = vault.decrypt(decoded.apiKey),
                 githubToken = vault.decrypt(decoded.githubToken),
                 daytonaApiKey = vault.decrypt(decoded.daytonaApiKey),
+                cloudflareTunnelToken = vault.decrypt(decoded.cloudflareTunnelToken),
             )
         }
     }
@@ -60,13 +61,14 @@ class SettingsStore(
         if (!vault.isEncryptionReady) return
         val raw = context.studioDataStore.data.first()[KEY_SETTINGS] ?: return
         val stored = runCatching { json.decodeFromString<AppSettings>(raw) }.getOrNull() ?: return
-        val needsMigration = listOf(stored.apiKey, stored.githubToken, stored.daytonaApiKey)
+        val needsMigration = listOf(stored.apiKey, stored.githubToken, stored.daytonaApiKey, stored.cloudflareTunnelToken)
             .any { it.isNotBlank() && !it.startsWith(SecretVault.CIPHER_PREFIX) }
         if (!needsMigration) return
         val decrypted = stored.copy(
             apiKey = vault.decrypt(stored.apiKey),
             githubToken = vault.decrypt(stored.githubToken),
             daytonaApiKey = vault.decrypt(stored.daytonaApiKey),
+            cloudflareTunnelToken = vault.decrypt(stored.cloudflareTunnelToken),
         )
         saveSettings(decrypted)
     }
@@ -92,6 +94,7 @@ class SettingsStore(
             apiKey = vault.encrypt(sanitized.apiKey),
             githubToken = vault.encrypt(sanitized.githubToken),
             daytonaApiKey = vault.encrypt(sanitized.daytonaApiKey),
+            cloudflareTunnelToken = vault.encrypt(sanitized.cloudflareTunnelToken),
         )
         context.studioDataStore.edit { prefs ->
             prefs[KEY_SETTINGS] = json.encodeToString(encryptedForDisk)

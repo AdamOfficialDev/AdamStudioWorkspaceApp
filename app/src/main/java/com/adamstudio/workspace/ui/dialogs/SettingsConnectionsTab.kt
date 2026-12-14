@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Restore
@@ -70,6 +71,7 @@ import com.adamstudio.workspace.ui.components.PulsingStatusDot
 import com.adamstudio.workspace.ui.components.StudioBiometricGate
 import com.adamstudio.workspace.ui.components.StudioInputField
 import com.adamstudio.workspace.ui.components.StudioInteractiveSurface
+import com.adamstudio.workspace.ui.components.StudioPremiumSwitchRow
 import com.adamstudio.workspace.ui.components.StudioSecondaryButton
 import com.adamstudio.workspace.ui.components.StudioSectionSurface
 import com.adamstudio.workspace.ui.components.studioVerticalScrollbar
@@ -602,13 +604,13 @@ internal fun SettingsConnectionsTab(
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         if (revealCloudSecrets) {
                             onRevealCloudSecretsChange(false)
-                        } else if (draft.githubToken.isBlank() && draft.daytonaApiKey.isBlank()) {
+                        } else if (draft.githubToken.isBlank() && draft.daytonaApiKey.isBlank() && draft.cloudflareTunnelToken.isBlank()) {
                             onRevealCloudSecretsChange(true)
                         } else {
                             StudioBiometricGate.authenticate(
                                 context = context,
                                 title = "Buka Vault Cloud Secrets",
-                                subtitle = "Verifikasi identitas untuk menampilkan GitHub PAT & Daytona API Key.",
+                                subtitle = "Verifikasi identitas untuk menampilkan GitHub PAT, Daytona API Key & Cloudflare Token.",
                                 onSuccess = { onRevealCloudSecretsChange(true) },
                                 onError = { msg -> onShowToast(msg) },
                             )
@@ -669,6 +671,39 @@ internal fun SettingsConnectionsTab(
             showClearButton = true,
             helperText = "Endpoint cloud sandbox VM untuk tool Daytona & Live Preview.",
             accent = colors.violet,
+        )
+        HorizontalDivider(color = colors.border.copy(alpha = 0.45f))
+        StudioInputField(
+            value = draft.cloudflareTunnelToken,
+            onValueChange = { onDraftChange(draft.copy(cloudflareTunnelToken = it)) },
+            label = "Cloudflare Named Tunnel Token (Opsional)",
+            placeholder = "eyJhIjoi...",
+            leadingIcon = Icons.Filled.Language,
+            monospace = true,
+            showClearButton = true,
+            visualTransformation = if (revealCloudSecrets) VisualTransformation.None else PasswordVisualTransformation(),
+            helperText = "Opsional: token Cloudflare Zero Trust untuk domain stabil tanpa api.trycloudflare.com.",
+            accent = colors.amber,
+            modifier = Modifier.testTag("settings_cf_tunnel_token_input"),
+        )
+        StudioInputField(
+            value = draft.cloudflareTunnelUrl,
+            onValueChange = { onDraftChange(draft.copy(cloudflareTunnelUrl = it)) },
+            label = "Public Hostname Domain Tunnel (Opsional)",
+            placeholder = "https://app.domainanda.com",
+            leadingIcon = Icons.Filled.Language,
+            monospace = true,
+            showClearButton = true,
+            accent = colors.amber,
+            modifier = Modifier.testTag("settings_cf_tunnel_url_input"),
+        )
+        StudioPremiumSwitchRow(
+            title = "Auto-Fallback SSH Tunnel (localhost.run / pinggy)",
+            subtitle = "Otomatis beralih jika api.trycloudflare.com terblokir jaringan VM",
+            checked = draft.cloudflareTunnelFallback,
+            onCheckedChange = { onDraftChange(draft.copy(cloudflareTunnelFallback = it)) },
+            accent = colors.amber,
+            modifier = Modifier.testTag("settings_cf_tunnel_fallback_switch"),
         )
     }
 }

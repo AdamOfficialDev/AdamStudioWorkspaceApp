@@ -240,6 +240,7 @@ data class VirtualWorkspace(
     val hostingAlwaysOn: Boolean = false,
     val hostingPublic: Boolean = true,
     val hostingTunnelUrl: String? = null,
+    val hostingTunnelProvider: String? = null,
     val persistedCheckpoints: List<PersistedWorkspaceCheckpoint> = emptyList(),
     val updatedAt: Long = System.currentTimeMillis(),
 )
@@ -355,6 +356,9 @@ data class AppSettings(
     val githubToken: String = "",
     val daytonaApiKey: String = "",
     val daytonaApiUrl: String = "https://app.daytona.io/api",
+    val cloudflareTunnelToken: String = "",
+    val cloudflareTunnelUrl: String = "",
+    val cloudflareTunnelFallback: Boolean = true,
     val systemInstruction: String = PersonaCatalog.PRESETS.first().systemInstruction,
     val maxOutputTokens: Int = 8192,
     val includeThoughts: Boolean = true,

@@ -18,13 +18,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.HealthAndSafety
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.RocketLaunch
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -49,8 +52,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.adamstudio.workspace.data.model.VirtualWorkspace
+import com.adamstudio.workspace.data.remote.DaytonaHostingHealth
 import com.adamstudio.workspace.data.remote.DaytonaVmTelemetry
-import com.adamstudio.workspace.data.remote.sanitizeQuickTunnelUrl
+import com.adamstudio.workspace.data.remote.sanitizeExternalTunnelUrl
 import com.adamstudio.workspace.ui.components.PulsingStatusDot
 import com.adamstudio.workspace.ui.components.StudioAnimatedCopyPill
 import com.adamstudio.workspace.ui.components.StudioGradientHairline
@@ -70,20 +74,29 @@ internal fun DaytonaHostingAndControlCard(
     vmTelemetry: DaytonaVmTelemetry?,
     daytonaBusy: Boolean,
     selectedPort: Int,
+    onSelectPort: (Int) -> Unit = {},
     onDeployProductionHost: (port: Int, alwaysOn: Boolean, makePublic: Boolean, startTunnel: Boolean) -> Unit,
     onDeployDevPreview: (Int) -> Unit,
     onRestartHostingService: (Int) -> Unit,
     onStopHostingService: (Int) -> Unit,
     onFetchHostLogs: () -> Unit,
     onStartQuickTunnel: (Int) -> Unit,
+    onStopQuickTunnel: () -> Unit = {},
+    onCheckHostingHealth: (suspend (Int) -> Result<DaytonaHostingHealth>)? = null,
     onUpdateAutoStop: (Int) -> Unit,
     onUpdateAutoArchive: (Int) -> Unit,
     onUpdateAutoDelete: (Int) -> Unit,
     onUpdateSandboxPublic: (Boolean) -> Unit,
+    onStartActiveSandbox: () -> Unit = {},
     onRestartSandbox: () -> Unit,
     onArchiveSandbox: () -> Unit,
     onStopSandbox: () -> Unit,
+    onDetachSandbox: () -> Unit = {},
     onGenerateSignedUrl: suspend (Int) -> Result<Pair<String, String?>>,
+    cloudflareTunnelToken: String = "",
+    cloudflareTunnelUrl: String = "",
+    cloudflareTunnelFallback: Boolean = true,
+    onUpdateTunnelConfig: (String, String, Boolean) -> Unit = { _, _, _ -> },
     onShowToast: (String) -> Unit = {},
 ) {
     val colors = LocalStudioColors.current
@@ -100,6 +113,8 @@ internal fun DaytonaHostingAndControlCard(
     val isProdMode = effectiveMode.equals("production", ignoreCase = true)
     val isStoppedMode = effectiveMode.equals("stopped", ignoreCase = true) || isVmStoppedOrArchived
     var preDeployAlwaysOn by remember(workspace.projectId) { mutableStateOf(true) }
+    var preDeployPublic by remember(workspace.projectId) { mutableStateOf(workspace.hostingPublic) }
+    var preDeployAutoTunnel by remember(workspace.projectId) { mutableStateOf(false) }
     val effectiveAutoStop = scopedTelemetry?.autoStopInterval ?: if (hasVmActive) {
         if (workspace.hostingAlwaysOn) 0 else 15
     } else {
@@ -110,13 +125,31 @@ internal fun DaytonaHostingAndControlCard(
     } else {
         preDeployAlwaysOn
     }
-    val isPublic = scopedTelemetry?.isPublic ?: workspace.hostingPublic
-    val effectiveTunnelUrl = sanitizeQuickTunnelUrl(scopedTelemetry?.hostingTunnelUrl ?: workspace.hostingTunnelUrl)
+    val isPublic = if (hasVmActive) {
+        scopedTelemetry?.isPublic ?: workspace.hostingPublic
+    } else {
+        preDeployPublic
+    }
+    val rawTunnelUrl = scopedTelemetry?.hostingTunnelUrl ?: workspace.hostingTunnelUrl
+    val effectiveTunnelUrl = sanitizeExternalTunnelUrl(rawTunnelUrl)
+    val effectiveTunnelProvider = (scopedTelemetry?.hostingTunnelProvider ?: workspace.hostingTunnelProvider)
+        ?: when {
+            effectiveTunnelUrl == null -> null
+            effectiveTunnelUrl == "cloudflare-named://active" -> "cloudflare-named"
+            effectiveTunnelUrl.contains("trycloudflare.com", ignoreCase = true) -> "cloudflare"
+            effectiveTunnelUrl.contains("lhr.life", ignoreCase = true) || effectiveTunnelUrl.contains("localhost.run", ignoreCase = true) -> "localhost.run"
+            effectiveTunnelUrl.contains("pinggy", ignoreCase = true) -> "pinggy"
+            else -> "cloudflare-named"
+        }
 
     var copiedUrl by remember { mutableStateOf(false) }
     var copiedSigned by remember { mutableStateOf(false) }
     var copiedTunnel by remember { mutableStateOf(false) }
     var signedError by remember { mutableStateOf<String?>(null) }
+    var showTunnelConfigDialog by remember { mutableStateOf(false) }
+    var checkingHealth by remember { mutableStateOf(false) }
+    var healthResult by remember(workspace.daytonaSandboxId, selectedPort) { mutableStateOf<DaytonaHostingHealth?>(null) }
+    var healthError by remember(workspace.daytonaSandboxId, selectedPort) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(copiedUrl) {
         if (copiedUrl) {
@@ -271,7 +304,28 @@ internal fun DaytonaHostingAndControlCard(
                         accent = if (effectiveAutoStop == 0) colors.emerald else colors.mutedForeground,
                         testTag = "hosting_autostop_badge",
                     )
+                    if (!effectiveTunnelUrl.isNullOrBlank()) {
+                        val providerText = when (effectiveTunnelProvider) {
+                            "cloudflare-named" -> "CF NAMED"
+                            "localhost.run" -> "LOCALHOST.RUN"
+                            "pinggy" -> "PINGGY"
+                            else -> "CF QUICK"
+                        }
+                        HostingStatusBadge(
+                            text = providerText,
+                            accent = if (effectiveTunnelProvider == "cloudflare-named") colors.emerald else colors.amber,
+                            testTag = "hosting_tunnel_provider_badge",
+                        )
+                    }
                 }
+
+                // Inline Target Port Selector
+                HostingPortSelectorRow(
+                    selectedPort = selectedPort,
+                    listeningPorts = scopedTelemetry?.listeningPorts.orEmpty(),
+                    enabled = !daytonaBusy,
+                    onSelectPort = onSelectPort,
+                )
 
                 // Primary Hosting Action Pair (balanced full-width row, never cut off)
                 Row(
@@ -280,7 +334,14 @@ internal fun DaytonaHostingAndControlCard(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     StudioInteractiveSurface(
-                        onClick = { onDeployProductionHost(selectedPort, isAlwaysOn, isPublic, false) },
+                        onClick = {
+                            onDeployProductionHost(
+                                selectedPort,
+                                isAlwaysOn,
+                                isPublic,
+                                if (hasVmActive) false else preDeployAutoTunnel,
+                            )
+                        },
                         enabled = !daytonaBusy,
                         shape = RoundedCornerShape(11.dp),
                         color = colors.emerald,
@@ -428,6 +489,104 @@ internal fun DaytonaHostingAndControlCard(
                             }
                         }
 
+                        if (!effectiveTunnelUrl.isNullOrBlank()) {
+                            StudioInteractiveSurface(
+                                onClick = onStopQuickTunnel,
+                                enabled = !daytonaBusy,
+                                shape = RoundedCornerShape(9.dp),
+                                color = colors.destructive.copy(alpha = 0.12f),
+                                borderColor = colors.destructive.copy(alpha = 0.36f),
+                                pressedScale = 0.95f,
+                                modifier = Modifier.testTag("hosting_stop_tunnel_button"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Icon(Icons.Filled.Stop, null, tint = colors.destructive, modifier = Modifier.size(14.dp))
+                                    Text(
+                                        text = "Stop Tunnel",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.destructive,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
+                        }
+
+                        StudioInteractiveSurface(
+                            onClick = { showTunnelConfigDialog = true },
+                            enabled = !daytonaBusy,
+                            shape = RoundedCornerShape(9.dp),
+                            color = colors.secondary,
+                            borderColor = if (cloudflareTunnelToken.isNotBlank()) colors.emerald.copy(alpha = 0.45f) else colors.border,
+                            pressedScale = 0.95f,
+                            modifier = Modifier.testTag("hosting_tunnel_config_button"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(
+                                    Icons.Filled.Settings,
+                                    null,
+                                    tint = if (cloudflareTunnelToken.isNotBlank()) colors.emerald else colors.amber,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = if (cloudflareTunnelToken.isNotBlank()) "Tunnel: Named" else "Konfigurasi Tunnel",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.foreground,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+
+                        if (onCheckHostingHealth != null) {
+                            StudioInteractiveSurface(
+                                onClick = {
+                                    if (!checkingHealth) {
+                                        scope.launch {
+                                            checkingHealth = true
+                                            healthError = null
+                                            onCheckHostingHealth(selectedPort)
+                                                .onSuccess { healthResult = it }
+                                                .onFailure {
+                                                    healthResult = null
+                                                    healthError = it.message ?: "Gagal memeriksa health port"
+                                                }
+                                            checkingHealth = false
+                                        }
+                                    }
+                                },
+                                enabled = !daytonaBusy && !checkingHealth,
+                                shape = RoundedCornerShape(9.dp),
+                                color = colors.secondary,
+                                borderColor = colors.border,
+                                pressedScale = 0.95f,
+                                modifier = Modifier.testTag("hosting_health_check_button"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Icon(Icons.Filled.HealthAndSafety, null, tint = colors.emerald, modifier = Modifier.size(14.dp))
+                                    Text(
+                                        text = if (checkingHealth) "Checking…" else "Cek Health",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.foreground,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
+                        }
+
                         StudioInteractiveSurface(
                             onClick = onFetchHostLogs,
                             enabled = !daytonaBusy,
@@ -453,6 +612,12 @@ internal fun DaytonaHostingAndControlCard(
                             }
                         }
                     }
+
+                    HostingHealthCheckStrip(
+                        checking = checkingHealth,
+                        result = healthResult,
+                        errorMessage = healthError,
+                    )
                 }
 
                 // Hint if port is not listening before/with Cloudflare Tunnel
@@ -599,42 +764,69 @@ internal fun DaytonaHostingAndControlCard(
                                     }
                                 }
                                 if (!effectiveTunnelUrl.isNullOrBlank()) {
-                                    StudioInteractiveSurface(
-                                        onClick = {
-                                            runCatching { uriHandler.openUri(effectiveTunnelUrl) }
-                                                .onFailure { onShowToast(it.message ?: "Gagal membuka URL Cloudflare Tunnel") }
-                                        },
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = colors.amber.copy(alpha = 0.14f),
-                                        borderColor = colors.amber.copy(alpha = 0.45f),
-                                        pressedScale = 0.94f,
-                                        modifier = Modifier.testTag("hosting_open_tunnel_button"),
-                                    ) {
-                                        Text(
-                                            text = "CF: ${effectiveTunnelUrl.removePrefix("https://")}",
-                                            fontFamily = JetBrainsMonoFontFamily,
-                                            fontSize = 10.sp,
-                                            color = colors.amber,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    if (effectiveTunnelUrl == "cloudflare-named://active") {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = colors.emerald.copy(alpha = 0.14f),
+                                            border = BorderStroke(1.dp, colors.emerald.copy(alpha = 0.4f)),
+                                            modifier = Modifier.testTag("hosting_named_tunnel_active_pill"),
+                                        ) {
+                                            Text(
+                                                text = "Zero Trust Tunnel Aktif (Isi Public URL di Konfigurasi)",
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                fontSize = 10.sp,
+                                                color = colors.emerald,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                            )
+                                        }
+                                    } else {
+                                        val prefixLabel = when (effectiveTunnelProvider) {
+                                            "cloudflare-named" -> "Named"
+                                            "localhost.run" -> "LHR"
+                                            "pinggy" -> "Pinggy"
+                                            else -> "CF"
+                                        }
+                                        StudioInteractiveSurface(
+                                            onClick = {
+                                                runCatching { uriHandler.openUri(effectiveTunnelUrl) }
+                                                    .onFailure { onShowToast(it.message ?: "Gagal membuka URL Tunnel") }
+                                            },
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = colors.amber.copy(alpha = 0.14f),
+                                            borderColor = colors.amber.copy(alpha = 0.45f),
+                                            pressedScale = 0.94f,
+                                            modifier = Modifier.testTag("hosting_open_tunnel_button"),
+                                        ) {
+                                            Text(
+                                                text = "$prefixLabel: ${effectiveTunnelUrl.removePrefix("https://")}",
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                fontSize = 10.sp,
+                                                color = colors.amber,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                            )
+                                        }
+                                        StudioAnimatedCopyPill(
+                                            copied = copiedTunnel,
+                                            idleLabel = "Copy Tunnel",
+                                            copiedLabel = "Copied",
+                                            onClick = {
+                                                copyClipboard("cloudflare-tunnel-url", effectiveTunnelUrl)
+                                                copiedTunnel = true
+                                            },
+                                            modifier = Modifier.testTag("hosting_copy_tunnel_button"),
                                         )
                                     }
-                                    StudioAnimatedCopyPill(
-                                        copied = copiedTunnel,
-                                        idleLabel = "Copy CF",
-                                        copiedLabel = "Copied",
-                                        onClick = {
-                                            copyClipboard("cloudflare-tunnel-url", effectiveTunnelUrl)
-                                            copiedTunnel = true
-                                        },
-                                        modifier = Modifier.testTag("hosting_copy_tunnel_button"),
-                                    )
                                 }
                             }
                             if (!effectiveTunnelUrl.isNullOrBlank()) {
                                 Text(
-                                    text = "Quick Tunnel bersifat sementara — URL berubah saat VM atau tunnel di-restart.",
+                                    text = when (effectiveTunnelProvider) {
+                                        "cloudflare-named" -> "Cloudflare Named Tunnel aktif melalui Token Zero Trust."
+                                        "localhost.run", "pinggy" -> "Fallback Tunnel ($effectiveTunnelProvider) aktif — URL bersifat sementara."
+                                        else -> "Quick Tunnel bersifat sementara — URL berubah saat VM atau tunnel di-restart."
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     fontSize = 10.sp,
                                     color = colors.mutedForeground,
@@ -673,6 +865,28 @@ internal fun DaytonaHostingAndControlCard(
                     accent = colors.emerald,
                     modifier = Modifier.testTag("hosting_always_on_switch"),
                 )
+
+                // Public URL & Auto-Tunnel toggles (pre-deploy before first VM, or live Public toggle on active VM)
+                if (!hasVmActive) {
+                    StudioPremiumSwitchRow(
+                        title = "Public Hosting URL",
+                        subtitle = "Buka preview publik tanpa preview token saat VM dibuat",
+                        checked = preDeployPublic,
+                        enabled = !daytonaBusy,
+                        onCheckedChange = { preDeployPublic = it },
+                        accent = colors.primary,
+                        modifier = Modifier.testTag("hosting_predeploy_public_switch"),
+                    )
+                    StudioPremiumSwitchRow(
+                        title = "Auto-Tunnel Saat Deploy",
+                        subtitle = "Otomatis buka Cloudflare/Fallback Tunnel setelah Host Production",
+                        checked = preDeployAutoTunnel,
+                        enabled = !daytonaBusy,
+                        onCheckedChange = { preDeployAutoTunnel = it },
+                        accent = colors.amber,
+                        modifier = Modifier.testTag("hosting_predeploy_tunnel_switch"),
+                    )
+                }
 
                 // Active VM Visibility, Lifecycle Presets & Power Controls
                 if (hasVmActive) {
@@ -715,6 +929,38 @@ internal fun DaytonaHostingAndControlCard(
                         testTagPrefix = "autodelete_chip_",
                         onSelect = onUpdateAutoDelete,
                     )
+
+                    if (isVmStoppedOrArchived) {
+                        StudioInteractiveSurface(
+                            onClick = onStartActiveSandbox,
+                            enabled = !daytonaBusy,
+                            shape = RoundedCornerShape(10.dp),
+                            color = colors.emerald,
+                            borderColor = colors.emerald,
+                            pressedScale = 0.96f,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("vm_start_button"),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                Icon(Icons.Filled.PlayArrow, null, tint = colors.primaryForeground, modifier = Modifier.size(15.dp))
+                                Text(
+                                    text = if (vmState == "archived") " Restore & Start VM" else " Start VM Sekarang",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.primaryForeground,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
 
                     // Symmetrical 3-column VM Power Controls
                     Row(
@@ -808,10 +1054,48 @@ internal fun DaytonaHostingAndControlCard(
                             }
                         }
                     }
+
+                    StudioInteractiveSurface(
+                        onClick = onDetachSandbox,
+                        enabled = !daytonaBusy,
+                        shape = RoundedCornerShape(9.dp),
+                        color = colors.secondary.copy(alpha = 0.6f),
+                        borderColor = colors.border,
+                        pressedScale = 0.96f,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("vm_detach_button"),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            Icon(Icons.Filled.LinkOff, null, tint = colors.mutedForeground, modifier = Modifier.size(13.dp))
+                            Text(
+                                text = " Putuskan Koneksi VM dari Workspace (Detach)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.mutedForeground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
             }
         }
     }
+
+    TunnelConfigDialog(
+        visible = showTunnelConfigDialog,
+        initialToken = cloudflareTunnelToken,
+        initialCustomUrl = cloudflareTunnelUrl,
+        initialAllowFallback = cloudflareTunnelFallback,
+        onDismiss = { showTunnelConfigDialog = false },
+        onSave = onUpdateTunnelConfig,
+    )
 }
 
 @Composable

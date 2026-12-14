@@ -1381,6 +1381,7 @@ SUP_ALIVE="0"
 if [ -n "${'$'}SUP_PID" ] && kill -0 "${'$'}SUP_PID" 2>/dev/null; then SUP_ALIVE="1"; fi
 HOST_RESTARTS="${'$'}(cat "${'$'}HOST_DIR/restarts.count" 2>/dev/null || echo '0')"
 TUNNEL_URL="${'$'}(cat "${'$'}HOST_DIR/tunnel.url" 2>/dev/null || echo '')"
+TUNNEL_PROV="${'$'}(cat "${'$'}HOST_DIR/tunnel.provider" 2>/dev/null || echo '')"
 case "${'$'}TUNNEL_URL" in
   https://api.trycloudflare.com*|https://www.trycloudflare.com*) TUNNEL_URL="" ;;
 esac
@@ -1388,7 +1389,8 @@ if [ -n "${'$'}TUNNEL_URL" ]; then
   TP="${'$'}(cat /tmp/adam-tunnel.pid 2>/dev/null || echo '')"
   if [ -z "${'$'}TP" ] || ! kill -0 "${'$'}TP" 2>/dev/null; then
     TUNNEL_URL=""
-    rm -f "${'$'}HOST_DIR/tunnel.url"
+    TUNNEL_PROV=""
+    rm -f "${'$'}HOST_DIR/tunnel.url" "${'$'}HOST_DIR/tunnel.provider"
   fi
 fi
 PORTS="${'$'}(ss -tln 2>/dev/null | awk 'NR>1 {print ${'$'}4}' | sed -E 's/.*:([0-9]+)$/\1/' | sort -nu | tr '\n' ',')"
@@ -1415,6 +1417,7 @@ echo "SUPALIVE=${'$'}SUP_ALIVE"
 echo "SUPPID=${'$'}SUP_PID"
 echo "HOSTRESTARTS=${'$'}HOST_RESTARTS"
 echo "TUNNELURL=${'$'}TUNNEL_URL"
+echo "TUNNELPROVIDER=${'$'}TUNNEL_PROV"
 echo "PORTS=${'$'}PORTS"
 echo "FCOUNT=${'$'}FCOUNT"
 echo "GBRANCH=${'$'}GBRANCH"
@@ -1477,7 +1480,8 @@ echo "GDIRTY=${'$'}GDIRTY"
         hostingMode = map["HOSTMODE"]?.takeIf { it.isNotBlank() },
         hostingSupervisorAlive = supAlive,
         hostingRestartCount = map["HOSTRESTARTS"]?.toIntOrNull() ?: 0,
-        hostingTunnelUrl = sanitizeQuickTunnelUrl(map["TUNNELURL"]),
+        hostingTunnelUrl = sanitizeExternalTunnelUrl(map["TUNNELURL"]),
+        hostingTunnelProvider = map["TUNNELPROVIDER"]?.takeIf { it.isNotBlank() },
     )
 }
 

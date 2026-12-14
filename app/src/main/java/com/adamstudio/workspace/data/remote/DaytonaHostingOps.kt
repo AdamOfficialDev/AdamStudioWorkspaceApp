@@ -778,6 +778,9 @@ internal suspend fun DaytonaClient.deployProductionHostImpl(
     alwaysOn: Boolean = true,
     makePublic: Boolean = true,
     startTunnel: Boolean = false,
+    tunnelToken: String? = null,
+    tunnelPublicUrl: String? = null,
+    allowFallbackTunnel: Boolean = true,
     apiKey: String,
     apiUrl: String? = null,
 ): DaytonaHostingStatus {
@@ -1100,8 +1103,16 @@ exit 1
             ?: listOf(port)
 
         val (previewUrl, previewToken) = getPreviewUrl(sbId, port, apiKey, apiUrl)
-        val tunnelUrl = if (startTunnel) {
-            startQuickTunnelImpl(sbId, port, apiKey, apiUrl).getOrNull()
+        val tunnelRes = if (startTunnel) {
+            startQuickTunnelDetailedImpl(
+                sandboxId = sbId,
+                port = port,
+                tunnelToken = tunnelToken,
+                customPublicUrl = tunnelPublicUrl,
+                allowFallbackTunnel = allowFallbackTunnel,
+                apiKey = apiKey,
+                apiUrl = apiUrl,
+            ).getOrNull()
         } else {
             null
         }
@@ -1120,7 +1131,8 @@ exit 1
             apiPort = if (spec.hasBackend && spec.hasFrontend) effectiveApiPort else null,
             hostingUrl = previewUrl,
             previewToken = previewToken,
-            tunnelUrl = tunnelUrl,
+            tunnelUrl = tunnelRes?.url,
+            tunnelProvider = tunnelRes?.provider,
             supervisorAlive = true,
             pid = supPid,
             restartCount = 0,
@@ -1372,10 +1384,12 @@ for i in ${'$'}(seq 1 60); do
       STACK_NAME="${'$'}(cat "$hostDir/stack" 2>/dev/null || echo '')"
       API_PORT_V="${'$'}(cat "$hostDir/api_port" 2>/dev/null || echo '')"
       TUNNEL_V=""
+      TUNNEL_PROV=""
       if [ -f "$hostDir/tunnel.url" ] && [ -f /tmp/adam-tunnel.pid ]; then
         TP="${'$'}(cat /tmp/adam-tunnel.pid 2>/dev/null || echo '')"
         if [ -n "${'$'}TP" ] && kill -0 "${'$'}TP" 2>/dev/null; then
           TUNNEL_V="${'$'}(cat "$hostDir/tunnel.url" 2>/dev/null || echo '')"
+          TUNNEL_PROV="${'$'}(cat "$hostDir/tunnel.provider" 2>/dev/null || echo '')"
         fi
       fi
       echo "__ADAM_HOST_READY__=1"
@@ -1384,6 +1398,7 @@ for i in ${'$'}(seq 1 60); do
       echo "__ADAM_STACK__=${'$'}STACK_NAME"
       echo "__ADAM_API_PORT__=${'$'}API_PORT_V"
       echo "__ADAM_TUNNEL_URL__=${'$'}TUNNEL_V"
+      echo "__ADAM_TUNNEL_PROVIDER__=${'$'}TUNNEL_PROV"
       exit 0
     fi
     echo "Service tidak stabil setelah restart di :${'$'}TARGET_PORT"
@@ -1424,7 +1439,8 @@ exit 1
     val supPid = tagVal("__ADAM_SUP_PID__=")
     val stackSummary = tagVal("__ADAM_STACK__=").orEmpty()
     val apiPortVal = tagVal("__ADAM_API_PORT__=")?.toIntOrNull()
-    val tunnelVal = sanitizeQuickTunnelUrl(tagVal("__ADAM_TUNNEL_URL__="))
+    val tunnelVal = sanitizeExternalTunnelUrl(tagVal("__ADAM_TUNNEL_URL__="))
+    val tunnelProv = tagVal("__ADAM_TUNNEL_PROVIDER__=")
     val summary = runCatching { getSandboxSummary(activeId, apiKey, apiUrl).getOrNull() }.getOrNull()
     val (url, token) = getPreviewUrl(activeId, activePort, apiKey, apiUrl)
     DaytonaHostingStatus(
@@ -1436,6 +1452,7 @@ exit 1
         hostingUrl = url,
         previewToken = token,
         tunnelUrl = tunnelVal,
+        tunnelProvider = tunnelProv,
         supervisorAlive = true,
         pid = supPid,
         stackSummary = stackSummary,
@@ -1474,6 +1491,7 @@ for pf in "$hostDir/supervisor.pid" "$hostDir/app.pid" /tmp/adam-dev.pid /tmp/ad
     rm -f "${'$'}pf"
   fi
 done
+pkill -x cloudflared >/dev/null 2>&1 || true
 if command -v fuser >/dev/null 2>&1; then
   fuser -k $port/tcp >/dev/null 2>&1 || true
   [ -n "${'$'}API_PORT_V" ] && fuser -k "${'$'}API_PORT_V"/tcp >/dev/null 2>&1 || true
@@ -1485,7 +1503,7 @@ elif command -v ss >/dev/null 2>&1; then
   [ -n "${'$'}API_PORT_V" ] && ss -tlnp 2>/dev/null | grep -E ":${'$'}API_PORT_V\b" | sed -n 's/.*pid=\([0-9]\+\).*/\1/p' | xargs -r kill -9 >/dev/null 2>&1 || true
 fi
 echo "stopped" > "$hostDir/mode"
-rm -f "$hostDir/tunnel.url" "$hostDir/tunnel.enabled"
+rm -f "$hostDir/tunnel.url" "$hostDir/tunnel.enabled" "$hostDir/tunnel.provider" "$hostDir/tunnel.mode"
 echo "__ADAM_HOST_STOPPED__=1"
 """.trimIndent()
     val res = execCommand(sandboxId, null, cmd, timeoutSec = 30, apiKey = apiKey, apiUrl = apiUrl)
@@ -1503,8 +1521,184 @@ echo "__ADAM_HOST_STOPPED__=1"
     DaytonaHostingStatus(ok = false, sandboxId = sandboxId, mode = "stopped", port = port, message = e.message ?: "Gagal menghentikan service hosting")
 }
 
-internal fun buildStartQuickTunnelShellScript(port: Int): String {
+internal fun buildStartQuickTunnelShellScript(
+    port: Int,
+    tunnelToken: String? = null,
+    customPublicUrl: String? = null,
+    allowFallbackTunnel: Boolean = true,
+): String {
     val hostDir = "\$HOME/adam-app/.adam-host"
+    val cleanToken = tunnelToken?.trim().orEmpty()
+    val sanitizedCustomUrl = sanitizeExternalTunnelUrl(customPublicUrl)
+        ?.takeIf { !it.startsWith("cloudflare-named://") }
+        .orEmpty()
+
+    val namedBlock = if (cleanToken.isNotBlank()) {
+        val tokB64 = java.util.Base64.getEncoder().encodeToString(cleanToken.toByteArray(java.nio.charset.StandardCharsets.UTF_8))
+        val quotedNamedUrl = "'${sanitizedCustomUrl.replace("'", "'\\''")}'"
+        """
+printf '%s' '$tokB64' | base64 -d > "$hostDir/tunnel.token"
+chmod 600 "$hostDir/tunnel.token"
+NAMED_URL=$quotedNamedUrl
+rm -f /tmp/adam-tunnel.log /tmp/adam-tunnel.pid
+CF_NAMED_OPTS="${'$'}CF_PROTO"
+[ -n "${'$'}CF_EDGE" ] && CF_NAMED_OPTS="${'$'}CF_NAMED_OPTS ${'$'}CF_EDGE"
+launch_named_cf() {
+  ENV_MODE="${'$'}1"
+  rm -f /tmp/adam-tunnel.log /tmp/adam-tunnel.pid
+  if [ "${'$'}ENV_MODE" = "http1" ]; then
+    GODEBUG=http2client=0 nohup bash -c 'echo $$ > /tmp/adam-tunnel.pid; TOK="$(cat "$1" 2>/dev/null)"; exec cloudflared tunnel --no-autoupdate $2 run --token "${'$'}TOK"' _ "$hostDir/tunnel.token" "${'$'}CF_NAMED_OPTS" > /tmp/adam-tunnel.log 2>&1 < /dev/null &
+  else
+    nohup bash -c 'echo $$ > /tmp/adam-tunnel.pid; TOK="$(cat "$1" 2>/dev/null)"; exec cloudflared tunnel --no-autoupdate $2 run --token "${'$'}TOK"' _ "$hostDir/tunnel.token" "${'$'}CF_NAMED_OPTS" > /tmp/adam-tunnel.log 2>&1 < /dev/null &
+  fi
+  for i in ${'$'}(seq 1 30); do
+    TP="${'$'}(cat /tmp/adam-tunnel.pid 2>/dev/null || echo '')"
+    if [ "${'$'}i" -ge 3 ] && [ -n "${'$'}TP" ] && ! kill -0 "${'$'}TP" 2>/dev/null; then
+      return 1
+    fi
+    if grep -qiE 'unauthorized|invalid tunnel token|provided tunnel token is not valid|failed to get tunnel' /tmp/adam-tunnel.log 2>/dev/null; then
+      return 1
+    fi
+    if grep -qiE 'Registered tunnel connection|Connection .* registered' /tmp/adam-tunnel.log 2>/dev/null || \
+       ([ "${'$'}i" -ge 8 ] && [ -n "${'$'}TP" ] && kill -0 "${'$'}TP" 2>/dev/null && ! grep -qiE 'connection reset by peer|ERR .*tunnel' /tmp/adam-tunnel.log 2>/dev/null); then
+      OUT_URL="${'$'}NAMED_URL"
+      if [ -z "${'$'}OUT_URL" ]; then
+        OUT_URL="cloudflare-named://active"
+      fi
+      printf '%s' "${'$'}OUT_URL" > "$hostDir/tunnel.url"
+      printf '%s' "cloudflare-named" > "$hostDir/tunnel.provider"
+      echo "1" > "$hostDir/tunnel.enabled"
+      echo "named" > "$hostDir/tunnel.mode"
+      echo "__ADAM_TUNNEL_PROVIDER__=cloudflare-named"
+      echo "__ADAM_TUNNEL_URL__=${'$'}OUT_URL"
+      return 0
+    fi
+    sleep 0.5
+  done
+  if [ -f /tmp/adam-tunnel.pid ]; then
+    TP_STOP="${'$'}(cat /tmp/adam-tunnel.pid 2>/dev/null || true)"
+    [ -n "${'$'}TP_STOP" ] && kill -TERM "${'$'}TP_STOP" >/dev/null 2>&1 || true
+  fi
+  pkill -x cloudflared >/dev/null 2>&1 || true
+  return 1
+}
+if launch_named_cf "default" || { sleep 1; launch_named_cf "http1"; }; then
+  exit 0
+fi
+echo "__ADAM_NAMED_TUNNEL_FAIL__=1"
+tail -n 25 /tmp/adam-tunnel.log 2>/dev/null || true
+exit 1
+"""
+    } else {
+        val fallbackBlock = if (allowFallbackTunnel) {
+            """
+if command -v ssh >/dev/null 2>&1; then
+  launch_ssh_fallback() {
+    PROV="${'$'}1"
+    rm -f /tmp/adam-tunnel.log /tmp/adam-tunnel.pid
+    if [ "${'$'}PROV" = "localhost.run" ]; then
+      nohup bash -c 'echo $$ > /tmp/adam-tunnel.pid; exec ssh -T -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -R 80:127.0.0.1:'"$port"' nokey@localhost.run' > /tmp/adam-tunnel.log 2>&1 < /dev/null &
+      REGEX='https://[a-zA-Z0-9-]+\.(lhr\.life|localhost\.run)'
+    else
+      nohup bash -c 'echo $$ > /tmp/adam-tunnel.pid; exec ssh -T -p 443 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=30 -R0:127.0.0.1:'"$port"' a.pinggy.io' > /tmp/adam-tunnel.log 2>&1 < /dev/null &
+      REGEX='https://[a-zA-Z0-9-]+(\.a)?\.(free\.)?pinggy\.(link|io)'
+    fi
+    for i in ${'$'}(seq 1 24); do
+      URL="${'$'}(grep -oE "${'$'}REGEX" /tmp/adam-tunnel.log 2>/dev/null | tail -n 1 || true)"
+      if [ -n "${'$'}URL" ]; then
+        printf '%s' "${'$'}URL" > "$hostDir/tunnel.url"
+        printf '%s' "${'$'}PROV" > "$hostDir/tunnel.provider"
+        echo "1" > "$hostDir/tunnel.enabled"
+        echo "fallback" > "$hostDir/tunnel.mode"
+        echo "__ADAM_TUNNEL_PROVIDER__=${'$'}PROV"
+        echo "__ADAM_TUNNEL_URL__=${'$'}URL"
+        return 0
+      fi
+      TP="${'$'}(cat /tmp/adam-tunnel.pid 2>/dev/null || echo '')"
+      if [ "${'$'}i" -ge 3 ] && [ -n "${'$'}TP" ] && ! kill -0 "${'$'}TP" 2>/dev/null; then
+        break
+      fi
+      sleep 0.5
+    done
+    if [ -f /tmp/adam-tunnel.pid ]; then
+      TP_STOP="${'$'}(cat /tmp/adam-tunnel.pid 2>/dev/null || true)"
+      [ -n "${'$'}TP_STOP" ] && kill -TERM "${'$'}TP_STOP" >/dev/null 2>&1 || true
+    fi
+    return 1
+  }
+  if launch_ssh_fallback "localhost.run" || launch_ssh_fallback "pinggy"; then
+    exit 0
+  fi
+fi
+"""
+        } else {
+            ""
+        }
+        """
+launch_cf_tunnel() {
+  ENV_MODE="${'$'}1"
+  CF_OPTS="${'$'}2"
+  rm -f /tmp/adam-tunnel.log /tmp/adam-tunnel.pid
+  if [ "${'$'}ENV_MODE" = "http1" ]; then
+    GODEBUG=http2client=0 nohup bash -c 'echo $$ > /tmp/adam-tunnel.pid; exec cloudflared tunnel --no-autoupdate $1 --url "$2"' _ "${'$'}CF_OPTS" "http://127.0.0.1:$port" > /tmp/adam-tunnel.log 2>&1 < /dev/null &
+  else
+    nohup bash -c 'echo $$ > /tmp/adam-tunnel.pid; exec cloudflared tunnel --no-autoupdate $1 --url "$2"' _ "${'$'}CF_OPTS" "http://127.0.0.1:$port" > /tmp/adam-tunnel.log 2>&1 < /dev/null &
+  fi
+  for i in ${'$'}(seq 1 36); do
+    URL="${'$'}(grep -oE 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' /tmp/adam-tunnel.log 2>/dev/null | grep -Ev '^https://(api|www|update|cdn|dash|developers|blog|support)\.trycloudflare\.com${'$'}' | tail -n 1 || true)"
+    if [ -n "${'$'}URL" ]; then
+      printf '%s' "${'$'}URL" > "$hostDir/tunnel.url"
+      printf '%s' "cloudflare" > "$hostDir/tunnel.provider"
+      echo "1" > "$hostDir/tunnel.enabled"
+      echo "quick" > "$hostDir/tunnel.mode"
+      echo "__ADAM_TUNNEL_PROVIDER__=cloudflare"
+      echo "__ADAM_TUNNEL_URL__=${'$'}URL"
+      return 0
+    fi
+    if [ "${'$'}i" -ge 3 ] && grep -qiE 'failed to request quick Tunnel|connection reset by peer|Too Many Requests|429 Too Many' /tmp/adam-tunnel.log 2>/dev/null; then
+      break
+    fi
+    TP="${'$'}(cat /tmp/adam-tunnel.pid 2>/dev/null || echo '')"
+    if [ "${'$'}i" -ge 3 ] && [ -n "${'$'}TP" ] && ! kill -0 "${'$'}TP" 2>/dev/null; then
+      break
+    fi
+    sleep 0.5
+  done
+  if [ -f /tmp/adam-tunnel.pid ]; then
+    TP_STOP="${'$'}(cat /tmp/adam-tunnel.pid 2>/dev/null || true)"
+    [ -n "${'$'}TP_STOP" ] && kill -TERM "${'$'}TP_STOP" >/dev/null 2>&1 || true
+  fi
+  pkill -x cloudflared >/dev/null 2>&1 || true
+  return 1
+}
+CF_BASE_OPTS="${'$'}CF_PROTO"
+[ -n "${'$'}CF_EDGE" ] && CF_BASE_OPTS="${'$'}CF_BASE_OPTS ${'$'}CF_EDGE"
+if launch_cf_tunnel "default" "${'$'}CF_BASE_OPTS"; then
+  exit 0
+fi
+sleep 1
+if launch_cf_tunnel "http1" "${'$'}CF_BASE_OPTS"; then
+  exit 0
+fi
+if [ -n "${'$'}CF_PROTO" ]; then
+  sleep 1
+  CF_QUIC_OPTS="--protocol quic"
+  [ -n "${'$'}CF_EDGE" ] && CF_QUIC_OPTS="${'$'}CF_QUIC_OPTS ${'$'}CF_EDGE"
+  if launch_cf_tunnel "http1" "${'$'}CF_QUIC_OPTS"; then
+    exit 0
+  fi
+fi
+sleep 1
+if launch_cf_tunnel "http1" "${'$'}CF_EDGE"; then
+  exit 0
+fi
+$fallbackBlock
+echo "__ADAM_CF_FAIL__=1"
+tail -n 25 /tmp/adam-tunnel.log 2>/dev/null || true
+exit 1
+"""
+    }
+
     return """
 $VM_PATH_BOOTSTRAP
 mkdir -p "${'$'}HOME/.local/bin" "$hostDir"
@@ -1541,47 +1735,87 @@ if [ -f /tmp/adam-tunnel.pid ]; then
 fi
 pkill -x cloudflared >/dev/null 2>&1 || true
 sleep 0.2
-rm -f /tmp/adam-tunnel.log "$hostDir/tunnel.url"
+rm -f /tmp/adam-tunnel.log "$hostDir/tunnel.url" "$hostDir/tunnel.provider" "$hostDir/tunnel.mode"
+PORT_UP=0
+if ss -tln 2>/dev/null | grep -qE ":$port\b"; then
+  PORT_UP=1
+elif command -v curl >/dev/null 2>&1 && curl -sS -m 2 -o /dev/null "http://127.0.0.1:$port" 2>/dev/null; then
+  PORT_UP=1
+fi
+[ "${'$'}PORT_UP" = "0" ] && echo "__ADAM_LOCAL_PORT_DOWN__=1"
 CF_PROTO=""
 if cloudflared tunnel --help 2>&1 | grep -q -- '--protocol'; then
   CF_PROTO="--protocol http2"
 fi
-launch_cf_tunnel() {
-  PROTO_OPT="${'$'}1"
-  rm -f /tmp/adam-tunnel.log /tmp/adam-tunnel.pid
-  nohup bash -c 'echo $$ > /tmp/adam-tunnel.pid; exec cloudflared tunnel --no-autoupdate $1 --url "$2"' _ "${'$'}PROTO_OPT" "http://127.0.0.1:$port" > /tmp/adam-tunnel.log 2>&1 < /dev/null &
-  for i in ${'$'}(seq 1 40); do
-    URL="${'$'}(grep -oE 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' /tmp/adam-tunnel.log 2>/dev/null | grep -Ev '^https://(api|www|update|cdn|dash|developers|blog|support)\.trycloudflare\.com${'$'}' | tail -n 1 || true)"
-    if [ -n "${'$'}URL" ]; then
-      printf '%s' "${'$'}URL" > "$hostDir/tunnel.url"
-      echo "1" > "$hostDir/tunnel.enabled"
-      echo "__ADAM_TUNNEL_URL__=${'$'}URL"
-      return 0
-    fi
-    TP="${'$'}(cat /tmp/adam-tunnel.pid 2>/dev/null || echo '')"
-    if [ "${'$'}i" -ge 3 ] && [ -n "${'$'}TP" ] && ! kill -0 "${'$'}TP" 2>/dev/null; then
-      break
-    fi
-    sleep 0.5
-  done
-  return 1
-}
-if launch_cf_tunnel "${'$'}CF_PROTO"; then
-  exit 0
+CF_EDGE=""
+if cloudflared tunnel --help 2>&1 | grep -q -- '--edge-ip-version'; then
+  CF_EDGE="--edge-ip-version 4"
 fi
-if [ -n "${'$'}CF_PROTO" ]; then
-  if [ -f /tmp/adam-tunnel.pid ]; then
-    TP2="${'$'}(cat /tmp/adam-tunnel.pid 2>/dev/null || true)"
-    [ -n "${'$'}TP2" ] && kill -TERM "${'$'}TP2" >/dev/null 2>&1 || true
-    rm -f /tmp/adam-tunnel.pid
-  fi
-  if launch_cf_tunnel ""; then
-    exit 0
-  fi
-fi
-tail -n 25 /tmp/adam-tunnel.log 2>/dev/null || true
-exit 1
+$namedBlock
 """.trimIndent()
+}
+
+private fun formatTunnelFailureMessage(
+    output: String,
+    port: Int,
+    usedNamedToken: Boolean,
+): String {
+    val cleanLines = output.lineSequence()
+        .map { it.trim() }
+        .filter { it.isNotBlank() && !it.startsWith("__ADAM_") }
+        .toList()
+    val portDown = output.contains("__ADAM_LOCAL_PORT_DOWN__=1")
+    val portHint = if (portDown) " Port lokal :$port juga terdeteksi belum aktif." else ""
+    val lower = output.lowercase()
+    return when {
+        usedNamedToken && (lower.contains("unauthorized") || lower.contains("invalid tunnel token")) ->
+            "Token Cloudflare Named Tunnel tidak valid atau kedaluwarsa. Periksa Tunnel Token di Konfigurasi Tunnel."
+        lower.contains("connection reset by peer") ->
+            "Koneksi ke api.trycloudflare.com di-reset oleh jaringan VM/firewall (connection reset by peer) setelah retry HTTP/1.1 & QUIC.$portHint Gunakan Named Tunnel Token (Zero Trust) di tombol Konfigurasi Tunnel agar stabil 100%."
+        lower.contains("too many requests") || lower.contains("429") ->
+            "Cloudflare Quick Tunnel sedang rate-limit (429 Too Many Requests).$portHint Coba lagi beberapa saat atau gunakan Named Tunnel Token."
+        lower.contains("context deadline exceeded") || lower.contains("timeout") ->
+            "Timeout menghubungi endpoint Cloudflare Tunnel dari Daytona VM.$portHint"
+        cleanLines.isNotEmpty() -> {
+            val tail = cleanLines.takeLast(4).joinToString(" | ").take(320)
+            "Gagal membuka Tunnel:$portHint $tail"
+        }
+        else -> "Gagal membuka Cloudflare Tunnel di port $port.$portHint"
+    }
+}
+
+internal suspend fun DaytonaClient.startQuickTunnelDetailedImpl(
+    sandboxId: String,
+    port: Int = 5173,
+    tunnelToken: String? = null,
+    customPublicUrl: String? = null,
+    allowFallbackTunnel: Boolean = true,
+    apiKey: String,
+    apiUrl: String? = null,
+): Result<DaytonaTunnelResult> = suspendRunCatching {
+    val activeId = ensureSandbox(sandboxId, "", apiKey, apiUrl).getOrThrow()
+    val cmd = buildStartQuickTunnelShellScript(
+        port = port,
+        tunnelToken = tunnelToken,
+        customPublicUrl = customPublicUrl,
+        allowFallbackTunnel = allowFallbackTunnel,
+    )
+    val res = execCommand(activeId, null, cmd, timeoutSec = 135, apiKey = apiKey, apiUrl = apiUrl)
+    val rawUrl = res.output.lineSequence()
+        .firstOrNull { it.startsWith("__ADAM_TUNNEL_URL__=") }
+        ?.removePrefix("__ADAM_TUNNEL_URL__=")
+        ?.trim()
+    val rawProvider = res.output.lineSequence()
+        .firstOrNull { it.startsWith("__ADAM_TUNNEL_PROVIDER__=") }
+        ?.removePrefix("__ADAM_TUNNEL_PROVIDER__=")
+        ?.trim()
+        ?.takeIf { it.isNotBlank() }
+        ?: if (!tunnelToken.isNullOrBlank()) "cloudflare-named" else "cloudflare"
+    val url = sanitizeExternalTunnelUrl(rawUrl)
+    if (res.exitCode != 0 || url.isNullOrBlank()) {
+        error(formatTunnelFailureMessage(res.output, port, !tunnelToken.isNullOrBlank()))
+    }
+    DaytonaTunnelResult(url = url, provider = rawProvider)
 }
 
 internal suspend fun DaytonaClient.startQuickTunnelImpl(
@@ -1589,19 +1823,97 @@ internal suspend fun DaytonaClient.startQuickTunnelImpl(
     port: Int = 5173,
     apiKey: String,
     apiUrl: String? = null,
-): Result<String> = suspendRunCatching {
+): Result<String> = startQuickTunnelDetailedImpl(
+    sandboxId = sandboxId,
+    port = port,
+    apiKey = apiKey,
+    apiUrl = apiUrl,
+).map { it.url }
+
+internal suspend fun DaytonaClient.stopQuickTunnelImpl(
+    sandboxId: String,
+    apiKey: String,
+    apiUrl: String? = null,
+): Result<Unit> = suspendRunCatching {
     val activeId = ensureSandbox(sandboxId, "", apiKey, apiUrl).getOrThrow()
-    val cmd = buildStartQuickTunnelShellScript(port)
-    val res = execCommand(activeId, null, cmd, timeoutSec = 110, apiKey = apiKey, apiUrl = apiUrl)
-    val rawUrl = res.output.lineSequence()
-        .firstOrNull { it.startsWith("__ADAM_TUNNEL_URL__=") }
-        ?.removePrefix("__ADAM_TUNNEL_URL__=")
-        ?.trim()
-    val url = sanitizeQuickTunnelUrl(rawUrl)
-    if (res.exitCode != 0 || url.isNullOrBlank()) {
-        error("Gagal membuka Cloudflare Quick Tunnel: ${res.output.takeLast(350)}")
+    val hostDir = "\$HOME/adam-app/.adam-host"
+    val cmd = """
+$VM_PATH_BOOTSTRAP
+mkdir -p "$hostDir"
+if [ -f /tmp/adam-tunnel.pid ]; then
+  TP="${'$'}(cat /tmp/adam-tunnel.pid 2>/dev/null || true)"
+  if [ -n "${'$'}TP" ]; then
+    pkill -TERM -P "${'$'}TP" >/dev/null 2>&1 || true
+    kill -TERM -"${'$'}TP" "${'$'}TP" >/dev/null 2>&1 || true
+    sleep 0.2
+    pkill -KILL -P "${'$'}TP" >/dev/null 2>&1 || true
+    kill -KILL -"${'$'}TP" "${'$'}TP" >/dev/null 2>&1 || true
+  fi
+  rm -f /tmp/adam-tunnel.pid
+fi
+pkill -x cloudflared >/dev/null 2>&1 || true
+rm -f "$hostDir/tunnel.url" "$hostDir/tunnel.enabled" "$hostDir/tunnel.provider" "$hostDir/tunnel.mode" /tmp/adam-tunnel.log
+echo "__ADAM_TUNNEL_STOPPED__=1"
+""".trimIndent()
+    val res = execCommand(activeId, null, cmd, timeoutSec = 25, apiKey = apiKey, apiUrl = apiUrl)
+    if (res.exitCode != 0 && !res.output.contains("__ADAM_TUNNEL_STOPPED__=1")) {
+        error(res.output.ifBlank { "Gagal menghentikan tunnel" })
     }
-    url
+}
+
+internal suspend fun DaytonaClient.checkHostingHealthImpl(
+    sandboxId: String,
+    port: Int = 5173,
+    apiKey: String,
+    apiUrl: String? = null,
+): Result<DaytonaHostingHealth> = suspendRunCatching {
+    val activeId = ensureSandbox(sandboxId, "", apiKey, apiUrl).getOrThrow()
+    val cmd = """
+$VM_PATH_BOOTSTRAP
+LISTENING=0
+if ss -tln 2>/dev/null | grep -qE ":$port\b"; then
+  LISTENING=1
+fi
+HTTP_CODE=000
+LAT_MS=0
+if command -v curl >/dev/null 2>&1; then
+  OUT="${'$'}(curl -sS -m 5 -o /dev/null -w '%{http_code}:%{time_total}' "http://127.0.0.1:$port" 2>/dev/null || echo '000:0')"
+  HTTP_CODE="${'$'}{OUT%%:*}"
+  LAT_SEC="${'$'}{OUT##*:}"
+  LAT_MS="${'$'}(awk -v t="${'$'}LAT_SEC" 'BEGIN { printf "%d", t * 1000 }' 2>/dev/null || echo 0)"
+elif command -v node >/dev/null 2>&1; then
+  OUT="${'$'}(node -e "const t=Date.now();fetch('http://127.0.0.1:$port').then(r=>console.log(r.status+':'+(Date.now()-t))).catch(()=>console.log('000:0'))" 2>/dev/null || echo '000:0')"
+  HTTP_CODE="${'$'}{OUT%%:*}"
+  LAT_MS="${'$'}{OUT##*:}"
+fi
+echo "__HEALTH_LISTENING__=${'$'}LISTENING"
+echo "__HEALTH_HTTP__=${'$'}HTTP_CODE"
+echo "__HEALTH_LAT_MS__=${'$'}LAT_MS"
+""".trimIndent()
+    val res = execCommand(activeId, null, cmd, timeoutSec = 20, apiKey = apiKey, apiUrl = apiUrl)
+    fun tag(name: String): String? = res.output.lineSequence()
+        .firstOrNull { it.startsWith(name) }
+        ?.removePrefix(name)
+        ?.trim()
+    val listening = tag("__HEALTH_LISTENING__=") == "1"
+    val httpStatus = tag("__HEALTH_HTTP__=")?.toIntOrNull() ?: 0
+    val latencyMs = tag("__HEALTH_LAT_MS__=")?.toLongOrNull() ?: 0L
+    val ok = listening && httpStatus in 100..499
+    val detail = when {
+        ok -> "HTTP $httpStatus (${latencyMs}ms) di :$port"
+        listening && httpStatus == 0 -> "Port :$port aktif tapi HTTP timeout"
+        listening -> "Port :$port merespons HTTP $httpStatus (${latencyMs}ms)"
+        else -> "Port :$port tidak merespons (server belum menyala)"
+    }
+    DaytonaHostingHealth(
+        ok = ok,
+        sandboxId = activeId,
+        port = port,
+        httpStatus = httpStatus,
+        latencyMs = latencyMs,
+        listening = listening,
+        detail = detail,
+    )
 }
 
 internal fun sanitizeQuickTunnelUrl(raw: String?): String? {
@@ -1614,6 +1926,30 @@ internal fun sanitizeQuickTunnelUrl(raw: String?): String? {
         return null
     }
     return "https://${match.groupValues[1]}.trycloudflare.com"
+}
+
+internal fun sanitizeExternalTunnelUrl(raw: String?): String? {
+    val trimmed = raw?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() } ?: return null
+    if (trimmed == "cloudflare-named://active") return trimmed
+    sanitizeQuickTunnelUrl(trimmed)?.let { return it }
+    if (!trimmed.startsWith("https://", ignoreCase = true)) return null
+    val host = trimmed.removePrefix("https://").removePrefix("HTTPS://").substringBefore('/').substringBefore(':').lowercase()
+    if (host.isBlank() || !host.contains('.')) return null
+    val blockedCfHosts = setOf(
+        "api.trycloudflare.com",
+        "www.trycloudflare.com",
+        "update.trycloudflare.com",
+        "cdn.trycloudflare.com",
+        "dash.trycloudflare.com",
+        "developers.trycloudflare.com",
+        "blog.trycloudflare.com",
+        "support.trycloudflare.com",
+        "developers.cloudflare.com",
+    )
+    if (host in blockedCfHosts) return null
+    val hostRegex = Regex("""^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$""")
+    if (!hostRegex.matches(host)) return null
+    return "https://$host${trimmed.substring(8).substringAfter(host, "")}"
 }
 
 internal suspend fun DaytonaClient.resumeHostingOnBootIfConfiguredImpl(
@@ -1640,7 +1976,7 @@ if [ -n "${'$'}SUP_PID" ] && kill -0 "${'$'}SUP_PID" 2>/dev/null && ($probeExpr)
   echo "__ALREADY_RUNNING__"
   exit 0
 fi
-rm -f "$hostDir/tunnel.url" /tmp/adam-tunnel.pid /tmp/adam-tunnel.log
+rm -f /tmp/adam-tunnel.pid /tmp/adam-tunnel.log
 pkill -x cloudflared >/dev/null 2>&1 || true
 TARGET_PORT="${'$'}(cat "$hostDir/port" 2>/dev/null || echo '$port')"
 [ -z "${'$'}TARGET_PORT" ] && TARGET_PORT="$port"
@@ -1672,19 +2008,30 @@ if [ "${'$'}READY" = "1" ]; then
     if cloudflared tunnel --help 2>&1 | grep -q -- '--protocol'; then
       CF_PROTO="--protocol http2"
     fi
-    nohup bash -c 'echo $$ > /tmp/adam-tunnel.pid; exec cloudflared tunnel --no-autoupdate $1 --url "$2"' _ "${'$'}CF_PROTO" "http://127.0.0.1:${'$'}TARGET_PORT" > /tmp/adam-tunnel.log 2>&1 < /dev/null &
-    for j in ${'$'}(seq 1 30); do
-      TURL="${'$'}(grep -oE 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' /tmp/adam-tunnel.log 2>/dev/null | grep -Ev '^https://(api|www|update|cdn|dash|developers|blog|support)\.trycloudflare\.com${'$'}' | tail -n 1 || true)"
-      if [ -n "${'$'}TURL" ]; then
-        printf '%s' "${'$'}TURL" > "$hostDir/tunnel.url"
-        break
-      fi
-      TP="${'$'}(cat /tmp/adam-tunnel.pid 2>/dev/null || echo '')"
-      if [ "${'$'}j" -ge 3 ] && [ -n "${'$'}TP" ] && ! kill -0 "${'$'}TP" 2>/dev/null; then
-        break
-      fi
-      sleep 0.5
-    done
+    CF_EDGE=""
+    if cloudflared tunnel --help 2>&1 | grep -q -- '--edge-ip-version'; then
+      CF_EDGE="--edge-ip-version 4"
+    fi
+    T_MODE="${'$'}(cat "$hostDir/tunnel.mode" 2>/dev/null || echo 'quick')"
+    if [ "${'$'}T_MODE" = "named" ] && [ -s "$hostDir/tunnel.token" ]; then
+      GODEBUG=http2client=0 nohup bash -c 'echo $$ > /tmp/adam-tunnel.pid; TOK="$(cat "$1" 2>/dev/null)"; exec cloudflared tunnel --no-autoupdate $2 run --token "${'$'}TOK"' _ "$hostDir/tunnel.token" "${'$'}CF_PROTO ${'$'}CF_EDGE" > /tmp/adam-tunnel.log 2>&1 < /dev/null &
+    else
+      rm -f "$hostDir/tunnel.url"
+      GODEBUG=http2client=0 nohup bash -c 'echo $$ > /tmp/adam-tunnel.pid; exec cloudflared tunnel --no-autoupdate $1 --url "$2"' _ "${'$'}CF_PROTO ${'$'}CF_EDGE" "http://127.0.0.1:${'$'}TARGET_PORT" > /tmp/adam-tunnel.log 2>&1 < /dev/null &
+      for j in ${'$'}(seq 1 30); do
+        TURL="${'$'}(grep -oE 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' /tmp/adam-tunnel.log 2>/dev/null | grep -Ev '^https://(api|www|update|cdn|dash|developers|blog|support)\.trycloudflare\.com${'$'}' | tail -n 1 || true)"
+        if [ -n "${'$'}TURL" ]; then
+          printf '%s' "${'$'}TURL" > "$hostDir/tunnel.url"
+          printf '%s' "cloudflare" > "$hostDir/tunnel.provider"
+          break
+        fi
+        TP="${'$'}(cat /tmp/adam-tunnel.pid 2>/dev/null || echo '')"
+        if [ "${'$'}j" -ge 3 ] && [ -n "${'$'}TP" ] && ! kill -0 "${'$'}TP" 2>/dev/null; then
+          break
+        fi
+        sleep 0.5
+      done
+    fi
   fi
   echo "__RESUMED__"
   exit 0

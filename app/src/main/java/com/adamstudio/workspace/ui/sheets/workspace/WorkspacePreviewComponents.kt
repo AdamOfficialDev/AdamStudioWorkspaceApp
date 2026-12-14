@@ -55,7 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.adamstudio.workspace.data.model.VirtualWorkspace
-import com.adamstudio.workspace.data.remote.sanitizeQuickTunnelUrl
+import com.adamstudio.workspace.data.remote.sanitizeExternalTunnelUrl
 import com.adamstudio.workspace.ui.components.PulsingStatusDot
 import com.adamstudio.workspace.ui.components.StudioAnimatedCopyPill
 import com.adamstudio.workspace.ui.components.StudioGradientHairline
@@ -330,7 +330,7 @@ internal fun WorkspaceCloudUrlBar(
     hostingTunnelUrl: String? = null,
 ) {
     val colors = LocalStudioColors.current
-    val cleanTunnelUrl = sanitizeQuickTunnelUrl(hostingTunnelUrl)
+    val cleanTunnelUrl = sanitizeExternalTunnelUrl(hostingTunnelUrl)?.takeIf { it.startsWith("https://") }
     AnimatedVisibility(visible = visible && (cloudUrlWithToken != null || cleanTunnelUrl != null)) {
         Row(
             modifier = Modifier

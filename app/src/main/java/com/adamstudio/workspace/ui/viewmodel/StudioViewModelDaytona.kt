@@ -3,7 +3,9 @@ package com.adamstudio.workspace.ui.viewmodel
 import androidx.lifecycle.viewModelScope
 import com.adamstudio.workspace.data.model.WorkspaceFile
 import com.adamstudio.workspace.data.remote.DaytonaCreateSandboxRequest
+import com.adamstudio.workspace.data.remote.DaytonaHostingHealth
 import com.adamstudio.workspace.data.remote.DaytonaSandboxSummary
+import com.adamstudio.workspace.data.remote.DaytonaVmTelemetry
 import com.adamstudio.workspace.data.remote.detectWorkspaceTopology
 import com.adamstudio.workspace.data.remote.ensureCriticalVmFilesSynced
 import com.adamstudio.workspace.data.remote.isReadOnlySandboxCommand
@@ -689,6 +691,7 @@ internal fun StudioViewModel.stopDaytonaSandboxImpl() {
                             daytonaPreviewUrl = null,
                             daytonaPreviewToken = null,
                             hostingTunnelUrl = null,
+                            hostingTunnelProvider = null,
                             hostingMode = if (latestWs.hostingMode == "production") "stopped" else latestWs.hostingMode,
                         )
                     )
@@ -775,6 +778,7 @@ internal fun StudioViewModel.attachDaytonaSandboxImpl(sandboxId: String, port: I
                                 ?: if (switchedSandbox) false else latestWs.hostingAlwaysOn,
                             hostingPublic = tele?.isPublic ?: if (switchedSandbox) true else latestWs.hostingPublic,
                             hostingTunnelUrl = if (tele != null) tele.hostingTunnelUrl else if (switchedSandbox) null else latestWs.hostingTunnelUrl,
+                            hostingTunnelProvider = if (tele != null) tele.hostingTunnelProvider else if (switchedSandbox) null else latestWs.hostingTunnelProvider,
                         )
                     )
                 }
@@ -835,6 +839,7 @@ internal suspend fun StudioViewModel.deleteDaytonaSandboxImpl(sandboxId: String)
                     daytonaPreviewUrl = null,
                     daytonaPreviewToken = null,
                     hostingTunnelUrl = null,
+                    hostingTunnelProvider = null,
                     hostingMode = "dev",
                     vmFileTree = emptyList(),
                     vmTotalFiles = 0,
@@ -915,6 +920,7 @@ internal fun StudioViewModel.inspectDaytonaVmImpl(
                             hostingAlwaysOn = tele.autoStopInterval?.let { it == 0 } ?: latestWs.hostingAlwaysOn,
                             hostingPublic = tele.isPublic,
                             hostingTunnelUrl = tele.hostingTunnelUrl,
+                            hostingTunnelProvider = tele.hostingTunnelProvider,
                             vmTotalFiles = if (tele.workspaceFileCount > 0) tele.workspaceFileCount else latestWs.vmTotalFiles,
                         )
                     )
@@ -1025,6 +1031,7 @@ internal suspend fun StudioViewModel.stopDaytonaSandboxByIdImpl(sandboxId: Strin
                     daytonaPreviewUrl = null,
                     daytonaPreviewToken = null,
                     hostingTunnelUrl = null,
+                    hostingTunnelProvider = null,
                     hostingMode = if (latestWs.hostingMode == "production") "stopped" else latestWs.hostingMode,
                 )
             )
@@ -1105,6 +1112,9 @@ internal fun StudioViewModel.deployProductionHostImpl(
                 alwaysOn = alwaysOn,
                 makePublic = makePublic,
                 startTunnel = startTunnel,
+                tunnelToken = cfg.cloudflareTunnelToken.takeIf { it.isNotBlank() },
+                tunnelPublicUrl = cfg.cloudflareTunnelUrl.takeIf { it.isNotBlank() },
+                allowFallbackTunnel = cfg.cloudflareTunnelFallback,
                 apiKey = cfg.daytonaApiKey,
                 apiUrl = cfg.daytonaApiUrl,
             )
@@ -1137,6 +1147,7 @@ internal fun StudioViewModel.deployProductionHostImpl(
                             hostingAlwaysOn = alwaysOn,
                             hostingPublic = makePublic,
                             hostingTunnelUrl = status.tunnelUrl ?: if (portChanged) null else latestWs.hostingTunnelUrl,
+                            hostingTunnelProvider = status.tunnelProvider ?: if (portChanged) null else latestWs.hostingTunnelProvider,
                         ),
                     )
                 }
@@ -1202,6 +1213,7 @@ internal fun StudioViewModel.restartHostingServiceImpl(port: Int = 5173) {
                             hostingAlwaysOn = status.alwaysOnEnabled,
                             hostingPublic = status.isPublic,
                             hostingTunnelUrl = status.tunnelUrl,
+                            hostingTunnelProvider = status.tunnelProvider,
                         ),
                     )
                 }
@@ -1253,6 +1265,7 @@ internal fun StudioViewModel.stopHostingServiceImpl(port: Int = 5173) {
                         workspace = latestWs.copy(
                             hostingMode = "stopped",
                             hostingTunnelUrl = null,
+                            hostingTunnelProvider = null,
                         ),
                     )
                 }
@@ -1261,6 +1274,7 @@ internal fun StudioViewModel.stopHostingServiceImpl(port: Int = 5173) {
                         hostingMode = "stopped",
                         hostingSupervisorAlive = false,
                         hostingTunnelUrl = null,
+                        hostingTunnelProvider = null,
                     )
                     vmTelemetryByConv[targetConvId] = next
                     if (targetConvId == currentSessionKey()) _vmTelemetry.value = next
@@ -1289,34 +1303,56 @@ internal fun StudioViewModel.startQuickTunnelImpl(port: Int = 5173) {
         showToast("Masih ada proses Daytona VM yang sedang berjalan…")
         return
     }
-    setDaytonaBusyFor(targetConvId, true, "Membuka Cloudflare Tunnel :$port")
+    setDaytonaBusyFor(targetConvId, true, "Membuka Tunnel :$port")
     viewModelScope.launch {
         val started = System.currentTimeMillis()
         try {
-            val res = daytonaClient.startQuickTunnel(sbId, port, cfg.daytonaApiKey, cfg.daytonaApiUrl)
+            val res = daytonaClient.startQuickTunnelDetailed(
+                sandboxId = sbId,
+                port = port,
+                tunnelToken = cfg.cloudflareTunnelToken.takeIf { it.isNotBlank() },
+                customPublicUrl = cfg.cloudflareTunnelUrl.takeIf { it.isNotBlank() },
+                allowFallbackTunnel = cfg.cloudflareTunnelFallback,
+                apiKey = cfg.daytonaApiKey,
+                apiUrl = cfg.daytonaApiUrl,
+            )
             val duration = System.currentTimeMillis() - started
-            res.onSuccess { tunnelUrl ->
+            res.onSuccess { tunnel ->
                 updateConversationById(targetConvId, fallback = conv) { latest ->
                     val latestWs = latest.workspace ?: return@updateConversationById latest
-                    latest.copy(workspace = latestWs.copy(hostingTunnelUrl = tunnelUrl))
+                    latest.copy(
+                        workspace = latestWs.copy(
+                            hostingTunnelUrl = tunnel.url,
+                            hostingTunnelProvider = tunnel.provider,
+                        ),
+                    )
                 }
                 vmTelemetryByConv[targetConvId]?.takeIf { it.sandboxId == sbId }?.let { cur ->
-                    val next = cur.copy(hostingTunnelUrl = tunnelUrl)
+                    val next = cur.copy(
+                        hostingTunnelUrl = tunnel.url,
+                        hostingTunnelProvider = tunnel.provider,
+                    )
                     vmTelemetryByConv[targetConvId] = next
                     if (targetConvId == currentSessionKey()) _vmTelemetry.value = next
+                }
+                val providerLabel = when (tunnel.provider) {
+                    "cloudflare-named" -> "Cloudflare Named Tunnel"
+                    "localhost.run" -> "Fallback Tunnel (localhost.run)"
+                    "pinggy" -> "Fallback Tunnel (pinggy)"
+                    else -> "Cloudflare Quick Tunnel"
                 }
                 appendTerminalEntry(
                     TerminalEntry(
                         id = StudioFormatUtils.generateId(),
                         kind = "success",
-                        command = "cloudflared tunnel :$port",
-                        output = "Quick Tunnel URL aktif: $tunnelUrl",
+                        command = "cloudflared tunnel :$port (${tunnel.provider})",
+                        output = "$providerLabel aktif: ${tunnel.url}",
                         durationMs = duration,
                         exitCode = 0,
                     ),
                     convId = targetConvId,
                 )
-                showToast("Cloudflare Tunnel aktif!")
+                showToast("$providerLabel aktif!")
                 inspectDaytonaVmImpl(silent = true, targetConversationId = targetConvId)
             }.onFailure { err ->
                 if (err is CancellationException) throw err
@@ -1340,11 +1376,97 @@ internal fun StudioViewModel.startQuickTunnelImpl(port: Int = 5173) {
     }
 }
 
+internal fun StudioViewModel.stopQuickTunnelImpl() {
+    val cfg = settings.value
+    if (cfg.daytonaApiKey.isBlank()) {
+        showToast("DAYTONA_API_KEY belum diisi di Settings")
+        return
+    }
+    val conv = activeConversation.value ?: return
+    val targetConvId = conv.id
+    val sbId = conv.workspace?.daytonaSandboxId ?: return
+    if (sessionRegistry.isDaytonaBusy(targetConvId)) {
+        showToast("Masih ada proses Daytona VM yang sedang berjalan…")
+        return
+    }
+    setDaytonaBusyFor(targetConvId, true, "Menghentikan Tunnel")
+    viewModelScope.launch {
+        val started = System.currentTimeMillis()
+        try {
+            daytonaClient.stopQuickTunnel(sbId, cfg.daytonaApiKey, cfg.daytonaApiUrl)
+                .onSuccess {
+                    updateConversationById(targetConvId, fallback = conv) { latest ->
+                        val latestWs = latest.workspace ?: return@updateConversationById latest
+                        latest.copy(
+                            workspace = latestWs.copy(
+                                hostingTunnelUrl = null,
+                                hostingTunnelProvider = null,
+                            ),
+                        )
+                    }
+                    vmTelemetryByConv[targetConvId]?.takeIf { it.sandboxId == sbId }?.let { cur ->
+                        val next = cur.copy(
+                            hostingTunnelUrl = null,
+                            hostingTunnelProvider = null,
+                        )
+                        vmTelemetryByConv[targetConvId] = next
+                        if (targetConvId == currentSessionKey()) _vmTelemetry.value = next
+                    }
+                    appendTerminalEntry(
+                        TerminalEntry(
+                            id = StudioFormatUtils.generateId(),
+                            kind = "info",
+                            command = "stop-tunnel",
+                            output = "Tunnel dihentikan.",
+                            durationMs = System.currentTimeMillis() - started,
+                            exitCode = 0,
+                        ),
+                        convId = targetConvId,
+                    )
+                    showToast("Tunnel dihentikan")
+                }
+                .onFailure { err ->
+                    if (err is CancellationException) throw err
+                    showToast(err.message ?: "Gagal menghentikan tunnel")
+                }
+        } finally {
+            setDaytonaBusyFor(targetConvId, false)
+        }
+    }
+}
+
+internal suspend fun StudioViewModel.checkHostingHealthImpl(port: Int = 5173): Result<DaytonaHostingHealth> {
+    val cfg = settings.value
+    val sbId = activeConversation.value?.workspace?.daytonaSandboxId
+        ?: return Result.failure(IllegalStateException("Daytona VM belum terhubung"))
+    if (cfg.daytonaApiKey.isBlank()) {
+        return Result.failure(IllegalStateException("DAYTONA_API_KEY belum diisi"))
+    }
+    return daytonaClient.checkHostingHealth(sbId, port, cfg.daytonaApiKey, cfg.daytonaApiUrl)
+}
+
+internal fun StudioViewModel.updateCloudflareTunnelConfigImpl(
+    token: String,
+    customUrl: String,
+    allowFallback: Boolean,
+) {
+    val current = settings.value
+    updateSettings(
+        current.copy(
+            cloudflareTunnelToken = token.trim(),
+            cloudflareTunnelUrl = customUrl.trim(),
+            cloudflareTunnelFallback = allowFallback,
+        ),
+    )
+    showToast("Konfigurasi Tunnel disimpan")
+}
+
 internal fun StudioViewModel.updateSandboxAutoStopImpl(intervalMinutes: Int) {
     val cfg = settings.value
     val conv = activeConversation.value ?: return
     val targetConvId = conv.id
-    val sbId = conv.workspace?.daytonaSandboxId ?: return
+    val ws = conv.workspace ?: return
+    val sbId = ws.daytonaSandboxId ?: return
     if (cfg.daytonaApiKey.isBlank() || sessionRegistry.isDaytonaBusy(targetConvId)) return
     setDaytonaBusyFor(targetConvId, true, "Atur Auto-Stop ${intervalMinutes}m")
     viewModelScope.launch {
@@ -1356,11 +1478,14 @@ internal fun StudioViewModel.updateSandboxAutoStopImpl(intervalMinutes: Int) {
                         val latestWs = latest.workspace ?: return@updateConversationById latest
                         latest.copy(workspace = latestWs.copy(hostingAlwaysOn = isAlways))
                     }
-                    vmTelemetryByConv[targetConvId]?.let { cur ->
-                        val next = cur.copy(autoStopInterval = intervalMinutes)
-                        vmTelemetryByConv[targetConvId] = next
-                        if (targetConvId == currentSessionKey()) _vmTelemetry.value = next
-                    }
+                    val cur = vmTelemetryByConv[targetConvId] ?: DaytonaVmTelemetry(
+                        sandboxId = sbId,
+                        isPublic = ws.hostingPublic,
+                        hostingMode = ws.hostingMode,
+                    )
+                    val next = cur.copy(autoStopInterval = intervalMinutes)
+                    vmTelemetryByConv[targetConvId] = next
+                    if (targetConvId == currentSessionKey()) _vmTelemetry.value = next
                     showToast(if (isAlways) "Always-On VM aktif (Auto-Stop = 0m)" else "Auto-Stop diatur ke ${intervalMinutes}m")
                 }
                 .onFailure { showToast(it.message ?: "Gagal mengatur Auto-Stop") }
@@ -1374,18 +1499,23 @@ internal fun StudioViewModel.updateSandboxAutoArchiveImpl(intervalMinutes: Int) 
     val cfg = settings.value
     val conv = activeConversation.value ?: return
     val targetConvId = conv.id
-    val sbId = conv.workspace?.daytonaSandboxId ?: return
+    val ws = conv.workspace ?: return
+    val sbId = ws.daytonaSandboxId ?: return
     if (cfg.daytonaApiKey.isBlank() || sessionRegistry.isDaytonaBusy(targetConvId)) return
     setDaytonaBusyFor(targetConvId, true, "Atur Auto-Archive ${intervalMinutes}m")
     viewModelScope.launch {
         try {
             daytonaClient.setAutoArchiveInterval(sbId, intervalMinutes, cfg.daytonaApiKey, cfg.daytonaApiUrl)
                 .onSuccess {
-                    vmTelemetryByConv[targetConvId]?.let { cur ->
-                        val next = cur.copy(autoArchiveInterval = intervalMinutes)
-                        vmTelemetryByConv[targetConvId] = next
-                        if (targetConvId == currentSessionKey()) _vmTelemetry.value = next
-                    }
+                    val cur = vmTelemetryByConv[targetConvId] ?: DaytonaVmTelemetry(
+                        sandboxId = sbId,
+                        isPublic = ws.hostingPublic,
+                        autoStopInterval = if (ws.hostingAlwaysOn) 0 else 15,
+                        hostingMode = ws.hostingMode,
+                    )
+                    val next = cur.copy(autoArchiveInterval = intervalMinutes)
+                    vmTelemetryByConv[targetConvId] = next
+                    if (targetConvId == currentSessionKey()) _vmTelemetry.value = next
                     showToast("Auto-Archive diatur ke ${intervalMinutes}m")
                 }
                 .onFailure { showToast(it.message ?: "Gagal mengatur Auto-Archive") }
@@ -1399,18 +1529,23 @@ internal fun StudioViewModel.updateSandboxAutoDeleteImpl(intervalMinutes: Int) {
     val cfg = settings.value
     val conv = activeConversation.value ?: return
     val targetConvId = conv.id
-    val sbId = conv.workspace?.daytonaSandboxId ?: return
+    val ws = conv.workspace ?: return
+    val sbId = ws.daytonaSandboxId ?: return
     if (cfg.daytonaApiKey.isBlank() || sessionRegistry.isDaytonaBusy(targetConvId)) return
     setDaytonaBusyFor(targetConvId, true, "Atur Auto-Delete $intervalMinutes")
     viewModelScope.launch {
         try {
             daytonaClient.setAutoDeleteInterval(sbId, intervalMinutes, cfg.daytonaApiKey, cfg.daytonaApiUrl)
                 .onSuccess {
-                    vmTelemetryByConv[targetConvId]?.let { cur ->
-                        val next = cur.copy(autoDeleteInterval = intervalMinutes)
-                        vmTelemetryByConv[targetConvId] = next
-                        if (targetConvId == currentSessionKey()) _vmTelemetry.value = next
-                    }
+                    val cur = vmTelemetryByConv[targetConvId] ?: DaytonaVmTelemetry(
+                        sandboxId = sbId,
+                        isPublic = ws.hostingPublic,
+                        autoStopInterval = if (ws.hostingAlwaysOn) 0 else 15,
+                        hostingMode = ws.hostingMode,
+                    )
+                    val next = cur.copy(autoDeleteInterval = intervalMinutes)
+                    vmTelemetryByConv[targetConvId] = next
+                    if (targetConvId == currentSessionKey()) _vmTelemetry.value = next
                     showToast(if (intervalMinutes < 0) "Auto-Delete dinonaktifkan (-1)" else "Auto-Delete diatur ke ${intervalMinutes}m")
                 }
                 .onFailure { showToast(it.message ?: "Gagal mengatur Auto-Delete") }
@@ -1424,7 +1559,8 @@ internal fun StudioViewModel.updateSandboxPublicImpl(isPublic: Boolean) {
     val cfg = settings.value
     val conv = activeConversation.value ?: return
     val targetConvId = conv.id
-    val sbId = conv.workspace?.daytonaSandboxId ?: return
+    val ws = conv.workspace ?: return
+    val sbId = ws.daytonaSandboxId ?: return
     if (cfg.daytonaApiKey.isBlank() || sessionRegistry.isDaytonaBusy(targetConvId)) return
     setDaytonaBusyFor(targetConvId, true, if (isPublic) "Ubah VM ke Public" else "Ubah VM ke Private")
     viewModelScope.launch {
@@ -1435,11 +1571,14 @@ internal fun StudioViewModel.updateSandboxPublicImpl(isPublic: Boolean) {
                         val latestWs = latest.workspace ?: return@updateConversationById latest
                         latest.copy(workspace = latestWs.copy(hostingPublic = isPublic))
                     }
-                    vmTelemetryByConv[targetConvId]?.let { cur ->
-                        val next = cur.copy(isPublic = isPublic)
-                        vmTelemetryByConv[targetConvId] = next
-                        if (targetConvId == currentSessionKey()) _vmTelemetry.value = next
-                    }
+                    val cur = vmTelemetryByConv[targetConvId] ?: DaytonaVmTelemetry(
+                        sandboxId = sbId,
+                        autoStopInterval = if (ws.hostingAlwaysOn) 0 else 15,
+                        hostingMode = ws.hostingMode,
+                    )
+                    val next = cur.copy(isPublic = isPublic)
+                    vmTelemetryByConv[targetConvId] = next
+                    if (targetConvId == currentSessionKey()) _vmTelemetry.value = next
                     showToast(if (isPublic) "Preview VM sekarang Public" else "Preview VM sekarang Private")
                 }
                 .onFailure { showToast(it.message ?: "Gagal mengubah visibilitas VM") }
@@ -1471,17 +1610,23 @@ internal fun StudioViewModel.restartActiveSandboxImpl() {
                                     daytonaPreviewToken = preview.second,
                                     deployNonce = latestWs.deployNonce + 1,
                                     hostingTunnelUrl = null,
+                                    hostingTunnelProvider = null,
                                 ),
                             )
                         }
                     } else {
                         updateConversationById(targetConvId, fallback = conv) { latest ->
                             val latestWs = latest.workspace ?: ws
-                            latest.copy(workspace = latestWs.copy(hostingTunnelUrl = null))
+                            latest.copy(
+                                workspace = latestWs.copy(
+                                    hostingTunnelUrl = null,
+                                    hostingTunnelProvider = null,
+                                ),
+                            )
                         }
                     }
                     vmTelemetryByConv[targetConvId]?.takeIf { it.sandboxId == sbId }?.let { cur ->
-                        val next = cur.copy(hostingTunnelUrl = null)
+                        val next = cur.copy(hostingTunnelUrl = null, hostingTunnelProvider = null)
                         vmTelemetryByConv[targetConvId] = next
                         if (targetConvId == currentSessionKey()) _vmTelemetry.value = next
                     }
@@ -1496,6 +1641,129 @@ internal fun StudioViewModel.restartActiveSandboxImpl() {
             setDaytonaBusyFor(targetConvId, false)
         }
     }
+}
+
+internal fun StudioViewModel.startActiveSandboxImpl() {
+    val cfg = settings.value
+    val conv = activeConversation.value ?: return
+    val targetConvId = conv.id
+    val sbId = conv.workspace?.daytonaSandboxId ?: return
+    if (cfg.daytonaApiKey.isBlank()) {
+        showToast("DAYTONA_API_KEY belum diisi di Settings")
+        return
+    }
+    if (sessionRegistry.isDaytonaBusy(targetConvId)) return
+    setDaytonaBusyFor(targetConvId, true, "Menyalakan VM $sbId")
+    viewModelScope.launch {
+        try {
+            startDaytonaSandboxByIdImpl(sbId)
+        } finally {
+            setDaytonaBusyFor(targetConvId, false)
+        }
+    }
+}
+
+internal fun StudioViewModel.detachDaytonaSandboxImpl() {
+    val conv = activeConversation.value ?: return
+    val targetConvId = conv.id
+    val ws = conv.workspace ?: return
+    val oldId = ws.daytonaSandboxId ?: return
+    if (sessionRegistry.isDaytonaBusy(targetConvId)) {
+        showToast("Masih ada proses Daytona VM yang sedang berjalan…")
+        return
+    }
+    viewModelScope.launch {
+        updateConversationById(targetConvId, fallback = conv) { latest ->
+            val latestWs = latest.workspace ?: return@updateConversationById latest
+            latest.copy(
+                workspace = latestWs.copy(
+                    daytonaSandboxId = null,
+                    daytonaPreviewUrl = null,
+                    daytonaPreviewToken = null,
+                    hostingTunnelUrl = null,
+                    hostingTunnelProvider = null,
+                    hostingMode = "dev",
+                    vmFileTree = emptyList(),
+                    vmTotalFiles = 0,
+                    vmBacked = false,
+                ),
+            )
+        }
+        vmTelemetryByConv.remove(targetConvId)
+        vmTelemetryHistoryByConv.remove(targetConvId)
+        vmTelemetryErrorByConv.remove(targetConvId)
+        if (targetConvId == currentSessionKey()) {
+            _vmTelemetry.value = null
+            _vmTelemetryHistory.value = emptyList()
+            _vmTelemetryError.value = null
+        }
+        showToast("VM $oldId dilepas dari workspace (tetap aktif di Fleet)")
+    }
+}
+
+internal suspend fun StudioViewModel.archiveDaytonaSandboxByIdImpl(sandboxId: String): Boolean {
+    val cfg = settings.value
+    if (cfg.daytonaApiKey.isBlank()) {
+        showToast("DAYTONA_API_KEY belum diisi di Settings")
+        return false
+    }
+    val curState = runCatching {
+        daytonaClient.getSandboxSummary(sandboxId, cfg.daytonaApiKey, cfg.daytonaApiUrl).getOrNull()?.state?.lowercase()
+    }.getOrNull()
+    if (curState != "archived") {
+        if (curState !in setOf("stopped", "stopping")) {
+            daytonaClient.stopSandboxResult(sandboxId, cfg.daytonaApiKey, cfg.daytonaApiUrl)
+        }
+        repeat(20) {
+            val st = runCatching {
+                daytonaClient.getSandboxSummary(sandboxId, cfg.daytonaApiKey, cfg.daytonaApiUrl).getOrNull()?.state?.lowercase()
+            }.getOrNull()
+            if (st in setOf("stopped", "archived")) return@repeat
+            delay(1000)
+        }
+        val archiveRes = daytonaClient.archiveSandboxResult(sandboxId, cfg.daytonaApiKey, cfg.daytonaApiUrl)
+        if (archiveRes.isFailure) {
+            showToast(archiveRes.exceptionOrNull()?.message ?: "Gagal mengarsipkan sandbox $sandboxId")
+            return false
+        }
+    }
+    val affectedConvs = conversations.value.filter { it.workspace?.daytonaSandboxId == sandboxId }
+    affectedConvs.forEach { targetConv ->
+        updateConversationById(targetConv.id, fallback = targetConv) { latest ->
+            val latestWs = latest.workspace ?: return@updateConversationById latest
+            latest.copy(
+                workspace = latestWs.copy(
+                    daytonaPreviewUrl = null,
+                    daytonaPreviewToken = null,
+                    hostingTunnelUrl = null,
+                    hostingTunnelProvider = null,
+                    hostingMode = if (latestWs.hostingMode == "production") "stopped" else latestWs.hostingMode,
+                ),
+            )
+        }
+        vmTelemetryByConv.remove(targetConv.id)
+        vmTelemetryErrorByConv.remove(targetConv.id)
+        if (targetConv.id == currentSessionKey()) {
+            _vmTelemetry.value = null
+            _vmTelemetryError.value = null
+        }
+    }
+    showToast("Sandbox $sandboxId diarsipkan")
+    return true
+}
+
+internal suspend fun StudioViewModel.stopIdleDaytonaSandboxesImpl(sandboxIds: List<String>): Int {
+    val cfg = settings.value
+    if (cfg.daytonaApiKey.isBlank() || sandboxIds.isEmpty()) return 0
+    var stoppedCount = 0
+    for (sbId in sandboxIds.distinct()) {
+        val ok = stopDaytonaSandboxByIdImpl(sbId)
+        if (ok) stoppedCount += 1
+    }
+    if (stoppedCount > 0) {
+        showToast("$stoppedCount VM idle dihentikan untuk menghemat kredit")
+    }
+    return stoppedCount
 }
 
 internal fun StudioViewModel.archiveActiveSandboxImpl() {
@@ -1518,6 +1786,7 @@ internal fun StudioViewModel.archiveActiveSandboxImpl() {
                             daytonaPreviewUrl = null,
                             daytonaPreviewToken = null,
                             hostingTunnelUrl = null,
+                            hostingTunnelProvider = null,
                             hostingMode = if (latestWs.hostingMode == "production") "stopped" else latestWs.hostingMode,
                         )
                     )
@@ -1550,6 +1819,7 @@ internal fun StudioViewModel.archiveActiveSandboxImpl() {
                             daytonaPreviewUrl = null,
                             daytonaPreviewToken = null,
                             hostingTunnelUrl = null,
+                            hostingTunnelProvider = null,
                             hostingMode = if (latestWs.hostingMode == "production") "stopped" else latestWs.hostingMode,
                         )
                     )

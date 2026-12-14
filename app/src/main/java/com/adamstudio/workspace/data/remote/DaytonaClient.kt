@@ -501,6 +501,9 @@ class DaytonaClient(
         alwaysOn: Boolean = true,
         makePublic: Boolean = true,
         startTunnel: Boolean = false,
+        tunnelToken: String? = null,
+        tunnelPublicUrl: String? = null,
+        allowFallbackTunnel: Boolean = true,
         apiKey: String,
         apiUrl: String? = null,
     ): DaytonaHostingStatus = deployProductionHostImpl(
@@ -513,6 +516,9 @@ class DaytonaClient(
         alwaysOn = alwaysOn,
         makePublic = makePublic,
         startTunnel = startTunnel,
+        tunnelToken = tunnelToken,
+        tunnelPublicUrl = tunnelPublicUrl,
+        allowFallbackTunnel = allowFallbackTunnel,
         apiKey = apiKey,
         apiUrl = apiUrl,
     )
@@ -537,6 +543,37 @@ class DaytonaClient(
         apiKey: String,
         apiUrl: String? = null,
     ): Result<String> = startQuickTunnelImpl(sandboxId, port, apiKey, apiUrl)
+
+    suspend fun startQuickTunnelDetailed(
+        sandboxId: String,
+        port: Int = 5173,
+        tunnelToken: String? = null,
+        customPublicUrl: String? = null,
+        allowFallbackTunnel: Boolean = true,
+        apiKey: String,
+        apiUrl: String? = null,
+    ): Result<DaytonaTunnelResult> = startQuickTunnelDetailedImpl(
+        sandboxId = sandboxId,
+        port = port,
+        tunnelToken = tunnelToken,
+        customPublicUrl = customPublicUrl,
+        allowFallbackTunnel = allowFallbackTunnel,
+        apiKey = apiKey,
+        apiUrl = apiUrl,
+    )
+
+    suspend fun stopQuickTunnel(
+        sandboxId: String,
+        apiKey: String,
+        apiUrl: String? = null,
+    ): Result<Unit> = stopQuickTunnelImpl(sandboxId, apiKey, apiUrl)
+
+    suspend fun checkHostingHealth(
+        sandboxId: String,
+        port: Int = 5173,
+        apiKey: String,
+        apiUrl: String? = null,
+    ): Result<DaytonaHostingHealth> = checkHostingHealthImpl(sandboxId, port, apiKey, apiUrl)
 
     suspend fun readDevLogs(
         sandboxId: String,

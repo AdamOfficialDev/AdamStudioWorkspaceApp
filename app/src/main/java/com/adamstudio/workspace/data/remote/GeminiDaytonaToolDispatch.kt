@@ -1552,19 +1552,23 @@ internal suspend fun GeminiEngine.runSandboxProcessControl(
         }
 
         "tunnel" -> {
-            val tunnelRes = daytonaClient.startQuickTunnel(
+            val tunnelRes = daytonaClient.startQuickTunnelDetailed(
                 sandboxId = sbId,
                 port = port,
+                tunnelToken = settings.cloudflareTunnelToken.takeIf { it.isNotBlank() },
+                customPublicUrl = settings.cloudflareTunnelUrl.takeIf { it.isNotBlank() },
+                allowFallbackTunnel = settings.cloudflareTunnelFallback,
                 apiKey = settings.daytonaApiKey,
                 apiUrl = settings.daytonaApiUrl,
             )
             tunnelRes.fold(
-                onSuccess = { url ->
+                onSuccess = { result ->
                     onWorkspaceUpdate(
                         ws.copy(
                             daytonaSandboxId = sbId,
                             vmBacked = true,
-                            hostingTunnelUrl = url,
+                            hostingTunnelUrl = result.url,
+                            hostingTunnelProvider = result.provider,
                         ),
                     )
                     AgentToolResult(
@@ -1573,8 +1577,9 @@ internal suspend fun GeminiEngine.runSandboxProcessControl(
                             .put("ok", true)
                             .put("sandboxId", sbId)
                             .put("port", port)
-                            .put("tunnelUrl", url)
-                            .put("summary", "Quick Tunnel aktif: $url"),
+                            .put("tunnelUrl", result.url)
+                            .put("provider", result.provider)
+                            .put("summary", "Tunnel (${result.provider}) aktif: ${result.url}"),
                     )
                 },
                 onFailure = { e ->
@@ -1585,6 +1590,43 @@ internal suspend fun GeminiEngine.runSandboxProcessControl(
                             .put("sandboxId", sbId)
                             .put("error", e.message ?: "Gagal membuka tunnel")
                             .put("summary", "Tunnel gagal"),
+                    )
+                },
+            )
+        }
+
+        "stop_tunnel" -> {
+            val stopRes = daytonaClient.stopQuickTunnel(
+                sandboxId = sbId,
+                apiKey = settings.daytonaApiKey,
+                apiUrl = settings.daytonaApiUrl,
+            )
+            onWorkspaceUpdate(
+                ws.copy(
+                    daytonaSandboxId = sbId,
+                    vmBacked = true,
+                    hostingTunnelUrl = null,
+                    hostingTunnelProvider = null,
+                ),
+            )
+            stopRes.fold(
+                onSuccess = {
+                    AgentToolResult(
+                        true,
+                        JSONObject()
+                            .put("ok", true)
+                            .put("sandboxId", sbId)
+                            .put("summary", "Tunnel dihentikan"),
+                    )
+                },
+                onFailure = { e ->
+                    AgentToolResult(
+                        false,
+                        JSONObject()
+                            .put("ok", false)
+                            .put("sandboxId", sbId)
+                            .put("error", e.message ?: "Gagal menghentikan tunnel")
+                            .put("summary", "Stop tunnel gagal"),
                     )
                 },
             )

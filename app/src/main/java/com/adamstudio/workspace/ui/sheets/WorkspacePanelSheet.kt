@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.adamstudio.workspace.data.model.VirtualWorkspace
 import com.adamstudio.workspace.data.remote.DaytonaCreateSandboxRequest
+import com.adamstudio.workspace.data.remote.DaytonaHostingHealth
 import com.adamstudio.workspace.data.remote.DaytonaSandboxSummary
 import com.adamstudio.workspace.data.remote.DaytonaVmTelemetry
 import com.adamstudio.workspace.domain.LocalGitCommitInfo
@@ -126,18 +127,28 @@ fun WorkspacePanelSheet(
     onRestartHostingService: (Int) -> Unit = {},
     onStopHostingService: (Int) -> Unit = {},
     onStartQuickTunnel: (Int) -> Unit = {},
+    onStopQuickTunnel: () -> Unit = {},
+    onCheckHostingHealth: (suspend (Int) -> Result<DaytonaHostingHealth>)? = null,
     onUpdateAutoStop: (Int) -> Unit = {},
     onUpdateAutoArchive: (Int) -> Unit = {},
     onUpdateAutoDelete: (Int) -> Unit = {},
     onUpdateSandboxPublic: (Boolean) -> Unit = {},
+    onStartActiveSandbox: () -> Unit = {},
     onRestartSandbox: () -> Unit = {},
     onArchiveSandbox: () -> Unit = {},
+    onDetachSandbox: () -> Unit = {},
+    onArchiveSandboxById: (suspend (String) -> Boolean)? = null,
+    onStopIdleSandboxes: (suspend (List<String>) -> Int)? = null,
     onGenerateSignedUrl: suspend (Int) -> Result<Pair<String, String?>> = { Result.failure(UnsupportedOperationException("Belum tersedia")) },
     onResolvePortUrl: suspend (Int) -> Result<String> = { Result.failure(UnsupportedOperationException("Belum tersedia")) },
     onCreateCustomSandbox: suspend (DaytonaCreateSandboxRequest) -> Result<String> = { Result.failure(UnsupportedOperationException("Belum tersedia")) },
     onSelectWorkspacePort: (Int) -> Unit = {},
     onListSandboxesResult: (suspend () -> Result<List<DaytonaSandboxSummary>>)? = null,
     onStopSandboxById: (suspend (String) -> Boolean)? = null,
+    cloudflareTunnelToken: String = "",
+    cloudflareTunnelUrl: String = "",
+    cloudflareTunnelFallback: Boolean = true,
+    onUpdateTunnelConfig: (String, String, Boolean) -> Unit = { _, _, _ -> },
     onShowToast: (String) -> Unit = {},
 ) {
     BackHandler { onClose() }
@@ -590,17 +601,27 @@ fun WorkspacePanelSheet(
                                         selectedTab = 2
                                     },
                                     onStartQuickTunnel = onStartQuickTunnel,
+                                    onStopQuickTunnel = onStopQuickTunnel,
+                                    onCheckHostingHealth = onCheckHostingHealth,
                                     onUpdateAutoStop = onUpdateAutoStop,
                                     onUpdateAutoArchive = onUpdateAutoArchive,
                                     onUpdateAutoDelete = onUpdateAutoDelete,
                                     onUpdateSandboxPublic = onUpdateSandboxPublic,
+                                    onStartActiveSandbox = onStartActiveSandbox,
                                     onRestartSandbox = onRestartSandbox,
                                     onArchiveSandbox = onArchiveSandbox,
+                                    onDetachSandbox = onDetachSandbox,
+                                    onArchiveSandboxById = onArchiveSandboxById,
+                                    onStopIdleSandboxes = onStopIdleSandboxes,
                                     onGenerateSignedUrl = onGenerateSignedUrl,
                                     onResolvePortUrl = onResolvePortUrl,
                                     onCreateCustomSandbox = onCreateCustomSandbox,
                                     onListSandboxesResult = onListSandboxesResult,
                                     onStopSandboxById = onStopSandboxById,
+                                    cloudflareTunnelToken = cloudflareTunnelToken,
+                                    cloudflareTunnelUrl = cloudflareTunnelUrl,
+                                    cloudflareTunnelFallback = cloudflareTunnelFallback,
+                                    onUpdateTunnelConfig = onUpdateTunnelConfig,
                                     onOpenFilesTab = { selectedTab = 1 },
                                     onShowToast = onShowToast,
                                 )

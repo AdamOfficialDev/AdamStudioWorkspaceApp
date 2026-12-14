@@ -44,22 +44,42 @@ fun DaytonaCustomSandboxDialog(
     visible: Boolean,
     creating: Boolean = false,
     errorMessage: String? = null,
+    initialSeed: DaytonaCreateSandboxRequest? = null,
     onDismiss: () -> Unit,
     onCreate: (DaytonaCreateSandboxRequest) -> Unit,
 ) {
     if (!visible) return
     val colors = LocalStudioColors.current
 
-    var vmName by remember { mutableStateOf("") }
-    var snapshotChoice by remember { mutableStateOf("daytona-large") }
-    var customSnapshot by remember { mutableStateOf("") }
-    var language by remember { mutableStateOf("typescript") }
-    var autoStopMinutes by remember { mutableIntStateOf(0) }
-    var autoDeleteMinutes by remember { mutableIntStateOf(-1) }
-    var cpuChoice by remember { mutableStateOf<Int?>(2) }
-    var memoryChoice by remember { mutableStateOf<Int?>(4) }
-    var diskChoice by remember { mutableStateOf<Int?>(20) }
-    var isPublic by remember { mutableStateOf(true) }
+    val standardSnapshots = remember { setOf("daytona-large", "daytona-medium", "daytona-small") }
+    val seedSnapshot = initialSeed?.snapshot?.takeIf { it.isNotBlank() }
+    var vmName by remember(visible, initialSeed) { mutableStateOf(initialSeed?.name.orEmpty()) }
+    var snapshotChoice by remember(visible, initialSeed) {
+        mutableStateOf(
+            when {
+                seedSnapshot == null -> "daytona-large"
+                seedSnapshot in standardSnapshots -> seedSnapshot
+                else -> "custom"
+            },
+        )
+    }
+    var customSnapshot by remember(visible, initialSeed) {
+        mutableStateOf(if (seedSnapshot != null && seedSnapshot !in standardSnapshots) seedSnapshot else "")
+    }
+    var language by remember(visible, initialSeed) { mutableStateOf(initialSeed?.language ?: "typescript") }
+    var autoStopMinutes by remember(visible, initialSeed) { mutableIntStateOf(initialSeed?.autoStopInterval ?: 0) }
+    var autoArchiveMinutes by remember(visible, initialSeed) { mutableIntStateOf(initialSeed?.autoArchiveInterval ?: 1440) }
+    var autoDeleteMinutes by remember(visible, initialSeed) { mutableIntStateOf(initialSeed?.autoDeleteInterval ?: -1) }
+    var cpuChoice by remember(visible, initialSeed) {
+        mutableStateOf<Int?>(if (initialSeed != null) initialSeed.cpu else 2)
+    }
+    var memoryChoice by remember(visible, initialSeed) {
+        mutableStateOf<Int?>(if (initialSeed != null) initialSeed.memory else 4)
+    }
+    var diskChoice by remember(visible, initialSeed) {
+        mutableStateOf<Int?>(if (initialSeed != null) initialSeed.disk else 20)
+    }
+    var isPublic by remember(visible, initialSeed) { mutableStateOf(initialSeed?.isPublic ?: true) }
 
     StudioAnimatedDialogShell(
         onDismiss = { if (!creating) onDismiss() },
@@ -201,6 +221,36 @@ fun DaytonaCustomSandboxDialog(
 
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
+                    text = "Auto-Archive Policy",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.mutedForeground,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    listOf(
+                        0 to "Max (0)",
+                        60 to "1 Jam",
+                        1440 to "24 Jam",
+                        10080 to "7 Hari",
+                    ).forEach { (mins, label) ->
+                        DialogPresetChip(
+                            label = label,
+                            selected = autoArchiveMinutes == mins,
+                            accent = colors.primary,
+                            testTag = "custom_vm_autoarchive_$mins",
+                            onClick = { autoArchiveMinutes = mins },
+                        )
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
                     text = "Auto-Delete Policy",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold,
@@ -301,6 +351,7 @@ fun DaytonaCustomSandboxDialog(
                             language = language,
                             isPublic = isPublic,
                             autoStopInterval = autoStopMinutes,
+                            autoArchiveInterval = autoArchiveMinutes,
                             autoDeleteInterval = autoDeleteMinutes,
                             cpu = cpuChoice,
                             memory = memoryChoice,

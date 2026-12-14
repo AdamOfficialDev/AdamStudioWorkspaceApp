@@ -66,6 +66,7 @@ data class DaytonaHostingStatus(
     val hostingUrl: String? = null,
     val previewToken: String? = null,
     val tunnelUrl: String? = null,
+    val tunnelProvider: String? = null,
     val supervisorAlive: Boolean = false,
     val pid: String? = null,
     val restartCount: Int = 0,
@@ -76,6 +77,21 @@ data class DaytonaHostingStatus(
     val isPublic: Boolean = true,
     val message: String? = null,
     val output: String? = null,
+)
+
+data class DaytonaTunnelResult(
+    val url: String,
+    val provider: String, // cloudflare | cloudflare-named | localhost.run | pinggy
+)
+
+data class DaytonaHostingHealth(
+    val ok: Boolean,
+    val sandboxId: String,
+    val port: Int,
+    val httpStatus: Int = 0,
+    val latencyMs: Long = 0L,
+    val listening: Boolean = false,
+    val detail: String = "",
 )
 
 data class DaytonaVmTelemetry(
@@ -105,6 +121,7 @@ data class DaytonaVmTelemetry(
     val hostingSupervisorAlive: Boolean = false,
     val hostingRestartCount: Int = 0,
     val hostingTunnelUrl: String? = null,
+    val hostingTunnelProvider: String? = null,
     val probedAt: Long = System.currentTimeMillis(),
 )
 

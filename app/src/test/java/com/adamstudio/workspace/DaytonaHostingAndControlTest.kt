@@ -17,6 +17,7 @@ import com.adamstudio.workspace.data.remote.buildStartQuickTunnelShellScript
 import com.adamstudio.workspace.data.remote.detectPreferredBackendPort
 import com.adamstudio.workspace.data.remote.detectWorkspaceTopology
 import com.adamstudio.workspace.data.remote.executeAgentTool
+import com.adamstudio.workspace.data.remote.sanitizeExternalTunnelUrl
 import com.adamstudio.workspace.data.remote.sanitizeQuickTunnelUrl
 import com.adamstudio.workspace.domain.WorkspaceEngine
 import java.io.File
@@ -1209,6 +1210,175 @@ class DaytonaHostingAndControlTest {
 
         val envRes = client.readEnvFile("sb-running", "k", "https://mock.daytona.local/api").getOrThrow()
         assertEquals("", envRes)
+    }
+
+    @Test
+    fun startQuickTunnelScript_resilienceFallbackAndNamedTokenModesPassBashSyntax() {
+        val quickWithFallback = buildStartQuickTunnelShellScript(
+            port = 5173,
+            tunnelToken = null,
+            customPublicUrl = null,
+            allowFallbackTunnel = true,
+        )
+        assertTrue(quickWithFallback.contains("GODEBUG=http2client=0"))
+        assertTrue(quickWithFallback.contains("--edge-ip-version 4"))
+        assertTrue(quickWithFallback.contains("--protocol quic"))
+        assertTrue(quickWithFallback.contains("launch_ssh_fallback \"localhost.run\""))
+        assertTrue(quickWithFallback.contains("launch_ssh_fallback \"pinggy\""))
+
+        val quickNoFallback = buildStartQuickTunnelShellScript(
+            port = 5173,
+            tunnelToken = null,
+            customPublicUrl = null,
+            allowFallbackTunnel = false,
+        )
+        assertFalse(quickNoFallback.contains("launch_ssh_fallback"))
+
+        val secretToken = "cf-secret-token-xyz-987"
+        val namedScript = buildStartQuickTunnelShellScript(
+            port = 5173,
+            tunnelToken = secretToken,
+            customPublicUrl = "https://app.adamstudio.dev/",
+            allowFallbackTunnel = false,
+        )
+        assertTrue(namedScript.contains("base64 -d > \"\$HOME/adam-app/.adam-host/tunnel.token\""))
+        assertTrue(namedScript.contains("chmod 600 \"\$HOME/adam-app/.adam-host/tunnel.token\""))
+        assertTrue(namedScript.contains("run --token \"\$TOK\""))
+        assertTrue(namedScript.contains("https://app.adamstudio.dev"))
+        assertFalse("Raw secret token must never appear inline in script", namedScript.contains(secretToken))
+
+        if (System.getProperty("os.name")?.lowercase()?.contains("win") != true) {
+            listOf(
+                "quickWithFallback" to quickWithFallback,
+                "quickNoFallback" to quickNoFallback,
+                "namedScript" to namedScript,
+            ).forEach { (label, script) ->
+                val proc = ProcessBuilder("bash", "-n").redirectErrorStream(true).start()
+                proc.outputStream.bufferedWriter().use { it.write(script) }
+                val out = proc.inputStream.bufferedReader().readText()
+                assertEquals("$label must pass bash -n: $out", 0, proc.waitFor())
+            }
+        }
+    }
+
+    @Test
+    fun tunnelLifecycleAndHealthCheck_handleQuickFallbackNamedErrorsAndExternalSanitization() = runBlocking {
+        assertNull(sanitizeExternalTunnelUrl("https://api.trycloudflare.com"))
+        assertNull(sanitizeExternalTunnelUrl("https://developers.cloudflare.com/cloudflare-one"))
+        assertNull(sanitizeExternalTunnelUrl("http://insecure.trycloudflare.com"))
+        assertEquals("cloudflare-named://active", sanitizeExternalTunnelUrl("cloudflare-named://active"))
+        assertEquals("https://demo.lhr.life", sanitizeExternalTunnelUrl("https://demo.lhr.life/"))
+        assertEquals("https://app.custom-domain.id", sanitizeExternalTunnelUrl("https://app.custom-domain.id/"))
+
+        var scenario = "fallback_lhr"
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                val body = when {
+                    req.method == "GET" && path == "/api/sandbox/sb-tun" ->
+                        """{"id":"sb-tun","state":"started"}"""
+                    req.method == "GET" && path == "/api/sandbox/sb-tun/toolbox-proxy-url" ->
+                        """{"url":"https://tb.daytona.local/sb-tun"}"""
+                    req.method == "POST" && path.endsWith("/process/execute") -> {
+                        val (exitCode, txt) = when (scenario) {
+                            "fallback_lhr" -> 0 to "__ADAM_TUNNEL_PROVIDER__=localhost.run\n__ADAM_TUNNEL_URL__=https://swift-fox.lhr.life\n"
+                            "named_active" -> 0 to "__ADAM_TUNNEL_PROVIDER__=cloudflare-named\n__ADAM_TUNNEL_URL__=cloudflare-named://active\n"
+                            "cf_reset" -> 1 to "__ADAM_LOCAL_PORT_DOWN__=1\n__ADAM_CF_FAIL__=1\nfailed to request quick Tunnel: Post \"https://api.trycloudflare.com/tunnel\": read: connection reset by peer\n"
+                            "stop_tunnel" -> 0 to "__ADAM_TUNNEL_STOPPED__=1\n"
+                            "health_ok" -> 0 to "__HEALTH_LISTENING__=1\n__HEALTH_HTTP__=200\n__HEALTH_LAT_MS__=18\n"
+                            "health_down" -> 0 to "__HEALTH_LISTENING__=0\n__HEALTH_HTTP__=000\n__HEALTH_LAT_MS__=0\n"
+                            else -> 0 to "ok"
+                        }
+                        JSONObject().put("exitCode", exitCode).put("result", txt).toString()
+                    }
+                    else -> """{"ok":true}"""
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val client = DaytonaClient(mockHttp)
+
+        val lhrRes = client.startQuickTunnelDetailed("sb-tun", 5173, apiKey = "k", apiUrl = "https://mock.daytona.local/api").getOrThrow()
+        assertEquals("https://swift-fox.lhr.life", lhrRes.url)
+        assertEquals("localhost.run", lhrRes.provider)
+
+        scenario = "named_active"
+        val namedRes = client.startQuickTunnelDetailed(
+            sandboxId = "sb-tun",
+            port = 5173,
+            tunnelToken = "tok123",
+            customPublicUrl = null,
+            allowFallbackTunnel = false,
+            apiKey = "k",
+            apiUrl = "https://mock.daytona.local/api",
+        ).getOrThrow()
+        assertEquals("cloudflare-named://active", namedRes.url)
+        assertEquals("cloudflare-named", namedRes.provider)
+
+        scenario = "cf_reset"
+        val resetErr = client.startQuickTunnelDetailed("sb-tun", 5173, apiKey = "k", apiUrl = "https://mock.daytona.local/api")
+        assertTrue(resetErr.isFailure)
+        val msg = resetErr.exceptionOrNull()?.message.orEmpty()
+        assertTrue("Clean message should explain connection reset: $msg", msg.contains("connection reset by peer"))
+        assertTrue("Clean message should surface local port down hint: $msg", msg.contains("Port lokal :5173"))
+        assertTrue("Clean message should recommend Named Tunnel: $msg", msg.contains("Named Tunnel"))
+
+        scenario = "stop_tunnel"
+        assertTrue(client.stopQuickTunnel("sb-tun", "k", "https://mock.daytona.local/api").isSuccess)
+
+        scenario = "health_ok"
+        val healthUp = client.checkHostingHealth("sb-tun", 5173, "k", "https://mock.daytona.local/api").getOrThrow()
+        assertTrue(healthUp.ok)
+        assertEquals(200, healthUp.httpStatus)
+        assertEquals(18L, healthUp.latencyMs)
+        assertTrue(healthUp.listening)
+
+        scenario = "health_down"
+        val healthDown = client.checkHostingHealth("sb-tun", 5173, "k", "https://mock.daytona.local/api").getOrThrow()
+        assertFalse(healthDown.ok)
+        assertEquals(0, healthDown.httpStatus)
+        assertFalse(healthDown.listening)
+    }
+
+    @Test
+    fun appSettingsAndWorkspace_preserveTunnelConfigAndProviderAcrossJsonSerialization() {
+        val legacySettings = jsonCodec.decodeFromString(AppSettings.serializer(), """{"daytonaApiKey":"dt-1"}""")
+        assertEquals("", legacySettings.cloudflareTunnelToken)
+        assertEquals("", legacySettings.cloudflareTunnelUrl)
+        assertTrue(legacySettings.cloudflareTunnelFallback)
+
+        val updatedSettings = legacySettings.copy(
+            cloudflareTunnelToken = "tok-abc",
+            cloudflareTunnelUrl = "https://tunnel.adam.dev",
+            cloudflareTunnelFallback = false,
+        )
+        val roundSettings = jsonCodec.decodeFromString(
+            AppSettings.serializer(),
+            jsonCodec.encodeToString(AppSettings.serializer(), updatedSettings),
+        )
+        assertEquals("tok-abc", roundSettings.cloudflareTunnelToken)
+        assertEquals("https://tunnel.adam.dev", roundSettings.cloudflareTunnelUrl)
+        assertFalse(roundSettings.cloudflareTunnelFallback)
+
+        val ws = VirtualWorkspace(
+            projectId = "p-tun",
+            hostingTunnelUrl = "https://swift.lhr.life",
+            hostingTunnelProvider = "localhost.run",
+        )
+        val roundWs = jsonCodec.decodeFromString(
+            VirtualWorkspace.serializer(),
+            jsonCodec.encodeToString(VirtualWorkspace.serializer(), ws),
+        )
+        assertEquals("https://swift.lhr.life", roundWs.hostingTunnelUrl)
+        assertEquals("localhost.run", roundWs.hostingTunnelProvider)
     }
 
     private fun createTempDirCompat(prefix: String): File =
