@@ -44,12 +44,15 @@ internal object GeminiSubAgentRunner {
         "workspace_read_file",
         "workspace_read_files",
         "workspace_file_outline",
+        "project_memory",
         "project_memory_read",
+        "workspace_verify_project",
         "workspace_self_review",
         "github_list_files",
         "github_read_file",
         "github_search_code",
         "sandbox_read_logs",
+        "web_research",
         "web_search_docs",
         "web_fetch_url",
     )
@@ -66,7 +69,7 @@ internal object GeminiSubAgentRunner {
 
     fun allowedToolsForRole(role: String, daytonaActive: Boolean = false): Set<String> = when (role.trim().lowercase()) {
         "qa_reviewer", "architect_planner" ->
-            SUBAGENT_ALLOWED_TOOLS + setOf("workspace_verify_project") + if (daytonaActive) setOf("sandbox_check_project") else emptySet()
+            SUBAGENT_ALLOWED_TOOLS + if (daytonaActive) setOf("sandbox_check_project") else emptySet()
         "worker_implementer" ->
             SUBAGENT_ALLOWED_TOOLS + WORKER_WRITE_TOOLS + if (daytonaActive) {
                 setOf("sandbox_check_project", "sandbox_run_command", "sandbox_install_packages")
@@ -114,12 +117,22 @@ internal object GeminiSubAgentRunner {
             if (p.isNotBlank()) listOf(p) else emptyList()
         }
         "workspace_write_files", "workspace_patch_files" -> {
-            val arr = args.optJSONArray("files") ?: return emptyList()
-            buildList {
-                for (i in 0 until arr.length()) {
-                    val p = WorkspaceEngine.normalizeWorkspacePath(arr.optJSONObject(i)?.optString("path").orEmpty())
-                    if (p.isNotBlank()) add(p)
+            val arr = args.optJSONArray("files")
+            val fromArr = if (arr != null) {
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val p = WorkspaceEngine.normalizeWorkspacePath(arr.optJSONObject(i)?.optString("path").orEmpty())
+                        if (p.isNotBlank()) add(p)
+                    }
                 }
+            } else {
+                emptyList()
+            }
+            if (fromArr.isNotEmpty()) {
+                fromArr
+            } else {
+                val p = WorkspaceEngine.normalizeWorkspacePath(args.optString("path"))
+                if (p.isNotBlank()) listOf(p) else emptyList()
             }
         }
         else -> emptyList()
@@ -148,7 +161,7 @@ internal object GeminiSubAgentRunner {
             "worker_implementer" ->
                 "Kamu adalah Sub-Agent Specialist: WORKER IMPLEMENTER. Implementasikan perubahan kode secara tuntas dan bersih HANYA di dalam `scopePaths` yang diberikan (${cleanScope.joinToString(", ")}), lalu verifikasi dengan `workspace_verify_project`."
             else ->
-                "Kamu adalah Sub-Agent Specialist: QA REVIEWER. Periksa celah edge-case, konsistensi kontrak (workspace_self_review & workspace_verify_project), modul orphan, error/loading state UI, serta usulkan langkah uji E2E yang konkret."
+                "Kamu adalah Sub-Agent Specialist: QA REVIEWER. Periksa celah edge-case, konsistensi kontrak (`workspace_verify_project` dengan `checkType=\"static\"` maupun `\"all\"`), modul orphan, error/loading state UI, serta usulkan langkah uji E2E yang konkret."
         }
         val boundaryLines = if (isWorker) {
             listOf(
@@ -159,9 +172,9 @@ internal object GeminiSubAgentRunner {
         } else {
             listOf(
                 if (isQaOrArch) {
-                    "- Kamu berjalan di konteks terisolasi READ-ONLY (boleh menjalankan `workspace_verify_project` / `sandbox_check_project`, dilarang mengubah file). Dilarang mengarang isi kode atau nomor baris yang belum dibaca."
+                    "- Kamu berjalan di konteks terisolasi READ-ONLY (boleh menjalankan `workspace_verify_project`, dilarang mengubah file atau memperbarui `project_memory`). Dilarang mengarang isi kode atau nomor baris yang belum dibaca."
                 } else {
-                    "- Kamu berjalan di konteks terisolasi READ-ONLY. Dilarang mengubah file, dilarang mengarang isi kode atau nomor baris yang belum kamu baca."
+                    "- Kamu berjalan di konteks terisolasi READ-ONLY (hanya boleh `workspace_verify_project(checkType=\"static\")` dan `project_memory(action=\"read\")`, dilarang mengubah file). Dilarang mengarang isi kode atau nomor baris yang belum kamu baca."
                 },
                 "- Gunakan tool inspeksi secara efisien (maksimal 2-5 putaran), lalu berikan laporan terstruktur ringkas dengan rujukan `path:Lstart-Lend`, temuan prioritas (Critical/Warning/Info), dan rekomendasi aksi konkret untuk agent utama.",
             )
@@ -427,8 +440,27 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
 
         val batchPreps = result.functionCalls.map { fc ->
             coroutineContext.ensureActive()
-            val blockedByRole = fc.name !in allowedToolSet
-            val scopeError: String? = if (!blockedByRole && isWorkerRole && fc.name in setOf(
+            val actionBlockedReason: String? = when (fc.name) {
+                "project_memory" -> {
+                    val act = fc.args.optString("action").trim().lowercase()
+                    if (act == "update" || fc.args.optString("note").isNotBlank()) {
+                        "Sub-agent [$normRole] tidak diizinkan mengubah `project_memory` (action `update` diblokir; gunakan `read`)."
+                    } else {
+                        null
+                    }
+                }
+                "workspace_verify_project" -> {
+                    val ct = fc.args.optString("checkType", "all").trim().lowercase()
+                    if (normRole in setOf("code_explorer", "security_auditor") && ct != "static") {
+                        "Sub-agent [$normRole] hanya diizinkan menjalankan `workspace_verify_project(checkType=\"static\")`."
+                    } else {
+                        null
+                    }
+                }
+                else -> null
+            }
+            val blockedByRole = fc.name !in allowedToolSet || actionBlockedReason != null
+            val scopeError: String? = actionBlockedReason ?: if (!blockedByRole && isWorkerRole && fc.name in setOf(
                     "workspace_write_file",
                     "workspace_write_files",
                     "workspace_patch_file",
@@ -450,7 +482,7 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
             }
             val blocked = blockedByRole || scopeError != null
             val preDoom = if (blocked) null else doomLoopTracker.checkBeforeExecution(fc.name, fc.args)
-            val cacheKey = "${fc.name}::${fc.args}"
+            val cacheKey = AgentDoomLoopTracker.canonicalSignature(fc.name, fc.args)
             val startedAt = System.currentTimeMillis()
             val trace = ToolTraceItem(
                 id = "sub-$normRole-${StudioFormatUtils.generateId()}",
@@ -676,6 +708,13 @@ private suspend fun GeminiEngine.executeSubAgentCall(
             val wsBefore = currentSubWsProvider()
             val revertedOutOfScopePaths = linkedSetOf<String>()
             val inScopePulledPaths = linkedSetOf<String>()
+            val shouldDeferWorkerVmSync = isWorkerRole && fc.name in setOf(
+                "workspace_write_file",
+                "workspace_write_files",
+                "workspace_patch_file",
+                "workspace_patch_files",
+                "workspace_delete_file",
+            )
             val res = executeAgentTool(
                 name = fc.name,
                 args = fc.args,
@@ -688,6 +727,7 @@ private suspend fun GeminiEngine.executeSubAgentCall(
                 explicitResetRequested = false,
                 preferredModel = activeModel,
                 checkpointStore = null,
+                deferVmSync = shouldDeferWorkerVmSync,
                 onUsage = onUsage,
                 onWorkspaceUpdate = { nextWs ->
                     if (isWorkerRole) {

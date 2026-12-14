@@ -127,7 +127,7 @@ internal object AgentSkillRouter {
         val chatArtifactNote = if (builderMode == BuilderMode.CHAT) {
             "- Bila diminta membuat UI/prototype di Mode Chat, bungkus solusi lengkap siap jalan dalam satu blok ```html (HTML + CSS + JS) agar langsung hidup di Artifact Live Preview."
         } else {
-            "- Tetapkan token semantik (`--bg`, `--surface`, `--surface-elevated`, `--ink`, `--ink-muted`, `--accent`, `--border`) di CSS root & catat palet + pasangan font di `designContract` pada `emergent_set_plan`. Bebas memilih tema Terang/Editorial/Hangat atau Gelap sesuai domain—jangan mengunci semua web ke dark mode."
+            "- Tetapkan token semantik (`--bg`, `--surface`, `--surface-elevated`, `--ink`, `--ink-muted`, `--accent`, `--border`) di CSS root & catat palet + pasangan font di `designContract` pada `emergent_plan(action=\"set\")`. Bebas memilih tema Terang/Editorial/Hangat atau Gelap sesuai domain—jangan mengunci semua web ke dark mode."
         }
         return listOf(
             "## SKILL: UI & DESIGN CRAFTSMANSHIP (THE KING WEB STANDARD)",
@@ -151,13 +151,13 @@ internal object AgentSkillRouter {
         "## SKILL: BACKEND, API & SECURITY",
         "- Validasi Batas Input: Validasi seluruh `req.body`, `req.params`, dan `req.query` sebelum diproses; kembalikan status HTTP konsisten (`400`, `401`, `403`, `404`, `409`, `500`) dengan JSON error terstruktur.",
         "- Keamanan & Rahasia: DILARANG hardcode API key, JWT secret, atau credential di kode frontend/backend. Gunakan `process.env.*` dengan fallback aman/pesan konfigurasi jelas, serta sanitasi path/query agar bebas SQL injection atau path traversal.",
-        "- Kontrak API Konsisten: Catat daftar endpoint + bentuk payload request/response pada `apiContract` di `emergent_set_plan` supaya frontend dan backend selalu sinkron.",
+        "- Kontrak API Konsisten: Catat daftar endpoint + bentuk payload request/response pada `apiContract` di `emergent_plan(action=\"set\")` supaya frontend dan backend selalu sinkron.",
     ).joinToString("\n")
 
     private fun buildSurgicalDebugSkill(): String = listOf(
         "## SKILL: SURGICAL DEBUG & MULTI-FILE FEATURE TRACING",
-        "- Graph Trace First: Panggil `code_trace_feature(featureQuery)` 1x untuk langsung memetakan rantai import/dependen/API/simbol relevan secara lengkap, dan gunakan `code_read_symbol(path, symbol)` bila ingin mengambil fungsi besar di file ribuan baris sekaligus.",
-        "- Patch Bedah Lintas File Serempak: Gunakan `workspace_patch_files` untuk menerapkan perbaikan/peningkatan pada semua file terhubung dalam 1 putaran atomik, atau `workspace_patch_file` untuk 1 file tanpa merusak fitur yang sudah jalan.",
+        "- Graph Trace First: Panggil `code_trace_feature(featureQuery)` 1x untuk langsung memetakan rantai import/dependen/API/simbol relevan secara lengkap, dan gunakan `workspace_read_files(path, symbolName=...)` bila ingin mengambil fungsi besar di file ribuan baris sekaligus.",
+        "- Patch Bedah Lintas File Serempak: Gunakan `workspace_patch_files` untuk menerapkan perbaikan/peningkatan pada satu atau banyak file terhubung dalam 1 putaran atomik tanpa merusak fitur yang sudah jalan.",
         "- Cek Dampak Pemanggil & QA Terarah: Periksa `callerUsages`, `impactedFiles`, serta `qaTargets` lalu perbarui semua pemanggilnya sekaligus.",
     ).joinToString("\n")
 }

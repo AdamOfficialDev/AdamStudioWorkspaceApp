@@ -309,7 +309,7 @@ class EliteAgentHarnessTest {
 
         // When daytona is active and real test script exists, gate requires both test run and browser QA for UI edit
         val missingDaytona = tracker.missingGateRequirements(daytonaActive = true, workspace = wsWithTest)
-        assertTrue(missingDaytona.any { it.contains("sandbox_check_project") })
+        assertTrue(missingDaytona.any { it.contains("workspace_verify_project") && it.contains("test") })
         assertTrue(missingDaytona.any { it.contains("sandbox_capture_screenshot") })
 
         // Passing test check satisfies test requirement, still requires browser QA since src/App.tsx was modified

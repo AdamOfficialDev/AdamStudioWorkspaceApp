@@ -410,11 +410,14 @@ class DaytonaHostingAndControlTest {
     @Test
     fun agentTool_sandboxStartPreview_supportsProductionHostingParametersAndUpdatesWorkspace() = runBlocking {
         val daytonaDecls = buildDaytonaDeclarations()
-        val previewSchema = (0 until daytonaDecls.size)
+        val serverSchema = (0 until daytonaDecls.size)
             .map { daytonaDecls[it] }
-            .first { it.getString("name") == "sandbox_start_preview" }
-        val props = previewSchema.getJSONObject("parameters").getJSONObject("properties")
-        assertTrue(props.has("mode"))
+            .first { it.getString("name") == "sandbox_server" }
+        val props = serverSchema.getJSONObject("parameters").getJSONObject("properties")
+        assertTrue(props.has("action"))
+        val actionEnums = props.getJSONObject("action").getJSONArray("enum").toString()
+        assertTrue(actionEnums.contains("start_dev"))
+        assertTrue(actionEnums.contains("start_production"))
         assertTrue(props.has("alwaysOn"))
         assertTrue(props.has("makePublic"))
         assertTrue(props.has("startTunnel"))

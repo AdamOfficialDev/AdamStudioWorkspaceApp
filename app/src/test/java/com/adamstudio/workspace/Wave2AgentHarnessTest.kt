@@ -446,11 +446,11 @@ class Wave2AgentHarnessTest {
                     .getString("name")
             }
         assertTrue("code_locate" in allowedNames)
-        assertTrue("workspace_self_review" in allowedNames)
-        assertTrue("project_memory_read" in allowedNames)
+        assertTrue("workspace_verify_project" in allowedNames)
+        assertTrue("project_memory" in allowedNames)
         assertFalse("delegate_subagent" in allowedNames)
-        assertFalse("workspace_write_file" in allowedNames)
-        assertFalse("workspace_rollback" in allowedNames)
+        assertFalse("workspace_write_files" in allowedNames)
+        assertFalse("workspace_snapshot" in allowedNames)
         assertFalse("project_memory_update" in allowedNames)
 
         // 2. End-to-end GeminiEngine.runChatStream where parent delegates to security_auditor sub-agent
@@ -618,16 +618,22 @@ class Wave2AgentHarnessTest {
         val wsToolNames = buildWorkspaceDeclarations().map { it.getString("name") }
         val subToolNames = buildSubAgentDeclarations().map { it.getString("name") }
         val expected = listOf(
-            "workspace_checkpoint",
-            "workspace_diff",
-            "workspace_rollback",
-            "project_memory_read",
-            "project_memory_update",
-            "workspace_self_review",
+            "workspace_snapshot",
+            "project_memory",
+            "workspace_verify_project",
+            "emergent_plan",
         )
         expected.forEach { assertTrue("Missing workspace tool $it", it in wsToolNames) }
         assertEquals(listOf("delegate_subagent"), subToolNames)
 
+        assertEquals("cp: pre-auth", summarizeToolArgs("workspace_snapshot", JSONObject().put("action", "checkpoint").put("label", "pre-auth")))
+        assertEquals("diff vs baseline (src/App.tsx)", summarizeToolArgs("workspace_snapshot", JSONObject().put("action", "diff").put("against", "baseline").put("path", "src/App.tsx")))
+        assertEquals("rb: cp-1", summarizeToolArgs("workspace_snapshot", JSONObject().put("action", "rollback").put("checkpointId", "cp-1")))
+        assertEquals("read ADAM.md / memory.json", summarizeToolArgs("project_memory", JSONObject().put("action", "read")))
+        assertEquals("update (commands)", summarizeToolArgs("project_memory", JSONObject().put("action", "update").put("category", "commands")))
+        assertEquals("static", summarizeToolArgs("workspace_verify_project", JSONObject().put("checkType", "static")))
+
+        // Legacy alias arg summarizers preserved
         assertEquals("cp: pre-auth", summarizeToolArgs("workspace_checkpoint", JSONObject().put("label", "pre-auth")))
         assertEquals("vs baseline (src/App.tsx)", summarizeToolArgs("workspace_diff", JSONObject().put("against", "baseline").put("path", "src/App.tsx")))
         assertEquals("cp-1", summarizeToolArgs("workspace_rollback", JSONObject().put("checkpointId", "cp-1")))

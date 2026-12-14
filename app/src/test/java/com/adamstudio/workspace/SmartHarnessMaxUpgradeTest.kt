@@ -394,7 +394,7 @@ class SmartHarnessMaxUpgradeTest {
             mutatingTools = mutating,
         )
         val missingDaytona = tracker.missingGateRequirements(daytonaActive = true, workspace = null)
-        assertTrue(missingDaytona.any { it.contains("workspace_self_review") })
+        assertTrue(missingDaytona.any { it.contains("workspace_verify_project") && it.contains("blocker") })
         assertTrue(missingDaytona.any { it.contains("sandbox_e2e_verify") })
 
         // Resolving blockers + running sandbox_e2e_verify satisfies gates

@@ -113,17 +113,29 @@ private fun rememberToolVisualMeta(name: String): ToolVisualMeta {
                 icon = Icons.Filled.Visibility,
                 accent = colors.primary,
             )
-            lower.contains("list") -> ToolVisualMeta(
-                badge = "LIST",
+            lower.contains("locate") || lower.contains("list") -> ToolVisualMeta(
+                badge = "LOKASI",
                 verb = "Memindai",
                 icon = Icons.Filled.FolderOpen,
                 accent = colors.primary,
             )
-            lower.contains("search") -> ToolVisualMeta(
-                badge = "CARI",
-                verb = "Mencari",
+            lower.contains("trace") || lower.contains("search") || lower.contains("web_research") -> ToolVisualMeta(
+                badge = if (lower.contains("web")) "RISET WEB" else "TRACE",
+                verb = "Melacak",
                 icon = Icons.Filled.Search,
                 accent = colors.violet,
+            )
+            lower.contains("snapshot") || lower.contains("checkpoint") || lower.contains("rollback") || lower.contains("diff") -> ToolVisualMeta(
+                badge = "SNAPSHOT",
+                verb = "Mengelola Snapshot",
+                icon = Icons.Filled.AutoFixHigh,
+                accent = colors.amber,
+            )
+            lower.contains("memory") -> ToolVisualMeta(
+                badge = "MEMORI",
+                verb = "Mengakses Memori",
+                icon = Icons.Filled.Visibility,
+                accent = colors.primary,
             )
             lower.contains("init") || lower.contains("scaffold") -> ToolVisualMeta(
                 badge = "SCAFFOLD",
@@ -148,6 +160,12 @@ private fun rememberToolVisualMeta(name: String): ToolVisualMeta {
                 verb = "Menangkap Layar",
                 icon = Icons.Filled.PhotoCamera,
                 accent = colors.violet,
+            )
+            lower.contains("server") -> ToolVisualMeta(
+                badge = "SERVER",
+                verb = "Mengelola Server",
+                icon = Icons.Filled.RocketLaunch,
+                accent = colors.primary,
             )
             lower.contains("sandbox") || lower.contains("daytona") || lower.contains("exec") -> ToolVisualMeta(
                 badge = "VM",
@@ -219,15 +237,15 @@ fun ToolTraceCard(events: List<ToolTraceItem>) {
     val breakdownSummary = remember(events) {
         val reads = events.count {
             val l = it.name.lowercase()
-            l.contains("read") || l.contains("list") || l.contains("search")
+            l.contains("read") || l.contains("list") || l.contains("search") || l.contains("locate") || l.contains("trace") || l.contains("memory") || l.contains("web_research")
         }
         val writes = events.count {
             val l = it.name.lowercase()
-            l.contains("write") || l.contains("patch") || l.contains("create")
+            l.contains("write") || l.contains("patch") || l.contains("create") || l.contains("snapshot")
         }
         val checks = events.count {
             val l = it.name.lowercase()
-            l.contains("verify") || l.contains("sandbox") || l.contains("exec") || l.contains("screenshot") || l.contains("capture")
+            l.contains("verify") || l.contains("sandbox") || l.contains("exec") || l.contains("screenshot") || l.contains("capture") || l.contains("server")
         }
         listOfNotNull(
             reads.takeIf { it > 0 }?.let { "$it baca" },

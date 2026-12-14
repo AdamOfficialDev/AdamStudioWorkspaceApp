@@ -6,6 +6,9 @@ import com.adamstudio.workspace.data.model.GitHubProjectContext
 import com.adamstudio.workspace.data.model.VirtualWorkspace
 import com.adamstudio.workspace.domain.WorkspaceEngine
 import com.adamstudio.workspace.domain.WorkspaceToolHelpers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
@@ -95,15 +98,22 @@ internal suspend fun GeminiEngine.buildPreFlightCodeHints(
             val vmHasMore = !sbId.isNullOrBlank() && settings.daytonaApiKey.isNotBlank() &&
                 (workspace.vmFileTree.size > workspace.files.size || symbolLines.isEmpty())
             if (vmHasMore) {
-                for (cand in candidates.take(2)) {
-                    daytonaClient.locateCodeInSandbox(
-                        sandboxId = sbId,
-                        query = cand,
-                        kind = "all",
-                        includeSnippet = false,
-                        apiKey = settings.daytonaApiKey,
-                        apiUrl = settings.daytonaApiUrl,
-                    ).onSuccess { rawJson ->
+                val vmResults = coroutineScope {
+                    candidates.take(2).map { cand ->
+                        async {
+                            daytonaClient.locateCodeInSandbox(
+                                sandboxId = sbId,
+                                query = cand,
+                                kind = "all",
+                                includeSnippet = false,
+                                apiKey = settings.daytonaApiKey,
+                                apiUrl = settings.daytonaApiUrl,
+                            )
+                        }
+                    }.awaitAll()
+                }
+                vmResults.forEach { res ->
+                    res.onSuccess { rawJson ->
                         runCatching {
                             val obj = JSONObject(rawJson)
                             val syms = obj.optJSONArray("symbolHits") ?: JSONArray()
@@ -147,7 +157,7 @@ internal suspend fun GeminiEngine.buildPreFlightCodeHints(
                 appendLine("File kandidat:")
                 fileLines.take(8).forEach { appendLine(it) }
             }
-            appendLine("Gunakan `code_trace_feature(query=...)` untuk memetakan graf ketergantungan lintas file, `code_read_symbol` untuk membaca simbol spesifik di file ribuan baris, atau `workspace_read_files` untuk membaca banyak file sekaligus.")
+            appendLine("Gunakan `code_trace_feature(query=...)` untuk memetakan graf ketergantungan lintas file, `workspace_read_files` (support `symbolName` & `outlineOnly`) untuk membaca simbol/outline di file ribuan baris, atau `code_locate` untuk mencari definisi & tree file.")
         }
     }.trim()
 }
@@ -164,10 +174,25 @@ internal suspend fun GeminiEngine.locateCodeUnified(
     settings: AppSettings,
 ): Pair<Boolean, JSONObject> {
     val q = query.trim()
-    if (q.isEmpty()) return false to JSONObject().put("error", "Parameter query wajib diisi.")
-
+    val normKind = kind.trim().lowercase().ifBlank { "all" }
     val combined = buildCombinedInMemoryFileMap(ws, githubProject, attachmentFiles)
     val treePaths = (ws.vmFileTree + githubProject?.treePaths.orEmpty()).distinct()
+    if (normKind == "tree" || (q.isEmpty() && normKind == "file")) {
+        val normDir = WorkspaceEngine.normalizeWorkspacePath(dir)
+        val qLower = q.lowercase()
+        val allPaths = (treePaths + combined.keys).distinct().sorted()
+        val filtered = allPaths.filter { p ->
+            (normDir.isEmpty() || p.startsWith(normDir)) && (qLower.isEmpty() || p.lowercase().contains(qLower))
+        }.take(300)
+        return true to JSONObject()
+            .put("query", q)
+            .put("kind", "tree")
+            .put("files", JSONArray(filtered))
+            .put("fileHits", JSONArray(filtered.take(25)))
+            .put("total", filtered.size)
+            .put("summary", "${filtered.size} file")
+    }
+    if (q.isEmpty()) return false to JSONObject().put("error", "Parameter query wajib diisi (atau gunakan kind='tree').")
     val localRep = WorkspaceToolHelpers.locateInFiles(
         query = q,
         files = combined,

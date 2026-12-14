@@ -21,12 +21,13 @@ internal suspend fun GeminiEngine.executeWave2HarnessTool(
     preferredModel: String,
     checkpointStore: WorkspaceCheckpointStore?,
     vmBuildPassed: Boolean = false,
+    deferVmSync: Boolean = false,
     onWorkspaceUpdate: (VirtualWorkspace) -> Unit,
     onUsage: (TokenUsage) -> Unit,
     onStatus: (String) -> Unit,
     onToolEvent: (com.adamstudio.workspace.data.model.ToolTraceItem) -> Unit = {},
-): AgentToolResult? = when (name) {
-    "workspace_checkpoint" -> {
+): AgentToolResult? {
+    suspend fun handleCheckpoint(): AgentToolResult {
         val store = checkpointStore
             ?: return AgentToolResult(
                 false,
@@ -48,7 +49,7 @@ internal suspend fun GeminiEngine.executeWave2HarnessTool(
                 )
             }
         }
-        AgentToolResult(
+        return AgentToolResult(
             true,
             JSONObject()
                 .put("ok", true)
@@ -60,7 +61,7 @@ internal suspend fun GeminiEngine.executeWave2HarnessTool(
         )
     }
 
-    "workspace_diff" -> {
+    fun handleDiff(): AgentToolResult {
         val store = checkpointStore
             ?: return AgentToolResult(
                 false,
@@ -78,10 +79,10 @@ internal suspend fun GeminiEngine.executeWave2HarnessTool(
             null
         }
         val diff = store.diffAgainst(target = against, currentWs = ws, filterPath = filterPath)
-        AgentToolResult(diff.ok, diff.toJson())
+        return AgentToolResult(diff.ok, diff.toJson())
     }
 
-    "workspace_rollback" -> {
+    suspend fun handleRollback(): AgentToolResult {
         val store = checkpointStore
             ?: return AgentToolResult(
                 false,
@@ -112,15 +113,15 @@ internal suspend fun GeminiEngine.executeWave2HarnessTool(
             resJson.put("vmSynced", syncedWs.vmBacked)
             if (vmWarn != null) resJson.put("vmSyncWarning", vmWarn)
         }
-        AgentToolResult(rollback.ok, resJson)
+        return AgentToolResult(rollback.ok, resJson)
     }
 
-    "project_memory_read" -> {
+    fun handleMemoryRead(): AgentToolResult {
         val snap = ProjectMemoryEngine.readMemory(ws, githubProject)
-        AgentToolResult(true, snap.toJson())
+        return AgentToolResult(true, snap.toJson())
     }
 
-    "project_memory_update" -> {
+    suspend fun handleMemoryUpdate(): AgentToolResult {
         val category = args.optString("category", "conventions").ifBlank { "conventions" }
         val note = if (args.has("note") && !args.isNull("note")) args.optString("note") else ""
         val verifiedCmd = if (args.has("verifiedCommand") && !args.isNull("verifiedCommand")) {
@@ -128,22 +129,32 @@ internal suspend fun GeminiEngine.executeWave2HarnessTool(
         } else {
             null
         }
-        ProjectMemoryEngine.upsertProjectMemory(
+        return ProjectMemoryEngine.upsertProjectMemory(
             ws = ws,
             category = category,
             note = note,
             verifiedCommand = verifiedCmd,
         ).fold(
             onSuccess = { res ->
-                val (syncedWs, vmWarn) = syncWorkspaceWriteThroughToVm(
-                    ws = res.updatedWorkspace,
-                    settings = settings,
-                    onStatus = onStatus,
-                )
-                onWorkspaceUpdate(syncedWs)
-                val outJson = res.toJson().put("vmSynced", syncedWs.vmBacked)
-                if (vmWarn != null) outJson.put("vmSyncWarning", vmWarn)
-                AgentToolResult(true, outJson)
+                if (deferVmSync) {
+                    onWorkspaceUpdate(res.updatedWorkspace)
+                    AgentToolResult(
+                        true,
+                        res.toJson()
+                            .put("vmSynced", false)
+                            .put("vmSyncDeferred", true),
+                    )
+                } else {
+                    val (syncedWs, vmWarn) = syncWorkspaceWriteThroughToVm(
+                        ws = res.updatedWorkspace,
+                        settings = settings,
+                        onStatus = onStatus,
+                    )
+                    onWorkspaceUpdate(syncedWs)
+                    val outJson = res.toJson().put("vmSynced", syncedWs.vmBacked)
+                    if (vmWarn != null) outJson.put("vmSyncWarning", vmWarn)
+                    AgentToolResult(true, outJson)
+                }
             },
             onFailure = { err ->
                 AgentToolResult(
@@ -157,44 +168,97 @@ internal suspend fun GeminiEngine.executeWave2HarnessTool(
         )
     }
 
-    "workspace_self_review" -> {
-        val report = WorkspaceSelfReviewEngine.analyze(
-            ws = ws,
-            vmBuildPassed = vmBuildPassed,
-        )
-        AgentToolResult(report.ok, report.toJson())
-    }
+    return when (name) {
+        "workspace_snapshot" -> {
+            val action = args.optString("action").trim().lowercase().ifBlank {
+                when {
+                    args.has("checkpointId") || args.has("target") -> "rollback"
+                    args.has("label") -> "checkpoint"
+                    else -> "diff"
+                }
+            }
+            when (action) {
+                "checkpoint" -> handleCheckpoint()
+                "diff" -> handleDiff()
+                "rollback" -> handleRollback()
+                else -> AgentToolResult(
+                    false,
+                    JSONObject().put("ok", false).put("error", "Action workspace_snapshot tidak dikenal: '$action'. Gunakan checkpoint, diff, atau rollback."),
+                )
+            }
+        }
 
-    "generate_web_asset" -> {
-        val kind = args.optString("kind", "illustration").trim().lowercase().ifBlank { "illustration" }
-        val prompt = args.optString("prompt", "").trim().ifBlank { latestUserPrompt.take(120) }
-        val title = args.optString("title", ws.plan?.title.orEmpty()).trim()
-        val format = args.optString("format", "svg").trim().lowercase().ifBlank { "svg" }
-        val rawTarget = args.optString("targetPath", "").trim()
-        val primaryColor = args.optString("primaryColor", "").trim().takeIf { it.isNotBlank() }
-        val secondaryColor = args.optString("secondaryColor", "").trim().takeIf { it.isNotBlank() }
-        val bgColor = args.optString("bgColor", "").trim().takeIf { it.isNotBlank() }
-        val aspectRatio = args.optString("aspectRatio", if (kind in setOf("logo", "icon", "favicon", "avatar")) "1:1" else "16:9")
+        "workspace_checkpoint" -> handleCheckpoint()
+        "workspace_diff" -> handleDiff()
+        "workspace_rollback" -> handleRollback()
 
-        var resolvedFormat = "svg"
-        var finalContent: String
-        var rasterFallbackNote: String? = null
+        "project_memory" -> {
+            val action = args.optString("action").trim().lowercase().ifBlank {
+                if (args.has("note") && args.optString("note").isNotBlank()) "update" else "read"
+            }
+            when (action) {
+                "read" -> handleMemoryRead()
+                "update" -> handleMemoryUpdate()
+                else -> AgentToolResult(
+                    false,
+                    JSONObject().put("ok", false).put("error", "Action project_memory tidak dikenal: '$action'. Gunakan read atau update."),
+                )
+            }
+        }
 
-        if (format == "raster" && !settings.demoMode && settings.apiKey.isNotBlank()) {
-            onStatus("Menghasilkan aset gambar raster ($kind)…")
-            val rasterRes = generateRasterImageImpl(
-                prompt = prompt,
-                aspectRatio = aspectRatio,
-                rawApiKeys = settings.apiKey,
-                geminiBaseUrl = settings.geminiBaseUrl,
-                preferredImageModel = settings.tieredFastModel.ifBlank { settings.fallbackModel },
+        "project_memory_read" -> handleMemoryRead()
+        "project_memory_update" -> handleMemoryUpdate()
+
+        "workspace_self_review" -> {
+            val report = WorkspaceSelfReviewEngine.analyze(
+                ws = ws,
+                vmBuildPassed = vmBuildPassed,
             )
-            if (rasterRes.isSuccess) {
-                val (mime, b64) = rasterRes.getOrThrow()
-                resolvedFormat = if (mime.contains("webp", ignoreCase = true)) "webp" else "png"
-                finalContent = "data:$mime;base64,$b64"
+            AgentToolResult(report.ok, report.toJson())
+        }
+
+        "generate_web_asset" -> {
+            val kind = args.optString("kind", "illustration").trim().lowercase().ifBlank { "illustration" }
+            val prompt = args.optString("prompt", "").trim().ifBlank { latestUserPrompt.take(120) }
+            val title = args.optString("title", ws.plan?.title.orEmpty()).trim()
+            val format = args.optString("format", "svg").trim().lowercase().ifBlank { "svg" }
+            val rawTarget = args.optString("targetPath", "").trim()
+            val primaryColor = args.optString("primaryColor", "").trim().takeIf { it.isNotBlank() }
+            val secondaryColor = args.optString("secondaryColor", "").trim().takeIf { it.isNotBlank() }
+            val bgColor = args.optString("bgColor", "").trim().takeIf { it.isNotBlank() }
+            val aspectRatio = args.optString("aspectRatio", if (kind in setOf("logo", "icon", "favicon", "avatar")) "1:1" else "16:9")
+
+            var resolvedFormat = "svg"
+            var finalContent: String
+            var rasterFallbackNote: String? = null
+
+            if (format == "raster" && !settings.demoMode && settings.apiKey.isNotBlank()) {
+                onStatus("Menghasilkan aset gambar raster ($kind)…")
+                val rasterRes = generateRasterImageImpl(
+                    prompt = prompt,
+                    aspectRatio = aspectRatio,
+                    rawApiKeys = settings.apiKey,
+                    geminiBaseUrl = settings.geminiBaseUrl,
+                    preferredImageModel = settings.tieredFastModel.ifBlank { settings.fallbackModel },
+                )
+                if (rasterRes.isSuccess) {
+                    val (mime, b64) = rasterRes.getOrThrow()
+                    resolvedFormat = if (mime.contains("webp", ignoreCase = true)) "webp" else "png"
+                    finalContent = "data:$mime;base64,$b64"
+                } else {
+                    rasterFallbackNote = "Fallback ke SVG berlapis (${rasterRes.exceptionOrNull()?.message?.take(70) ?: "model gambar tidak tersedia"})"
+                    finalContent = com.adamstudio.workspace.domain.WebAssetGenerator.buildBespokeSvg(
+                        kind = kind,
+                        prompt = prompt,
+                        title = title,
+                        primaryColor = primaryColor,
+                        secondaryColor = secondaryColor,
+                        bgColor = bgColor,
+                        aspectRatio = aspectRatio,
+                    )
+                }
             } else {
-                rasterFallbackNote = "Fallback ke SVG berlapis (${rasterRes.exceptionOrNull()?.message?.take(70) ?: "model gambar tidak tersedia"})"
+                onStatus("Merancang aset vektor SVG ($kind)…")
                 finalContent = com.adamstudio.workspace.domain.WebAssetGenerator.buildBespokeSvg(
                     kind = kind,
                     prompt = prompt,
@@ -205,68 +269,62 @@ internal suspend fun GeminiEngine.executeWave2HarnessTool(
                     aspectRatio = aspectRatio,
                 )
             }
-        } else {
-            onStatus("Merancang aset vektor SVG ($kind)…")
-            finalContent = com.adamstudio.workspace.domain.WebAssetGenerator.buildBespokeSvg(
-                kind = kind,
-                prompt = prompt,
-                title = title,
-                primaryColor = primaryColor,
-                secondaryColor = secondaryColor,
-                bgColor = bgColor,
-                aspectRatio = aspectRatio,
+
+            val actualPath = com.adamstudio.workspace.domain.WebAssetGenerator.normalizeAssetPath(rawTarget, kind, resolvedFormat)
+            val rawNextWs = com.adamstudio.workspace.domain.WorkspaceEngine.upsertWorkspaceFile(ws, actualPath, finalContent)
+            val (syncedWs, vmWarn) = if (deferVmSync) {
+                rawNextWs to null
+            } else {
+                syncWorkspaceWriteThroughToVm(
+                    ws = rawNextWs,
+                    settings = settings,
+                    onStatus = onStatus,
+                )
+            }
+            onWorkspaceUpdate(syncedWs)
+            val publicUrl = if (actualPath.startsWith("public/")) "/" + actualPath.removePrefix("public/") else "/$actualPath"
+            val out = JSONObject()
+                .put("ok", true)
+                .put("path", actualPath)
+                .put("publicUrl", publicUrl)
+                .put("kind", kind)
+                .put("format", resolvedFormat)
+                .put("bytes", finalContent.length)
+                .put("vmSynced", if (deferVmSync) false else syncedWs.vmBacked)
+                .put("summary", "Generated $resolvedFormat asset at $actualPath")
+            if (deferVmSync) out.put("vmSyncDeferred", true)
+            if (rasterFallbackNote != null) out.put("note", rasterFallbackNote)
+            if (vmWarn != null) out.put("vmSyncWarning", vmWarn)
+            AgentToolResult(true, out)
+        }
+
+        "delegate_subagent" -> {
+            val role = args.optString("role", "")
+            val goal = args.optString("goal", "")
+            val scopePaths = args.optJSONArray("scopePaths")?.let { arr ->
+                (0 until arr.length()).mapNotNull { idx ->
+                    if (arr.isNull(idx)) null else arr.optString(idx).trim().takeIf { it.isNotBlank() }
+                }
+            }.orEmpty()
+            val maxRounds = if (args.has("maxRounds") && !args.isNull("maxRounds")) args.optInt("maxRounds", 5) else 5
+            runIsolatedSubAgent(
+                role = role,
+                goal = goal,
+                scopePaths = scopePaths,
+                maxRounds = maxRounds,
+                preferredModel = preferredModel,
+                workspace = ws,
+                githubProject = githubProject,
+                attachmentFiles = attachmentFiles,
+                settings = settings,
+                latestUserPrompt = latestUserPrompt,
+                onUsage = onUsage,
+                onStatus = onStatus,
+                onWorkspaceUpdate = onWorkspaceUpdate,
+                onToolEvent = onToolEvent,
             )
         }
 
-        val actualPath = com.adamstudio.workspace.domain.WebAssetGenerator.normalizeAssetPath(rawTarget, kind, resolvedFormat)
-        val rawNextWs = com.adamstudio.workspace.domain.WorkspaceEngine.upsertWorkspaceFile(ws, actualPath, finalContent)
-        val (syncedWs, vmWarn) = syncWorkspaceWriteThroughToVm(
-            ws = rawNextWs,
-            settings = settings,
-            onStatus = onStatus,
-        )
-        onWorkspaceUpdate(syncedWs)
-        val publicUrl = if (actualPath.startsWith("public/")) "/" + actualPath.removePrefix("public/") else "/$actualPath"
-        val out = JSONObject()
-            .put("ok", true)
-            .put("path", actualPath)
-            .put("publicUrl", publicUrl)
-            .put("kind", kind)
-            .put("format", resolvedFormat)
-            .put("bytes", finalContent.length)
-            .put("vmSynced", syncedWs.vmBacked)
-            .put("summary", "Generated $resolvedFormat asset at $actualPath")
-        if (rasterFallbackNote != null) out.put("note", rasterFallbackNote)
-        if (vmWarn != null) out.put("vmSyncWarning", vmWarn)
-        AgentToolResult(true, out)
+        else -> null
     }
-
-    "delegate_subagent" -> {
-        val role = args.optString("role", "")
-        val goal = args.optString("goal", "")
-        val scopePaths = args.optJSONArray("scopePaths")?.let { arr ->
-            (0 until arr.length()).mapNotNull { idx ->
-                if (arr.isNull(idx)) null else arr.optString(idx).trim().takeIf { it.isNotBlank() }
-            }
-        }.orEmpty()
-        val maxRounds = if (args.has("maxRounds") && !args.isNull("maxRounds")) args.optInt("maxRounds", 5) else 5
-        runIsolatedSubAgent(
-            role = role,
-            goal = goal,
-            scopePaths = scopePaths,
-            maxRounds = maxRounds,
-            preferredModel = preferredModel,
-            workspace = ws,
-            githubProject = githubProject,
-            attachmentFiles = attachmentFiles,
-            settings = settings,
-            latestUserPrompt = latestUserPrompt,
-            onUsage = onUsage,
-            onStatus = onStatus,
-            onWorkspaceUpdate = onWorkspaceUpdate,
-            onToolEvent = onToolEvent,
-        )
-    }
-
-    else -> null
 }

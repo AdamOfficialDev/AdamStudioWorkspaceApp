@@ -220,15 +220,18 @@ class PrincipalAgentUpgradeTest {
 
     @Test
     fun declarationsAndGeminiEngine_exposeContractsLintAndModularSkills() = runBlocking {
-        val wsDecls = buildWorkspaceDeclarations().first { it.getString("name") == "emergent_set_plan" }
+        val wsDecls = buildWorkspaceDeclarations().first { it.getString("name") == "emergent_plan" }
         val planProps = wsDecls.getJSONObject("parameters").getJSONObject("properties")
+        assertTrue(planProps.has("action"))
         assertTrue(planProps.has("designContract"))
         assertTrue(planProps.has("apiContract"))
 
-        val checkDecl = buildDaytonaDeclarations().first { it.getString("name") == "sandbox_check_project" }
+        val checkDecl = buildWorkspaceDeclarations().first { it.getString("name") == "workspace_verify_project" }
         val checkEnums = checkDecl.getJSONObject("parameters").getJSONObject("properties")
             .getJSONObject("checkType").getJSONArray("enum").toString()
         assertTrue(checkEnums.contains("lint"))
+        assertTrue(checkEnums.contains("static"))
+        assertTrue(checkEnums.contains("test"))
 
         var capturedPayload: JSONObject? = null
         val sseSuccess = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"OK\"}]},\"finishReason\":\"STOP\"}]}\n\n"

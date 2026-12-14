@@ -11,7 +11,7 @@ internal fun summarizeToolArgs(name: String, a: JSONObject): String = when {
         }.orEmpty().ifBlank { "desktop+mobile" }
         "$phase ($vps)"
     }
-    name == "sandbox_check_project" -> {
+    name == "workspace_verify_project" || name == "sandbox_check_project" -> {
         val ct = a.optString("checkType", "all").ifBlank { "all" }
         val sub = a.optString("subdir").trim()
         if (sub.isNotBlank()) "$ct ($sub)" else ct
@@ -22,6 +22,13 @@ internal fun summarizeToolArgs(name: String, a: JSONObject): String = when {
         val act = a.optString("action", "list").ifBlank { "list" }
         val tgt = a.optString("targetFile", ".env").ifBlank { ".env" }
         "$act ($tgt)"
+    }
+    name == "sandbox_server" -> {
+        val act = a.optString("action").trim().lowercase().ifBlank {
+            if (a.optString("mode").equals("production", ignoreCase = true)) "start_production" else "start_dev"
+        }
+        val port = if (a.has("port")) " :${a.optInt("port")}" else ""
+        "$act$port"
     }
     name == "sandbox_process_control" -> {
         val act = a.optString("action", "status").ifBlank { "status" }
@@ -48,6 +55,16 @@ internal fun summarizeToolArgs(name: String, a: JSONObject): String = when {
         val cnt = a.optJSONArray("paths")?.length() ?: 0
         if (cnt > 0) "$dir ($cnt path)" else dir
     }
+    name == "web_research" -> {
+        val act = a.optString("action").trim().lowercase().ifBlank {
+            if (a.optString("url").isNotBlank()) "fetch" else "search"
+        }
+        if (act == "fetch") {
+            a.optString("url").take(50).ifBlank { name }
+        } else {
+            "\"${a.optString("query").take(45)}\""
+        }
+    }
     name == "web_search_docs" -> "\"${a.optString("query").take(45)}\""
     name == "web_fetch_url" -> a.optString("url").take(50).ifBlank { name }
     name.startsWith("sandbox_") -> a.optString("command").ifBlank {
@@ -61,8 +78,14 @@ internal fun summarizeToolArgs(name: String, a: JSONObject): String = when {
     }
     name == "workspace_init_project" -> a.optString("template", "vite-react-ts").ifBlank { "vite-react-ts" }
     name == "code_locate" || name == "workspace_search" -> {
+        val kind = a.optString("kind", "all")
         val q = a.optString("query").ifBlank { a.optString("pattern") }
-        "\"${q.take(45)}\""
+        val dir = WorkspaceEngine.normalizeWorkspacePath(a.optString("dir"))
+        when {
+            kind == "tree" || (q.isBlank() && dir.isNotBlank()) -> "tree ${dir.ifBlank { "/" }}"
+            q.isBlank() -> "tree /"
+            else -> "\"${q.take(45)}\""
+        }
     }
     name == "code_outline" || name == "workspace_file_outline" ->
         WorkspaceEngine.normalizeWorkspacePath(a.optString("path")).ifBlank { name }
@@ -81,6 +104,32 @@ internal fun summarizeToolArgs(name: String, a: JSONObject): String = when {
             else -> name
         }
     }
+    name == "workspace_read_files" -> {
+        val arr = a.optJSONArray("files")
+        if (arr != null && arr.length() > 0) {
+            if (arr.length() == 1) {
+                val item = arr.optJSONObject(0)
+                val p = WorkspaceEngine.normalizeWorkspacePath(item?.optString("path").orEmpty()).ifBlank { name }
+                val sym = item?.optString("symbolName").orEmpty().trim()
+                val outlineOnly = item?.optBoolean("outlineOnly", false) == true
+                when {
+                    outlineOnly -> "$p (outline)"
+                    sym.isNotBlank() -> "$p#$sym"
+                    item?.has("startLine") == true || item?.has("endLine") == true -> {
+                        val s = if (item.has("startLine")) item.optInt("startLine") else 1
+                        val e = if (item.has("endLine")) item.optInt("endLine").toString() else "end"
+                        "$p:$s-$e"
+                    }
+                    else -> p
+                }
+            } else {
+                "${arr.length()} file (batch)"
+            }
+        } else {
+            val single = WorkspaceEngine.normalizeWorkspacePath(a.optString("path"))
+            single.ifBlank { "0 file (batch)" }
+        }
+    }
     name == "code_read_lines" || name == "workspace_read_file" || name == "github_read_file" -> {
         val p = WorkspaceEngine.normalizeWorkspacePath(a.optString("path")).ifBlank { name }
         if (a.has("startLine") || a.has("endLine")) {
@@ -92,16 +141,56 @@ internal fun summarizeToolArgs(name: String, a: JSONObject): String = when {
         }
     }
     name == "workspace_write_files" -> {
-        val count = a.optJSONArray("files")?.length() ?: 0
-        "$count file (batch)"
+        val arr = a.optJSONArray("files")
+        if (arr != null && arr.length() > 0) {
+            if (arr.length() == 1) {
+                val item = arr.optJSONObject(0)
+                val p = WorkspaceEngine.normalizeWorkspacePath(item?.optString("path").orEmpty()).ifBlank { name }
+                if (item?.optBoolean("delete", false) == true) "del $p" else p
+            } else {
+                "${arr.length()} file (batch)"
+            }
+        } else {
+            WorkspaceEngine.normalizeWorkspacePath(a.optString("path")).ifBlank { "0 file (batch)" }
+        }
     }
     name == "workspace_patch_files" -> {
-        val count = a.optJSONArray("files")?.length() ?: 0
-        "$count file (batch patch)"
+        val arr = a.optJSONArray("files")
+        if (arr != null && arr.length() > 0) {
+            if (arr.length() == 1) {
+                WorkspaceEngine.normalizeWorkspacePath(arr.optJSONObject(0)?.optString("path").orEmpty()).ifBlank { name }
+            } else {
+                "${arr.length()} file (batch patch)"
+            }
+        } else {
+            WorkspaceEngine.normalizeWorkspacePath(a.optString("path")).ifBlank { "0 file (batch patch)" }
+        }
     }
     name == "workspace_write_file" || name == "workspace_patch_file" || name == "workspace_delete_file" ->
         WorkspaceEngine.normalizeWorkspacePath(a.optString("path")).ifBlank { name }
+    name == "emergent_plan" -> {
+        val act = a.optString("action").trim().lowercase().ifBlank {
+            if (a.optString("taskId").isNotBlank()) "update_task" else "set"
+        }
+        if (act == "update_task") {
+            "${a.optString("taskId")}:${a.optString("status")}"
+        } else {
+            a.optString("title", "Emergent Plan").take(40)
+        }
+    }
     name == "emergent_update_task" -> "${a.optString("taskId")}:${a.optString("status")}"
+    name == "workspace_snapshot" -> {
+        val act = a.optString("action", "diff").trim().lowercase()
+        when (act) {
+            "checkpoint" -> "cp: ${a.optString("label", "safe-checkpoint").ifBlank { "safe-checkpoint" }.take(35)}"
+            "rollback" -> "rb: " + a.optString("checkpointId").ifBlank { a.optString("target", "last_checkpoint") }.ifBlank { "last_checkpoint" }
+            else -> {
+                val tgt = a.optString("against", "baseline").ifBlank { "baseline" }
+                val p = WorkspaceEngine.normalizeWorkspacePath(a.optString("path"))
+                if (p.isNotBlank()) "diff vs $tgt ($p)" else "diff vs $tgt"
+            }
+        }
+    }
     name == "workspace_checkpoint" -> "cp: ${a.optString("label", "safe-checkpoint").ifBlank { "safe-checkpoint" }.take(35)}"
     name == "workspace_diff" -> {
         val tgt = a.optString("against", "baseline").ifBlank { "baseline" }
@@ -110,6 +199,16 @@ internal fun summarizeToolArgs(name: String, a: JSONObject): String = when {
     }
     name == "workspace_rollback" ->
         a.optString("checkpointId").ifBlank { a.optString("target", "last_checkpoint") }.ifBlank { "last_checkpoint" }
+    name == "project_memory" -> {
+        val act = a.optString("action").trim().lowercase().ifBlank {
+            if (a.optString("note").isNotBlank()) "update" else "read"
+        }
+        if (act == "update") {
+            "update (${a.optString("category", "conventions").ifBlank { "conventions" }})"
+        } else {
+            "read ADAM.md / memory.json"
+        }
+    }
     name == "project_memory_read" -> "ADAM.md / memory.json"
     name == "project_memory_update" -> a.optString("category", "conventions").ifBlank { "conventions" }
     name == "workspace_self_review" -> "kontrak & dep audit"
@@ -130,94 +229,91 @@ internal fun buildCodeIntelDeclarations(): List<JSONObject> = listOf(
     ),
     toolDecl(
         "code_locate",
-        "Cari lokasi simbol (nama class/fungsi/hook dengan Lstart-Lend), baris kode (+ enclosing symbol & snippet), atau nama file secara cepat di repo GitHub, VM Daytona, workspace, dan lampiran besar.",
-        """{"type":"OBJECT","properties":{"query":{"type":"STRING","description":"Nama fungsi/class/variabel, potongan kode, regex, atau fragmen path file."},"dir":{"type":"STRING","description":"Opsional: filter subfolder seperti src/components"},"kind":{"type":"STRING","enum":["all","symbol","text","file"],"description":"Default 'all'. Gunakan 'symbol' untuk lompat langsung ke definisi fungsi/class."},"isRegex":{"type":"BOOLEAN"},"includeSnippet":{"type":"BOOLEAN"}},"required":["query"]}""",
+        "Cari lokasi simbol (class/fungsi/hook dengan Lstart-Lend), baris kode, atau nama file di repo GitHub, VM Daytona, workspace, dan lampiran; atau daftar seluruh struktur file (`kind='tree'`, `query` opsional).",
+        """{"type":"OBJECT","properties":{"query":{"type":"STRING","description":"Nama fungsi/class/variabel, potongan kode, regex, atau fragmen path file. Opsional jika kind='tree'."},"dir":{"type":"STRING","description":"Opsional: filter subfolder seperti src/components"},"kind":{"type":"STRING","enum":["all","symbol","text","file","tree"],"description":"Default 'all'. Gunakan 'symbol' untuk definisi fungsi/class, atau 'tree' untuk daftar struktur file workspace/VM."},"isRegex":{"type":"BOOLEAN"},"includeSnippet":{"type":"BOOLEAN"}},"required":[]}""",
     ),
     toolDecl(
-        "code_outline",
-        "Ekstrak peta simbol (class, interface, fun/function, @Composable, hook, heading) beserta rentang baris Lstart-Lend dari file besar.",
-        """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"query":{"type":"STRING","description":"Opsional: filter nama simbol"}},"required":["path"]}""",
-    ),
-    toolDecl(
-        "code_read_symbol",
-        "Baca satu fungsi/komponen/class/simbol secara utuh berdasarkan namanya dari file (termasuk file 5.000+ baris) tanpa paginasi manual—otomatis menyertakan header imports & rentang Lstart-Lend penuh.",
-        """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"symbolName":{"type":"STRING","description":"Nama fungsi, komponen, hook, atau class yang ingin dibaca penuh."},"contextLines":{"type":"INTEGER","description":"Baris konteks sebelum/sesudah simbol (default 6)."}},"required":["path","symbolName"]}""",
-    ),
-    toolDecl(
-        "code_read_lines",
-        "Baca isi file bernomor baris (hingga 1.500 baris utuh sekaligus untuk file standar, atau rentang startLine/endLine spesifik untuk file raksasa multi-ribu baris).",
-        """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"startLine":{"type":"INTEGER"},"endLine":{"type":"INTEGER"}},"required":["path"]}""",
+        "workspace_read_files",
+        "Baca hingga 16 file sekaligus dalam 1 batch paralel (file penuh <1.500 baris, rentang `startLine`/`endLine`, isi penuh satu `symbolName` di file 5.000+ baris, atau peta simbol `outlineOnly=true`).",
+        """{"type":"OBJECT","properties":{"files":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"path":{"type":"STRING"},"startLine":{"type":"INTEGER"},"endLine":{"type":"INTEGER"},"symbolName":{"type":"STRING","description":"Opsional: baca satu fungsi/komponen/class secara utuh beserta header imports tanpa paginasi."},"contextLines":{"type":"INTEGER","description":"Opsional bersama symbolName (default 6)."},"outlineOnly":{"type":"BOOLEAN","description":"Opsional: jika true, kembalikan daftar simbol + Lstart-Lend tanpa isi file penuh."},"query":{"type":"STRING","description":"Opsional filter nama simbol saat outlineOnly=true."}},"required":["path"]}}},"required":["files"]}""",
     ),
 )
 
-internal fun buildWorkspaceDeclarations(): List<JSONObject> {
+internal fun buildWorkspaceDeclarations(
+    includeInit: Boolean = true,
+    includeAssets: Boolean = true,
+): List<JSONObject> {
     val initTemplateEnum = """["vite-react-ts","vite-vanilla-ts","nextjs-app","fullstack-vite-express","fullstack-vite-sqlite","node-express-api","python-fastapi","static-html"]"""
     val initDesc = "Scaffold proyek baru sekaligus dalam 1 langkah via CLI resmi di Daytona VM (npm/pip) atau template HTML yang disinkronkan ke Daytona VM. Mendukung SPA (`vite-react-ts`, `vite-vanilla-ts`, `static-html`), SSR (`nextjs-app`), fullstack (`fullstack-vite-express`, `fullstack-vite-sqlite` dengan DB SQLite persisten + Vitest), dan backend API (`node-express-api`, `python-fastapi`). Gunakan ini daripada menulis package.json/vite.config/tsconfig/requirements.txt satu per satu."
-    return listOf(
-        toolDecl("emergent_ask_clarification", "Tampilkan kartu pertanyaan interaktif + rekomendasi AI.", """{"type":"OBJECT","properties":{"title":{"type":"STRING"},"subtitle":{"type":"STRING"},"recommendation":{"type":"STRING"},"questions":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"id":{"type":"STRING"},"question":{"type":"STRING"},"type":{"type":"STRING"},"placeholder":{"type":"STRING"},"allowCustomInput":{"type":"BOOLEAN"},"options":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"id":{"type":"STRING"},"label":{"type":"STRING"},"description":{"type":"STRING"},"recommended":{"type":"BOOLEAN"}},"required":["id","label"]}}},"required":["id","question","type"]}}},"required":["title","questions"]}"""),
-        toolDecl(
-            "emergent_set_plan",
-            "Tetapkan Blueprint Plan, kontrak arsitektur (filesContract, architectureNotes, designContract, apiContract), dan daftar task di Emergent Plan Card (gunakan mode='merge' saat menambah task lanjutan tanpa mereset tahap yang sudah selesai).",
-            """{"type":"OBJECT","properties":{"title":{"type":"STRING"},"summary":{"type":"STRING"},"mode":{"type":"STRING","enum":["merge","replace"]},"stack":{"type":"ARRAY","items":{"type":"STRING"}},"filesContract":{"type":"ARRAY","items":{"type":"STRING"},"description":"Daftar path file target yang akan dibuat/diubah agar konsisten antar putaran."},"architectureNotes":{"type":"STRING","description":"Kontrak tipe data bersama, struktur state/rute, & struktur modul."},"designContract":{"type":"STRING","description":"Kontrak visual permanen: palet warna hex/token, font pairing, tema terang/gelap, gaya kartu & layout agar konsisten di seluruh putaran."},"apiContract":{"type":"STRING","description":"Kontrak endpoint REST/API, skema request/response JSON, & model data backend-frontend."},"status":{"type":"STRING","enum":["planning","building","verifying","ready","error"]},"tasks":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"id":{"type":"STRING"},"title":{"type":"STRING"},"status":{"type":"STRING","enum":["pending","in_progress","completed","failed"]},"detail":{"type":"STRING"}},"required":["id","title","status"]}}},"required":["title","summary","tasks"]}""",
-        ),
-        toolDecl("emergent_update_task", "Update status satu task di Emergent Plan Card.", """{"type":"OBJECT","properties":{"taskId":{"type":"STRING"},"status":{"type":"STRING","enum":["pending","in_progress","completed","failed"]},"planStatus":{"type":"STRING","enum":["planning","building","verifying","ready","error"]},"detail":{"type":"STRING"}},"required":["taskId","status"]}"""),
-        toolDecl("workspace_init_project", initDesc, """{"type":"OBJECT","properties":{"template":{"type":"STRING","enum":$initTemplateEnum,"description":"Pilih template sesuai arsitektur proyek."},"projectTitle":{"type":"STRING","description":"Judul proyek untuk <title>, SEO, dan metadata."},"extraDependencies":{"type":"ARRAY","items":{"type":"STRING"},"description":"Daftar paket tambahan npm/pip yang dipasang otomatis saat scaffold (mis. ['recharts','zustand'] atau ['pydantic','sqlalchemy'])."},"installDeps":{"type":"BOOLEAN","description":"Default true: jalankan npm/pip install di Daytona VM saat init."},"overwrite":{"type":"BOOLEAN","description":"Default false: hanya isi file yang belum ada. Set true untuk reset bersih file proyek saat ganti stack/template (mempertahankan ADAM.md/.adam)."}},"required":["template"]}"""),
-        toolDecl("workspace_list_files", "Daftar file di Emergent Virtual Workspace & VM tree.", """{"type":"OBJECT","properties":{"dir":{"type":"STRING"},"query":{"type":"STRING"}}}"""),
-        toolDecl("workspace_read_files", "Membaca hingga 16 file sekaligus dalam 1 batch paralel dari workspace atau VM (mendukung rentang startLine/endLine per file).", """{"type":"OBJECT","properties":{"files":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"path":{"type":"STRING"},"startLine":{"type":"INTEGER"},"endLine":{"type":"INTEGER"}},"required":["path"]}}},"required":["files"]}"""),
-        toolDecl("workspace_write_file", "Menulis atau membuat satu file fitur/komponen lengkap tanpa placeholder.", """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"content":{"type":"STRING"}},"required":["path","content"]}"""),
-        toolDecl(
-            "workspace_write_files",
-            "Menulis atau memperbarui hingga 16 file sekaligus secara paralel dalam 1 putaran untuk mempercepat pembangunan fitur multi-modul.",
-            """{"type":"OBJECT","properties":{"files":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"path":{"type":"STRING"},"content":{"type":"STRING"}},"required":["path","content"]}}},"required":["files"]}""",
-        ),
-        toolDecl(
-            "workspace_patch_file",
-            "Mengedit satu atau beberapa blok (hunk) pada file yang sudah ada tanpa menulis ulang seluruh file (otomatis fallback membaca dari Daytona VM bila belum disinkron ke IDE).",
-            """{"type":"OBJECT","properties":{"path":{"type":"STRING"},"startLine":{"type":"INTEGER"},"endLine":{"type":"INTEGER"},"search":{"type":"STRING"},"replace":{"type":"STRING"},"patches":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"startLine":{"type":"INTEGER"},"endLine":{"type":"INTEGER"},"search":{"type":"STRING"},"replace":{"type":"STRING"}},"required":["replace"]}}},"required":["path"]}""",
-        ),
-        toolDecl(
-            "workspace_patch_files",
-            "Terapkan patch bedah terkoordinasi ke banyak file sekaligus (hingga 16 file atomik dalam 1 putaran — mendukung fallback baca file dari Daytona VM).",
-            """{"type":"OBJECT","properties":{"files":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"path":{"type":"STRING"},"startLine":{"type":"INTEGER"},"endLine":{"type":"INTEGER"},"search":{"type":"STRING"},"replace":{"type":"STRING"},"patches":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"startLine":{"type":"INTEGER"},"endLine":{"type":"INTEGER"},"search":{"type":"STRING"},"replace":{"type":"STRING"}},"required":["replace"]}}},"required":["path"]}}},"required":["files"]}""",
-        ),
-        toolDecl("workspace_delete_file", "Menghapus file dari workspace dan menyinkronkannya ke Daytona VM.", """{"type":"OBJECT","properties":{"path":{"type":"STRING"}},"required":["path"]}"""),
-        toolDecl("workspace_verify_project", "Memvalidasi import/export, kelengkapan kode, keamanan secret, anti-monolith, dan menjalankan typecheck/eslint/build/compileall lintas Node & Python di Daytona VM.", """{"type":"OBJECT","properties":{}}"""),
-        toolDecl(
-            "workspace_checkpoint",
-            "Simpan snapshot checkpoint in-memory sebelum melakukan refactor besar atau perubahan berisiko agar bisa dibandingkan (diff) atau di-rollback jika rusak.",
-            """{"type":"OBJECT","properties":{"label":{"type":"STRING","description":"Nama singkat checkpoint, mis. 'before-auth-refactor'."}},"required":["label"]}""",
-        ),
-        toolDecl(
-            "workspace_diff",
-            "Tampilkan unified diff (+added/-removed lines) workspace saat ini dibandingkan baseline awal sesi atau checkpoint tertentu.",
-            """{"type":"OBJECT","properties":{"against":{"type":"STRING","description":"Target pembanding: 'baseline', 'last_checkpoint', atau ID/label checkpoint (default 'baseline')."},"path":{"type":"STRING","description":"Opsional: filter path file atau subfolder tertentu."}},"required":[]}""",
-        ),
-        toolDecl(
-            "workspace_rollback",
-            "Kembalikan seluruh workspace atau daftar path tertentu ke snapshot checkpoint sebelumnya (termasuk menyinkronkan deletedPaths untuk Daytona VM).",
-            """{"type":"OBJECT","properties":{"checkpointId":{"type":"STRING","description":"ID atau label checkpoint, atau 'last_checkpoint' / 'baseline' (default 'last_checkpoint')."},"target":{"type":"STRING","description":"Alias opsional untuk checkpointId."},"paths":{"type":"ARRAY","items":{"type":"STRING"},"description":"Opsional: daftar path file/folder tertentu untuk rollback selektif."}},"required":[]}""",
-        ),
-        toolDecl(
-            "project_memory_read",
-            "Baca Project Memory & konvensi proyek persisten dari ADAM.md, .adam/memory.json, CLAUDE.md, dan .cursorrules.",
-            """{"type":"OBJECT","properties":{}}""",
-        ),
-        toolDecl(
-            "project_memory_update",
-            "Simpan keputusan arsitektur, konvensi kode, command build/test terverifikasi, atau catatan perbaikan bug ke ADAM.md dan .adam/memory.json (otomatis tersinkron ke Daytona VM).",
-            """{"type":"OBJECT","properties":{"category":{"type":"STRING","enum":["architecture","conventions","commands","known_issues"],"description":"Kategori memori proyek."},"note":{"type":"STRING","description":"Ringkasan keputusan/konvensi/fix yang ringkas dan faktual."},"verifiedCommand":{"type":"STRING","description":"Opsional: command terminal yang sudah terbukti berjalan (mis. 'npm run test')."}},"required":["category","note"]}""",
-        ),
-        toolDecl(
-            "workspace_self_review",
-            "Audit kesiapan pra-delivery (skor 0-100): kelengkapan filesContract, ketercakupan apiContract, dependensi di package.json/requirements.txt multi-folder, modul orphan, serta higiene state error/loading UI.",
-            """{"type":"OBJECT","properties":{}}""",
-        ),
-        toolDecl(
-            "generate_web_asset",
-            "Buat aset visual web bersih & siap pakai (ilustrasi hero, logo/monogram, favicon, avatar, ikon, atau pattern SVG berlapis; atau gambar raster AI jika format='raster') dan simpan langsung ke workspace & Daytona VM.",
-            """{"type":"OBJECT","properties":{"targetPath":{"type":"STRING","description":"Path file aset tujuan, mis. 'public/assets/hero-illustration.svg' atau 'public/favicon.svg'."},"kind":{"type":"STRING","enum":["illustration","hero","logo","icon","avatar","favicon","pattern"],"description":"Jenis aset visual yang dibuat."},"prompt":{"type":"STRING","description":"Deskripsi konsep visual/domain untuk aset tersebut."},"format":{"type":"STRING","enum":["svg","raster"],"description":"Default 'svg' (tajam, responsif, 0 network failure). Set 'raster' untuk mencoba generasi gambar PNG AI dengan fallback SVG otomatis."},"title":{"type":"STRING","description":"Nama brand/label aksesibel SVG."},"primaryColor":{"type":"STRING","description":"Warna aksen utama hex (mis. '#0EA5E9')."},"secondaryColor":{"type":"STRING","description":"Warna aksen sekunder hex."},"bgColor":{"type":"STRING","description":"Warna latar hex."},"aspectRatio":{"type":"STRING","enum":["1:1","16:9","4:3","3:2"]}},"required":["kind","prompt"]}""",
-        ),
-    )
+    return buildList {
+        add(
+            toolDecl(
+                "emergent_ask_clarification",
+                "Tampilkan kartu pertanyaan interaktif + rekomendasi AI.",
+                """{"type":"OBJECT","properties":{"title":{"type":"STRING"},"subtitle":{"type":"STRING"},"recommendation":{"type":"STRING"},"questions":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"id":{"type":"STRING"},"question":{"type":"STRING"},"type":{"type":"STRING"},"placeholder":{"type":"STRING"},"allowCustomInput":{"type":"BOOLEAN"},"options":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"id":{"type":"STRING"},"label":{"type":"STRING"},"description":{"type":"STRING"},"recommended":{"type":"BOOLEAN"}},"required":["id","label"]}}},"required":["id","question","type"]}}},"required":["title","questions"]}""",
+            ),
+        )
+        add(
+            toolDecl(
+                "emergent_plan",
+                "Kelola Emergent Plan Card: `action='set'` untuk menetapkan Blueprint Plan + kontrak arsitektur (`filesContract`, `architectureNotes`, `designContract`, `apiContract`) dan daftar task (gunakan `mode='merge'` agar progres completed aman); `action='update_task'` untuk memperbarui status satu `taskId`.",
+                """{"type":"OBJECT","properties":{"action":{"type":"STRING","enum":["set","update_task"],"description":"'set' untuk membuat/merge blueprint plan; 'update_task' untuk update progres task."},"title":{"type":"STRING"},"summary":{"type":"STRING"},"mode":{"type":"STRING","enum":["merge","replace"]},"stack":{"type":"ARRAY","items":{"type":"STRING"}},"filesContract":{"type":"ARRAY","items":{"type":"STRING"},"description":"Daftar path file target yang akan dibuat/diubah agar konsisten antar putaran."},"architectureNotes":{"type":"STRING","description":"Kontrak tipe data bersama, struktur state/rute, & struktur modul."},"designContract":{"type":"STRING","description":"Kontrak visual permanen: palet warna hex/token, font pairing, tema terang/gelap, gaya kartu & layout."},"apiContract":{"type":"STRING","description":"Kontrak endpoint REST/API, skema request/response JSON, & model data backend-frontend."},"status":{"type":"STRING","description":"Untuk action='set': 'planning'|'building'|'verifying'|'ready'|'error'. Untuk action='update_task': 'pending'|'in_progress'|'completed'|'failed'."},"tasks":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"id":{"type":"STRING"},"title":{"type":"STRING"},"status":{"type":"STRING","enum":["pending","in_progress","completed","failed"]},"detail":{"type":"STRING"}},"required":["id","title","status"]}},"taskId":{"type":"STRING","description":"Untuk action='update_task': ID task target."},"planStatus":{"type":"STRING","enum":["planning","building","verifying","ready","error"]},"detail":{"type":"STRING"}},"required":["action"]}""",
+            ),
+        )
+        if (includeInit) {
+            add(
+                toolDecl(
+                    "workspace_init_project",
+                    initDesc,
+                    """{"type":"OBJECT","properties":{"template":{"type":"STRING","enum":$initTemplateEnum,"description":"Pilih template sesuai arsitektur proyek."},"projectTitle":{"type":"STRING","description":"Judul proyek untuk <title>, SEO, dan metadata."},"extraDependencies":{"type":"ARRAY","items":{"type":"STRING"},"description":"Daftar paket tambahan npm/pip yang dipasang otomatis saat scaffold (mis. ['recharts','zustand'] atau ['pydantic','sqlalchemy'])."},"installDeps":{"type":"BOOLEAN","description":"Default true: jalankan npm/pip install di Daytona VM saat init."},"overwrite":{"type":"BOOLEAN","description":"Default false: hanya isi file yang belum ada. Set true untuk reset bersih file proyek saat ganti stack/template (mempertahankan ADAM.md/.adam)."}},"required":["template"]}""",
+                ),
+            )
+        }
+        add(
+            toolDecl(
+                "workspace_write_files",
+                "Buat, timpa lengkap (tanpa placeholder), atau hapus (`delete=true`) hingga 16 file sekaligus dalam 1 putaran dan langsung tersinkron ke Daytona VM.",
+                """{"type":"OBJECT","properties":{"files":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"path":{"type":"STRING"},"content":{"type":"STRING","description":"Isi file lengkap; abaikan jika delete=true."},"delete":{"type":"BOOLEAN","description":"Set true untuk menghapus file ini dari workspace & Daytona VM."}},"required":["path"]}}},"required":["files"]}""",
+            ),
+        )
+        add(
+            toolDecl(
+                "workspace_patch_files",
+                "Terapkan edit bedah (hunk `search`/`replace` atau `startLine`/`endLine` atau `patches[]`) ke 1 hingga 16 file secara atomik (fallback baca otomatis dari Daytona VM bila belum tersinkron ke IDE).",
+                """{"type":"OBJECT","properties":{"files":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"path":{"type":"STRING"},"startLine":{"type":"INTEGER"},"endLine":{"type":"INTEGER"},"search":{"type":"STRING"},"replace":{"type":"STRING"},"patches":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"startLine":{"type":"INTEGER"},"endLine":{"type":"INTEGER"},"search":{"type":"STRING"},"replace":{"type":"STRING"}},"required":["replace"]}}},"required":["path"]}}},"required":["files"]}""",
+            ),
+        )
+        add(
+            toolDecl(
+                "workspace_verify_project",
+                "Verifikasi proyek & Self-Review terpadu: `checkType='all'` (default: validasi statis + `tsc`/ESLint/`npm run build`/Python `compileall` di VM + audit bundle + `selfReview` skor 0-100 kelengkapan kontrak/dependensi/orphan); atau `'static'` (audit self-review cepat), `'typecheck'`, `'lint'`, `'build'`, `'test'` (`npm test`/`pytest`).",
+                """{"type":"OBJECT","properties":{"checkType":{"type":"STRING","enum":["all","static","typecheck","lint","build","test"],"description":"Default 'all'. Gunakan 'test' untuk menjalankan suite unit/integrasi, 'static' untuk audit kontrak & orphan cepat."},"subdir":{"type":"STRING","description":"Opsional: batasi cek pada subfolder (mis. 'frontend' atau 'backend')."},"command":{"type":"STRING","description":"Opsional: command check custom di VM."}},"required":[]}""",
+            ),
+        )
+        add(
+            toolDecl(
+                "workspace_snapshot",
+                "Kelola snapshot in-memory aman sebelum/sesudah refactor besar: `checkpoint` (simpan snapshot), `diff` (tampilkan unified diff vs baseline/checkpoint), `rollback` (pulihkan seluruh atau subset `paths` ke checkpoint & sinkron ke Daytona VM).",
+                """{"type":"OBJECT","properties":{"action":{"type":"STRING","enum":["checkpoint","diff","rollback"]},"label":{"type":"STRING","description":"Untuk action='checkpoint': nama singkat snapshot (mis. 'before-auth-refactor')."},"against":{"type":"STRING","description":"Untuk action='diff': 'baseline', 'last_checkpoint', atau ID/label checkpoint (default 'baseline')."},"path":{"type":"STRING","description":"Untuk action='diff': filter path file/subfolder."},"checkpointId":{"type":"STRING","description":"Untuk action='rollback': ID/label checkpoint, 'last_checkpoint', atau 'last_verified_green'/'baseline'."},"target":{"type":"STRING","description":"Alias opsional untuk checkpointId."},"paths":{"type":"ARRAY","items":{"type":"STRING"},"description":"Untuk action='rollback': daftar path selektif."}},"required":["action"]}""",
+            ),
+        )
+        add(
+            toolDecl(
+                "project_memory",
+                "Baca atau perbarui Project Memory persisten (`ADAM.md`, `.adam/memory.json`, `CLAUDE.md`, `.cursorrules`): `action='read'` untuk membaca; `action='update'` untuk menyimpan keputusan arsitektur/konvensi/command/fix yang langsung tersinkron ke Daytona VM.",
+                """{"type":"OBJECT","properties":{"action":{"type":"STRING","enum":["read","update"]},"category":{"type":"STRING","enum":["architecture","conventions","commands","known_issues"],"description":"Wajib untuk action='update'."},"note":{"type":"STRING","description":"Wajib untuk action='update': ringkasan faktual keputusan/konvensi/fix."},"verifiedCommand":{"type":"STRING","description":"Opsional untuk action='update': command build/test yang terverifikasi."}},"required":["action"]}""",
+            ),
+        )
+        if (includeAssets) {
+            add(
+                toolDecl(
+                    "generate_web_asset",
+                    "Buat aset visual web bersih & siap pakai (ilustrasi hero, logo/monogram, favicon, avatar, ikon, atau pattern SVG berlapis; atau gambar raster AI jika format='raster') dan simpan langsung ke workspace & Daytona VM.",
+                    """{"type":"OBJECT","properties":{"targetPath":{"type":"STRING","description":"Path file aset tujuan, mis. 'public/assets/hero-illustration.svg' atau 'public/favicon.svg'."},"kind":{"type":"STRING","enum":["illustration","hero","logo","icon","avatar","favicon","pattern"],"description":"Jenis aset visual yang dibuat."},"prompt":{"type":"STRING","description":"Deskripsi konsep visual/domain untuk aset tersebut."},"format":{"type":"STRING","enum":["svg","raster"],"description":"Default 'svg' (tajam, responsif, 0 network failure). Set 'raster' untuk mencoba generasi gambar PNG AI dengan fallback SVG otomatis."},"title":{"type":"STRING","description":"Nama brand/label aksesibel SVG."},"primaryColor":{"type":"STRING","description":"Warna aksen utama hex (mis. '#0EA5E9')."},"secondaryColor":{"type":"STRING","description":"Warna aksen sekunder hex."},"bgColor":{"type":"STRING","description":"Warna latar hex."},"aspectRatio":{"type":"STRING","enum":["1:1","16:9","4:3","3:2"]}},"required":["kind","prompt"]}""",
+                ),
+            )
+        }
+    }
 }
 
 internal fun buildGitHubDeclarations(): List<JSONObject> = listOf(
@@ -226,7 +322,12 @@ internal fun buildGitHubDeclarations(): List<JSONObject> = listOf(
     toolDecl("github_search_code", "Mencari kode di GitHub repo terhubung dengan nomor baris & enclosing symbol.", """{"type":"OBJECT","properties":{"query":{"type":"STRING"}},"required":["query"]}"""),
 )
 
-internal fun buildDaytonaDeclarations(alreadyCloned: Boolean = false): List<JSONObject> = buildList {
+internal fun buildDaytonaDeclarations(
+    alreadyCloned: Boolean = false,
+    includeGit: Boolean = true,
+    includeDb: Boolean = true,
+    includeSyncVm: Boolean = true,
+): List<JSONObject> = buildList {
     if (!alreadyCloned) {
         add(
             toolDecl(
@@ -244,14 +345,9 @@ internal fun buildDaytonaDeclarations(alreadyCloned: Boolean = false): List<JSON
                 """{"type":"OBJECT","properties":{"command":{"type":"STRING"},"cwd":{"type":"STRING","description":"Opsional: subfolder relatif di dalam ~/adam-app (mis. 'backend' atau 'frontend')."},"timeoutSec":{"type":"INTEGER","description":"Opsional: timeout detik 10-300 (default 120)."}},"required":["command"]}""",
             ),
             toolDecl(
-                "sandbox_check_project",
-                "Jalankan typecheck (tsc --noEmit), ESLint (bila tersedia), production build (npm run build), compileall/pytest Python, atau test suite lintas Node/Python di Daytona VM lalu kembalikan daftar diagnostik terstruktur.",
-                """{"type":"OBJECT","properties":{"checkType":{"type":"STRING","enum":["all","typecheck","lint","build","test"],"description":"Default 'all' (typecheck + eslint jika ada + build). Gunakan 'lint' untuk ESLint saja atau 'test' untuk npm test / pytest."},"subdir":{"type":"STRING","description":"Opsional: batasi pemeriksaan pada subfolder proyek tertentu (mis. 'frontend' atau 'backend')."},"command":{"type":"STRING","description":"Opsional: command custom pengganti."}},"required":[]}""",
-            ),
-            toolDecl(
-                "sandbox_start_preview",
-                "Start dev server / Live Preview atau Deploy Direct Production Hosting (multi-stack frontend+backend unified reverse proxy + auto-restart supervisor + optional Always-On & Cloudflare Quick Tunnel) di Daytona VM.",
-                """{"type":"OBJECT","properties":{"port":{"type":"INTEGER","description":"Port server (default 5173)."},"mode":{"type":"STRING","enum":["dev","production"],"description":"Gunakan 'dev' untuk Live HMR preview atau 'production' untuk build + reverse proxy terpadu + auto-restart supervisor."},"alwaysOn":{"type":"BOOLEAN","description":"Jika mode='production', set true agar Daytona VM diatur ke Always-On (autoStopInterval=0). Default true untuk production."},"makePublic":{"type":"BOOLEAN","description":"Set true agar URL preview Daytona dapat diakses publik (tanpa header token wajib)."},"startTunnel":{"type":"BOOLEAN","description":"Set true untuk sekaligus membuka Cloudflare Quick Tunnel (*.trycloudflare.com)."}},"required":[]}""",
+                "sandbox_server",
+                "Kelola server Live Preview, Production Hosting (reverse proxy + supervisor), dan proses/port VM: `start_dev` (Live HMR), `start_production` (build + reverse proxy + auto-restart + Always-On/Public/Tunnel), `status` (telemetry/PID/ports), `restart`, `stop`, atau `tunnel` (Cloudflare Quick Tunnel).",
+                """{"type":"OBJECT","properties":{"action":{"type":"STRING","enum":["start_dev","start_production","status","restart","stop","tunnel"],"description":"Operasi server/hosting di Daytona VM."},"port":{"type":"INTEGER","description":"Port server (default 5173)."},"alwaysOn":{"type":"BOOLEAN","description":"Untuk action='start_production': atur Daytona VM Always-On (autoStopInterval=0). Default true."},"makePublic":{"type":"BOOLEAN","description":"Agar URL preview Daytona dapat diakses publik."},"startTunnel":{"type":"BOOLEAN","description":"Untuk action='start_production': sekalian buka Cloudflare Quick Tunnel."}},"required":["action"]}""",
             ),
             toolDecl(
                 "sandbox_capture_screenshot",
@@ -274,51 +370,53 @@ internal fun buildDaytonaDeclarations(alreadyCloned: Boolean = false): List<JSON
                 """{"type":"OBJECT","properties":{"action":{"type":"STRING","enum":["list","set","unset"],"description":"Aksi: 'list' (nilai selalu dimasking), 'set', atau 'unset'."},"vars":{"type":"OBJECT","description":"Objek pasangan key-value string untuk action='set'."},"keys":{"type":"ARRAY","items":{"type":"STRING"},"description":"Daftar nama variabel untuk action='unset'."},"targetFile":{"type":"STRING","description":"File env tujuan relatif terhadap ~/adam-app (default '.env', mis. 'backend/.env')."}},"required":["action"]}""",
             ),
             toolDecl(
-                "sandbox_process_control",
-                "Kontrol proses server/hosting & port di Daytona VM (`status` inspeksi telemetry/PID/ports; `restart` muat ulang server dev/production; `stop` hentikan server; `tunnel` buka Cloudflare Quick Tunnel).",
-                """{"type":"OBJECT","properties":{"action":{"type":"STRING","enum":["status","restart","stop","tunnel"]},"port":{"type":"INTEGER","description":"Port target server di VM (default mengikuti selectedPort workspace)."}},"required":["action"]}""",
-            ),
-            toolDecl(
                 "sandbox_install_packages",
                 "Pasang dependency npm atau pip secara tervalidasi di Daytona VM lalu sinkronkan kembali package.json / requirements.txt dan tree file VM ke workspace.",
                 """{"type":"OBJECT","properties":{"manager":{"type":"STRING","enum":["npm","pip"]},"packages":{"type":"ARRAY","items":{"type":"STRING"},"description":"Daftar nama/versi paket tervalidasi (mis. ['zod','axios'] atau ['fastapi','uvicorn'])."},"dev":{"type":"BOOLEAN","description":"Untuk manager='npm', pasang sebagai devDependencies (--save-dev)."},"subdir":{"type":"STRING","description":"Opsional: subfolder relatif proyek (mis. 'frontend' atau 'backend')."}},"required":["manager","packages"]}""",
             ),
+        ),
+    )
+    if (includeGit) {
+        add(
             toolDecl(
                 "sandbox_git",
                 "Operasi Git langsung di repositori Daytona VM (`status`, `diff`, `log`, `branch`, `checkout`, `commit`, `push` dengan token sementara aman tanpa menyimpan token ke .git/config).",
                 """{"type":"OBJECT","properties":{"action":{"type":"STRING","enum":["status","diff","log","branch","checkout","commit","push"]},"message":{"type":"STRING","description":"Pesan commit untuk action='commit'."},"branch":{"type":"STRING","description":"Nama branch untuk 'branch' atau 'checkout'."},"create":{"type":"BOOLEAN","description":"Untuk 'checkout' atau 'branch': buat branch baru."},"paths":{"type":"ARRAY","items":{"type":"STRING"},"description":"Opsional: daftar path relatif untuk 'diff' atau 'commit'."},"limit":{"type":"INTEGER","description":"Jumlah entri untuk 'log' (default 10)."}},"required":["action"]}""",
             ),
+        )
+    }
+    if (includeDb) {
+        add(
             toolDecl(
                 "sandbox_db_inspect",
                 "Inspeksi database SQLite di Daytona VM secara READ-ONLY mutlak (`tables`, `schema`, atau `query` SELECT/WITH/PRAGMA table_info/EXPLAIN saja; otomatis mendeteksi *.db/*.sqlite/*.sqlite3).",
                 """{"type":"OBJECT","properties":{"action":{"type":"STRING","enum":["tables","schema","query"]},"dbPath":{"type":"STRING","description":"Opsional: path relatif file SQLite di ~/adam-app (otomatis terdeteksi jika kosong)."},"sql":{"type":"STRING","description":"Kueri SQL read-only (hanya SELECT / WITH ... SELECT / PRAGMA table_info / EXPLAIN) untuk action='query'."}},"required":["action"]}""",
             ),
+        )
+    }
+    if (includeSyncVm) {
+        add(
             toolDecl(
                 "sandbox_sync_vm",
                 "Sinkronisasi dua arah eksplisit antara Daytona VM dan Virtual Workspace (`pull` menarik tree VM + path tertentu yang melampaui batas 500 file; `push` mengirim perubahan lokal ke VM).",
                 """{"type":"OBJECT","properties":{"direction":{"type":"STRING","enum":["pull","push"]},"paths":{"type":"ARRAY","items":{"type":"STRING"},"description":"Opsional untuk 'pull': daftar path spesifik di VM untuk ditarik langsung bahkan jika repo >500 file."},"dir":{"type":"STRING","description":"Opsional: filter subfolder saat pull."},"force":{"type":"BOOLEAN","description":"Untuk 'push': paksa sinkronisasi penuh."}},"required":["direction"]}""",
             ),
-        ),
-    )
+        )
+    }
 }
 
 internal fun buildWebResearchDeclarations(): List<JSONObject> = listOf(
     toolDecl(
-        "web_search_docs",
-        "Cari dokumentasi library/framework terbaru, API changelog, atau referensi error teknis secara langsung melalui Google Search grounding.",
-        """{"type":"OBJECT","properties":{"query":{"type":"STRING","description":"Kata kunci pencarian dokumentasi/library/error spesifik (mis. 'tailwindcss v4 vite plugin config')."}},"required":["query"]}""",
-    ),
-    toolDecl(
-        "web_fetch_url",
-        "Ambil dan ekstrak teks bersih dari halaman dokumentasi web publik (HTTP/HTTPS) untuk membaca detail API atau contoh kode resmi.",
-        """{"type":"OBJECT","properties":{"url":{"type":"STRING","description":"URL publik http/https yang akan dibaca."},"maxChars":{"type":"INTEGER","description":"Batas karakter per bacaan (500-12000, default 10000)."},"offsetChars":{"type":"INTEGER","description":"Offset karakter awal untuk paginasi halaman panjang (default 0)."}},"required":["url"]}""",
+        "web_research",
+        "Riset web live: `action='search'` untuk mencari dokumentasi library/framework atau referensi error melalui Google Search grounding; `action='fetch'` untuk mengekstrak teks bersih dari halaman dokumentasi URL publik (HTTP/HTTPS).",
+        """{"type":"OBJECT","properties":{"action":{"type":"STRING","enum":["search","fetch"],"description":"'search' untuk mencari dokumentasi live; 'fetch' untuk membaca isi URL publik."},"query":{"type":"STRING","description":"Wajib jika action='search': kata kunci spesifik (mis. 'tailwindcss v4 vite plugin config')."},"url":{"type":"STRING","description":"Wajib jika action='fetch': URL publik http/https."},"maxChars":{"type":"INTEGER","description":"Untuk action='fetch': batas karakter (500-12000, default 10000)."},"offsetChars":{"type":"INTEGER","description":"Untuk action='fetch': offset karakter paginasi (default 0)."}},"required":["action"]}""",
     ),
 )
 
 internal fun buildSubAgentDeclarations(): List<JSONObject> = listOf(
     toolDecl(
         "delegate_subagent",
-        "Delegasikan tugas inspeksi, audit keamanan, perencanaan modul, QA verify, atau implementasi modul terisolasi (`worker_implementer` dengan scopePaths) ke sub-agent spesialis di context window terpisah.",
+        "Delegasikan tugas inspeksi, audit keamanan, perencanaan modul, QA verify, atau implementasi modul terisolasi (`worker_implementer` dengan scopePaths—worker dengan scopePaths terpisah otomatis berjalan paralel!) ke sub-agent spesialis di context window terpisah.",
         """{"type":"OBJECT","properties":{"role":{"type":"STRING","enum":["code_explorer","security_auditor","architect_planner","qa_reviewer","worker_implementer"],"description":"Peran spesialis sub-agent. Role read-only: code_explorer, security_auditor, architect_planner, qa_reviewer. Role tulis terisolasi: worker_implementer (WAJIB isi scopePaths)."},"goal":{"type":"STRING","description":"Tujuan spesifik yang harus diaudit/dianalisis/dikerjakan sub-agent."},"scopePaths":{"type":"ARRAY","items":{"type":"STRING"},"description":"Daftar file/folder prioritas (wajib diisi jika role='worker_implementer')."},"maxRounds":{"type":"INTEGER","description":"Batas putaran eksekusi sub-agent (2-8, default 5)."}},"required":["role","goal"]}""",
     ),
 )

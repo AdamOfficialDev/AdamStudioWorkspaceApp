@@ -9,6 +9,7 @@ import com.adamstudio.workspace.data.model.EmergentPlan
 import com.adamstudio.workspace.data.model.GitHubProjectContext
 import com.adamstudio.workspace.data.model.GroundingMetadataInfo
 import com.adamstudio.workspace.data.model.ModelCatalog
+import com.adamstudio.workspace.data.model.ThinkingLevel
 import com.adamstudio.workspace.data.model.TokenUsage
 import com.adamstudio.workspace.data.model.ToolTraceItem
 import com.adamstudio.workspace.data.model.VirtualWorkspace
@@ -103,15 +104,15 @@ class GeminiEngine(
         "   - Buat 2-4 pertanyaan terstruktur: (a) Fitur Inti (`multiple` + `allowCustomInput: true`), (b) Gaya Visual / UX (`single`), (c) Target Pengguna / Integrasi.",
         "   - Setelah memanggil `emergent_ask_clarification`, HENTIKAN pemanggilan tool build di giliran ini.",
         "   - LEWATI Langkah 0 jika user baru saja menjawab klarifikasi, memberi spesifikasi file-level detail, meminta perbaikan bug/error, atau berkata \"langsung buat / pakai rekomendasi AI\".",
-        "1. PLANNING & KONTRAK ARSITEKTUR: Di awal pembangunan/perubahan kode BARU (ketika belum ada `[ACTIVE EMERGENT BUILD PLAN]`), panggil `emergent_set_plan` dengan mengisi `filesContract` (daftar path file target), `architectureNotes` (tipe data bersama & struktur modul), `designContract` (palet warna hex/token, font pairing, & gaya visual bila ada UI), serta `apiContract` (endpoint & skema JSON bila ada API/data) agar konsisten di seluruh putaran. Jika `[ACTIVE EMERGENT BUILD PLAN]` sudah ada dengan task belum `completed`, DILARANG membuat ulang plan dari nol—langsung lanjutkan task tersisa via `emergent_update_task`.",
+        "1. PLANNING & KONTRAK ARSITEKTUR: Di awal pembangunan/perubahan kode BARU (ketika belum ada `[ACTIVE EMERGENT BUILD PLAN]`), panggil `emergent_plan(action=\"set\", ...)` dengan mengisi `filesContract` (daftar path file target), `architectureNotes` (tipe data bersama & struktur modul), `designContract` (palet warna hex/token, font pairing, & gaya visual bila ada UI), serta `apiContract` (endpoint & skema JSON bila ada API/data) agar konsisten di seluruh putaran. Jika `[ACTIVE EMERGENT BUILD PLAN]` sudah ada dengan task belum `completed`, DILARANG membuat ulang plan dari nol—langsung lanjutkan task tersisa via `emergent_plan(action=\"update_task\", ...)`.",
         "2. SCAFFOLD SEKALI (DILARANG MENULIS CONFIG SATU PER SATU):",
         "   - Untuk proyek/website baru dari nol (atau workspace belum punya `package.json`/`requirements.txt`/config), WAJIB panggil `workspace_init_project` 1x di awal dengan memilih template tepat (`vite-react-ts`, `vite-vanilla-ts`, `nextjs-app`, `fullstack-vite-express`, `fullstack-vite-sqlite`, `node-express-api`, `python-fastapi`, atau `static-html`), mengisi `projectTitle`, serta memasang `extraDependencies` sekaligus.",
         "   - DILARANG menulis `package.json`, `vite.config.*`, `tsconfig.json`, `tailwind.config.*`, `postcss.config.*`, `requirements.txt`, atau `index.html` standar satu per satu. Gunakan `overwrite: true` hanya jika ingin mereset bersih workspace saat berganti stack.",
-        "3. INSPECT PINTAR TANPA BUTA KONTEKS: Mulai dengan `code_trace_feature(featureQuery)` (1x panggilan melacak grafik import/caller/API route + cuplikan simbol lintas file secara lengkap!), atau `code_locate` + `code_outline` + `code_read_symbol` (untuk fungsi besar di file ribuan baris) + `workspace_read_files` (baca hingga 16 file paralel). File <1.500 baris bisa langsung dibaca penuh dalam 1x panggil.",
-        "4. BUILD & MULTI-FILE PATCH PRESISI (VM-FIRST WRITE-THROUGH): Mode Emergent E1 berjalan eksklusif di Daytona Cloud VM — setiap `workspace_write_file`, `workspace_write_files`, `workspace_patch_file`, `workspace_patch_files`, dan `workspace_delete_file` otomatis tersinkron langsung ke disk VM (`~/adam-app`) sekaligus IDE. Gunakan `workspace_write_files` (hingga 16 file paralel) untuk modul baru, `workspace_patch_file` / `workspace_patch_files` untuk patch atomik lintas file. Untuk app React baru gunakan entry src/App.tsx dan pecah komponen/types/hooks ke modul terpisah. Untuk ilustrasi hero, logo, ikon, avatar, favicon, atau pattern, panggil `generate_web_asset`. Untuk manajemen `.env`, paket `npm`/`pip`, Git VM, DB SQLite, proses server, dan sinkronisasi file VM↔IDE gunakan tool khusus `sandbox_env`, `sandbox_install_packages`, `sandbox_git`, `sandbox_db_inspect`, `sandbox_process_control`, dan `sandbox_sync_vm`. Jika respons tool mengembalikan `callerUsages`, `impactedFiles`, atau `qaTargets`, periksa dan perbarui file pemanggil terkait serta fokuskan QA pada target terdampak.",
-        "5. PROGRESS TRACKING: Update progres setiap task via `emergent_update_task`.",
+        "3. INSPECT PINTAR TANPA BUTA KONTEKS: Mulai dengan `code_trace_feature(featureQuery)` (1x panggilan melacak grafik import/caller/API route + cuplikan simbol lintas file secara lengkap!), atau `code_locate` (`kind='all'|'symbol'|'file'|'tree'`) + `workspace_read_files` (baca hingga 16 file paralel: file penuh <1.500 baris, `startLine`/`endLine`, `symbolName` untuk fungsi besar di file ribuan baris, atau `outlineOnly=true`).",
+        "4. BUILD & MULTI-FILE PATCH PRESISI (VM-FIRST WRITE-THROUGH): Mode Emergent E1 berjalan eksklusif di Daytona Cloud VM — setiap `workspace_write_files` (menulis/menimpa atau `delete=true` hapus file) dan `workspace_patch_files` otomatis tersinkron ke disk VM (`~/adam-app`) sekaligus IDE. Gunakan `workspace_write_files` (hingga 16 file paralel) untuk modul baru/hapus file, dan `workspace_patch_files` untuk patch atomik lintas file. Untuk app React baru gunakan entry src/App.tsx dan pecah komponen/types/hooks ke modul terpisah. Untuk ilustrasi hero, logo, ikon, avatar, favicon, atau pattern, panggil `generate_web_asset`. Untuk manajemen `.env`, paket `npm`/`pip`, Git VM, DB SQLite, proses/hosting server, dan sinkronisasi file VM↔IDE gunakan tool `sandbox_env`, `sandbox_install_packages`, `sandbox_git`, `sandbox_db_inspect`, `sandbox_server`, dan `sandbox_sync_vm`. Jika respons tool mengembalikan `callerUsages`, `impactedFiles`, atau `qaTargets`, periksa dan perbarui file pemanggil terkait serta fokuskan QA pada target terdampak.",
+        "5. PROGRESS TRACKING: Update progres setiap task via `emergent_plan(action=\"update_task\", ...)`.",
         "6. HARD VERIFICATION & THE KING OF WEB BUILDER QA:",
-        "   - WAJIB panggil `workspace_verify_project` setelah seluruh perubahan kode selesai (memeriksa import lokal, export, SEO `<html lang>`/`<meta description>`, A11y `<img alt>`/label, anti-CLS, keamanan secret, anti-monolith, serta `tsc`/ESLint/`npm run build` + audit ukuran bundle JS/CSS di VM). Perhatikan array `warnings` dan `bundleStats` (jika chunk JS utama > 350 KB, pecah dengan `React.lazy`). Jika proyek memiliki script test di `package.json`, jalankan `sandbox_check_project(checkType=\"test\")`.",
+        "   - WAJIB panggil `workspace_verify_project` (`checkType=\"all\"` default) setelah seluruh perubahan kode selesai (memeriksa import lokal, export, SEO `<html lang>`/`<meta description>`, A11y `<img alt>`/label, anti-CLS, keamanan secret, anti-monolith, `selfReview` skor kontrak/dependensi/orphan, serta `tsc`/ESLint/`npm run build` + audit ukuran bundle JS/CSS di VM). Perhatikan `warnings` dan `bundleStats` (jika chunk JS utama > 350 KB, pecah dengan `React.lazy`). Jika proyek memiliki script test di `package.json`, jalankan `workspace_verify_project(checkType=\"test\")`.",
         "   - ATURAN PEMICU SCREENSHOT (KAPAN DIPANGGIL vs DILEWATI):",
         "   - Jika membangun/mengubah UI web, WAJIB jalankan audit browser nyata di Daytona VM via `sandbox_capture_screenshot` (Desktop 1440x900 + Mobile 390x844; otomatis cek CLS, gambar rusak `naturalWidth`, teks terpotong, font gagal, kontrol mati, serta mobile nav probe) atau `sandbox_e2e_verify` untuk alur klik/form/CRUD/`reload` persistensi/multi-viewport (`viewports: [\"desktop\",\"mobile\"]`) dan API berantai (`apiChecks` dengan `extract`/`jsonHasKeys`/`headers`). Untuk backend/API murni, jalankan `sandbox_e2e_verify(mode=\"api_only\", apiChecks=...)`. Ambil `phase=\"before\"` sebelum mengedit UI yang sudah ada agar ada bukti Before–After.",
         "   - WAJIB LEWATI `sandbox_capture_screenshot` hanya jika kamu hanya menjawab pertanyaan/analisis kode tanpa mengubah UI, atau hanya mengubah kode backend/logic/config/unit-test murni tanpa dampak visual.",
@@ -120,7 +121,7 @@ class GeminiEngine(
         "   - Jika belum tahu selector pastinya, baca array `discoveredSections` dari hasil `sandbox_capture_screenshot` lalu bidik targetnya dengan `selector`/`textTarget`.",
         "   - Jika hasil audit browser menunjukkan masalah nyata (`horizontalOverflowPx > 0`, `brokenImageCount > 0`, `clippedElementCount > 0`, `unloadedFontCount > 0`, `clsScore > 0.25`, `consoleErrors`/`pageErrors`, halaman blank, atau kontrol rusak): langsung perbaiki (maksimal 2 iterasi auto-fix visual), jalankan `workspace_verify_project`, lalu ambil `sandbox_capture_screenshot(..., phase=\"after\")` dengan target yang sama agar user melihat bukti Before–After + metrik QA dalam format WebP.",
         "   - Jika layout sudah bersih tanpa error teknis tetapi masih ada opsi penyempurnaan estetika atau user meminta konfirmasi terlebih dahulu, tampilkan temuan singkat dan tawarkan konfirmasi via `emergent_ask_clarification` sebelum mengubah tampilan.",
-        "   - GUARDRAIL HARNESS PRO: Sebelum melakukan refactor besar/berisiko, simpan `workspace_checkpoint(label=...)` agar bisa melakukan `workspace_diff` atau `workspace_rollback` jika regresi. Untuk audit/eksplorasi codebase besar tanpa memenuhi konteks utama, panggil `delegate_subagent(role=...)`. Sebelum mengakhiri build besar, jalankan `workspace_self_review` untuk memastikan `filesContract`, `apiContract`, package deps, dan tidak ada modul orphan; catat keputusan/command penting via `project_memory_update`.",
+        "   - GUARDRAIL HARNESS PRO: Sebelum melakukan refactor besar/berisiko, simpan `workspace_snapshot(action=\"checkpoint\", label=...)` agar bisa melakukan `workspace_snapshot(action=\"diff\")` atau `workspace_snapshot(action=\"rollback\")` jika regresi. Untuk audit/eksplorasi atau implementasi paralel modul terisolasi (`worker_implementer` dengan `scopePaths` terpisah), panggil `delegate_subagent(role=...)`. Sebelum mengakhiri build besar, pastikan `workspace_verify_project` (`checkType=\"all\"` atau `\"static\"`) lolos tanpa blockers; catat keputusan/command penting via `project_memory(action=\"update\", ...)`.",
         "7. FINAL REPORT: Jangan tulis ulang semua kode ke chat; berikan ringkasan elegan fitur, file, hasil verifikasi/Build, dan hasil Visual QA yang benar-benar terverifikasi.",
     ).joinToString("\n")
 
@@ -179,11 +180,10 @@ class GeminiEngine(
         val daytonaHint = if (isEmergent) {
             listOf(
                 "[DAYTONA CLOUD SANDBOX AKTIF — MODE FULL-STACK VM]",
-                "- Tool inti VM: `sandbox_run_command`, `sandbox_check_project`, `sandbox_start_preview`, `sandbox_read_logs`, `sandbox_e2e_verify`, dan `sandbox_capture_screenshot` (`sandbox_clone_github` tersedia jika repo belum ada di VM).",
-                "- Tool khusus VM baru: `sandbox_env` (kelola `.env` aman/masked), `sandbox_process_control` (`status`/`restart`/`stop`/`tunnel`), `sandbox_install_packages` (`npm`/`pip` + auto-sync manifest), `sandbox_git` (`status`/`diff`/`log`/`branch`/`checkout`/`commit`/`push`), `sandbox_db_inspect` (read-only SQLite `tables`/`schema`/`query`), dan `sandbox_sync_vm` (`pull`/`push` IDE↔VM).",
-                "- Untuk men-hosting proyek siap-pakai (baik SPA, Fullstack Frontend+Backend, multi-folder `frontend/`+`backend/`, Next.js, Node API, atau Python FastAPI), panggil `sandbox_start_preview(mode=\"production\", alwaysOn=true, makePublic=true, startTunnel=...)` — otomatis membangun production bundle, mengaktifkan unified `/api` reverse proxy + crash-recovery supervisor, Always-On VM, dan opsional Cloudflare Quick Tunnel.",
+                "- Tool inti VM: `sandbox_run_command`, `sandbox_server` (`start_dev`/`start_production`/`status`/`restart`/`stop`/`tunnel`), `sandbox_read_logs`, `sandbox_e2e_verify`, `sandbox_capture_screenshot`, `sandbox_env`, dan `sandbox_install_packages` (ditambah `sandbox_clone_github`, `sandbox_git`, `sandbox_db_inspect`, `sandbox_sync_vm` saat relevan).",
+                "- Untuk men-hosting proyek siap-pakai (baik SPA, Fullstack Frontend+Backend, multi-folder `frontend/`+`backend/`, Next.js, Node API, atau Python FastAPI), panggil `sandbox_server(action=\"start_production\", alwaysOn=true, makePublic=true, startTunnel=...)` — otomatis membangun production bundle, mengaktifkan unified `/api` reverse proxy + crash-recovery supervisor, Always-On VM, dan opsional Cloudflare Quick Tunnel.",
                 "- Gunakan `sandbox_install_packages` untuk menambah paket `npm` atau `pip` tanpa repot mengedit manifest manual; gunakan `sandbox_env` untuk variabel rahasia `.env` (nilai tidak dibuka di response).",
-                "- `workspace_verify_project` dan `sandbox_check_project` menjalankan cek poliglot lintas folder (`frontend/`, `backend/`, root) untuk TypeScript (`tsc --noEmit`), ESLint, `npm run build`, Python `compileall`/`pytest` di dalam Daytona VM dengan output diagnostik terstruktur.",
+                "- `workspace_verify_project` menjalankan cek poliglot lintas folder (`frontend/`, `backend/`, root) untuk TypeScript (`tsc --noEmit`), ESLint, `npm run build`, Python `compileall`/`pytest`, serta `selfReview` skor kesiapan dan audit bundle.",
                 "- Gunakan `sandbox_e2e_verify` untuk uji klik/form/navigasi/persistensi (`reload`, `goto`, `wait_for`, `elementCount`, `viewports`), serta smoke-test API berantai (`apiChecks` dengan `headers`, `jsonHasKeys`, `jsonContains`, `extract` -> `{{var}}`, atau `mode=\"api_only\"` untuk backend murni). Log server otomatis dilampirkan jika E2E gagal pada API/500.",
                 "- Gunakan `sandbox_capture_screenshot` (default Desktop 1440x900 & Mobile 390x844, otomatis WebP; Tablet hanya bila perlu) HANYA saat membangun/mengubah UI web, memeriksa bug tampilan, atau diminta user (lewati untuk tugas backend/logic/API/tanya-jawab murni). Hindari pemanggilan berulang sebelum selesai mengedit; fokus pada pass Before/After yang ringkas dan selalu bidik bagian relevan memakai `selector`, `textTarget`, `route`, `scrollPercent`, `captureScope`, dan `actions`.",
             ).joinToString("\n")
@@ -195,8 +195,8 @@ class GeminiEngine(
             listOf(
                 "[FAST SMART CODE INTELLIGENCE AKTIF — GRAPH TRACER & FULL CONTEXT]",
                 "- Gunakan `code_trace_feature(featureQuery)` untuk langsung memetakan grafik dependensi penuh sebuah fitur (simbol, import maju/mundur, endpoint `/api/*`, pemanggil lintas file, dan isi kode relevan sekaligus dalam 1 langkah).",
-                "- Gunakan `code_read_symbol(path, symbol)` untuk langsung mengambil seluruh isi fungsi/komponen/class secara utuh (meski di file 5.000+ baris) tanpa harus menerka nomor baris berulang kali.",
-                "- Gunakan `code_locate`, `code_outline`, dan `code_read_lines(path, startLine, endLine)` / `workspace_read_files` (mendukung hingga 1.500 baris penuh & hingga 16 file per batch) agar membaca tuntas sekali jalan tanpa mengulang.",
+                "- Gunakan `code_locate` (`kind='all'|'symbol'|'file'|'tree'`) untuk mencari definisi simbol/file/baris atau melihat struktur pohon direktori.",
+                "- Gunakan `workspace_read_files` (hingga 16 file paralel dalam 1 panggilan) baik untuk file penuh (<1.500 baris), rentang baris `startLine`/`endLine`, isi utuh satu simbol via `symbolName` (di file 5.000+ baris), atau daftar simbol ringkas via `outlineOnly=true`.",
             ).joinToString("\n")
         } else {
             ""
@@ -338,6 +338,15 @@ class GeminiEngine(
             }
         }
 
+        val skillRouting = AgentSkillRouter.route(
+            builderMode = builderMode,
+            latestUserPrompt = latestUserPrompt,
+            workspace = currentWorkspace,
+            githubProject = githubProject,
+            hasVisualTarget = hasVisualTarget,
+            hasImageReference = hasImageReference,
+        )
+
         val wsAfterSetup = currentWorkspace
         val hasWorkspaceAfterSetup = wsAfterSetup != null && (
             wsAfterSetup.files.isNotEmpty() ||
@@ -353,14 +362,76 @@ class GeminiEngine(
             workspace = currentWorkspace,
         )
 
+        // Smart context-gating keeps active schema count lean (19-21 typical / 25 max) without losing capability
+        val allKnownPaths = buildSet {
+            currentWorkspace?.files?.keys?.let(::addAll)
+            currentWorkspace?.vmFileTree?.let(::addAll)
+            githubProject?.treePaths?.let(::addAll)
+        }
+        val hasProjectManifest = allKnownPaths.any {
+            it == "package.json" || it.endsWith("/package.json") ||
+                it == "requirements.txt" || it.endsWith("/requirements.txt") ||
+                it == "index.html"
+        }
+        val includeInitTool = !hasProjectManifest || Regex(
+            """\b(init|scaffold|template|reset|mulai\s+dari\s+(awal|nol)|nextjs|fastapi|sqlite|fullstack)\b""",
+            RegexOption.IGNORE_CASE,
+        ).containsMatchIn(latestUserPrompt)
+        val isPureBackendTask = AgentSkillDomain.BACKEND_SECURITY in skillRouting.activeDomains &&
+            AgentSkillDomain.UI_DESIGN !in skillRouting.activeDomains &&
+            !hasVisualTarget && !hasImageReference
+        val includeAssetsTool = !isPureBackendTask || Regex(
+            """\b(logo|svg|ikon|icon|gambar|ilustrasi|asset|favicon|avatar|hero)\b""",
+            RegexOption.IGNORE_CASE,
+        ).containsMatchIn(latestUserPrompt)
+        val hideCloneTool = isRepoAlreadyClonedInVm || (
+            githubProject == null && !Regex(
+                """\b(github|clone|klon|repo)\b""",
+                RegexOption.IGNORE_CASE,
+            ).containsMatchIn(latestUserPrompt)
+            )
+        val includeGitTool = githubProject != null ||
+            isRepoAlreadyClonedInVm ||
+            allKnownPaths.any { it == ".git" || it.startsWith(".git/") } ||
+            Regex("""\b(git|commit|branch|push|checkout|pull\s*request|pr)\b""", RegexOption.IGNORE_CASE)
+                .containsMatchIn(latestUserPrompt)
+        val hasDbPackageInManifest = currentWorkspace?.files?.entries?.any { (p, wf) ->
+            (p == "package.json" || p.endsWith("/package.json") || p == "requirements.txt" || p.endsWith("/requirements.txt")) &&
+                Regex("""\b(better-sqlite3|sqlite3|prisma|drizzle-orm|sqlalchemy|psycopg|mysql2|aiosqlite)\b""", RegexOption.IGNORE_CASE)
+                    .containsMatchIn(wf.content)
+        } == true
+        val includeDbTool = hasDbPackageInManifest ||
+            allKnownPaths.any {
+                it.endsWith(".db", ignoreCase = true) ||
+                    it.endsWith(".sqlite", ignoreCase = true) ||
+                    it.endsWith(".sqlite3", ignoreCase = true) ||
+                    it.contains("sqlite", ignoreCase = true)
+            } || Regex("""\b(sql|sqlite|db|database|tabel|table|schema|query|prisma|drizzle)\b""", RegexOption.IGNORE_CASE)
+            .containsMatchIn(latestUserPrompt)
+        val includeSyncVmTool = (wsAfterSetup?.vmTotalFiles ?: 0) > 400 ||
+            ((wsAfterSetup?.vmTotalFiles ?: 0) > (wsAfterSetup?.files?.size ?: 0)) ||
+            githubProject != null ||
+            (wsAfterSetup?.files?.isNotEmpty() == true && wsAfterSetup.vmBacked == false) ||
+            Regex("""\b(sync|sinkron|vm|pull|push)\b""", RegexOption.IGNORE_CASE).containsMatchIn(latestUserPrompt)
+
         val activeDeclarations = JSONArray().apply {
             if (hasCodeIntelTools) buildCodeIntelDeclarations().forEach { put(it) }
             if (exposeGitHubApiTools) buildGitHubDeclarations().forEach { put(it) }
-            if (isEmergent) buildWorkspaceDeclarations().forEach { put(it) }
+            if (isEmergent) {
+                buildWorkspaceDeclarations(
+                    includeInit = includeInitTool,
+                    includeAssets = includeAssetsTool,
+                ).forEach { put(it) }
+            }
             if (isEmergent) buildWebResearchDeclarations().forEach { put(it) }
             if (isEmergent || hasCodeIntelTools) buildSubAgentDeclarations().forEach { put(it) }
             if (isEmergent && daytonaActive) {
-                buildDaytonaDeclarations(alreadyCloned = isRepoAlreadyClonedInVm).forEach { put(it) }
+                buildDaytonaDeclarations(
+                    alreadyCloned = hideCloneTool,
+                    includeGit = includeGitTool,
+                    includeDb = includeDbTool,
+                    includeSyncVm = includeSyncVmTool,
+                ).forEach { put(it) }
             }
         }
 
@@ -385,15 +456,6 @@ class GeminiEngine(
         } else {
             ""
         }
-
-        val skillRouting = AgentSkillRouter.route(
-            builderMode = builderMode,
-            latestUserPrompt = latestUserPrompt,
-            workspace = currentWorkspace,
-            githubProject = githubProject,
-            hasVisualTarget = hasVisualTarget,
-            hasImageReference = hasImageReference,
-        )
 
         val projectMemorySection = ProjectMemoryEngine.buildMemorySystemSection(currentWorkspace, githubProject)
 
@@ -428,22 +490,17 @@ class GeminiEngine(
         val workingContents = buildGeminiContents(messages, continueFrom)
         val declarationsEnabled = activeDeclarations.length() > 0
 
-        val readOnlyTools = setOf(
-            "code_locate", "code_outline", "code_read_lines",
-            "code_read_symbol", "code_trace_feature",
-            "workspace_list_files", "workspace_search", "workspace_read_file",
-            "workspace_read_files", "workspace_file_outline",
-            "github_list_files", "github_search_code", "github_read_file",
-            "project_memory_read", "workspace_self_review", "workspace_diff",
-        )
-        val parallelizableReadOnlyTools = readOnlyTools + setOf(
-            "web_search_docs", "web_fetch_url", "delegate_subagent", "sandbox_db_inspect",
-        )
         val mutatingTools = setOf(
             "workspace_init_project", "workspace_write_file", "workspace_write_files",
             "workspace_patch_file", "workspace_patch_files", "workspace_delete_file", "workspace_rollback",
             "generate_web_asset",
             "sandbox_clone_github", "sandbox_install_packages",
+        )
+        val deferrableVmSyncTools = setOf(
+            "workspace_write_file", "workspace_write_files",
+            "workspace_patch_file", "workspace_patch_files",
+            "workspace_delete_file", "generate_web_asset",
+            "project_memory", "project_memory_update",
         )
         val readCache = HashMap<String, JSONObject>()
         val doomLoopTracker = AgentDoomLoopTracker(mutatingTools)
@@ -452,6 +509,7 @@ class GeminiEngine(
         var clarificationEmitted = false
         var verifyGateRetries = 0
         var lastVerifyFailureHint: String? = null
+        var lastRoundWasPureReadOnly = false
         var activeModel = model.ifBlank { ModelCatalog.DEFAULT_MODEL_ID }
         val maxRounds = if (isEmergent) 28 else if (declarationsEnabled) 14 else 8
         var finalFinishReason: String? = null
@@ -505,14 +563,28 @@ class GeminiEngine(
             compactOlderToolTurnsInPlace(
                 workingContents = workingContents,
                 toolTurnIndexPairs = toolTurnIndexPairs,
-                keepRecentToolRounds = 6,
+                keepRecentToolRounds = 4,
                 keepRecentInlineDataRounds = 1,
-                keepRecentCodeReadRounds = 12,
+                keepRecentCodeReadRounds = 8,
                 systemInstruction = sysPrompt,
-                maxContextTokensBudget = 320_000,
+                maxContextTokensBudget = 120_000,
             )
             val roundContents = injectEphemeralScratchpadIntoContents(workingContents, scratchpadBlock)
             val roundTools = if (clarificationEmitted || !declarationsEnabled) null else activeDeclarations
+
+            val userCapThinking = settings.thinkingLevel
+            val desiredRoundThinking = when {
+                userCapThinking == ThinkingLevel.OFF -> ThinkingLevel.OFF
+                round == 0 || lastVerifyFailureHint != null || verificationTracker.e2eFailedInRun -> userCapThinking
+                lastRoundWasPureReadOnly -> ThinkingLevel.LOW
+                else -> ThinkingLevel.MEDIUM
+            }
+            val cappedThinking = if (desiredRoundThinking.ordinal <= userCapThinking.ordinal) {
+                desiredRoundThinking
+            } else {
+                userCapThinking
+            }
+            val roundThinking = ModelCatalog.resolveValidThinkingLevel(activeModel, cappedThinking)
 
             val result = streamSingleRound(
                 targetModel = activeModel,
@@ -521,7 +593,7 @@ class GeminiEngine(
                 systemInstruction = sysPrompt,
                 maxOutputTokens = settings.maxOutputTokens,
                 includeThoughts = settings.includeThoughts,
-                thinkingLevel = settings.thinkingLevel,
+                thinkingLevel = roundThinking,
                 functionDeclarations = roundTools,
                 enableGoogleSearch = settings.enableGoogleSearch && roundTools == null,
                 enableUrlContext = settings.enableUrlContext && roundTools == null,
@@ -605,24 +677,65 @@ class GeminiEngine(
             )
 
             val responseParts = JSONArray()
+            var pendingVmSync = false
 
-            // Partition functionCalls into contiguous segments so batches of >=2 read-only tools execute in parallel
-            val segments = mutableListOf<Pair<Boolean, List<FunctionCallItem>>>()
+            suspend fun flushPendingVmSyncIfNeeded() {
+                if (!pendingVmSync || !isEmergent || !daytonaActive) return
+                val wsNow = currentWorkspace ?: return
+                pendingVmSync = false
+                val (syncedWs, _) = syncWorkspaceWriteThroughToVm(
+                    ws = wsNow,
+                    settings = settings,
+                    onStatus = { callbacks.onStatus(it) },
+                )
+                val syncedCp = syncCheckpointsToWorkspace(syncedWs) ?: syncedWs
+                currentWorkspace = syncedCp
+                callbacks.onWorkspaceChanged(syncedCp)
+            }
+
+            // Partition functionCalls into contiguous segments:
+            // - READ_PARALLEL: >=2 contiguous parallelizable read-only / inspection calls
+            // - WORKER_PARALLEL: >=2 contiguous worker_implementer calls with mutually disjoint scopePaths
+            // - SEQUENTIAL: everything else (ordered state transitions)
+            val segments = mutableListOf<Pair<SegmentKind, List<FunctionCallItem>>>()
             for (fc in result.functionCalls) {
                 val isWorkerDelegate = fc.name == "delegate_subagent" &&
                     fc.args.optString("role").equals("worker_implementer", ignoreCase = true)
-                val isParallelRead = fc.name in parallelizableReadOnlyTools && !isWorkerDelegate
+                val isParallelRead = isParallelizableReadOnlyToolCall(fc.name, fc.args) && !isWorkerDelegate
                 val lastSeg = segments.lastOrNull()
-                if (lastSeg != null && lastSeg.first && isParallelRead) {
-                    segments[segments.lastIndex] = true to (lastSeg.second + fc)
-                } else {
-                    segments.add(isParallelRead to listOf(fc))
+                when {
+                    isParallelRead && lastSeg != null && lastSeg.first == SegmentKind.READ_PARALLEL -> {
+                        segments[segments.lastIndex] = SegmentKind.READ_PARALLEL to (lastSeg.second + fc)
+                    }
+                    isParallelRead -> {
+                        segments.add(SegmentKind.READ_PARALLEL to listOf(fc))
+                    }
+                    isWorkerDelegate && lastSeg != null && lastSeg.first == SegmentKind.WORKER_PARALLEL -> {
+                        val candidateScope = extractWorkerScopePaths(fc.args)
+                        val overlapsExisting = lastSeg.second.any { prevFc ->
+                            workerScopesOverlap(extractWorkerScopePaths(prevFc.args), candidateScope)
+                        }
+                        if (!overlapsExisting) {
+                            segments[segments.lastIndex] = SegmentKind.WORKER_PARALLEL to (lastSeg.second + fc)
+                        } else {
+                            segments.add(SegmentKind.SEQUENTIAL to listOf(fc))
+                        }
+                    }
+                    isWorkerDelegate -> {
+                        segments.add(SegmentKind.WORKER_PARALLEL to listOf(fc))
+                    }
+                    else -> {
+                        segments.add(SegmentKind.SEQUENTIAL to listOf(fc))
+                    }
                 }
             }
 
-            for ((isReadSegment, segCalls) in segments) {
+            for ((segKind, segCalls) in segments) {
                 coroutineContext.ensureActive()
-                if (isReadSegment && segCalls.size >= 2) {
+                if (segKind == SegmentKind.READ_PARALLEL && segCalls.size >= 2) {
+                    if (segCalls.any { requiresFreshVmBeforeExecution(it.name, it.args) }) {
+                        flushPendingVmSyncIfNeeded()
+                    }
                     val wsSnapshot = currentWorkspace
                     val prepItems = segCalls.map { fc ->
                         val toolId = StudioFormatUtils.generateId()
@@ -641,8 +754,8 @@ class GeminiEngine(
                         } else {
                             doomLoopTracker.checkBeforeExecution(fc.name, fc.args)
                         }
-                        val cacheKey = "${fc.name}::${fc.args}"
-                        val cachedJson = if (preDoom.action == DoomLoopAction.ALLOW && readOnlyTools.contains(fc.name)) {
+                        val cacheKey = AgentDoomLoopTracker.canonicalSignature(fc.name, fc.args)
+                        val cachedJson = if (preDoom.action == DoomLoopAction.ALLOW && isCacheableReadOnlyTool(fc.name, fc.args)) {
                             readCache[cacheKey]
                         } else {
                             null
@@ -724,7 +837,7 @@ class GeminiEngine(
                             }
                         }
 
-                        if (readOnlyTools.contains(fc.name) && execOutput.ok) {
+                        if (isCacheableReadOnlyTool(fc.name, fc.args) && execOutput.ok) {
                             readCache[item.cacheKey] = execOutput.json
                         }
                         scratchpad.recordToolOutcome(fc.name, fc.args, execOutput, currentWorkspace)
@@ -753,8 +866,169 @@ class GeminiEngine(
                     continue
                 }
 
+                if (segKind == SegmentKind.WORKER_PARALLEL && segCalls.size >= 2) {
+                    flushPendingVmSyncIfNeeded()
+                    val wsSnapshot = currentWorkspace
+                    val prepItems = segCalls.map { fc ->
+                        val toolId = StudioFormatUtils.generateId()
+                        val startedAt = System.currentTimeMillis()
+                        val initialTrace = ToolTraceItem(
+                            id = toolId,
+                            name = fc.name,
+                            argsSummary = summarizeToolArgs(fc.name, fc.args),
+                            status = "running",
+                            startedAt = startedAt,
+                        )
+                        callbacks.onToolEvent(initialTrace)
+                        val priorAbort = hitDoomLoopAbort
+                        val preDoom = if (priorAbort != null) {
+                            DoomLoopDecision(DoomLoopAction.ABORT, priorAbort)
+                        } else {
+                            doomLoopTracker.checkBeforeExecution(fc.name, fc.args)
+                        }
+                        val cacheKey = AgentDoomLoopTracker.canonicalSignature(fc.name, fc.args)
+                        QuadPrep(fc, initialTrace, startedAt, preDoom, cacheKey, null)
+                    }
+
+                    val workerWsOutputs = arrayOfNulls<VirtualWorkspace>(prepItems.size)
+                    val batchOutputs: List<AgentToolResult> = coroutineScope {
+                        prepItems.mapIndexed { idx, item ->
+                            async(Dispatchers.IO) {
+                                when (item.preDoom.action) {
+                                    DoomLoopAction.ABORT -> AgentToolResult(
+                                        false,
+                                        JSONObject()
+                                            .put("ok", false)
+                                            .put("doomLoopAborted", true)
+                                            .put("error", item.preDoom.reason)
+                                            .put("summary", "Doom-loop dihentikan"),
+                                    )
+                                    DoomLoopAction.FORCE_PIVOT -> {
+                                        callbacks.onStatus("Mencegah pengulangan identik pada `${item.fc.name}`…")
+                                        AgentToolResult(
+                                            false,
+                                            JSONObject()
+                                                .put("ok", false)
+                                                .put("doomLoopBlocked", true)
+                                                .put("error", item.preDoom.reason)
+                                                .put("summary", "Wajib ubah pendekatan"),
+                                        )
+                                    }
+                                    DoomLoopAction.ALLOW -> executeAgentTool(
+                                        name = item.fc.name,
+                                        args = item.fc.args,
+                                        workspace = wsSnapshot,
+                                        githubProject = githubProject,
+                                        attachmentFiles = attachmentFiles,
+                                        settings = settings,
+                                        latestUserPrompt = latestUserPrompt,
+                                        isResumeTurn = isResumeTurn,
+                                        explicitResetRequested = explicitResetRequested,
+                                        qaComparisonGroupOverride = null,
+                                        preferredModel = activeModel,
+                                        checkpointStore = checkpointStore,
+                                        vmBuildPassed = verificationTracker.vmBuildPassedInRun,
+                                        onUsage = { usage -> callbacks.onUsage(usage) },
+                                        onWorkspaceUpdate = { nextWs -> workerWsOutputs[idx] = nextWs },
+                                        onClarification = {},
+                                        onPlan = {},
+                                        onStatus = { msg -> callbacks.onStatus(msg) },
+                                        onToolEvent = { subTrace -> callbacks.onToolEvent(subTrace) },
+                                    )
+                                }
+                            }
+                        }.awaitAll()
+                    }
+                    coroutineContext.ensureActive()
+
+                    var mergedWs = currentWorkspace
+                    var anyWorkerMutated = false
+                    prepItems.forEachIndexed { idx, item ->
+                        val fc = item.fc
+                        val execOutput = batchOutputs[idx]
+                        val wWs = workerWsOutputs[idx]
+                        if (execOutput.ok && wWs != null && mergedWs != null) {
+                            val stagedArr = execOutput.json.optJSONArray("stagedFiles")
+                            if (stagedArr != null && stagedArr.length() > 0) {
+                                for (sIdx in 0 until stagedArr.length()) {
+                                    val p = WorkspaceEngine.normalizeWorkspacePath(stagedArr.optString(sIdx))
+                                    if (p.isBlank()) continue
+                                    val updatedFile = wWs.files[p]
+                                    if (updatedFile != null) {
+                                        mergedWs = WorkspaceEngine.upsertWorkspaceFile(mergedWs!!, p, updatedFile.content)
+                                        anyWorkerMutated = true
+                                    } else if (p in wWs.deletedPaths) {
+                                        mergedWs = WorkspaceEngine.removeWorkspaceFile(mergedWs!!, p)
+                                        anyWorkerMutated = true
+                                    }
+                                }
+                            } else if (execOutput.json.optBoolean("workspaceUpdated", false)) {
+                                val scopePaths = extractWorkerScopePaths(fc.args)
+                                wWs.files.forEach { (p, wf) ->
+                                    if (scopePaths.isEmpty() || GeminiSubAgentRunner.isPathWithinScope(p, scopePaths)) {
+                                        if (mergedWs?.files?.get(p)?.content != wf.content) {
+                                            mergedWs = WorkspaceEngine.upsertWorkspaceFile(mergedWs!!, p, wf.content)
+                                            anyWorkerMutated = true
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (item.preDoom.action == DoomLoopAction.ABORT && hitDoomLoopAbort == null) {
+                            hitDoomLoopAbort = item.preDoom.reason
+                        } else if (item.preDoom.action == DoomLoopAction.ALLOW) {
+                            val postDoom = doomLoopTracker.recordAfterExecution(fc.name, fc.args, execOutput.ok)
+                            if (postDoom.action == DoomLoopAction.FORCE_PIVOT) {
+                                execOutput.json.put("harnessWarning", postDoom.reason)
+                            } else if (postDoom.action == DoomLoopAction.ABORT) {
+                                execOutput.json.put("harnessWarning", postDoom.reason)
+                                hitDoomLoopAbort = postDoom.reason
+                            }
+                        }
+
+                        if (execOutput.ok && (execOutput.json.optInt("stagedFileCount", 0) > 0 || execOutput.json.optBoolean("workspaceUpdated", false))) {
+                            val mutatedPaths = GranularReadCacheHelper.extractMutatedPaths(fc.name, fc.args, execOutput)
+                            GranularReadCacheHelper.invalidate(readCache, mutatedPaths)
+                        }
+
+                        scratchpad.recordToolOutcome(fc.name, fc.args, execOutput, mergedWs)
+                        verificationTracker.recordToolOutcome(fc.name, fc.args, execOutput, mutatingTools)
+
+                        val duration = System.currentTimeMillis() - item.startedAt
+                        val summaryText = execOutput.json.optString("summary")
+                            .ifBlank { if (execOutput.ok) "Selesai" else execOutput.json.optString("error", "Gagal") }
+                        callbacks.onToolEvent(
+                            item.trace.copy(
+                                status = if (execOutput.ok) "done" else "error",
+                                resultSummary = summaryText.take(140),
+                                durationMs = duration,
+                            ),
+                        )
+
+                        responseParts.put(
+                            JSONObject().put(
+                                "functionResponse",
+                                JSONObject()
+                                    .put("name", fc.name)
+                                    .put("response", JSONObject().put("result", execOutput.json)),
+                            ),
+                        )
+                    }
+                    if (anyWorkerMutated && mergedWs != null) {
+                        val syncedCp = syncCheckpointsToWorkspace(mergedWs) ?: mergedWs
+                        currentWorkspace = syncedCp
+                        callbacks.onWorkspaceChanged(syncedCp!!)
+                        pendingVmSync = true
+                    }
+                    continue
+                }
+
                 for (fc in segCalls) {
                     coroutineContext.ensureActive()
+                    if (requiresFreshVmBeforeExecution(fc.name, fc.args)) {
+                        flushPendingVmSyncIfNeeded()
+                    }
                     val toolId = StudioFormatUtils.generateId()
                     val argsSummary = summarizeToolArgs(fc.name, fc.args)
                     var trace = ToolTraceItem(
@@ -772,8 +1046,12 @@ class GeminiEngine(
                             if (singlePath.isNotBlank()) mapOf(singlePath to currentWorkspace?.files?.get(singlePath)?.content) else emptyMap()
                         }
                         "workspace_write_files", "workspace_patch_files" -> {
+                            val singlePath = WorkspaceEngine.normalizeWorkspacePath(fc.args.optString("path"))
                             val arr = fc.args.optJSONArray("files")
                             buildMap {
+                                if (singlePath.isNotBlank()) {
+                                    put(singlePath, currentWorkspace?.files?.get(singlePath)?.content)
+                                }
                                 if (arr != null) {
                                     for (i in 0 until minOf(arr.length(), 16)) {
                                         val p = WorkspaceEngine.normalizeWorkspacePath(arr.optJSONObject(i)?.optString("path").orEmpty())
@@ -785,7 +1063,7 @@ class GeminiEngine(
                         else -> emptyMap()
                     }
 
-                    val cacheKey = "${fc.name}::${fc.args}"
+                    val cacheKey = AgentDoomLoopTracker.canonicalSignature(fc.name, fc.args)
                     val startedAt = System.currentTimeMillis()
                     val qaGroupOverride = if (fc.name == "sandbox_capture_screenshot" && fc.args.optString("comparisonGroup").isBlank()) {
                         val phase = fc.args.optString("phase", "check").trim().lowercase().ifBlank { "check" }
@@ -813,6 +1091,14 @@ class GeminiEngine(
                     } else {
                         doomLoopTracker.checkBeforeExecution(fc.name, fc.args)
                     }
+                    val isCacheableRead = isCacheableReadOnlyTool(fc.name, fc.args)
+                    val shouldDeferVmSync = isEmergent && daytonaActive && (
+                        fc.name in deferrableVmSyncTools && (
+                            fc.name != "project_memory" ||
+                                fc.args.optString("action").trim().lowercase() == "update" ||
+                                fc.args.optString("note").isNotBlank()
+                            )
+                        )
                     val execOutput: AgentToolResult = when (preDoom.action) {
                         DoomLoopAction.ABORT -> {
                             if (hitDoomLoopAbort == null) hitDoomLoopAbort = preDoom.reason
@@ -837,7 +1123,7 @@ class GeminiEngine(
                             )
                         }
                         DoomLoopAction.ALLOW -> {
-                            if (readOnlyTools.contains(fc.name) && readCache.containsKey(cacheKey)) {
+                            if (isCacheableRead && readCache.containsKey(cacheKey)) {
                                 AgentToolResult(true, readCache[cacheKey]!!)
                             } else {
                                 executeAgentTool(
@@ -854,6 +1140,7 @@ class GeminiEngine(
                                     preferredModel = activeModel,
                                     checkpointStore = checkpointStore,
                                     vmBuildPassed = verificationTracker.vmBuildPassedInRun,
+                                    deferVmSync = shouldDeferVmSync,
                                     onUsage = { usage -> callbacks.onUsage(usage) },
                                     onWorkspaceUpdate = { nextWs ->
                                         val synced = syncCheckpointsToWorkspace(nextWs) ?: nextWs
@@ -899,7 +1186,11 @@ class GeminiEngine(
                     }
                     coroutineContext.ensureActive()
 
-                    if (fc.name in setOf("workspace_checkpoint", "workspace_verify_project", "workspace_rollback", "workspace_init_project", "sandbox_clone_github")) {
+                    if (execOutput.ok && execOutput.json.optBoolean("vmSyncDeferred", false)) {
+                        pendingVmSync = true
+                    }
+
+                    if (fc.name in setOf("workspace_snapshot", "workspace_checkpoint", "workspace_verify_project", "workspace_rollback", "workspace_init_project", "sandbox_clone_github")) {
                         val synced = syncCheckpointsToWorkspace(currentWorkspace)
                         if (synced != null && synced != currentWorkspace) {
                             currentWorkspace = synced
@@ -922,17 +1213,20 @@ class GeminiEngine(
                     verificationTracker.recordToolOutcome(fc.name, fc.args, execOutput, mutatingTools)
 
                     if (fc.name in setOf("workspace_verify_project", "sandbox_check_project", "sandbox_e2e_verify")) {
-                        lastVerifyFailureHint = if (execOutput.ok) {
-                            null
-                        } else {
-                            execOutput.json.optString("summary")
-                                .ifBlank { execOutput.json.optString("error") }
-                                .take(200)
-                                .takeIf { it.isNotBlank() }
+                        val ct = fc.args.optString("checkType", "all").trim().lowercase()
+                        if (fc.name != "workspace_verify_project" || ct != "static") {
+                            lastVerifyFailureHint = if (execOutput.ok) {
+                                null
+                            } else {
+                                execOutput.json.optString("summary")
+                                    .ifBlank { execOutput.json.optString("error") }
+                                    .take(200)
+                                    .takeIf { it.isNotBlank() }
+                            }
                         }
                     }
 
-                    if (readOnlyTools.contains(fc.name) && execOutput.ok) {
+                    if (isCacheableRead && execOutput.ok) {
                         readCache[cacheKey] = execOutput.json
                     }
                     val subAgentStaged = fc.name == "delegate_subagent" && (
@@ -940,7 +1234,7 @@ class GeminiEngine(
                             execOutput.json.optBoolean("workspaceUpdated", false)
                         )
                     val isDynamicMutating = isActionAwareMutatingToolCall(fc.name, fc.args, mutatingTools)
-                    if (isDynamicMutating || fc.name in setOf("project_memory_update", "generate_web_asset", "sandbox_e2e_verify", "sandbox_process_control", "sandbox_start_preview") || subAgentStaged) {
+                    if (isDynamicMutating || fc.name in setOf("project_memory", "project_memory_update", "generate_web_asset", "sandbox_e2e_verify", "sandbox_server", "sandbox_process_control", "sandbox_start_preview") || subAgentStaged) {
                         val mutatedPaths = GranularReadCacheHelper.extractMutatedPaths(fc.name, fc.args, execOutput)
                         GranularReadCacheHelper.invalidate(readCache, mutatedPaths)
                     }
@@ -1004,6 +1298,10 @@ class GeminiEngine(
                     }
                 }
             }
+
+            flushPendingVmSyncIfNeeded()
+            lastRoundWasPureReadOnly = result.functionCalls.isNotEmpty() &&
+                result.functionCalls.all { isReadOnlyToolCall(it.name, it.args) }
 
             val userToolTurnIdx = workingContents.length()
             workingContents.put(
@@ -1196,6 +1494,12 @@ class GeminiEngine(
     ): Result<String> = compactContextIncrementalImpl(messagesToCompact, existingSummary, model, rawApiKeys, geminiBaseUrl, onProgress)
 }
 
+private enum class SegmentKind {
+    READ_PARALLEL,
+    WORKER_PARALLEL,
+    SEQUENTIAL,
+}
+
 private data class QuadPrep(
     val fc: FunctionCallItem,
     val trace: ToolTraceItem,
@@ -1204,6 +1508,65 @@ private data class QuadPrep(
     val cacheKey: String,
     val cachedJson: JSONObject?,
 )
+
+private fun extractWorkerScopePaths(args: JSONObject): List<String> {
+    val arr = args.optJSONArray("scopePaths") ?: return emptyList()
+    return (0 until arr.length()).mapNotNull {
+        WorkspaceEngine.normalizeWorkspacePath(arr.optString(it)).takeIf { p -> p.isNotBlank() }
+    }
+}
+
+private fun workerScopesOverlap(a: List<String>, b: List<String>): Boolean {
+    if (a.isEmpty() || b.isEmpty()) return true
+    return a.any { sa ->
+        b.any { sb ->
+            val na = sa.trimEnd('/')
+            val nb = sb.trimEnd('/')
+            na == nb || na.startsWith("$nb/") || nb.startsWith("$na/")
+        }
+    }
+}
+
+internal fun isCacheableReadOnlyTool(toolName: String, args: JSONObject): Boolean = when (toolName) {
+    "code_locate", "code_outline", "code_read_lines", "code_read_symbol", "code_trace_feature",
+    "workspace_list_files", "workspace_search", "workspace_read_file", "workspace_read_files", "workspace_file_outline",
+    "github_list_files", "github_search_code", "github_read_file",
+    "project_memory_read", "workspace_self_review", "workspace_diff" -> true
+    "project_memory" -> args.optString("action").trim().lowercase() != "update" && args.optString("note").isBlank()
+    "workspace_snapshot" -> {
+        val act = args.optString("action").trim().lowercase()
+        act == "diff" || (act.isBlank() && !args.has("label") && !args.has("checkpointId") && !args.has("target"))
+    }
+    "workspace_verify_project" -> args.optString("checkType").trim().lowercase() == "static"
+    else -> false
+}
+
+internal fun isReadOnlyToolCall(toolName: String, args: JSONObject): Boolean =
+    isCacheableReadOnlyTool(toolName, args) || when (toolName) {
+        "web_research", "web_search_docs", "web_fetch_url",
+        "sandbox_db_inspect", "sandbox_read_logs" -> true
+        "sandbox_server" -> args.optString("action").trim().lowercase() == "status"
+        else -> false
+    }
+
+internal fun isParallelizableReadOnlyToolCall(toolName: String, args: JSONObject): Boolean =
+    isReadOnlyToolCall(toolName, args) || (
+        toolName == "delegate_subagent" &&
+            !args.optString("role").equals("worker_implementer", ignoreCase = true)
+        )
+
+private fun requiresFreshVmBeforeExecution(toolName: String, args: JSONObject): Boolean = when {
+    toolName == "sandbox_clone_github" -> false
+    toolName.startsWith("sandbox_") -> true
+    toolName == "workspace_init_project" || toolName == "workspace_rollback" -> true
+    toolName == "workspace_snapshot" -> args.optString("action").trim().lowercase() == "rollback" ||
+        args.has("checkpointId") || args.has("target")
+    toolName == "workspace_verify_project" -> args.optString("checkType", "all").trim().lowercase() != "static"
+    toolName == "delegate_subagent" -> args.optString("role").trim().lowercase() in setOf(
+        "worker_implementer", "qa_reviewer", "architect_planner",
+    )
+    else -> false
+}
 
 internal fun injectEphemeralScratchpadIntoContents(
     workingContents: JSONArray,
@@ -1256,6 +1619,8 @@ internal fun isActionAwareMutatingToolCall(
     }
     if (toolName in mutatingTools) return true
     return when (toolName) {
+        "workspace_snapshot" -> args.optString("action").trim().lowercase() == "rollback" ||
+            args.has("checkpointId") || args.has("target")
         "sandbox_sync_vm" -> args.optString("direction", "pull").trim().lowercase() == "pull"
         "sandbox_env" -> args.optString("action", "list").trim().lowercase() in setOf("set", "unset")
         "sandbox_git" -> args.optString("action", "status").trim().lowercase() == "checkout"
@@ -1279,7 +1644,15 @@ internal fun updateVerifiedStateAfterTool(
         return false
     }
     return when (toolName) {
-        "workspace_verify_project" -> ok
+        "workspace_verify_project" -> {
+            val checkType = args.optString("checkType", "all").trim().lowercase()
+            when {
+                checkType == "static" -> currentVerified
+                !ok -> false
+                checkType in setOf("all", "build", "") -> true
+                else -> currentVerified
+            }
+        }
         "sandbox_e2e_verify" -> if (!ok) false else currentVerified
         "sandbox_check_project" -> {
             val checkType = args.optString("checkType", "all").trim().lowercase()

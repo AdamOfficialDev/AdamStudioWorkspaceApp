@@ -495,15 +495,23 @@ class AuditFixesAndFeaturesTest {
     @Test
     fun geminiToolDeclarations_includesSandboxCheckProjectOnlyWhenDaytonaEnabled() {
         val workspaceNames = buildWorkspaceDeclarations().map { it.getString("name") }
+        assertTrue("workspace_verify_project" in workspaceNames)
         assertFalse("sandbox_check_project" in workspaceNames)
 
         val daytonaNames = buildDaytonaDeclarations().map { it.getString("name") }
-        assertTrue("sandbox_check_project" in daytonaNames)
+        assertTrue("sandbox_server" in daytonaNames)
+        assertFalse("sandbox_check_project" in daytonaNames)
 
-        val summary = summarizeToolArgs(
+        val verifySummary = summarizeToolArgs(
+            "workspace_verify_project",
+            JSONObject().put("checkType", "typecheck"),
+        )
+        assertEquals("typecheck", verifySummary)
+
+        val legacySummary = summarizeToolArgs(
             "sandbox_check_project",
             JSONObject().put("checkType", "typecheck"),
         )
-        assertEquals("typecheck", summary)
+        assertEquals("typecheck", legacySummary)
     }
 }

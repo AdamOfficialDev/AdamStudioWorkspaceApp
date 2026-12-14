@@ -787,7 +787,7 @@ object WorkspaceToolHelpers {
             }
         }
         if (allPaths.size > priorityPaths.size) {
-            sb.appendLine("… (+${allPaths.size - priorityPaths.size} file lain; gunakan `code_trace_feature` atau `workspace_list_files`)")
+            sb.appendLine("… (+${allPaths.size - priorityPaths.size} file lain; gunakan `code_trace_feature` atau `code_locate(kind=\"tree\")`)")
         }
         return sb.toString().trim()
     }

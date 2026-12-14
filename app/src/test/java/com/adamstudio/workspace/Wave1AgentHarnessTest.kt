@@ -630,11 +630,17 @@ class Wave1AgentHarnessTest {
         val daytonaNames = buildDaytonaDeclarations().map { it.getString("name") }
         assertTrue("sandbox_read_logs" in daytonaNames)
         assertTrue("sandbox_e2e_verify" in daytonaNames)
-        val webNames = buildWebResearchDeclarations().map { it.getString("name") }
-        assertEquals(listOf("web_search_docs", "web_fetch_url"), webNames)
+        val webDecls = buildWebResearchDeclarations()
+        val webNames = webDecls.map { it.getString("name") }
+        assertEquals(listOf("web_research"), webNames)
+        val webActions = webDecls.first().getJSONObject("parameters").getJSONObject("properties")
+            .getJSONObject("action").getJSONArray("enum").toString()
+        assertTrue(webActions.contains("search"))
+        assertTrue(webActions.contains("fetch"))
 
         assertEquals("dev (80 baris)", summarizeToolArgs("sandbox_read_logs", JSONObject().put("source", "dev").put("lines", 80)))
         assertEquals("/checkout", summarizeToolArgs("sandbox_e2e_verify", JSONObject().put("route", "/checkout")))
+        assertEquals("\"react router v7\"", summarizeToolArgs("web_research", JSONObject().put("action", "search").put("query", "react router v7")))
         assertEquals("\"react router v7\"", summarizeToolArgs("web_search_docs", JSONObject().put("query", "react router v7")))
 
         // 2. Local API path sanitizer blocks traversal and external hosts

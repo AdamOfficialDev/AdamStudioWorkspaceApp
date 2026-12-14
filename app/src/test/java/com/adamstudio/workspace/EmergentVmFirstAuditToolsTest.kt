@@ -10,6 +10,7 @@ import com.adamstudio.workspace.data.remote.GeminiEngine
 import com.adamstudio.workspace.data.remote.GeminiSubAgentRunner
 import com.adamstudio.workspace.data.remote.GitHubClient
 import com.adamstudio.workspace.data.remote.KeyPoolCooldownManager
+import com.adamstudio.workspace.data.remote.buildCodeIntelDeclarations
 import com.adamstudio.workspace.data.remote.buildDaytonaDeclarations
 import com.adamstudio.workspace.data.remote.buildPolyglotVmCheckCommand
 import com.adamstudio.workspace.data.remote.buildWorkspaceDeclarations
@@ -288,26 +289,32 @@ class EmergentVmFirstAuditToolsTest {
 
     @Test
     fun cleanupAndGating_legacyAliasesRemoved_alreadyClonedOmitted_andSixNewToolsDeclared() {
+        val ciDecls = buildCodeIntelDeclarations().map { it.getString("name") }.toSet()
         val wsDecls = buildWorkspaceDeclarations().map { it.getString("name") }.toSet()
-        assertFalse("Legacy workspace_file_outline must not be declared", wsDecls.contains("workspace_file_outline"))
-        assertFalse("Legacy workspace_read_file must not be declared", wsDecls.contains("workspace_read_file"))
-        assertFalse("Legacy workspace_search must not be declared", wsDecls.contains("workspace_search"))
-        assertTrue(wsDecls.contains("workspace_read_files"))
+        assertFalse("Legacy workspace_file_outline must not be declared", wsDecls.contains("workspace_file_outline") || ciDecls.contains("workspace_file_outline"))
+        assertFalse("Legacy workspace_read_file must not be declared", wsDecls.contains("workspace_read_file") || ciDecls.contains("workspace_read_file"))
+        assertFalse("Legacy workspace_search must not be declared", wsDecls.contains("workspace_search") || ciDecls.contains("workspace_search"))
+        assertTrue("workspace_read_files must be in Code Intel declarations", ciDecls.contains("workspace_read_files"))
 
         val notCloned = buildDaytonaDeclarations(alreadyCloned = false).map { it.getString("name") }.toSet()
         assertTrue(notCloned.contains("sandbox_clone_github"))
 
-        val alreadyCloned = buildDaytonaDeclarations(alreadyCloned = true).map { it.getString("name") }.toSet()
+        val alreadyCloned = buildDaytonaDeclarations(
+            alreadyCloned = true,
+            includeGit = true,
+            includeDb = true,
+            includeSyncVm = true,
+        ).map { it.getString("name") }.toSet()
         assertFalse("sandbox_clone_github should be hidden once repo is already cloned in VM", alreadyCloned.contains("sandbox_clone_github"))
-        val expectedSixNew = setOf(
+        val expectedConsolidatedDaytona = setOf(
             "sandbox_env",
-            "sandbox_process_control",
+            "sandbox_server",
             "sandbox_install_packages",
             "sandbox_git",
             "sandbox_db_inspect",
             "sandbox_sync_vm",
         )
-        assertTrue("All 6 new VM tools must be declared: $alreadyCloned", alreadyCloned.containsAll(expectedSixNew))
+        assertTrue("Consolidated VM tools must be declared: $alreadyCloned", alreadyCloned.containsAll(expectedConsolidatedDaytona))
 
         assertTrue(isActionAwareMutatingToolCall("sandbox_sync_vm", JSONObject().put("direction", "pull")))
         assertFalse(isActionAwareMutatingToolCall("sandbox_sync_vm", JSONObject().put("direction", "push")))
@@ -560,7 +567,7 @@ class EmergentVmFirstAuditToolsTest {
         assertFalse(workerNames.contains("github_read_file"))
         assertTrue(workerNames.contains("workspace_write_files"))
         assertTrue(workerNames.contains("workspace_patch_files"))
-        assertTrue(workerNames.contains("workspace_delete_file"))
+        assertFalse("Legacy standalone workspace_delete_file should be consolidated into workspace_write_files(delete=true)", workerNames.contains("workspace_delete_file"))
         assertTrue(workerNames.contains("sandbox_install_packages"))
 
         val batchTargets = GeminiSubAgentRunner.collectWriteTargetPaths(

@@ -15,6 +15,10 @@ import com.adamstudio.workspace.domain.WorkspaceEngine
 import com.adamstudio.workspace.domain.WorkspaceSelfReviewEngine
 import com.adamstudio.workspace.domain.WorkspaceToolHelpers
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -235,7 +239,7 @@ internal fun buildActivePlanSystemSection(
         plan.apiContract?.takeIf { it.isNotBlank() }?.let { api ->
             appendLine("Kontrak API & Data (WAJIB KONSISTEN): $api")
         }
-        appendLine("Daftar Task (pakai `taskId` persis di bawah saat memanggil `emergent_update_task`):")
+        appendLine("Daftar Task (pakai `taskId` persis di bawah saat memanggil `emergent_plan(action=\"update_task\", ...)`):")
         plan.tasks.forEachIndexed { idx, t ->
             val detailSuffix = t.detail?.takeIf { it.isNotBlank() }?.let { " — $it" }.orEmpty()
             appendLine("${idx + 1}. [${t.status}] taskId=\"${t.id}\" | ${t.title}$detailSuffix")
@@ -246,12 +250,12 @@ internal fun buildActivePlanSystemSection(
         if (hasRemaining) {
             appendLine("ATURAN LANJUTAN WAJIB:")
             appendLine("- Tahap yang sudah `[completed]` SUDAH SELESAI dan tersimpan di workspace. JANGAN mengulang atau me-reset task yang sudah `[completed]`.")
-            appendLine("- DILARANG memanggil `emergent_set_plan` untuk membuat blueprint baru dari awal selama task di atas masih berjalan.")
+            appendLine("- DILARANG memanggil `emergent_plan(action=\"set\", ...)` untuk membuat blueprint baru dari awal selama task di atas masih berjalan.")
             if (isResumeTurn) {
-                appendLine("- User sedang meminta MELANJUTKAN sesi sebelumnya: langsung kerjakan task `[in_progress]` atau `[pending]` berikutnya dan update via `emergent_update_task(taskId=\"...\", status=\"...\")`.")
+                appendLine("- User sedang meminta MELANJUTKAN sesi sebelumnya: langsung kerjakan task `[in_progress]` atau `[pending]` berikutnya dan update via `emergent_plan(action=\"update_task\", taskId=\"...\", status=\"...\")`.")
             }
         } else {
-            appendLine("- Jika user meminta modifikasi/fitur tambahan di proyek ini, kamu boleh memanggil `emergent_set_plan` dengan `mode=\"merge\"` agar riwayat tahap sebelumnya tetap terjaga.")
+            appendLine("- Jika user meminta modifikasi/fitur tambahan di proyek ini, kamu boleh memanggil `emergent_plan(action=\"set\", mode=\"merge\", ...)` agar riwayat tahap sebelumnya tetap terjaga.")
         }
     }.trim()
 }
@@ -350,6 +354,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
     preferredModel: String = com.adamstudio.workspace.data.model.ModelCatalog.DEFAULT_FAST_MODEL_ID,
     checkpointStore: WorkspaceCheckpointStore? = null,
     vmBuildPassed: Boolean = false,
+    deferVmSync: Boolean = false,
     onUsage: (TokenUsage) -> Unit = {},
     onWorkspaceUpdate: (VirtualWorkspace) -> Unit,
     onClarification: (EmergentClarification) -> Unit,
@@ -380,6 +385,125 @@ internal suspend fun GeminiEngine.executeAgentTool(
     val ws = workspace ?: WorkspaceEngine.createEmptyWorkspace()
     fun okRes(obj: JSONObject) = AgentToolResult(true, obj)
     fun pairRes(p: Pair<Boolean, JSONObject>) = AgentToolResult(p.first, p.second)
+    fun handleEmergentSetPlan(): AgentToolResult {
+        val stackArr = args.optJSONArray("stack") ?: JSONArray()
+        val stack = (0 until stackArr.length()).mapNotNull { stackArr.optString(it).takeIf { s -> s.isNotBlank() } }
+        val contractArr = args.optJSONArray("filesContract") ?: JSONArray()
+        val filesContract = (0 until contractArr.length())
+            .mapNotNull { WorkspaceEngine.normalizeWorkspacePath(contractArr.optString(it)).takeIf { s -> s.isNotBlank() } }
+            .distinct()
+        val archNotes = args.optString("architectureNotes").trim().ifBlank { null }
+        val designContract = args.optString("designContract").trim().ifBlank { null }
+        val apiContract = args.optString("apiContract").trim().ifBlank { null }
+        val tArr = args.optJSONArray("tasks") ?: JSONArray()
+        val tasks = (0 until tArr.length()).mapNotNull { i ->
+            val t = tArr.optJSONObject(i) ?: return@mapNotNull null
+            EmergentPlanTask(
+                id = t.optString("id", "task-${i + 1}").ifBlank { "task-${i + 1}" },
+                title = t.optString("title", "Step ${i + 1}"),
+                status = normalizeTaskStatus(t.optString("status", "pending")),
+                detail = t.optString("detail").ifBlank { null },
+            )
+        }
+        val incomingTitle = args.optString("title", "Emergent Build Plan")
+        val incomingSummary = args.optString("summary", "")
+        val explicitPlanStatus = args.optString("status", "building").let(::normalizePlanStatus)
+        val modeArg = args.optString("mode").trim().lowercase()
+        val prevPlan = ws.plan
+        val prevHasCompleted = prevPlan != null && prevPlan.tasks.any { it.status == "completed" }
+        val prevHasIncomplete = prevPlan != null && prevPlan.tasks.any { it.status != "completed" }
+        val shouldMergePreserve = prevPlan != null &&
+            !explicitResetRequested &&
+            modeArg != "replace" &&
+            (modeArg == "merge" || (prevHasCompleted && (isResumeTurn || prevHasIncomplete)))
+
+        val plan = if (shouldMergePreserve) {
+            mergePlanPreservingProgress(
+                prevPlan = prevPlan,
+                incomingTitle = incomingTitle,
+                incomingSummary = incomingSummary,
+                incomingStack = stack,
+                incomingFilesContract = filesContract,
+                incomingArchitectureNotes = archNotes,
+                incomingDesignContract = designContract,
+                incomingApiContract = apiContract,
+                incomingTasks = tasks,
+                explicitPlanStatus = explicitPlanStatus,
+                isResumeTurn = isResumeTurn,
+            )
+        } else {
+            val computedStatus = if (tasks.isNotEmpty() && tasks.all { it.status == "completed" }) "ready" else explicitPlanStatus
+            EmergentPlan(
+                title = incomingTitle,
+                summary = incomingSummary,
+                stack = if (stack.isNotEmpty()) stack else listOf("React", "Tailwind CSS"),
+                filesContract = filesContract,
+                architectureNotes = archNotes,
+                designContract = designContract,
+                apiContract = apiContract,
+                tasks = tasks,
+                status = computedStatus,
+                updatedAt = System.currentTimeMillis(),
+            )
+        }
+        onPlan(plan)
+        onWorkspaceUpdate(WorkspaceEngine.updateWorkspacePlan(ws, plan))
+        val respObj = JSONObject()
+            .put("ok", true)
+            .put("summary", if (shouldMergePreserve) "Plan dilanjutkan: ${plan.title}" else "Plan: ${plan.title}")
+        if (shouldMergePreserve) {
+            respObj.put("mergedWithExistingPlan", true)
+            respObj.put(
+                "note",
+                "Progres task yang sudah completed tetap dipertahankan. Gunakan emergent_plan(action=\"update_task\", ...) dengan taskId aktif berikut: ${
+                    plan.tasks.joinToString(", ") { "${it.id}(${it.status})" }
+                }",
+            )
+        }
+        return okRes(respObj)
+    }
+
+    fun handleEmergentUpdateTask(): AgentToolResult {
+        val curPlan = ws.plan ?: return AgentToolResult(false, JSONObject().put("error", "Belum ada plan aktif."))
+        val taskId = args.optString("taskId")
+        val status = normalizeTaskStatus(args.optString("status", "completed"))
+        val detail = args.optString("detail").ifBlank { null }
+        var matchedCount = 0
+        val nextTasks = curPlan.tasks.mapIndexed { idx, t ->
+            if (matchesTaskId(t, idx, taskId)) {
+                matchedCount += 1
+                t.copy(status = status, detail = detail ?: t.detail)
+            } else {
+                t
+            }
+        }
+        if (matchedCount == 0) {
+            val availableIds = curPlan.tasks.joinToString(", ") { "${it.id} (${it.title})" }
+            return AgentToolResult(
+                false,
+                JSONObject()
+                    .put("error", "Task '$taskId' tidak cocok dengan daftar task aktif: $availableIds")
+                    .put("summary", "Task '$taskId' tidak ditemukan"),
+            )
+        }
+        val rawPlanStatus = args.optString("planStatus").trim()
+        val nextPlanStatus = when {
+            rawPlanStatus.isNotBlank() -> normalizePlanStatus(rawPlanStatus)
+            nextTasks.all { it.status == "completed" } -> "ready"
+            nextTasks.any { it.status == "in_progress" } -> "building"
+            nextTasks.any { it.status == "failed" } -> "error"
+            else -> curPlan.status
+        }
+        val nextPlan = curPlan.copy(
+            tasks = nextTasks,
+            status = nextPlanStatus,
+            updatedAt = System.currentTimeMillis(),
+        )
+        onPlan(nextPlan)
+        onWorkspaceUpdate(WorkspaceEngine.updateWorkspacePlan(ws, nextPlan))
+        return okRes(JSONObject().put("ok", true).put("planStatus", nextPlanStatus).put("summary", "$taskId -> $status"))
+    }
+
     return try {
         when (name) {
         "code_locate" -> {
@@ -510,124 +634,20 @@ internal suspend fun GeminiEngine.executeAgentTool(
             )
         }
 
-        "emergent_set_plan" -> {
-            val stackArr = args.optJSONArray("stack") ?: JSONArray()
-            val stack = (0 until stackArr.length()).mapNotNull { stackArr.optString(it).takeIf { s -> s.isNotBlank() } }
-            val contractArr = args.optJSONArray("filesContract") ?: JSONArray()
-            val filesContract = (0 until contractArr.length())
-                .mapNotNull { WorkspaceEngine.normalizeWorkspacePath(contractArr.optString(it)).takeIf { s -> s.isNotBlank() } }
-                .distinct()
-            val archNotes = args.optString("architectureNotes").trim().ifBlank { null }
-            val designContract = args.optString("designContract").trim().ifBlank { null }
-            val apiContract = args.optString("apiContract").trim().ifBlank { null }
-            val tArr = args.optJSONArray("tasks") ?: JSONArray()
-            val tasks = (0 until tArr.length()).mapNotNull { i ->
-                val t = tArr.optJSONObject(i) ?: return@mapNotNull null
-                EmergentPlanTask(
-                    id = t.optString("id", "task-${i + 1}").ifBlank { "task-${i + 1}" },
-                    title = t.optString("title", "Step ${i + 1}"),
-                    status = normalizeTaskStatus(t.optString("status", "pending")),
-                    detail = t.optString("detail").ifBlank { null },
-                )
+        "emergent_plan" -> {
+            val act = args.optString("action").trim().lowercase().ifBlank {
+                if (args.optString("taskId").isNotBlank()) "update_task" else "set"
             }
-            val incomingTitle = args.optString("title", "Emergent Build Plan")
-            val incomingSummary = args.optString("summary", "")
-            val explicitPlanStatus = args.optString("status", "building").let(::normalizePlanStatus)
-            val modeArg = args.optString("mode").trim().lowercase()
-            val prevPlan = ws.plan
-            val prevHasCompleted = prevPlan != null && prevPlan.tasks.any { it.status == "completed" }
-            val prevHasIncomplete = prevPlan != null && prevPlan.tasks.any { it.status != "completed" }
-            val shouldMergePreserve = prevPlan != null &&
-                !explicitResetRequested &&
-                modeArg != "replace" &&
-                (modeArg == "merge" || (prevHasCompleted && (isResumeTurn || prevHasIncomplete)))
-
-            val plan = if (shouldMergePreserve) {
-                mergePlanPreservingProgress(
-                    prevPlan = prevPlan,
-                    incomingTitle = incomingTitle,
-                    incomingSummary = incomingSummary,
-                    incomingStack = stack,
-                    incomingFilesContract = filesContract,
-                    incomingArchitectureNotes = archNotes,
-                    incomingDesignContract = designContract,
-                    incomingApiContract = apiContract,
-                    incomingTasks = tasks,
-                    explicitPlanStatus = explicitPlanStatus,
-                    isResumeTurn = isResumeTurn,
-                )
-            } else {
-                val computedStatus = if (tasks.isNotEmpty() && tasks.all { it.status == "completed" }) "ready" else explicitPlanStatus
-                EmergentPlan(
-                    title = incomingTitle,
-                    summary = incomingSummary,
-                    stack = if (stack.isNotEmpty()) stack else listOf("React", "Tailwind CSS"),
-                    filesContract = filesContract,
-                    architectureNotes = archNotes,
-                    designContract = designContract,
-                    apiContract = apiContract,
-                    tasks = tasks,
-                    status = computedStatus,
-                    updatedAt = System.currentTimeMillis(),
-                )
+            when (act) {
+                "update_task" -> handleEmergentUpdateTask()
+                "set" -> handleEmergentSetPlan()
+                else -> AgentToolResult(false, JSONObject().put("error", "Action emergent_plan tidak dikenal: '$act'. Gunakan 'set' atau 'update_task'."))
             }
-            onPlan(plan)
-            onWorkspaceUpdate(WorkspaceEngine.updateWorkspacePlan(ws, plan))
-            val respObj = JSONObject()
-                .put("ok", true)
-                .put("summary", if (shouldMergePreserve) "Plan dilanjutkan: ${plan.title}" else "Plan: ${plan.title}")
-            if (shouldMergePreserve) {
-                respObj.put("mergedWithExistingPlan", true)
-                respObj.put(
-                    "note",
-                    "Progres task yang sudah completed tetap dipertahankan. Gunakan emergent_update_task dengan taskId aktif berikut: ${
-                        plan.tasks.joinToString(", ") { "${it.id}(${it.status})" }
-                    }",
-                )
-            }
-            okRes(respObj)
         }
 
-        "emergent_update_task" -> {
-            val curPlan = ws.plan ?: return AgentToolResult(false, JSONObject().put("error", "Belum ada plan aktif."))
-            val taskId = args.optString("taskId")
-            val status = normalizeTaskStatus(args.optString("status", "completed"))
-            val detail = args.optString("detail").ifBlank { null }
-            var matchedCount = 0
-            val nextTasks = curPlan.tasks.mapIndexed { idx, t ->
-                if (matchesTaskId(t, idx, taskId)) {
-                    matchedCount += 1
-                    t.copy(status = status, detail = detail ?: t.detail)
-                } else {
-                    t
-                }
-            }
-            if (matchedCount == 0) {
-                val availableIds = curPlan.tasks.joinToString(", ") { "${it.id} (${it.title})" }
-                return AgentToolResult(
-                    false,
-                    JSONObject()
-                        .put("error", "Task '$taskId' tidak cocok dengan daftar task aktif: $availableIds")
-                        .put("summary", "Task '$taskId' tidak ditemukan"),
-                )
-            }
-            val rawPlanStatus = args.optString("planStatus").trim()
-            val nextPlanStatus = when {
-                rawPlanStatus.isNotBlank() -> normalizePlanStatus(rawPlanStatus)
-                nextTasks.all { it.status == "completed" } -> "ready"
-                nextTasks.any { it.status == "in_progress" } -> "building"
-                nextTasks.any { it.status == "failed" } -> "error"
-                else -> curPlan.status
-            }
-            val nextPlan = curPlan.copy(
-                tasks = nextTasks,
-                status = nextPlanStatus,
-                updatedAt = System.currentTimeMillis(),
-            )
-            onPlan(nextPlan)
-            onWorkspaceUpdate(WorkspaceEngine.updateWorkspacePlan(ws, nextPlan))
-            okRes(JSONObject().put("ok", true).put("planStatus", nextPlanStatus).put("summary", "$taskId -> $status"))
-        }
+        "emergent_set_plan" -> handleEmergentSetPlan()
+
+        "emergent_update_task" -> handleEmergentUpdateTask()
 
         "workspace_list_files" -> {
             val dir = WorkspaceEngine.normalizeWorkspacePath(args.optString("dir"))
@@ -669,47 +689,101 @@ internal suspend fun GeminiEngine.executeAgentTool(
         }
 
         "workspace_read_files" -> {
-            val reqArr = args.optJSONArray("files") ?: JSONArray()
-            val outArr = JSONArray()
+            val reqArr = args.optJSONArray("files")?.takeIf { it.length() > 0 } ?: JSONArray().apply {
+                if (args.optString("path").isNotBlank()) put(args)
+            }
             val maxReadBatch = 16
             val maxTotalBatchChars = 180_000
-            var totalCharsRead = 0
+            val validItems = mutableListOf<JSONObject>()
             val skippedPaths = mutableListOf<String>()
             for (i in 0 until reqArr.length()) {
                 val item = reqArr.optJSONObject(i) ?: continue
                 val rawP = item.optString("path")
-                if (i >= maxReadBatch || (totalCharsRead >= maxTotalBatchChars && outArr.length() > 0)) {
-                    if (rawP.isNotBlank()) skippedPaths.add(WorkspaceEngine.normalizeWorkspacePath(rawP).ifBlank { rawP })
-                    continue
+                if (rawP.isBlank()) continue
+                if (validItems.size >= maxReadBatch) {
+                    skippedPaths.add(WorkspaceEngine.normalizeWorkspacePath(rawP).ifBlank { rawP })
+                } else {
+                    validItems.add(item)
                 }
-                val startLine = if (item.has("startLine")) item.optInt("startLine") else null
-                val endLine = if (item.has("endLine")) item.optInt("endLine") else null
-                val remainingChars = (maxTotalBatchChars - totalCharsRead).coerceIn(8_000, 48_000)
-                val (ok, obj) = readLinesUnified(
-                    rawPath = rawP,
-                    startLine = startLine,
-                    endLine = endLine,
-                    ws = ws,
-                    attachmentFiles = attachmentFiles,
-                    githubProject = githubProject,
-                    settings = settings,
-                    maxChars = remainingChars,
-                    maxDefaultLines = 1200,
-                )
+            }
+            val perItemCharCap = if (validItems.size <= 1) 72_000 else (maxTotalBatchChars / validItems.size.coerceAtLeast(1)).coerceIn(12_000, 48_000)
+            val rawResults = coroutineScope {
+                validItems.map { item ->
+                    async(Dispatchers.IO) {
+                        val rawP = item.optString("path")
+                        val outlineOnly = item.optBoolean("outlineOnly", false)
+                        val sym = item.optString("symbolName").trim()
+                        when {
+                            outlineOnly -> outlineFileUnified(
+                                rawPath = rawP,
+                                query = item.optString("query"),
+                                ws = ws,
+                                attachmentFiles = attachmentFiles,
+                                githubProject = githubProject,
+                                settings = settings,
+                            )
+                            sym.isNotBlank() -> readSymbolUnified(
+                                rawPath = rawP,
+                                symbolName = sym,
+                                contextLines = if (item.has("contextLines")) item.optInt("contextLines", 6) else 6,
+                                ws = ws,
+                                attachmentFiles = attachmentFiles,
+                                githubProject = githubProject,
+                                settings = settings,
+                            )
+                            else -> readLinesUnified(
+                                rawPath = rawP,
+                                startLine = if (item.has("startLine")) item.optInt("startLine") else null,
+                                endLine = if (item.has("endLine")) item.optInt("endLine") else null,
+                                ws = ws,
+                                attachmentFiles = attachmentFiles,
+                                githubProject = githubProject,
+                                settings = settings,
+                                maxChars = perItemCharCap,
+                                maxDefaultLines = 1500,
+                            )
+                        }
+                    }
+                }.awaitAll()
+            }
+            if (validItems.size == 1 && rawResults.isNotEmpty() && !rawResults[0].first) {
+                return pairRes(rawResults[0])
+            }
+            val outArr = JSONArray()
+            val errorArr = JSONArray()
+            var totalCharsRead = 0
+            rawResults.forEachIndexed { idx, (ok, obj) ->
+                val rawP = validItems[idx].optString("path")
+                val normP = WorkspaceEngine.normalizeWorkspacePath(rawP).ifBlank { rawP }
                 if (ok) {
-                    totalCharsRead += obj.optString("content").length
-                    outArr.put(obj)
+                    val contentLen = obj.optString("content").length
+                    if (totalCharsRead >= maxTotalBatchChars && outArr.length() > 0) {
+                        skippedPaths.add(normP)
+                    } else {
+                        totalCharsRead += contentLen
+                        outArr.put(obj)
+                    }
+                } else {
+                    errorArr.put(JSONObject().put("path", normP).put("error", obj.optString("error", "Gagal membaca $normP")))
                 }
             }
             val resp = JSONObject()
                 .put("files", outArr)
-                .put("summary", if (skippedPaths.isEmpty()) "Dibaca ${outArr.length()} file" else "Dibaca ${outArr.length()} file (${skippedPaths.size} dilewati: batas batch $maxReadBatch)")
+                .put(
+                    "summary",
+                    when {
+                        skippedPaths.isNotEmpty() -> "Dibaca ${outArr.length()} file (${skippedPaths.size} dilewati: batas batch)"
+                        errorArr.length() > 0 && outArr.length() == 0 -> "Gagal membaca ${errorArr.length()} file"
+                        else -> "Dibaca ${outArr.length()} file"
+                    },
+                )
+            if (errorArr.length() > 0) resp.put("errors", errorArr)
             if (skippedPaths.isNotEmpty()) {
                 resp.put("truncated", true)
                 resp.put("skippedPaths", JSONArray(skippedPaths))
                 resp.put("warning", "Maksimal $maxReadBatch file / ~180k kar. per pemanggilan `workspace_read_files`. Panggil lagi untuk ${skippedPaths.size} file tersisa: ${skippedPaths.joinToString(", ")}")
             }
-            okRes(resp)
+            AgentToolResult(outArr.length() > 0 || validItems.isEmpty(), resp)
         }
 
         "workspace_init_project" -> {
@@ -895,7 +969,11 @@ internal suspend fun GeminiEngine.executeAgentTool(
             val isManualConfigBeforeInit = !ws.files.containsKey("package.json") && !ws.files.containsKey("requirements.txt") &&
                 p in setOf("package.json", "vite.config.ts", "vite.config.js", "tsconfig.json", "tailwind.config.js", "postcss.config.js")
             val rawNextWs = WorkspaceEngine.upsertWorkspaceFile(ws, p, content)
-            val (nextWs, vmSyncWarn) = syncWorkspaceWriteThroughToVm(rawNextWs, settings, onStatus)
+            val (nextWs, vmSyncWarn) = if (deferVmSync) {
+                rawNextWs to null
+            } else {
+                syncWorkspaceWriteThroughToVm(rawNextWs, settings, onStatus)
+            }
             onWorkspaceUpdate(nextWs)
             val impacted = WorkspaceToolHelpers.findFileDependents(nextWs.files, listOf(p))[p].orEmpty()
             val callerRefs = WorkspaceToolHelpers.findDependentUsageLines(nextWs.files, listOf(p))
@@ -905,9 +983,10 @@ internal suspend fun GeminiEngine.executeAgentTool(
                 .put("ok", true)
                 .put("path", p)
                 .put("bytes", content.length)
-                .put("vmSynced", nextWs.vmBacked)
+                .put("vmSynced", if (deferVmSync) false else nextWs.vmBacked)
                 .put("syntaxCheckOk", inlineIssues.isEmpty())
                 .put("summary", if (inlineIssues.isEmpty()) "Write $p" else "Write $p (${inlineIssues.size} catatan sintaks/keamanan)")
+            if (deferVmSync) resp.put("vmSyncDeferred", true)
             if (vmSyncWarn != null) resp.put("vmSyncWarning", vmSyncWarn)
             if (impacted.isNotEmpty()) resp.put("impactedFiles", JSONArray(impacted))
             if (callerRefs.isNotEmpty()) resp.put("callerUsages", JSONArray(callerRefs))
@@ -920,60 +999,89 @@ internal suspend fun GeminiEngine.executeAgentTool(
         }
 
         "workspace_write_files" -> {
-            val arr = args.optJSONArray("files") ?: JSONArray()
+            val arr = args.optJSONArray("files")?.takeIf { it.length() > 0 } ?: JSONArray().apply {
+                if (args.optString("path").isNotBlank()) put(args)
+            }
             if (arr.length() == 0) {
                 return AgentToolResult(false, JSONObject().put("error", "Parameter 'files' tidak boleh kosong."))
             }
             val wasUninitialized = !ws.files.containsKey("package.json") && !ws.files.containsKey("requirements.txt")
             var nextWs = ws
             val writtenPaths = mutableListOf<String>()
+            val deletedPathsList = mutableListOf<String>()
+            val touchedPaths = mutableListOf<String>()
             val skippedPaths = mutableListOf<String>()
             val inlineWarnings = mutableListOf<String>()
+            val impactedBeforeDelete = linkedSetOf<String>()
             val detailsArr = JSONArray()
             val maxWriteBatch = 16
             for (i in 0 until arr.length()) {
                 val item = arr.optJSONObject(i) ?: continue
                 val p = WorkspaceEngine.normalizeWorkspacePath(item.optString("path"))
                 if (p.isBlank()) continue
-                if (writtenPaths.size >= maxWriteBatch) {
+                if (touchedPaths.size >= maxWriteBatch) {
                     skippedPaths.add(p)
                     continue
                 }
-                val content = item.optString("content")
-                nextWs = WorkspaceEngine.upsertWorkspaceFile(nextWs, p, content)
-                writtenPaths.add(p)
-                inlineWarnings.addAll(WorkspaceToolHelpers.checkSingleFileInlineSanity(p, content))
-                detailsArr.put(
-                    JSONObject()
-                        .put("path", p)
-                        .put("bytes", content.length)
-                        .put("lines", content.count { it == '\n' } + 1),
-                )
+                val isDelete = item.optBoolean("delete", false)
+                if (isDelete) {
+                    impactedBeforeDelete.addAll(WorkspaceToolHelpers.findFileDependents(nextWs.files, listOf(p))[p].orEmpty())
+                    nextWs = WorkspaceEngine.removeWorkspaceFile(nextWs, p)
+                    deletedPathsList.add(p)
+                    touchedPaths.add(p)
+                    detailsArr.put(
+                        JSONObject()
+                            .put("path", p)
+                            .put("deleted", true),
+                    )
+                } else {
+                    val content = item.optString("content")
+                    nextWs = WorkspaceEngine.upsertWorkspaceFile(nextWs, p, content)
+                    writtenPaths.add(p)
+                    touchedPaths.add(p)
+                    inlineWarnings.addAll(WorkspaceToolHelpers.checkSingleFileInlineSanity(p, content))
+                    detailsArr.put(
+                        JSONObject()
+                            .put("path", p)
+                            .put("bytes", content.length)
+                            .put("lines", content.count { it == '\n' } + 1),
+                    )
+                }
             }
-            if (writtenPaths.isEmpty()) {
+            if (touchedPaths.isEmpty()) {
                 return AgentToolResult(false, JSONObject().put("error", "Tidak ada path file yang valid di 'files'."))
             }
-            val (syncedBatchWs, vmSyncWarn) = syncWorkspaceWriteThroughToVm(nextWs, settings, onStatus)
+            val (syncedBatchWs, vmSyncWarn) = if (deferVmSync) {
+                nextWs to null
+            } else {
+                syncWorkspaceWriteThroughToVm(nextWs, settings, onStatus)
+            }
             nextWs = syncedBatchWs
             onWorkspaceUpdate(nextWs)
-            val impactedMap = WorkspaceToolHelpers.findFileDependents(nextWs.files, writtenPaths)
-            val allImpacted = impactedMap.values.flatten().filterNot { it in writtenPaths }.distinct()
-            val callerRefs = WorkspaceToolHelpers.findDependentUsageLines(nextWs.files, writtenPaths)
-            val qaTargets = WorkspaceToolHelpers.deriveDiffAwareQaTargets(writtenPaths, nextWs.files)
+            val impactedMap = if (writtenPaths.isNotEmpty()) WorkspaceToolHelpers.findFileDependents(nextWs.files, writtenPaths) else emptyMap()
+            val allImpacted = (impactedMap.values.flatten() + impactedBeforeDelete).filterNot { it in touchedPaths }.distinct()
+            val callerRefs = if (writtenPaths.isNotEmpty()) WorkspaceToolHelpers.findDependentUsageLines(nextWs.files, writtenPaths) else emptyList()
+            val qaTargets = if (writtenPaths.isNotEmpty()) WorkspaceToolHelpers.deriveDiffAwareQaTargets(writtenPaths, nextWs.files) else emptyList()
+            val batchDesc = when {
+                writtenPaths.isNotEmpty() && deletedPathsList.isNotEmpty() ->
+                    "Batch write ${writtenPaths.size} + delete ${deletedPathsList.size} file"
+                deletedPathsList.isNotEmpty() ->
+                    "Deleted ${deletedPathsList.size} file (${deletedPathsList.joinToString(", ").take(70)})"
+                else ->
+                    "Batch write ${writtenPaths.size} file (${writtenPaths.joinToString(", ").take(70)})"
+            }
             val resp = JSONObject()
                 .put("ok", true)
                 .put("written", detailsArr)
-                .put("count", writtenPaths.size)
-                .put("vmSynced", nextWs.vmBacked)
+                .put("count", touchedPaths.size)
+                .put("vmSynced", if (deferVmSync) false else nextWs.vmBacked)
                 .put("syntaxCheckOk", inlineWarnings.isEmpty())
                 .put(
                     "summary",
-                    if (skippedPaths.isEmpty()) {
-                        "Batch write ${writtenPaths.size} file (${writtenPaths.joinToString(", ").take(70)})"
-                    } else {
-                        "Batch write ${writtenPaths.size} file (${skippedPaths.size} file dilewati >$maxWriteBatch)"
-                    },
+                    if (skippedPaths.isEmpty()) batchDesc else "$batchDesc (${skippedPaths.size} dilewati >$maxWriteBatch)",
                 )
+            if (deletedPathsList.isNotEmpty()) resp.put("deletedPaths", JSONArray(deletedPathsList))
+            if (deferVmSync) resp.put("vmSyncDeferred", true)
             if (vmSyncWarn != null) resp.put("vmSyncWarning", vmSyncWarn)
             if (allImpacted.isNotEmpty()) resp.put("impactedFiles", JSONArray(allImpacted))
             if (callerRefs.isNotEmpty()) resp.put("callerUsages", JSONArray(callerRefs))
@@ -987,7 +1095,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
             if (skippedPaths.isNotEmpty()) {
                 resp.put("truncated", true)
                 resp.put("skippedPaths", JSONArray(skippedPaths))
-                resp.put("warning", "Hanya $maxWriteBatch file pertama yang ditulis. WAJIB panggil `workspace_write_files` lagi untuk file tersisa: ${skippedPaths.joinToString(", ")}")
+                resp.put("warning", "Hanya $maxWriteBatch file pertama yang diproses. WAJIB panggil `workspace_write_files` lagi untuk file tersisa: ${skippedPaths.joinToString(", ")}")
             }
             okRes(resp)
         }
@@ -1032,7 +1140,11 @@ internal suspend fun GeminiEngine.executeAgentTool(
             res.fold(
                 onSuccess = { nextContent ->
                     val rawNextWs = WorkspaceEngine.upsertWorkspaceFile(ws, p, nextContent)
-                    val (nextWs, vmSyncWarn) = syncWorkspaceWriteThroughToVm(rawNextWs, settings, onStatus)
+                    val (nextWs, vmSyncWarn) = if (deferVmSync) {
+                        rawNextWs to null
+                    } else {
+                        syncWorkspaceWriteThroughToVm(rawNextWs, settings, onStatus)
+                    }
                     onWorkspaceUpdate(nextWs)
                     val impacted = WorkspaceToolHelpers.findFileDependents(nextWs.files, listOf(p))[p].orEmpty()
                     val callerRefs = WorkspaceToolHelpers.findDependentUsageLines(nextWs.files, listOf(p))
@@ -1042,9 +1154,10 @@ internal suspend fun GeminiEngine.executeAgentTool(
                     val resp = JSONObject()
                         .put("ok", true)
                         .put("path", p)
-                        .put("vmSynced", nextWs.vmBacked)
+                        .put("vmSynced", if (deferVmSync) false else nextWs.vmBacked)
                         .put("syntaxCheckOk", inlineIssues.isEmpty())
                         .put("summary", if (inlineIssues.isEmpty()) "Patched $p$hunkLabel" else "Patched $p$hunkLabel (${inlineIssues.size} catatan sintaks)")
+                    if (deferVmSync) resp.put("vmSyncDeferred", true)
                     if (vmSyncWarn != null) resp.put("vmSyncWarning", vmSyncWarn)
                     if (impacted.isNotEmpty()) resp.put("impactedFiles", JSONArray(impacted))
                     if (callerRefs.isNotEmpty()) resp.put("callerUsages", JSONArray(callerRefs))
@@ -1059,7 +1172,9 @@ internal suspend fun GeminiEngine.executeAgentTool(
         }
 
         "workspace_patch_files" -> {
-            val arr = args.optJSONArray("files") ?: JSONArray()
+            val arr = args.optJSONArray("files")?.takeIf { it.length() > 0 } ?: JSONArray().apply {
+                if (args.optString("path").isNotBlank()) put(args)
+            }
             if (arr.length() == 0) {
                 return AgentToolResult(false, JSONObject().put("error", "Parameter 'files' tidak boleh kosong."))
             }
@@ -1146,7 +1261,11 @@ internal suspend fun GeminiEngine.executeAgentTool(
             }
 
             val rawNextWs = WorkspaceEngine.mergeWorkspaceFiles(ws, stagedEntries)
-            val (nextWs, vmSyncWarn) = syncWorkspaceWriteThroughToVm(rawNextWs, settings, onStatus)
+            val (nextWs, vmSyncWarn) = if (deferVmSync) {
+                rawNextWs to null
+            } else {
+                syncWorkspaceWriteThroughToVm(rawNextWs, settings, onStatus)
+            }
             onWorkspaceUpdate(nextWs)
             val patchedPaths = stagedEntries.map { it.first }.distinct()
             val impactedMap = WorkspaceToolHelpers.findFileDependents(nextWs.files, patchedPaths)
@@ -1157,7 +1276,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
                 .put("ok", true)
                 .put("patched", detailsArr)
                 .put("count", patchedPaths.size)
-                .put("vmSynced", nextWs.vmBacked)
+                .put("vmSynced", if (deferVmSync) false else nextWs.vmBacked)
                 .put("syntaxCheckOk", inlineWarnings.isEmpty())
                 .put(
                     "summary",
@@ -1167,6 +1286,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
                         "Batch patch ${patchedPaths.size} file (${skippedPaths.size} dilewati >$maxPatchBatch)"
                     },
                 )
+            if (deferVmSync) resp.put("vmSyncDeferred", true)
             if (vmSyncWarn != null) resp.put("vmSyncWarning", vmSyncWarn)
             if (allImpacted.isNotEmpty()) resp.put("impactedFiles", JSONArray(allImpacted))
             if (callerRefs.isNotEmpty()) resp.put("callerUsages", JSONArray(callerRefs))
@@ -1184,19 +1304,43 @@ internal suspend fun GeminiEngine.executeAgentTool(
             val p = WorkspaceEngine.normalizeWorkspacePath(args.optString("path"))
             val impactedBeforeDelete = WorkspaceToolHelpers.findFileDependents(ws.files, listOf(p))[p].orEmpty()
             val rawNextWs = WorkspaceEngine.removeWorkspaceFile(ws, p)
-            val (nextWs, vmSyncWarn) = syncWorkspaceWriteThroughToVm(rawNextWs, settings, onStatus)
+            val (nextWs, vmSyncWarn) = if (deferVmSync) {
+                rawNextWs to null
+            } else {
+                syncWorkspaceWriteThroughToVm(rawNextWs, settings, onStatus)
+            }
             onWorkspaceUpdate(nextWs)
             val resp = JSONObject()
                 .put("ok", true)
                 .put("path", p)
-                .put("vmSynced", nextWs.vmBacked)
+                .put("vmSynced", if (deferVmSync) false else nextWs.vmBacked)
                 .put("summary", "Deleted $p")
+            if (deferVmSync) resp.put("vmSyncDeferred", true)
             if (vmSyncWarn != null) resp.put("vmSyncWarning", vmSyncWarn)
             if (impactedBeforeDelete.isNotEmpty()) resp.put("impactedFiles", JSONArray(impactedBeforeDelete))
             okRes(resp)
         }
 
         "workspace_verify_project" -> {
+            val checkType = args.optString("checkType", "all").trim().lowercase().ifBlank { "all" }
+            val rawSubdir = args.optString("subdir", "").trim()
+            val customCmd = args.optString("command", "").trim()
+            if (checkType == "static") {
+                val report = WorkspaceSelfReviewEngine.analyze(
+                    ws = ws,
+                    vmBuildPassed = vmBuildPassed,
+                )
+                return AgentToolResult(report.ok, report.toJson())
+            }
+            if (checkType in setOf("typecheck", "lint", "build", "test") || rawSubdir.isNotBlank() || customCmd.isNotBlank()) {
+                return runSandboxCheckProject(
+                    args = args,
+                    ws = ws,
+                    settings = settings,
+                    onWorkspaceUpdate = onWorkspaceUpdate,
+                    onStatus = onStatus,
+                )
+            }
             if (settings.daytonaApiKey.isBlank()) {
                 return AgentToolResult(
                     false,
@@ -1433,6 +1577,40 @@ internal suspend fun GeminiEngine.executeAgentTool(
             okRes(JSONObject().put("results", JSONArray(results)).put("summary", "${results.size} hasil"))
         }
 
+        "web_research" -> {
+            val act = args.optString("action").trim().lowercase().ifBlank {
+                if (args.optString("url").isNotBlank()) "fetch" else "search"
+            }
+            when (act) {
+                "fetch" -> {
+                    val rawUrl = args.optString("url").trim()
+                    val maxChars = args.optInt("maxChars", 10_000)
+                    val offsetChars = args.optInt("offsetChars", 0)
+                    onStatus("Membaca halaman dokumentasi: ${rawUrl.take(48)}…")
+                    GeminiWebResearchTools.fetchUrlCleanText(
+                        rawUrl = rawUrl,
+                        maxChars = maxChars,
+                        offsetChars = offsetChars,
+                        httpClient = quickClient,
+                        activeCalls = activeCalls,
+                    )
+                }
+                "search" -> {
+                    val query = args.optString("query").trim()
+                    onStatus("Mencari dokumentasi live: ${query.take(45)}…")
+                    GeminiWebResearchTools.searchDocsWithGrounding(
+                        query = query,
+                        preferredModel = preferredModel,
+                        settings = settings,
+                        keyPoolManager = keyPoolManager,
+                        httpClient = quickClient,
+                        activeCalls = activeCalls,
+                    )
+                }
+                else -> AgentToolResult(false, JSONObject().put("error", "Action web_research tidak dikenal: '$act'. Gunakan 'search' atau 'fetch'."))
+            }
+        }
+
         "web_search_docs" -> {
             val query = args.optString("query").trim()
             onStatus("Mencari dokumentasi live: ${query.take(45)}…")
@@ -1483,6 +1661,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
                 preferredModel = preferredModel,
                 checkpointStore = checkpointStore,
                 vmBuildPassed = vmBuildPassed,
+                deferVmSync = deferVmSync,
                 onWorkspaceUpdate = onWorkspaceUpdate,
                 onUsage = onUsage,
                 onStatus = onStatus,
