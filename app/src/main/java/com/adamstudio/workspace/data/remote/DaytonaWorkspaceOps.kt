@@ -256,7 +256,7 @@ internal suspend fun DaytonaClient.syncFilesImpl(
                 "mkdir -p \"$appDir\"",
                 "NEW_PID=\"\$(printf '%s' '$pidB64' | base64 -d)\"",
                 "OLD_PID=\"\$(cat \"$appDir/.adam-project-id\" 2>/dev/null || echo '')\"",
-                "if [ -n \"\$OLD_PID\" ] && [ \"\$OLD_PID\" != \"\$NEW_PID\" ]; then find \"$appDir\" -mindepth 1 -maxdepth 1 ! -name 'node_modules' -exec rm -rf {} +; fi",
+                "if [ -n \"\$OLD_PID\" ] && [ \"\$OLD_PID\" != \"\$NEW_PID\" ]; then find \"$appDir\" -mindepth 1 -maxdepth 1 ! -name 'node_modules' -exec rm -rf {} +; rm -rf \"$appDir/node_modules/.vite\"; fi",
                 "printf '%s' \"\$NEW_PID\" > \"$appDir/.adam-project-id\"",
             ).joinToString(" && ")
         } else {
@@ -473,25 +473,48 @@ internal suspend fun DaytonaClient.deployAndPreviewImpl(
             val srcSignature = contentSha256Hex(
                 files.sortedBy { it.first }.joinToString("\n") { "${it.first}:${contentSha256Hex(it.second)}" }
             )
+            val fePkgPath = if (spec.frontendDir == ".") "package.json" else "${spec.frontendDir}/package.json"
+            val fePkgContent = files.firstOrNull { it.first.replace('\\', '/').trimStart('/') == fePkgPath }?.second.orEmpty()
+            val feBuildScript = runCatching {
+                JSONObject(fePkgContent).optJSONObject("scripts")?.optString("build").orEmpty().trim()
+            }.getOrDefault("")
+            val hasCustomNonViteBuild = feBuildScript.isNotBlank() &&
+                !Regex("""\bvite\b""", RegexOption.IGNORE_CASE).containsMatchIn(feBuildScript)
+            val runBuildBranch = if (hasCustomNonViteBuild) {
+                "npm run build 2>&1"
+            } else {
+                """
+if [ ! -f ./node_modules/vite/bin/vite.js ] && [ ! -f ../node_modules/vite/bin/vite.js ]; then
+  NODE_ENV=development npm install --no-save --include=dev --no-audit --no-fund --legacy-peer-deps vite@^5.4.14 2>&1 || true
+fi
+if [ -x ./node_modules/.bin/vite ]; then
+  ./node_modules/.bin/vite build --logLevel warn 2>&1
+elif [ -f ./node_modules/vite/bin/vite.js ]; then
+  node ./node_modules/vite/bin/vite.js build --logLevel warn 2>&1
+elif [ -x ../node_modules/.bin/vite ]; then
+  ../node_modules/.bin/vite build --logLevel warn 2>&1
+elif [ -f ../node_modules/vite/bin/vite.js ]; then
+  node ../node_modules/vite/bin/vite.js build --logLevel warn 2>&1
+else
+  npx --yes vite@^5.4.14 build --logLevel warn 2>&1
+fi
+""".trimIndent()
+            }
             val buildCmd = """
 $pathBootstrap
-cd $feDirExpr
+unset NPM_CONFIG_PRODUCTION npm_config_production NPM_CONFIG_OMIT npm_config_omit
+export npm_config_update_notifier=false
+cd $feDirExpr || exit 1
 OLD_DIST_HASH="$(cat .adam-dist-hash 2>/dev/null || echo '')"
 if [ -f dist/index.html ] && [ "${'$'}OLD_DIST_HASH" = "$srcSignature" ]; then
   echo "__ADAM_VITE_PREVIEW__ (cache valid)"
   exit 0
 fi
-if [ -x ./node_modules/.bin/vite ]; then
-  ./node_modules/.bin/vite build --logLevel warn 2>&1
-else
-  npx --yes vite build --logLevel warn 2>&1
-fi
+$runBuildBranch
 BUILD_EC=${'$'}?
 if [ "${'$'}BUILD_EC" -eq 0 ]; then
   printf '%s' "$srcSignature" > .adam-dist-hash
   echo "__ADAM_VITE_PREVIEW__"
-else
-  echo "__ADAM_VITE_DEV_FALLBACK__"
 fi
 """.trimIndent()
             val buildRes = execCommand(sbId, tb, buildCmd, timeoutSec = 120, apiKey = apiKey, apiUrl = apiUrl)
@@ -500,7 +523,23 @@ fi
                 usePreviewBundleServer = true
                 buildNote = "Mode Fast Bundle (vite build + preview)"
             } else {
-                buildNote = "Vite build fallback ke dev server:\n${buildRes.output.takeLast(600)}"
+                val cleanedLines = buildRes.output
+                    .lineSequence()
+                    .map { it.trimEnd() }
+                    .filter { line ->
+                        val trimmed = line.trim()
+                        trimmed.isNotEmpty() &&
+                            !trimmed.startsWith("npm notice", ignoreCase = true) &&
+                            trimmed != "__ADAM_VITE_DEV_FALLBACK__" &&
+                            trimmed != "__ADAM_VITE_PREVIEW__"
+                    }
+                    .toList()
+                val conciseSummary = cleanedLines.take(8).joinToString("\n").take(500)
+                buildNote = if (conciseSummary.isNotBlank()) {
+                    "Fast Bundle dilewati (beralih ke Live Dev Server):\n$conciseSummary"
+                } else {
+                    "Fast Bundle dilewati — menjalankan Live Dev Server."
+                }
             }
         }
 
@@ -522,13 +561,15 @@ fi
             ""
         }
 
-        val vitePreviewNodeRunner = "import { pathToFileURL } from 'node:url'; import path from 'node:path'; " +
-            "const { preview } = await import(pathToFileURL(path.resolve('node_modules/vite/dist/node/index.js')).href); " +
+        val vitePreviewNodeRunner = "import { pathToFileURL } from 'node:url'; import path from 'node:path'; import fs from 'node:fs'; " +
+            "const viteMod = fs.existsSync('node_modules/vite/dist/node/index.js') ? 'node_modules/vite/dist/node/index.js' : '../node_modules/vite/dist/node/index.js'; " +
+            "const { preview } = await import(pathToFileURL(path.resolve(viteMod)).href); " +
             "const s = await preview({ preview: { host: '0.0.0.0', port: $port, strictPort: true, allowedHosts: true } }); " +
             "s.printUrls?.(); console.log('Preview ready on :$port');"
 
-        val viteDevNodeRunner = "import { pathToFileURL } from 'node:url'; import path from 'node:path'; " +
-            "const { createServer } = await import(pathToFileURL(path.resolve('node_modules/vite/dist/node/index.js')).href); " +
+        val viteDevNodeRunner = "import { pathToFileURL } from 'node:url'; import path from 'node:path'; import fs from 'node:fs'; " +
+            "const viteMod = fs.existsSync('node_modules/vite/dist/node/index.js') ? 'node_modules/vite/dist/node/index.js' : '../node_modules/vite/dist/node/index.js'; " +
+            "const { createServer } = await import(pathToFileURL(path.resolve(viteMod)).href); " +
             "const s = await createServer({ server: { host: '0.0.0.0', port: $port, strictPort: true, allowedHosts: true, $defaultViteProxySnippet} }); " +
             "await s.listen(); s.printUrls?.();"
 
@@ -553,10 +594,13 @@ fi
                 }
             }
         }
-        val feDevCmd = "cd $feDirExpr && export API_PORT=$apiPort BACKEND_PORT=$apiPort && " +
-            "if [ -f ./node_modules/vite/dist/node/index.js ]; then exec node --input-type=module -e ${shellQuote(viteDevNodeRunner)}; " +
+        val feDevCmd = "cd $feDirExpr && export npm_config_update_notifier=false && export API_PORT=$apiPort BACKEND_PORT=$apiPort && " +
+            "if [ -f ./node_modules/vite/dist/node/index.js ] || [ -f ../node_modules/vite/dist/node/index.js ]; then exec node --input-type=module -e ${shellQuote(viteDevNodeRunner)}; " +
             "elif [ -x ./node_modules/.bin/vite ]; then exec ./node_modules/.bin/vite --host 0.0.0.0 --port $port --strictPort; " +
-            "else exec npx --yes vite --host 0.0.0.0 --port $port; fi"
+            "elif [ -f ./node_modules/vite/bin/vite.js ]; then exec node ./node_modules/vite/bin/vite.js --host 0.0.0.0 --port $port --strictPort; " +
+            "elif [ -x ../node_modules/.bin/vite ]; then exec ../node_modules/.bin/vite --host 0.0.0.0 --port $port --strictPort; " +
+            "elif [ -f ../node_modules/vite/bin/vite.js ]; then exec node ../node_modules/vite/bin/vite.js --host 0.0.0.0 --port $port --strictPort; " +
+            "else exec npx --yes vite@^5.4.14 --host 0.0.0.0 --port $port; fi"
 
         val rawRunExpr = when (spec.topology) {
             WorkspaceRuntimeTopology.PYTHON_FASTAPI -> {
@@ -567,14 +611,22 @@ fi
             WorkspaceRuntimeTopology.STATIC ->
                 "if command -v python3 >/dev/null 2>&1; then exec python3 -m http.server $port --bind 0.0.0.0; else exec npx -y serve -l tcp://0.0.0.0:$port .; fi"
             WorkspaceRuntimeTopology.VITE_SPA -> if (usePreviewBundleServer) {
-                "cd $feDirExpr && if [ -f ./node_modules/vite/dist/node/index.js ]; then exec node --input-type=module -e ${shellQuote(vitePreviewNodeRunner)}; " +
+                "cd $feDirExpr && export npm_config_update_notifier=false && " +
+                    "if [ -f ./node_modules/vite/dist/node/index.js ] || [ -f ../node_modules/vite/dist/node/index.js ]; then exec node --input-type=module -e ${shellQuote(vitePreviewNodeRunner)}; " +
                     "elif [ -x ./node_modules/.bin/vite ]; then exec ./node_modules/.bin/vite preview --host 0.0.0.0 --port $port --strictPort; " +
+                    "elif [ -f ./node_modules/vite/bin/vite.js ]; then exec node ./node_modules/vite/bin/vite.js preview --host 0.0.0.0 --port $port --strictPort; " +
                     "elif [ -d dist ] && command -v python3 >/dev/null 2>&1; then exec python3 -m http.server $port -d dist --bind 0.0.0.0; " +
-                    "else exec npx --yes vite preview --host 0.0.0.0 --port $port --strictPort; fi"
+                    "elif [ -x ../node_modules/.bin/vite ]; then exec ../node_modules/.bin/vite preview --host 0.0.0.0 --port $port --strictPort; " +
+                    "elif [ -f ../node_modules/vite/bin/vite.js ]; then exec node ../node_modules/vite/bin/vite.js preview --host 0.0.0.0 --port $port --strictPort; " +
+                    "else exec npx --yes vite@^5.4.14 preview --host 0.0.0.0 --port $port --strictPort; fi"
             } else {
-                "cd $feDirExpr && if [ -f ./node_modules/vite/dist/node/index.js ]; then exec node --input-type=module -e ${shellQuote(viteDevNodeRunner)}; " +
+                "cd $feDirExpr && export npm_config_update_notifier=false && " +
+                    "if [ -f ./node_modules/vite/dist/node/index.js ] || [ -f ../node_modules/vite/dist/node/index.js ]; then exec node --input-type=module -e ${shellQuote(viteDevNodeRunner)}; " +
                     "elif [ -x ./node_modules/.bin/vite ]; then exec ./node_modules/.bin/vite --host 0.0.0.0 --port $port --strictPort; " +
-                    "else exec npx --yes vite --host 0.0.0.0 --port $port; fi"
+                    "elif [ -f ./node_modules/vite/bin/vite.js ]; then exec node ./node_modules/vite/bin/vite.js --host 0.0.0.0 --port $port --strictPort; " +
+                    "elif [ -x ../node_modules/.bin/vite ]; then exec ../node_modules/.bin/vite --host 0.0.0.0 --port $port --strictPort; " +
+                    "elif [ -f ../node_modules/vite/bin/vite.js ]; then exec node ../node_modules/vite/bin/vite.js --host 0.0.0.0 --port $port --strictPort; " +
+                    "else exec npx --yes vite@^5.4.14 --host 0.0.0.0 --port $port; fi"
             }
             WorkspaceRuntimeTopology.NEXTJS ->
                 "if [ -x ./node_modules/.bin/next ]; then exec ./node_modules/.bin/next dev -H 0.0.0.0 -p $port; else exec npx --yes next dev -H 0.0.0.0 -p $port; fi"
@@ -956,7 +1008,9 @@ if [ -f requirements.txt ]; then sha256sum requirements.txt | awk '{print ${'$'}
 
         val npmInstallSnippet = """
 if [ "$installFlag" = "1" ]; then
-  (npm install --no-audit --no-fund --prefer-offline 2>&1 || npm install --no-audit --no-fund --legacy-peer-deps 2>&1) || exit 1
+  unset NPM_CONFIG_PRODUCTION npm_config_production NPM_CONFIG_OMIT npm_config_omit
+  export npm_config_update_notifier=false
+  (NODE_ENV=development npm install --include=dev --no-audit --no-fund --prefer-offline 2>&1 || NODE_ENV=development npm install --include=dev --no-audit --no-fund --legacy-peer-deps 2>&1) || exit 1
 fi
 """.trimIndent()
 
@@ -994,8 +1048,10 @@ printf '%s' '$patchPkgB64' | base64 -d | node -
 node -e "const fs=require('fs');const title=Buffer.from('$titleB64','base64').toString('utf8');const p='src/app/layout.tsx';if(fs.existsSync(p)){let s=fs.readFileSync(p,'utf8');s=s.replace(/title:\s*['\"][^'\"]*['\"]/,'title: '+JSON.stringify(title)).replace(/lang=['\"]en['\"]/,'lang=\"id\"');fs.writeFileSync(p,s);}"
 printf '%s' '$gitignoreB64' | base64 -d > .gitignore
 if [ "$installFlag" = "1" ] && [ -s package.json ]; then
-  if [ ! -d node_modules ] || [ "$(printf '%s' '$extraDepsMapB64' | base64 -d)" != "{}" ]; then
-    (npm install --no-audit --no-fund --prefer-offline 2>&1 || npm install --no-audit --no-fund --legacy-peer-deps 2>&1) || exit 1
+  unset NPM_CONFIG_PRODUCTION npm_config_production NPM_CONFIG_OMIT npm_config_omit
+  export npm_config_update_notifier=false
+  if [ ! -d node_modules ] || [ ! -d node_modules/.bin ] || [ "$(printf '%s' '$extraDepsMapB64' | base64 -d)" != "{}" ]; then
+    (NODE_ENV=development npm install --include=dev --no-audit --no-fund --prefer-offline 2>&1 || NODE_ENV=development npm install --include=dev --no-audit --no-fund --legacy-peer-deps 2>&1) || exit 1
   fi
 fi
 $finalizeStage

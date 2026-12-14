@@ -8,8 +8,13 @@ import com.adamstudio.workspace.data.remote.DaytonaVmTelemetry
 import com.adamstudio.workspace.data.remote.GeminiEngine
 import com.adamstudio.workspace.data.remote.GitHubClient
 import com.adamstudio.workspace.data.remote.KeyPoolCooldownManager
+import com.adamstudio.workspace.data.remote.WorkspaceRuntimeTopology
+import com.adamstudio.workspace.data.remote.buildVmNpmSyncSnippet
+import com.adamstudio.workspace.data.remote.detectWorkspaceTopology
 import com.adamstudio.workspace.data.remote.executeAgentTool
 import com.adamstudio.workspace.data.remote.gunzipFromBase64
+import com.adamstudio.workspace.data.remote.hasViteToolchainReference
+import com.adamstudio.workspace.data.remote.installDependenciesForTopology
 import com.adamstudio.workspace.ui.sheets.workspace.QuickCommandCategory
 import com.adamstudio.workspace.ui.sheets.workspace.buildTerminalQuickCommands
 import com.adamstudio.workspace.ui.sheets.workspace.resolveTerminalServerBadgeText
@@ -647,5 +652,194 @@ class SyncAndPackageJsonRegressionTest {
         val mergedStopped = mergeStreamingWorkspaceSnapshot(merged, liveStopped)!!
         assertNull(mergedStopped.daytonaPreviewUrl)
         assertEquals("stopped", mergedStopped.hostingMode)
+    }
+
+    @Test
+    fun hasViteToolchainReference_avoidsSubstringFalsePositivesAndDetectsRealVite() {
+        val nonVitePkg = """
+            {
+              "name": "invite-manager",
+              "scripts": { "test": "vitest run", "start": "node server.js" },
+              "dependencies": { "express": "^4.21.0", "vitest": "^2.0.0" }
+            }
+        """.trimIndent()
+        assertFalse("Must not confuse 'invite'/'vitest' with Vite bundler", hasViteToolchainReference(nonVitePkg))
+
+        val pluginOnlyVitePkg = """
+            {
+              "name": "frontend-app",
+              "scripts": { "dev": "npm run start" },
+              "devDependencies": { "@vitejs/plugin-react": "^4.3.0" }
+            }
+        """.trimIndent()
+        assertTrue(hasViteToolchainReference(pluginOnlyVitePkg))
+
+        val scriptVitePkg = """
+            {
+              "name": "frontend-app",
+              "scripts": { "build": "vite build" },
+              "dependencies": { "react": "^18.3.1" }
+            }
+        """.trimIndent()
+        assertTrue(hasViteToolchainReference(scriptVitePkg))
+    }
+
+    @Test
+    fun installDependenciesForTopology_installsSubfolderViteSpaWithIncludeDevAndVerifiesViteBinary() = runBlocking {
+        val installCommands = mutableListOf<String>()
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                val body = when {
+                    path.endsWith("/process/execute") -> {
+                        val buf = Buffer()
+                        req.body?.writeTo(buf)
+                        installCommands.add(JSONObject(buf.readUtf8()).optString("command"))
+                        JSONObject().put("exitCode", 0).put("result", "installed").toString()
+                    }
+                    else -> """{}"""
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val client = DaytonaClient(mockHttp)
+        val files = listOf(
+            "frontend/package.json" to """{"name":"fe","scripts":{"dev":"vite","build":"vite build"},"dependencies":{"react":"^18.3.1"}}""",
+            "frontend/index.html" to "<div id='root'></div>",
+            "frontend/src/App.tsx" to "export default function App(){return null}",
+        )
+        val spec = detectWorkspaceTopology(files)
+        assertEquals(WorkspaceRuntimeTopology.VITE_SPA, spec.topology)
+        assertEquals("frontend", spec.frontendDir)
+
+        val (ok, _) = client.installDependenciesForTopology(
+            sandboxId = "sb-fe-sub",
+            toolboxBaseUrl = "https://proxy.daytona.local/toolbox",
+            spec = spec,
+            files = files,
+            apiKey = "dt-key",
+            apiUrl = "https://mock.daytona.local/api",
+        )
+        assertTrue(ok)
+        assertEquals(1, installCommands.size)
+        val cmd = unquoteShell(installCommands.single())
+        assertTrue("Must cd into frontend subfolder: $cmd", cmd.contains("adam-app/frontend"))
+        assertTrue("Must unset production/omit npm env vars", cmd.contains("unset NPM_CONFIG_PRODUCTION npm_config_production NPM_CONFIG_OMIT npm_config_omit"))
+        assertTrue("Must force --include=dev", cmd.contains("--include=dev"))
+        assertTrue("Must verify node_modules/vite/bin/vite.js integrity", cmd.contains("node_modules/vite/bin/vite.js"))
+        assertTrue("Must ensure pinned vite@^5.4.14 fallback if missing", cmd.contains("vite@^5.4.14"))
+    }
+
+    @Test
+    fun deployAndPreview_neverUsesUnpinnedNpxViteAndSanitizesFallbackOutput() = runBlocking {
+        val executed = mutableListOf<String>()
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                val body = when {
+                    req.method == "GET" && path == "/api/sandbox/sb-vite" ->
+                        """{"id":"sb-vite","state":"started"}"""
+                    req.method == "GET" && path == "/api/sandbox/sb-vite/toolbox-proxy-url" ->
+                        """{"url":"https://proxy.daytona.local/toolbox"}"""
+                    req.method == "GET" && path.endsWith("/ports/5173/preview-url") ->
+                        """{"url":"https://5173-sb-vite.daytona.app","token":"tok"}"""
+                    path.endsWith("/process/execute") -> {
+                        val buf = Buffer()
+                        req.body?.writeTo(buf)
+                        val cmd = JSONObject(buf.readUtf8()).optString("command")
+                        executed.add(cmd)
+                        val out = when {
+                            cmd.contains("OLD_DIST_HASH") ->
+                                """
+                                error during build:
+                                src/App.tsx(12,5): error TS2304: Cannot find name 'Foo'.
+                                npm notice
+                                npm notice New major version of npm available! 11.19.1 -> 12.2.3
+                                __ADAM_VITE_DEV_FALLBACK__
+                                """.trimIndent()
+                            cmd.contains("/tmp/adam-dev.pid") -> "READY port=5173\n"
+                            else -> "ok"
+                        }
+                        JSONObject().put("exitCode", 0).put("result", out).toString()
+                    }
+                    else -> """{}"""
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val client = DaytonaClient(mockHttp)
+        val res = client.deployAndPreview(
+            sandboxId = "sb-vite",
+            projectId = "proj-vite-fix",
+            files = listOf(
+                "package.json" to """{"name":"spa","scripts":{"dev":"vite","build":"vite build"},"dependencies":{"react":"^18.3.1"},"devDependencies":{"vite":"^5.4.14"}}""",
+                "index.html" to "<div id='root'></div>",
+                "src/App.tsx" to "export default function App(){return <div>Hi</div>}",
+            ),
+            port = 5173,
+            preferBundle = true,
+            apiKey = "dt-key",
+            apiUrl = "https://mock.daytona.local/api",
+        )
+
+        assertTrue(res.ok)
+        val deployOutput = res.output.orEmpty()
+        assertFalse("User-visible output must never leak __ADAM_VITE_DEV_FALLBACK__", deployOutput.contains("__ADAM_VITE_DEV_FALLBACK__"))
+        assertFalse("User-visible output must strip npm notice noise", deployOutput.contains("npm notice"))
+        assertTrue("Top build error summary should be preserved", deployOutput.contains("Cannot find name 'Foo'"))
+
+        val joinedAll = executed.joinToString("\n") { unquoteShell(it) }
+        assertFalse(
+            "Must NEVER invoke unpinned `npx --yes vite` (which pulls Vite 8 Rolldown)",
+            Regex("""npx\s+--yes\s+vite(?:\s|$)""").containsMatchIn(joinedAll),
+        )
+        assertTrue("Must clean node_modules/.vite across project switches", joinedAll.contains("node_modules/.vite"))
+
+        val buildExec = unquoteShell(executed.first { it.contains("OLD_DIST_HASH") })
+        assertTrue(buildExec.contains("./node_modules/.bin/vite build"))
+        assertTrue(buildExec.contains("node ./node_modules/vite/bin/vite.js build"))
+        assertTrue(buildExec.contains("vite@^5.4.14"))
+
+        val startExec = unquoteShell(executed.last { it.contains("/tmp/adam-dev.log") })
+        if (System.getProperty("os.name")?.lowercase()?.contains("win") != true) {
+            val outerInner = startExec.removePrefix("bash -lc '").removeSuffix("'")
+            val proc = ProcessBuilder("bash", "-n").redirectErrorStream(true).start()
+            proc.outputStream.bufferedWriter().use { it.write(outerInner) }
+            val bashOut = proc.inputStream.bufferedReader().readText()
+            assertEquals("Generated startCmd must have valid bash syntax: $bashOut", 0, proc.waitFor())
+        }
+    }
+
+    @Test
+    fun buildVmNpmSyncSnippet_enforcesDevDepsAndValidBashSyntax() {
+        val snippet = buildVmNpmSyncSnippet()
+        assertTrue(snippet.contains("unset NPM_CONFIG_PRODUCTION npm_config_production NPM_CONFIG_OMIT npm_config_omit"))
+        assertTrue(snippet.contains("npm_config_update_notifier=false"))
+        assertTrue(snippet.contains("--include=dev"))
+        assertTrue(snippet.contains("node_modules/.bin"))
+        assertTrue(snippet.contains("node_modules/vite/bin/vite.js"))
+
+        if (System.getProperty("os.name")?.lowercase()?.contains("win") != true) {
+            val proc = ProcessBuilder("bash", "-n").redirectErrorStream(true).start()
+            proc.outputStream.bufferedWriter().use { it.write(snippet) }
+            val bashOut = proc.inputStream.bufferedReader().readText()
+            assertEquals("buildVmNpmSyncSnippet must have valid bash syntax: $bashOut", 0, proc.waitFor())
+        }
     }
 }

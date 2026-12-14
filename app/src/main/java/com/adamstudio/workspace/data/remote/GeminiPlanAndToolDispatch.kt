@@ -31,11 +31,21 @@ internal data class AgentToolResult(
 )
 
 internal fun buildVmNpmSyncSnippet(): String = """
+unset NPM_CONFIG_PRODUCTION npm_config_production NPM_CONFIG_OMIT npm_config_omit
+export npm_config_update_notifier=false
 if [ -f package.json ]; then
   NEW_HASH="$(sha256sum package.json 2>/dev/null | awk '{print $1}')"
   OLD_HASH="$(cat .adam-pkg-hash 2>/dev/null || echo '')"
-  if [ ! -d node_modules ] || [ "${'$'}NEW_HASH" != "${'$'}OLD_HASH" ]; then
-    (npm install --no-audit --no-fund --prefer-offline >/dev/null 2>&1 || npm install --no-audit --no-fund --legacy-peer-deps 2>&1) || exit 1
+  NEED_INSTALL=0
+  if [ ! -d node_modules ] || [ ! -d node_modules/.bin ] || [ "${'$'}NEW_HASH" != "${'$'}OLD_HASH" ]; then
+    NEED_INSTALL=1
+  elif grep -q '"vite"' package.json 2>/dev/null && [ ! -f node_modules/vite/bin/vite.js ] && [ ! -f ../node_modules/vite/bin/vite.js ]; then
+    NEED_INSTALL=1
+  elif grep -q '"typescript"' package.json 2>/dev/null && [ ! -d node_modules/typescript ] && [ ! -d ../node_modules/typescript ]; then
+    NEED_INSTALL=1
+  fi
+  if [ "${'$'}NEED_INSTALL" = "1" ]; then
+    (NODE_ENV=development npm install --include=dev --no-audit --no-fund --prefer-offline >/dev/null 2>&1 || NODE_ENV=development npm install --include=dev --no-audit --no-fund --legacy-peer-deps 2>&1) || exit 1
     printf '%s' "${'$'}NEW_HASH" > .adam-pkg-hash
   fi
 fi

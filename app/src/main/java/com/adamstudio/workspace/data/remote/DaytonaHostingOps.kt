@@ -45,8 +45,8 @@ internal fun detectWorkspaceTopology(files: List<Pair<String, String>>): Detecte
                 it == "$dir/app/main.py"
         }
     }
-    val hasRootFrontend = rootPkg.contains("\"vite\"") || rootPkg.contains("vite") || "index.html" in paths
-    val effectiveFeDir = feDir ?: if (beDir != null && hasRootFrontend && !rootPkg.contains("\"next\"") && !rootPkg.contains("\"astro\"")) "." else null
+    val hasRootFrontend = hasViteToolchainReference(rootPkg) || "index.html" in paths
+    val effectiveFeDir = feDir ?: if (beDir != null && hasRootFrontend && !hasPackageDependency(rootPkg, "next") && !hasPackageDependency(rootPkg, "astro")) "." else null
 
     if (effectiveFeDir != null && beDir != null) {
         val bePkg = fileMap["$beDir/package.json"].orEmpty()
@@ -85,7 +85,7 @@ internal fun detectWorkspaceTopology(files: List<Pair<String, String>>): Detecte
                 summary = "Multi-folder ($feDir + root Node API)",
             )
         }
-        if ("index.html" !in paths && !rootPkg.contains("\"vite\"") && fePkg.contains("vite")) {
+        if ("index.html" !in paths && !hasViteToolchainReference(rootPkg) && hasViteToolchainReference(fePkg)) {
             return DetectedTopologySpec(
                 topology = WorkspaceRuntimeTopology.VITE_SPA,
                 frontendDir = feDir,
@@ -134,7 +134,7 @@ internal fun detectWorkspaceTopology(files: List<Pair<String, String>>): Detecte
     val hasNodeServerDep = hasNodeServerDependency(rootPkg)
     val rootBeEntry = detectBackendEntry(paths, ".", rootPkg, isPython = false, fileMap = fileMap)
     val hasDedicatedServerDir = paths.any { it.startsWith("server/") || it.startsWith("backend/") }
-    val hasVite = rootPkg.contains("\"vite\"") || rootPkg.contains("vite")
+    val hasVite = hasViteToolchainReference(rootPkg)
     val hasConcurrentlyFullstack = rootPkg.contains("concurrently") && hasPackageScript(rootPkg, "dev")
 
     if (hasVite && (hasConcurrentlyFullstack || (rootBeEntry != null && (hasNodeServerDep || hasDedicatedServerDir || rootBeEntry.startsWith("server/") || rootBeEntry.contains("server"))))) {
@@ -353,16 +353,64 @@ internal suspend fun DaytonaClient.installDependenciesForTopology(
     val logs = StringBuilder()
     val normPaths = files.map { it.first.replace('\\', '/').trimStart('/') }.toSet()
 
+    val normFileMap = files.associate { it.first.replace('\\', '/').trimStart('/') to it.second }
+
     suspend fun installNodeDir(relDir: String, label: String): Boolean {
         val dirPath = if (relDir == ".") "\$HOME/adam-app" else "\$HOME/adam-app/$relDir"
+        val pkgPath = if (relDir == ".") "package.json" else "$relDir/package.json"
+        val pkgJson = normFileMap[pkgPath].orEmpty()
+        val expectsVite = hasViteToolchainReference(pkgJson) ||
+            (spec.topology == WorkspaceRuntimeTopology.VITE_SPA && relDir == spec.frontendDir)
+        val expectsNext = hasPackageDependency(pkgJson, "next") ||
+            (spec.topology == WorkspaceRuntimeTopology.NEXTJS && relDir == spec.frontendDir)
+        val expectsAstro = hasPackageDependency(pkgJson, "astro") ||
+            (spec.topology == WorkspaceRuntimeTopology.ASTRO && relDir == spec.frontendDir)
+        val expectsTs = hasPackageDependency(pkgJson, "typescript")
+
+        val extraIntegrityChecks = buildString {
+            if (expectsVite) {
+                appendLine("  if [ ! -f node_modules/vite/bin/vite.js ] && [ ! -f ../node_modules/vite/bin/vite.js ]; then NEED_INSTALL=1; fi")
+            }
+            if (expectsNext) {
+                appendLine("  if [ ! -d node_modules/next ] && [ ! -d ../node_modules/next ]; then NEED_INSTALL=1; fi")
+            }
+            if (expectsAstro) {
+                appendLine("  if [ ! -d node_modules/astro ] && [ ! -d ../node_modules/astro ]; then NEED_INSTALL=1; fi")
+            }
+            if (expectsTs) {
+                appendLine("  if [ ! -d node_modules/typescript ] && [ ! -d ../node_modules/typescript ]; then NEED_INSTALL=1; fi")
+            }
+        }.trimEnd()
+
+        val ensureViteSnippet = if (expectsVite) {
+            """
+  if [ ! -f node_modules/vite/bin/vite.js ] && [ ! -f ../node_modules/vite/bin/vite.js ]; then
+    NODE_ENV=development npm install --include=dev --no-audit --no-fund --legacy-peer-deps 2>&1 || true
+    if [ ! -f node_modules/vite/bin/vite.js ] && [ ! -f ../node_modules/vite/bin/vite.js ]; then
+      NODE_ENV=development npm install --no-save --include=dev --no-audit --no-fund --legacy-peer-deps vite@^5.4.14 2>&1 || true
+    fi
+  fi
+""".trimEnd()
+        } else {
+            ""
+        }
+
         val cmd = """
 $VM_PATH_BOOTSTRAP
+unset NPM_CONFIG_PRODUCTION npm_config_production NPM_CONFIG_OMIT npm_config_omit
+export npm_config_update_notifier=false
 cd "$dirPath" || exit 1
 if [ -f package.json ]; then
   NEW_HASH="${'$'}(sha256sum package.json 2>/dev/null | awk '{print ${'$'}1}')"
   OLD_HASH="${'$'}(cat .adam-pkg-hash 2>/dev/null || echo '')"
-  if [ ! -d node_modules ] || [ "${'$'}NEW_HASH" != "${'$'}OLD_HASH" ]; then
-    (NODE_ENV=development npm install --no-audit --no-fund --prefer-offline 2>&1 || NODE_ENV=development npm install --no-audit --no-fund --legacy-peer-deps 2>&1) || exit 1
+  NEED_INSTALL=0
+  if [ ! -d node_modules ] || [ ! -d node_modules/.bin ] || [ "${'$'}NEW_HASH" != "${'$'}OLD_HASH" ]; then
+    NEED_INSTALL=1
+  fi
+${if (extraIntegrityChecks.isNotBlank()) extraIntegrityChecks else "  :"}
+  if [ "${'$'}NEED_INSTALL" = "1" ]; then
+    (NODE_ENV=development npm install --include=dev --no-audit --no-fund --prefer-offline 2>&1 || NODE_ENV=development npm install --include=dev --no-audit --no-fund --legacy-peer-deps 2>&1) || exit 1
+$ensureViteSnippet
     printf '%s' "${'$'}NEW_HASH" > .adam-pkg-hash
   else
     echo "[$label] node_modules cache up-to-date."
@@ -430,6 +478,9 @@ fi
             if ("package.json" in normPaths && !installNodeDir(".", "root")) {
                 return false to logs.toString()
             }
+            if (spec.frontendDir != "." && "${spec.frontendDir}/package.json" in normPaths && !installNodeDir(spec.frontendDir, spec.frontendDir)) {
+                return false to logs.toString()
+            }
         }
     }
 
@@ -452,6 +503,40 @@ fi
     }
 
     return true to logs.toString()
+}
+
+internal fun hasPackageDependency(pkgJson: String, depName: String): Boolean {
+    if (pkgJson.isBlank()) return false
+    return runCatching {
+        val obj = JSONObject(pkgJson)
+        listOf("dependencies", "devDependencies", "peerDependencies").any { section ->
+            obj.optJSONObject(section)?.has(depName) == true
+        }
+    }.getOrDefault(pkgJson.contains("\"$depName\""))
+}
+
+internal fun hasViteToolchainReference(pkgJson: String): Boolean {
+    if (pkgJson.isBlank()) return false
+    return runCatching {
+        val obj = JSONObject(pkgJson)
+        val hasViteDep = listOf("dependencies", "devDependencies", "peerDependencies").any { section ->
+            val deps = obj.optJSONObject(section) ?: return@any false
+            deps.has("vite") ||
+                deps.has("@vitejs/plugin-react") ||
+                deps.has("@vitejs/plugin-react-swc") ||
+                deps.has("@vitejs/plugin-vue") ||
+                deps.has("@tailwindcss/vite")
+        }
+        if (hasViteDep) return@runCatching true
+        val scripts = obj.optJSONObject("scripts") ?: return@runCatching false
+        val viteWordRx = Regex("""\bvite\b""", RegexOption.IGNORE_CASE)
+        val keys = scripts.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            if (viteWordRx.containsMatchIn(scripts.optString(k))) return@runCatching true
+        }
+        false
+    }.getOrDefault(Regex("""\bvite\b""", RegexOption.IGNORE_CASE).containsMatchIn(pkgJson))
 }
 
 private fun hasPackageScript(pkgJson: String, scriptName: String): Boolean {
@@ -748,7 +833,11 @@ internal suspend fun DaytonaClient.deployProductionHostImpl(
                 hasPackageScript(fePkg, "build") ->
                     "npm run build 2>&1"
                 else ->
-                    "if [ -x ./node_modules/.bin/vite ]; then ./node_modules/.bin/vite build 2>&1; else npx --yes vite build 2>&1; fi"
+                    "if [ -x ./node_modules/.bin/vite ]; then ./node_modules/.bin/vite build 2>&1; " +
+                        "elif [ -f ./node_modules/vite/bin/vite.js ]; then node ./node_modules/vite/bin/vite.js build 2>&1; " +
+                        "elif [ -x ../node_modules/.bin/vite ]; then ../node_modules/.bin/vite build 2>&1; " +
+                        "elif [ -f ../node_modules/vite/bin/vite.js ]; then node ../node_modules/vite/bin/vite.js build 2>&1; " +
+                        "else npm_config_update_notifier=false npx --yes vite@^5.4.14 build 2>&1; fi"
             }
             val buildCmd = """
 $VM_PATH_BOOTSTRAP
