@@ -560,6 +560,7 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
             }
             val failOnBrowserErrors = args.optBoolean("failOnBrowserErrors", true)
             val failOnDomIssues = args.optBoolean("failOnDomIssues", true)
+            val stopOnActionError = args.optBoolean("stopOnActionError", true)
             fun JSONObject.optCleanStr(key: String): String? =
                 if (has(key) && !isNull(key)) optString(key, "").trim().takeIf { it.isNotBlank() } else null
 
@@ -573,6 +574,8 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                         text = o.optCleanStr("text"),
                         value = if (o.has("value") && !o.isNull("value")) o.optString("value", "") else null,
                         ms = if (o.has("ms") && !o.isNull("ms")) o.optInt("ms", 500) else null,
+                        assertType = o.optCleanStr("assertType"),
+                        expected = if (o.has("expected") && !o.isNull("expected")) o.optString("expected", "") else null,
                     )
                 }
             }.orEmpty()
@@ -656,6 +659,7 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                 apiChecks = apiChecks,
                 failOnBrowserErrors = failOnBrowserErrors,
                 failOnDomIssues = failOnDomIssues,
+                stopOnActionError = stopOnActionError,
                 apiKey = settings.daytonaApiKey,
                 apiUrl = settings.daytonaApiUrl,
             )

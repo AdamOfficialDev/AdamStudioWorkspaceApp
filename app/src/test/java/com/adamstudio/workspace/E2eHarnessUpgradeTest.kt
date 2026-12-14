@@ -282,15 +282,142 @@ class E2eHarnessUpgradeTest {
         assertTrue(props.has("mode"))
         assertTrue(props.has("viewports"))
         assertTrue(props.has("failOnDomIssues"))
-        val stepEnums = props.getJSONObject("steps").getJSONObject("items").getJSONObject("properties").getJSONObject("type").getJSONArray("enum")
+        assertTrue(props.has("stopOnActionError"))
+        val stepProps = props.getJSONObject("steps").getJSONObject("items").getJSONObject("properties")
+        assertTrue(stepProps.has("assertType"))
+        assertTrue(stepProps.has("expected"))
+        val stepEnums = stepProps.getJSONObject("type").getJSONArray("enum")
         val stepList = (0 until stepEnums.length()).map { stepEnums.getString(it) }
         assertTrue("reload" in stepList)
         assertTrue("goto" in stepList)
         assertTrue("wait_for" in stepList)
+        assertTrue("assert" in stepList)
         val apiProps = props.getJSONObject("apiChecks").getJSONObject("items").getJSONObject("properties")
         assertTrue(apiProps.has("headers"))
         assertTrue(apiProps.has("jsonHasKeys"))
         assertTrue(apiProps.has("jsonContains"))
         assertTrue(apiProps.has("extract"))
+    }
+
+    @Test
+    fun e2eUpgrades_coverGradientWcag_interleavedAssert_cookieJar_runIsolation_andDualPortProbe() = runBlocking {
+        // 1. JS runner has gradient parser, interleaved assert, stopOnActionError, cookieJar, and runId isolation
+        val js = buildE2eVerificationRunnerJs(
+            targetUrl = "http://127.0.0.1:5173/",
+            apiBaseUrl = "http://127.0.0.1:8080",
+            stepsJson = JSONArray()
+                .put(JSONObject().put("type", "fill").put("selector", "#email").put("value", "user_{{viewport}}_{{runId}}@test.dev"))
+                .put(JSONObject().put("type", "assert").put("assertType", "textVisible").put("text", "OK"))
+                .toString(),
+            assertionsJson = "[]",
+            apiChecksJson = JSONArray().put(JSONObject().put("method", "POST").put("path", "/api/session")).toString(),
+            vpJson = """["desktop","mobile"]""",
+            runBrowser = true,
+            stopOnActionError = true,
+        )
+        assertTrue(js.contains("parseGradientAvg"))
+        assertTrue(js.contains("bg.unknown"))
+        assertTrue(js.contains("runSingleAssertion"))
+        assertTrue(js.contains("t === 'assert'"))
+        assertTrue(js.contains("if (stopOnActionError) break;"))
+        assertTrue(js.contains("const cookieJar = {};"))
+        assertTrue(js.contains("storeSetCookies"))
+        assertTrue(js.contains("viewport: vpName"))
+
+        // 2. Fullstack probe checks BOTH frontend port (5173) and distinct backend apiPort (8080)
+        val executedCommands = mutableListOf<String>()
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                val body = when {
+                    url.endsWith("/sandbox/sb-dual") -> """{"id":"sb-dual","state":"started"}"""
+                    url.endsWith("/toolbox-proxy-url") -> """{"url":"https://tb.daytona.example/sb-dual"}"""
+                    url.endsWith("/process/execute") -> {
+                        val buf = Buffer()
+                        req.body?.writeTo(buf)
+                        val cmd = runCatching { JSONObject(buf.readUtf8()).optString("command") }.getOrDefault("")
+                        executedCommands.add(cmd)
+                        when {
+                            cmd.contains("__ALIVE__") ->
+                                JSONObject().put("exitCode", 0).put("result", "__ALIVE__").toString()
+                            else -> {
+                                val okPayload = JSONObject()
+                                    .put("ok", true)
+                                    .put("browserRan", true)
+                                    .put("viewportsTested", JSONArray().put("desktop"))
+                                    .put("results", JSONArray())
+                                    .put("consoleErrors", JSONArray())
+                                    .put("pageErrors", JSONArray())
+                                    .put("httpErrors", JSONArray())
+                                    .put("actionErrors", JSONArray())
+                                    .toString()
+                                JSONObject().put("exitCode", 0).put("result", "__ADAM_E2E_START__\n$okPayload\n__ADAM_E2E_END__").toString()
+                            }
+                        }
+                    }
+                    else -> """{"ok":true}"""
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val engine = GeminiEngine(
+            keyPoolManager = KeyPoolCooldownManager({ null }, {}, mockHttp),
+            gitHubClient = GitHubClient(mockHttp),
+            daytonaClient = DaytonaClient(mockHttp),
+            streamClient = mockHttp,
+            quickClient = mockHttp,
+        )
+        val res = engine.executeAgentTool(
+            name = "sandbox_e2e_verify",
+            args = JSONObject()
+                .put("port", 5173)
+                .put("apiPort", 8080)
+                .put("mode", "full")
+                .put("stopOnActionError", true)
+                .put(
+                    "steps",
+                    JSONArray()
+                        .put(JSONObject().put("type", "assert").put("assertType", "selectorVisible").put("selector", "#app")),
+                ),
+            workspace = VirtualWorkspace(projectId = "p-dual", daytonaSandboxId = "sb-dual"),
+            githubProject = null,
+            settings = AppSettings(daytonaApiKey = "dt-test"),
+            latestUserPrompt = "uji fullstack",
+            isResumeTurn = false,
+            explicitResetRequested = false,
+            onWorkspaceUpdate = {},
+            onClarification = {},
+            onPlan = {},
+            onStatus = {},
+        )
+        assertTrue(res.ok)
+        val probeCmd = executedCommands.first { it.contains("__ALIVE__") }
+        assertTrue("Probe should check frontend port 5173", probeCmd.contains("5173"))
+        assertTrue("Probe should check distinct backend apiPort 8080", probeCmd.contains("8080"))
+
+        // 3. Expanded interactive flow detector picks up axios, useMutation, and express router.post
+        val mutating = setOf("workspace_write_file")
+        listOf(
+            "src/hooks/useOrder.ts" to "export const m = useMutation(() => axios.post('/orders', data));",
+            "server/orders.ts" to "router.post('/orders', (req, res) => res.json({ ok: true }));",
+            "backend/main.py" to "@app.post('/items')\ndef create_item(): return {'ok': True}",
+        ).forEach { (path, snippet) ->
+            val tracker = BehavioralVerificationTracker()
+            tracker.recordToolOutcome(
+                "workspace_write_file",
+                JSONObject().put("path", path).put("content", snippet),
+                AgentToolResult(true, JSONObject().put("ok", true)),
+                mutating,
+            )
+            assertTrue("Expected interactive code detection for $path", tracker.wroteInteractiveCodeInRun)
+        }
     }
 }

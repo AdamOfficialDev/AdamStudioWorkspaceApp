@@ -568,6 +568,7 @@ class DaytonaClient(
         apiChecks: List<DaytonaE2eApiCheck> = emptyList(),
         failOnBrowserErrors: Boolean = true,
         failOnDomIssues: Boolean = true,
+        stopOnActionError: Boolean = true,
         apiKey: String,
         apiUrl: String? = null,
     ): DaytonaE2eResult = verifyE2eInSandboxImpl(
@@ -585,6 +586,7 @@ class DaytonaClient(
         apiChecks = apiChecks,
         failOnBrowserErrors = failOnBrowserErrors,
         failOnDomIssues = failOnDomIssues,
+        stopOnActionError = stopOnActionError,
         apiKey = apiKey,
         apiUrl = apiUrl,
     )

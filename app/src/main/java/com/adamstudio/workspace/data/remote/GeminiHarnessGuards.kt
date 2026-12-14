@@ -958,7 +958,7 @@ internal class BehavioralVerificationTracker {
 
     private val uiFileRegex = Regex("""\.(tsx|jsx|html|css|scss|vue|svelte)$""", RegexOption.IGNORE_CASE)
     private val interactiveContentRegex = Regex(
-        """(<form\b|onSubmit=|handleSubmit\b|fetch\(|/api/|express\(|FastAPI\(|sqlite|prisma|drizzle|auth/)""",
+        """(<form\b|onSubmit=|handleSubmit\b|useActionState\b|useMutation\b|trpc\b|createTRPC|axios\.|fetch\(|/api/|express\(|FastAPI\(|sqlite|prisma|drizzle|auth/|router\.(?:get|post|put|patch|delete)\b|app\.(?:get|post|put|patch|delete)\b|@app\.(?:get|post|put|patch|delete)\b)""",
         RegexOption.IGNORE_CASE,
     )
 

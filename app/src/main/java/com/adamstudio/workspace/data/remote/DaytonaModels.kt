@@ -174,11 +174,13 @@ data class DaytonaLogResult(
 )
 
 data class DaytonaE2eStep(
-    val type: String, // click | fill | clear | check | uncheck | hover | scroll_to | wait | wait_for | select | press | goto | reload
+    val type: String, // click | fill | clear | check | uncheck | hover | scroll_to | wait | wait_for | select | press | goto | reload | assert
     val selector: String? = null,
     val text: String? = null,
     val value: String? = null,
     val ms: Int? = null,
+    val assertType: String? = null,
+    val expected: String? = null,
 )
 
 data class DaytonaE2eAssertion(

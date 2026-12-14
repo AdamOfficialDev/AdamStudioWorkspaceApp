@@ -20,8 +20,10 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -33,21 +35,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoFixHigh
-import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.PhotoCamera
-import androidx.compose.material.icons.filled.RocketLaunch
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Terminal
-import androidx.compose.material.icons.filled.Verified
-import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -68,10 +61,10 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -82,122 +75,22 @@ import com.adamstudio.workspace.ui.theme.LocalStudioColors
 import com.adamstudio.workspace.ui.theme.LocalStudioDensity
 import kotlinx.coroutines.delay
 
-private data class ToolVisualMeta(
-    val badge: String,
-    val verb: String,
-    val icon: ImageVector,
-    val accent: Color,
-)
-
-@Composable
-private fun rememberToolVisualMeta(name: String): ToolVisualMeta {
-    val colors = LocalStudioColors.current
-    return remember(name, colors) {
-        val lower = name.lowercase()
-        when {
-            lower.contains("patch") || lower.contains("replace") || lower.contains("edit") -> ToolVisualMeta(
-                badge = "PATCH",
-                verb = "Mem-patch",
-                icon = Icons.Filled.AutoFixHigh,
-                accent = colors.amber,
-            )
-            lower.contains("write") || lower.contains("create") -> ToolVisualMeta(
-                badge = "TULIS",
-                verb = "Menulis",
-                icon = Icons.Filled.Edit,
-                accent = colors.emerald,
-            )
-            lower.contains("read") || lower.contains("get_file") -> ToolVisualMeta(
-                badge = "BACA",
-                verb = "Membaca",
-                icon = Icons.Filled.Visibility,
-                accent = colors.primary,
-            )
-            lower.contains("locate") || lower.contains("list") -> ToolVisualMeta(
-                badge = "LOKASI",
-                verb = "Memindai",
-                icon = Icons.Filled.FolderOpen,
-                accent = colors.primary,
-            )
-            lower.contains("trace") || lower.contains("search") || lower.contains("web_research") -> ToolVisualMeta(
-                badge = if (lower.contains("web")) "RISET WEB" else "TRACE",
-                verb = "Melacak",
-                icon = Icons.Filled.Search,
-                accent = colors.violet,
-            )
-            lower.contains("snapshot") || lower.contains("checkpoint") || lower.contains("rollback") || lower.contains("diff") -> ToolVisualMeta(
-                badge = "SNAPSHOT",
-                verb = "Mengelola Snapshot",
-                icon = Icons.Filled.AutoFixHigh,
-                accent = colors.amber,
-            )
-            lower.contains("memory") -> ToolVisualMeta(
-                badge = "MEMORI",
-                verb = "Mengakses Memori",
-                icon = Icons.Filled.Visibility,
-                accent = colors.primary,
-            )
-            lower.contains("init") || lower.contains("scaffold") -> ToolVisualMeta(
-                badge = "SCAFFOLD",
-                verb = "Inisialisasi",
-                icon = Icons.Filled.AutoFixHigh,
-                accent = colors.emerald,
-            )
-            lower.contains("verify") -> ToolVisualMeta(
-                badge = "VERIFIKASI",
-                verb = "Memverifikasi",
-                icon = Icons.Filled.Verified,
-                accent = colors.emerald,
-            )
-            lower.contains("delete") || lower.contains("remove") -> ToolVisualMeta(
-                badge = "HAPUS",
-                verb = "Menghapus",
-                icon = Icons.Filled.DeleteOutline,
-                accent = colors.destructive,
-            )
-            lower.contains("screenshot") || lower.contains("capture") -> ToolVisualMeta(
-                badge = "VISUAL QA",
-                verb = "Menangkap Layar",
-                icon = Icons.Filled.PhotoCamera,
-                accent = colors.violet,
-            )
-            lower.contains("server") -> ToolVisualMeta(
-                badge = "SERVER",
-                verb = "Mengelola Server",
-                icon = Icons.Filled.RocketLaunch,
-                accent = colors.primary,
-            )
-            lower.contains("sandbox") || lower.contains("daytona") || lower.contains("exec") -> ToolVisualMeta(
-                badge = "VM",
-                verb = "Eksekusi VM",
-                icon = Icons.Filled.Terminal,
-                accent = colors.primary,
-            )
-            lower.contains("plan") || lower.contains("task") || lower.contains("clarification") -> ToolVisualMeta(
-                badge = "PLAN",
-                verb = "Menyusun Plan",
-                icon = Icons.Filled.RocketLaunch,
-                accent = colors.violet,
-            )
-            else -> ToolVisualMeta(
-                badge = "TOOL",
-                verb = "Menjalankan",
-                icon = Icons.Filled.Build,
-                accent = colors.emerald,
-            )
-        }
-    }
-}
-
 @Composable
 fun ToolTraceCard(events: List<ToolTraceItem>) {
     val colors = LocalStudioColors.current
     val density = LocalStudioDensity.current
     val haptic = LocalHapticFeedback.current
-    val hasRunning = remember(events) { events.any { it.status == "running" } }
+    val runningCount = remember(events) { events.count { it.status == "running" } }
+    val hasRunning = runningCount > 0
     val errorCount = remember(events) { events.count { it.status == "error" } }
+    val cacheHits = remember(events) { events.count { it.cached } }
+    val totalDurationMs = remember(events) { events.mapNotNull { it.durationMs }.sum() }
+
     var expanded by remember(hasRunning) { mutableStateOf(hasRunning) }
+    var activeFilter by remember { mutableStateOf(ToolTraceFilter.ALL) }
     val expandedDiffIds = remember { mutableStateMapOf<String, Boolean>() }
+    val expandedResultIds = remember { mutableStateMapOf<String, Boolean>() }
+
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val cardScale by animateFloatAsState(
@@ -234,24 +127,26 @@ fun ToolTraceCard(events: List<ToolTraceItem>) {
     }
     val doneCount = remember(events) { events.count { it.status != "running" } }
 
-    val breakdownSummary = remember(events) {
-        val reads = events.count {
-            val l = it.name.lowercase()
-            l.contains("read") || l.contains("list") || l.contains("search") || l.contains("locate") || l.contains("trace") || l.contains("memory") || l.contains("web_research")
-        }
-        val writes = events.count {
-            val l = it.name.lowercase()
-            l.contains("write") || l.contains("patch") || l.contains("create") || l.contains("snapshot")
-        }
-        val checks = events.count {
-            val l = it.name.lowercase()
-            l.contains("verify") || l.contains("sandbox") || l.contains("exec") || l.contains("screenshot") || l.contains("capture") || l.contains("server")
-        }
+    val metaByEventId = events.associate { it.id to rememberToolVisualMeta(it.name) }
+
+    val breakdownSummary = remember(events, metaByEventId) {
+        val reads = events.count { metaByEventId[it.id]?.category == ToolTraceCategory.READ }
+        val writes = events.count { metaByEventId[it.id]?.category == ToolTraceCategory.EDIT }
+        val checks = events.count { metaByEventId[it.id]?.category == ToolTraceCategory.VERIFY }
         listOfNotNull(
             reads.takeIf { it > 0 }?.let { "$it baca" },
             writes.takeIf { it > 0 }?.let { "$it edit" },
-            checks.takeIf { it > 0 }?.let { "$it exec" },
+            checks.takeIf { it > 0 }?.let { "$it verif/VM" },
         ).joinToString(" • ")
+    }
+
+    val filteredEvents = remember(events, activeFilter, metaByEventId) {
+        when (activeFilter) {
+            ToolTraceFilter.ALL -> events
+            ToolTraceFilter.EDIT -> events.filter { metaByEventId[it.id]?.category == ToolTraceCategory.EDIT }
+            ToolTraceFilter.VERIFY -> events.filter { metaByEventId[it.id]?.category == ToolTraceCategory.VERIFY }
+            ToolTraceFilter.ERROR -> events.filter { it.status == "error" }
+        }
     }
 
     val traceScrollState = rememberScrollState()
@@ -259,7 +154,7 @@ fun ToolTraceCard(events: List<ToolTraceItem>) {
     val canScrollDown by remember { derivedStateOf { traceScrollState.value < traceScrollState.maxValue - 4 } }
 
     LaunchedEffect(events.size, activeEvent?.status, expanded) {
-        if (expanded && hasRunning && traceScrollState.maxValue > 0) {
+        if (expanded && hasRunning && activeFilter == ToolTraceFilter.ALL && traceScrollState.maxValue > 0) {
             delay(65)
             traceScrollState.animateScrollTo(traceScrollState.maxValue)
         }
@@ -289,11 +184,13 @@ fun ToolTraceCard(events: List<ToolTraceItem>) {
                     .clickable(
                         interactionSource = interaction,
                         indication = null,
+                        role = Role.Button,
                     ) {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         expanded = !expanded
                     }
-                    .padding(horizontal = density.cardPadding - 2.dp, vertical = density.compactPadding),
+                    .padding(horizontal = density.cardPadding - 2.dp, vertical = density.compactPadding)
+                    .testTag("tool_trace_header_toggle"),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -327,14 +224,15 @@ fun ToolTraceCard(events: List<ToolTraceItem>) {
 
                     Column(
                         modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
                             Text(
                                 text = when {
+                                    runningCount >= 2 -> "Eksekusi Paralel…"
                                     hasRunning && activeMeta != null -> "${activeMeta.verb}…"
                                     isGitHubTrace -> "GitHub Workspace Trace"
                                     else -> "Aktivitas Workspace & Agent"
@@ -344,20 +242,45 @@ fun ToolTraceCard(events: List<ToolTraceItem>) {
                                 color = colors.foreground,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
                             )
-                            Surface(
-                                shape = RoundedCornerShape(50),
-                                color = cardAccent.copy(alpha = 0.12f),
-                                border = BorderStroke(1.dp, cardAccent.copy(alpha = 0.28f)),
-                            ) {
-                                Text(
-                                    text = "$doneCount/${events.size}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = cardAccent,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            TraceMetricPill(
+                                text = "$doneCount/${events.size}",
+                                accent = cardAccent,
+                            )
+                            if (runningCount >= 2) {
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = colors.violet.copy(alpha = 0.14f),
+                                    border = BorderStroke(0.9.dp, colors.violet.copy(alpha = 0.35f)),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        PulsingStatusDot(color = colors.violet, active = true, size = 4.5.dp)
+                                        Text(
+                                            text = "PARALEL ${runningCount}x",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            fontSize = 8.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = colors.violet,
+                                        )
+                                    }
+                                }
+                            }
+                            if (totalDurationMs > 0L && !hasRunning) {
+                                TraceMetricPill(
+                                    text = formatToolDuration(totalDurationMs),
+                                    accent = colors.mutedForeground,
+                                )
+                            }
+                            if (cacheHits > 0) {
+                                TraceMetricPill(
+                                    text = "$cacheHits cache",
+                                    accent = colors.primary,
                                 )
                             }
                         }
@@ -418,6 +341,64 @@ fun ToolTraceCard(events: List<ToolTraceItem>) {
                         ),
                     verticalArrangement = Arrangement.spacedBy(density.compactPadding * 0.6f),
                 ) {
+                    // Filter Chips Bar when multiple steps or errors exist
+                    if (events.size >= 4 || errorCount > 0) {
+                        val filters = buildList {
+                            add(ToolTraceFilter.ALL)
+                            if (events.any { metaByEventId[it.id]?.category == ToolTraceCategory.EDIT }) {
+                                add(ToolTraceFilter.EDIT)
+                            }
+                            if (events.any { metaByEventId[it.id]?.category == ToolTraceCategory.VERIFY }) {
+                                add(ToolTraceFilter.VERIFY)
+                            }
+                            if (errorCount > 0) {
+                                add(ToolTraceFilter.ERROR)
+                            }
+                        }
+                        if (filters.size > 1) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                filters.forEach { filter ->
+                                    val selected = activeFilter == filter
+                                    val chipAccent = if (filter == ToolTraceFilter.ERROR) colors.destructive else cardAccent
+                                    val chipCount = when (filter) {
+                                        ToolTraceFilter.ALL -> events.size
+                                        ToolTraceFilter.EDIT -> events.count { metaByEventId[it.id]?.category == ToolTraceCategory.EDIT }
+                                        ToolTraceFilter.VERIFY -> events.count { metaByEventId[it.id]?.category == ToolTraceCategory.VERIFY }
+                                        ToolTraceFilter.ERROR -> errorCount
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = if (selected) chipAccent.copy(alpha = 0.16f) else colors.background.copy(alpha = 0.65f),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (selected) chipAccent.copy(alpha = 0.55f) else colors.border.copy(alpha = 0.75f),
+                                        ),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .clickable(role = Role.Tab) { activeFilter = filter }
+                                            .testTag(filter.testTag),
+                                    ) {
+                                        Text(
+                                            text = "${filter.label} ($chipCount)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            fontSize = 9.5.sp,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (selected) chipAccent else colors.mutedForeground,
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = colors.background.copy(alpha = 0.72f),
@@ -427,7 +408,7 @@ fun ToolTraceCard(events: List<ToolTraceItem>) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(max = 240.dp),
+                                .heightIn(max = 260.dp),
                         ) {
                             Column(
                                 modifier = Modifier
@@ -446,8 +427,8 @@ fun ToolTraceCard(events: List<ToolTraceItem>) {
                                     ),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                events.forEachIndexed { idx, ev ->
-                                    val meta = rememberToolVisualMeta(ev.name)
+                                filteredEvents.forEachIndexed { idx, ev ->
+                                    val meta = metaByEventId[ev.id] ?: rememberToolVisualMeta(ev.name)
                                     val isRunningStep = ev.status == "running"
                                     val isErrorStep = ev.status == "error"
                                     val stepColor = when {
@@ -455,34 +436,29 @@ fun ToolTraceCard(events: List<ToolTraceItem>) {
                                         isErrorStep -> colors.destructive
                                         else -> meta.accent
                                     }
+                                    val isResultExpanded = expandedResultIds[ev.id] == true
+                                    val hasLongResult = (ev.resultSummary?.length ?: 0) > 85 ||
+                                        (ev.resultSummary?.contains('\n') == true)
 
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = when {
-                                            isRunningStep -> meta.accent.copy(alpha = 0.09f)
-                                            isErrorStep -> colors.destructive.copy(alpha = 0.08f)
-                                            else -> colors.card.copy(alpha = 0.78f)
-                                        },
-                                        border = BorderStroke(
-                                            width = 0.9.dp,
-                                            color = when {
-                                                isRunningStep -> meta.accent.copy(alpha = 0.45f)
-                                                isErrorStep -> colors.destructive.copy(alpha = 0.4f)
-                                                else -> colors.border.copy(alpha = 0.65f)
-                                            },
-                                        ),
-                                        modifier = Modifier.fillMaxWidth(),
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(IntrinsicSize.Min),
+                                        horizontalArrangement = Arrangement.spacedBy(7.dp),
                                     ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = density.compactPadding, vertical = density.rowPaddingV - 1.dp),
-                                            verticalAlignment = Alignment.Top,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        // Timeline Rail + Node
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            modifier = Modifier
+                                                .width(20.dp)
+                                                .fillMaxHeight(),
                                         ) {
                                             Box(
                                                 modifier = Modifier
-                                                    .padding(top = 2.dp)
+                                                    .padding(top = 6.dp)
                                                     .size(20.dp)
-                                                    .background(stepColor.copy(alpha = 0.13f), CircleShape),
+                                                    .background(stepColor.copy(alpha = 0.14f), CircleShape)
+                                                    .border(0.8.dp, stepColor.copy(alpha = 0.32f), CircleShape),
                                                 contentAlignment = Alignment.Center,
                                             ) {
                                                 when {
@@ -505,9 +481,53 @@ fun ToolTraceCard(events: List<ToolTraceItem>) {
                                                     )
                                                 }
                                             }
+                                            if (idx < filteredEvents.lastIndex) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .width(1.5.dp)
+                                                        .weight(1f)
+                                                        .padding(top = 3.dp)
+                                                        .background(stepColor.copy(alpha = 0.25f), CircleShape),
+                                                )
+                                            }
+                                        }
 
+                                        // Step Card
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = when {
+                                                isRunningStep -> meta.accent.copy(alpha = 0.09f)
+                                                isErrorStep -> colors.destructive.copy(alpha = 0.08f)
+                                                else -> colors.card.copy(alpha = 0.78f)
+                                            },
+                                            border = BorderStroke(
+                                                width = 0.9.dp,
+                                                color = when {
+                                                    isRunningStep -> meta.accent.copy(alpha = 0.45f)
+                                                    isErrorStep -> colors.destructive.copy(alpha = 0.4f)
+                                                    else -> colors.border.copy(alpha = 0.65f)
+                                                },
+                                            ),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .then(
+                                                    if (hasLongResult) {
+                                                        Modifier
+                                                            .clickable {
+                                                                expandedResultIds[ev.id] = !isResultExpanded
+                                                            }
+                                                            .testTag("tool_result_toggle_${ev.id}")
+                                                    } else {
+                                                        Modifier
+                                                    },
+                                                ),
+                                        ) {
                                             Column(
-                                                modifier = Modifier.weight(1f),
+                                                modifier = Modifier.padding(
+                                                    horizontal = density.compactPadding,
+                                                    vertical = density.rowPaddingV - 1.dp,
+                                                ),
                                                 verticalArrangement = Arrangement.spacedBy(3.dp),
                                             ) {
                                                 Row(
@@ -517,7 +537,7 @@ fun ToolTraceCard(events: List<ToolTraceItem>) {
                                                 ) {
                                                     Row(
                                                         verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                                                         modifier = Modifier.weight(1f),
                                                     ) {
                                                         Surface(
@@ -535,6 +555,23 @@ fun ToolTraceCard(events: List<ToolTraceItem>) {
                                                                 modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
                                                             )
                                                         }
+                                                        if (ev.cached) {
+                                                            Surface(
+                                                                shape = RoundedCornerShape(4.dp),
+                                                                color = colors.primary.copy(alpha = 0.14f),
+                                                                border = BorderStroke(0.7.dp, colors.primary.copy(alpha = 0.35f)),
+                                                            ) {
+                                                                Text(
+                                                                    text = "CACHE",
+                                                                    style = MaterialTheme.typography.labelSmall,
+                                                                    fontFamily = JetBrainsMonoFontFamily,
+                                                                    fontSize = 8.sp,
+                                                                    fontWeight = FontWeight.Bold,
+                                                                    color = colors.primary,
+                                                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                                                                )
+                                                            }
+                                                        }
                                                         Text(
                                                             text = ev.argsSummary.ifBlank { ev.name },
                                                             style = MaterialTheme.typography.labelSmall,
@@ -550,7 +587,7 @@ fun ToolTraceCard(events: List<ToolTraceItem>) {
                                                     ev.durationMs?.let { ms ->
                                                         Spacer(Modifier.width(6.dp))
                                                         Text(
-                                                            text = "${ms}ms",
+                                                            text = formatToolDuration(ms),
                                                             style = MaterialTheme.typography.labelSmall,
                                                             fontFamily = JetBrainsMonoFontFamily,
                                                             fontSize = 9.5.sp,
@@ -579,9 +616,18 @@ fun ToolTraceCard(events: List<ToolTraceItem>) {
                                                             lineHeight = 15.sp,
                                                         ),
                                                         color = if (isErrorStep) colors.destructive else colors.mutedForeground,
-                                                        maxLines = 2,
+                                                        maxLines = if (isResultExpanded) Int.MAX_VALUE else 2,
                                                         overflow = TextOverflow.Ellipsis,
                                                     )
+                                                    if (hasLongResult) {
+                                                        Text(
+                                                            text = if (isResultExpanded) "Ringkas output" else "Ketuk untuk output penuh",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontFamily = JetBrainsMonoFontFamily,
+                                                            fontSize = 9.sp,
+                                                            color = stepColor.copy(alpha = 0.85f),
+                                                        )
+                                                    }
                                                 }
 
                                                 val diffLines = ev.diffLines.orEmpty()
@@ -735,7 +781,7 @@ fun ToolTraceCard(events: List<ToolTraceItem>) {
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "Gulir untuk melihat semua ${events.size} step",
+                                text = "Gulir untuk melihat semua ${filteredEvents.size} step",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontSize = 10.sp,
                                 color = colors.mutedForeground.copy(alpha = 0.8f),
@@ -758,5 +804,27 @@ fun ToolTraceCard(events: List<ToolTraceItem>) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun TraceMetricPill(
+    text: String,
+    accent: Color,
+) {
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = accent.copy(alpha = 0.12f),
+        border = BorderStroke(0.9.dp, accent.copy(alpha = 0.28f)),
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            fontFamily = JetBrainsMonoFontFamily,
+            fontSize = 9.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = accent,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp),
+        )
     }
 }

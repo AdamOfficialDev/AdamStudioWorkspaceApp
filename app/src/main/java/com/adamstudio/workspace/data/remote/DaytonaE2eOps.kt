@@ -166,13 +166,37 @@ internal const val JS_DOM_CONTRAST_AND_PLACEHOLDER: String = """
 function auditWcagAndPlaceholders() {
   function parseColor(raw) {
     if (!raw) return null;
-    const m = String(raw).match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+    const s = String(raw);
+    let m = s.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+    if (!m) {
+      m = s.match(/rgba?\(\s*([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.%]+))?\s*\)/i);
+    }
     if (!m) return null;
+    let a = 1;
+    if (m[4] !== undefined) {
+      a = m[4].endsWith('%') ? Number(m[4].slice(0, -1)) / 100 : Number(m[4]);
+    }
+    return { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]), a };
+  }
+  function parseGradientAvg(bgImg) {
+    if (!bgImg || bgImg === 'none') return null;
+    if (!/gradient\(/i.test(bgImg)) return { unknown: true };
+    const matches = String(bgImg).match(/rgba?\([^)]+\)/gi) || [];
+    const parsed = matches.map(parseColor).filter((c) => c && c.a > 0.05);
+    if (!parsed.length) return { unknown: true };
+    let r = 0, g = 0, b = 0, a = 0;
+    for (const c of parsed) {
+      r += c.r;
+      g += c.g;
+      b += c.b;
+      a += c.a;
+    }
+    const n = parsed.length;
     return {
-      r: Number(m[1]),
-      g: Number(m[2]),
-      b: Number(m[3]),
-      a: m[4] !== undefined ? Number(m[4]) : 1,
+      r: Math.round(r / n),
+      g: Math.round(g / n),
+      b: Math.round(b / n),
+      a: Math.min(1, a / n),
     };
   }
   function compositeOver(fg, bg) {
@@ -188,7 +212,13 @@ function auditWcagAndPlaceholders() {
     const layers = [];
     let cur = el;
     while (cur && cur.nodeType === 1) {
-      const c = parseColor(window.getComputedStyle(cur).backgroundColor);
+      const cs = window.getComputedStyle(cur);
+      const grad = parseGradientAvg(cs.backgroundImage);
+      if (grad) {
+        if (grad.unknown) return { unknown: true };
+        layers.push(grad);
+      }
+      const c = parseColor(cs.backgroundColor);
       if (c && c.a > 0.01) layers.push(c);
       cur = cur.parentElement;
     }
@@ -229,6 +259,7 @@ function auditWcagAndPlaceholders() {
     const fg = parseColor(st.color);
     if (!fg || fg.a < 0.25) continue;
     const bg = effectiveBg(el);
+    if (!bg || bg.unknown) continue;
     const effFg = fg.a < 0.99 ? compositeOver(fg, bg) : fg;
     const ratio = contrastRatio(effFg, bg);
     const fontSize = parseFloat(st.fontSize) || 14;
@@ -469,6 +500,7 @@ internal suspend fun DaytonaClient.verifyE2eInSandboxImpl(
     apiChecks: List<DaytonaE2eApiCheck> = emptyList(),
     failOnBrowserErrors: Boolean = true,
     failOnDomIssues: Boolean = true,
+    stopOnActionError: Boolean = true,
     apiKey: String,
     apiUrl: String? = null,
 ): DaytonaE2eResult {
@@ -601,14 +633,27 @@ internal suspend fun DaytonaClient.verifyE2eInSandboxImpl(
             tb = syncOutcome.toolboxBaseUrl
         }
 
-        val probePort = if (!runBrowser) safeApiPort else safePort
+        val portsToProbe = if (runBrowser && safeApiPort != safePort) {
+            listOf(safePort, safeApiPort)
+        } else {
+            listOf(safeApiPort)
+        }
+        val probePortList = portsToProbe.joinToString(" ")
+        val nodeProbeUrls = portsToProbe.joinToString(",") { "'http://127.0.0.1:$it'" }
         val probeAliveCmd = """
 $DAYTONA_PATH_BOOTSTRAP
 if command -v curl >/dev/null 2>&1; then
-  ST="${'$'}(curl -sS -m 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:$probePort 2>/dev/null || echo 000)"
-  [ "${'$'}ST" != "000" ] && [ "${'$'}ST" -lt 500 ] && echo "__ALIVE__" || echo "__DEAD__"
+  ALL_OK=1
+  for P in $probePortList; do
+    ST="${'$'}(curl -sS -m 3 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${'$'}P" 2>/dev/null || echo 000)"
+    if [ "${'$'}ST" = "000" ] || [ "${'$'}ST" -ge 500 ]; then
+      ALL_OK=0
+      echo "__DEAD_PORT__=${'$'}P"
+    fi
+  done
+  [ "${'$'}ALL_OK" = "1" ] && echo "__ALIVE__" || echo "__DEAD__"
 elif command -v node >/dev/null 2>&1; then
-  node -e "fetch('http://127.0.0.1:$probePort').then(r=>console.log(r.status<500?'__ALIVE__':'__DEAD__')).catch(()=>console.log('__DEAD__'))"
+  node -e "Promise.all([$nodeProbeUrls].map(u=>fetch(u).then(r=>r.status<500).catch(()=>false))).then(rs=>console.log(rs.every(Boolean)?'__ALIVE__':'__DEAD__'))"
 else
   echo "__DEAD__"
 fi
@@ -656,7 +701,7 @@ echo "__HOST_MODE__=${'$'}HOST_MODE"
         }
 
         val stepsJson = JSONArray().apply {
-            steps.take(25).forEach { s ->
+            steps.take(30).forEach { s ->
                 put(
                     JSONObject().apply {
                         put("type", s.type.trim().lowercase())
@@ -664,6 +709,8 @@ echo "__HOST_MODE__=${'$'}HOST_MODE"
                         s.text?.takeIf { it.isNotBlank() }?.let { put("text", it) }
                         s.value?.let { put("value", it) }
                         s.ms?.let { put("ms", it.coerceIn(50, 12000)) }
+                        s.assertType?.takeIf { it.isNotBlank() }?.let { put("assertType", it) }
+                        s.expected?.let { put("expected", it) }
                     },
                 )
             }
@@ -693,6 +740,7 @@ echo "__HOST_MODE__=${'$'}HOST_MODE"
             apiChecksJson = apiChecksJson,
             vpJson = JSONArray(cleanViewports).toString(),
             runBrowser = runBrowser,
+            stopOnActionError = stopOnActionError,
         )
         val runnerB64 = toB64(runnerJs)
         val cmd = if (runBrowser) {
@@ -861,6 +909,7 @@ internal fun buildE2eVerificationRunnerJs(
     apiChecksJson: String,
     vpJson: String = """["desktop"]""",
     runBrowser: Boolean = true,
+    stopOnActionError: Boolean = true,
 ): String {
     return """
 const fs = require('fs');
@@ -925,6 +974,87 @@ function checkElementCountMatch(actual, expectedStr) {
   return actual === Number(raw);
 }
 
+async function runSingleAssertion(page, a, vpPrefix, results, vars) {
+  const type = String(a.type || '');
+  const sel = a.selector ? interpolateTemplate(String(a.selector), vars) : null;
+  const txt = a.text != null ? interpolateTemplate(String(a.text), vars) : null;
+  const exp = a.expected != null ? interpolateTemplate(String(a.expected), vars) : null;
+  const label = vpPrefix + type + ':' + (sel || txt || exp || '');
+  try {
+    if (type === 'textVisible') {
+      const needle = txt || exp || '';
+      if (!needle) {
+        results.push({ kind: 'assertion', target: label, passed: false, detail: 'Parameter text/expected wajib diisi untuk textVisible' });
+      } else {
+        const loc = sel ? page.locator(sel).first() : page.getByText(needle, { exact: false }).first();
+        if (!sel) await loc.waitFor({ state: 'visible', timeout: 2500 }).catch(() => {});
+        const vis = sel
+          ? ((await loc.innerText({ timeout: 3000 }).catch(() => '')).includes(needle))
+          : await loc.isVisible().catch(() => false);
+        results.push({ kind: 'assertion', target: label, passed: Boolean(vis), detail: vis ? 'Teks ditemukan' : 'Teks tidak terlihat: ' + needle });
+      }
+    } else if (type === 'textAbsent') {
+      const needle = txt || exp || '';
+      if (!needle) {
+        results.push({ kind: 'assertion', target: label, passed: false, detail: 'Parameter text/expected wajib diisi untuk textAbsent' });
+      } else {
+        const vis = await page.getByText(needle, { exact: false }).first().isVisible().catch(() => false);
+        results.push({ kind: 'assertion', target: label, passed: !vis, detail: !vis ? 'Teks absen sesuai harapan' : 'Teks masih terlihat: ' + needle });
+      }
+    } else if (type === 'selectorVisible') {
+      const loc = sel ? page.locator(sel).first() : null;
+      if (loc) await loc.waitFor({ state: 'visible', timeout: 2500 }).catch(() => {});
+      const vis = loc ? await loc.isVisible().catch(() => false) : false;
+      results.push({ kind: 'assertion', target: label, passed: Boolean(vis), detail: vis ? 'Elemen terlihat' : 'Elemen tidak terlihat: ' + sel });
+    } else if (type === 'selectorHidden') {
+      const vis = sel ? await page.locator(sel).first().isVisible().catch(() => false) : true;
+      results.push({ kind: 'assertion', target: label, passed: !vis, detail: !vis ? 'Elemen tersembunyi/tidak ada' : 'Elemen masih terlihat: ' + sel });
+    } else if (type === 'urlContains') {
+      const curUrl = page.url();
+      const sub = exp || txt || '';
+      const okUrl = Boolean(sub) && curUrl.includes(sub);
+      results.push({ kind: 'assertion', target: label, passed: okUrl, detail: sub ? ('URL saat ini: ' + curUrl) : 'Parameter expected/text wajib diisi untuk urlContains' });
+    } else if (type === 'valueEquals') {
+      const actual = sel ? await page.locator(sel).first().inputValue({ timeout: 3500 }).catch(() => '') : '';
+      const want = exp != null ? exp : (txt || '');
+      const eq = actual === want;
+      results.push({ kind: 'assertion', target: label, passed: eq, detail: 'actual=' + actual.slice(0, 100) + ', expected=' + want.slice(0, 100) });
+    } else if (type === 'elementCount') {
+      if (!sel || exp == null) {
+        results.push({ kind: 'assertion', target: label, passed: false, detail: 'selector dan expected wajib diisi untuk elementCount' });
+      } else {
+        const cnt = await page.locator(sel).count().catch(() => 0);
+        const passedCnt = checkElementCountMatch(cnt, exp);
+        results.push({ kind: 'assertion', target: label, passed: passedCnt, detail: 'count=' + cnt + ', expected=' + exp });
+      }
+    } else if (type === 'hasClass') {
+      const clsName = exp || txt || '';
+      if (!sel || !clsName) {
+        results.push({ kind: 'assertion', target: label, passed: false, detail: 'selector dan expected wajib diisi untuk hasClass' });
+      } else {
+        const clsAttr = await page.locator(sel).first().getAttribute('class', { timeout: 3000 }).catch(() => '');
+        const tokens = String(clsAttr || '').split(/\s+/).filter(Boolean);
+        const okCls = tokens.includes(clsName);
+        results.push({ kind: 'assertion', target: label, passed: okCls, detail: 'class="' + String(clsAttr || '').slice(0, 120) + '"' });
+      }
+    } else if (type === 'attributeEquals') {
+      const attrName = txt || '';
+      const want = exp != null ? exp : '';
+      if (!sel || !attrName) {
+        results.push({ kind: 'assertion', target: label, passed: false, detail: 'selector dan text (nama atribut) wajib diisi untuk attributeEquals' });
+      } else {
+        const actualAttr = await page.locator(sel).first().getAttribute(attrName, { timeout: 3000 }).catch(() => null);
+        const okAttr = String(actualAttr ?? '') === want;
+        results.push({ kind: 'assertion', target: label, passed: okAttr, detail: attrName + '=' + String(actualAttr) + ', expected=' + want });
+      }
+    } else {
+      results.push({ kind: 'assertion', target: label, passed: false, detail: 'Tipe assertion tidak dikenal: ' + type });
+    }
+  } catch (aErr) {
+    results.push({ kind: 'assertion', target: label, passed: false, detail: String(aErr && aErr.message ? aErr.message : aErr).slice(0, 180) });
+  }
+}
+
 (async () => {
   const targetUrl = ${JSONObject.quote(targetUrl)};
   const apiBaseUrl = ${JSONObject.quote(apiBaseUrl)};
@@ -933,6 +1063,8 @@ function checkElementCountMatch(actual, expectedStr) {
   const apiChecks = $apiChecksJson;
   const viewports = $vpJson;
   const runBrowser = $runBrowser;
+  const stopOnActionError = $stopOnActionError;
+  const runId = Math.random().toString(36).slice(2, 8) + Date.now().toString(36).slice(-3);
 
   const consoleErrors = [];
   const pageErrors = [];
@@ -983,6 +1115,7 @@ function checkElementCountMatch(actual, expectedStr) {
         const spec = specMap[vpName] || specMap.desktop;
         viewportsTested.push(vpName);
         const vpPrefix = multiVp ? '[' + vpName + '] ' : '';
+        const stepVars = { runId, timestamp: String(Date.now()), viewport: vpName };
         const context = await browser.newContext({
           viewport: { width: spec.width, height: spec.height },
           isMobile: spec.isMobile,
@@ -1033,14 +1166,27 @@ function checkElementCountMatch(actual, expectedStr) {
         for (const step of steps) {
           try {
             const t = String(step.type || '').toLowerCase();
-            if (t === 'wait') {
+            const stepSel = step.selector ? interpolateTemplate(String(step.selector), stepVars) : null;
+            const stepText = step.text != null ? interpolateTemplate(String(step.text), stepVars) : null;
+            const stepVal = step.value != null ? interpolateTemplate(String(step.value), stepVars) : null;
+            const stepExp = step.expected != null ? interpolateTemplate(String(step.expected), stepVars) : null;
+
+            if (t === 'assert') {
+              await runSingleAssertion(
+                page,
+                { type: step.assertType || stepVal || '', selector: stepSel, text: stepText, expected: stepExp },
+                vpPrefix,
+                results,
+                stepVars,
+              );
+            } else if (t === 'wait') {
               await page.waitForTimeout(Math.min(12000, Math.max(50, Number(step.ms) || 500)));
             } else if (t === 'wait_for') {
               const timeoutMs = Math.min(12000, Math.max(300, Number(step.ms) || 6000));
-              if (step.selector) {
-                await page.locator(step.selector).first().waitFor({ state: 'visible', timeout: timeoutMs });
-              } else if (step.text) {
-                await page.getByText(step.text, { exact: false }).first().waitFor({ state: 'visible', timeout: timeoutMs });
+              if (stepSel) {
+                await page.locator(stepSel).first().waitFor({ state: 'visible', timeout: timeoutMs });
+              } else if (stepText) {
+                await page.getByText(stepText, { exact: false }).first().waitFor({ state: 'visible', timeout: timeoutMs });
               } else {
                 throw new Error('wait_for butuh selector atau text');
               }
@@ -1050,14 +1196,14 @@ function checkElementCountMatch(actual, expectedStr) {
               });
               await page.waitForTimeout(400);
             } else if (t === 'goto') {
-              const dest = resolveSameOriginTarget(targetUrl, step.value || step.text || step.selector);
+              const dest = resolveSameOriginTarget(targetUrl, stepVal || stepText || stepSel);
               await page.goto(dest, { waitUntil: 'networkidle', timeout: 20000 }).catch(async () => {
                 await page.goto(dest, { waitUntil: 'domcontentloaded', timeout: 15000 });
               });
               await page.waitForTimeout(400);
             } else if (t === 'click') {
-              const loc = await resolveActionLocator(page, step.selector, step.text);
-              if (!loc) throw new Error('Target click tidak ditemukan: ' + (step.selector || step.text || ''));
+              const loc = await resolveActionLocator(page, stepSel, stepText);
+              if (!loc) throw new Error('Target click tidak ditemukan: ' + (stepSel || stepText || ''));
               await loc.scrollIntoViewIfNeeded().catch(() => {});
               await loc.click({ timeout: 5000 });
               await Promise.race([
@@ -1065,41 +1211,41 @@ function checkElementCountMatch(actual, expectedStr) {
                 page.waitForTimeout(450),
               ]);
             } else if (t === 'hover') {
-              const loc = await resolveActionLocator(page, step.selector, step.text);
-              if (!loc) throw new Error('Target hover tidak ditemukan: ' + (step.selector || step.text || ''));
+              const loc = await resolveActionLocator(page, stepSel, stepText);
+              if (!loc) throw new Error('Target hover tidak ditemukan: ' + (stepSel || stepText || ''));
               await loc.hover({ timeout: 5000 });
               await page.waitForTimeout(250);
             } else if (t === 'fill') {
-              const loc = await resolveActionLocator(page, step.selector, step.text);
-              if (!loc) throw new Error('Target fill tidak ditemukan: ' + (step.selector || step.text || ''));
+              const loc = await resolveActionLocator(page, stepSel, stepText);
+              if (!loc) throw new Error('Target fill tidak ditemukan: ' + (stepSel || stepText || ''));
               await loc.scrollIntoViewIfNeeded().catch(() => {});
-              await loc.fill(String(step.value || ''), { timeout: 5000 });
+              await loc.fill(String(stepVal || ''), { timeout: 5000 });
               await page.waitForTimeout(150);
             } else if (t === 'clear') {
-              const loc = await resolveActionLocator(page, step.selector, step.text);
-              if (!loc) throw new Error('Target clear tidak ditemukan: ' + (step.selector || step.text || ''));
+              const loc = await resolveActionLocator(page, stepSel, stepText);
+              if (!loc) throw new Error('Target clear tidak ditemukan: ' + (stepSel || stepText || ''));
               await loc.fill('', { timeout: 5000 });
               await page.waitForTimeout(150);
             } else if (t === 'check') {
-              const loc = await resolveActionLocator(page, step.selector, step.text);
-              if (!loc) throw new Error('Target check tidak ditemukan: ' + (step.selector || step.text || ''));
+              const loc = await resolveActionLocator(page, stepSel, stepText);
+              if (!loc) throw new Error('Target check tidak ditemukan: ' + (stepSel || stepText || ''));
               await loc.check({ timeout: 5000 });
               await page.waitForTimeout(150);
             } else if (t === 'uncheck') {
-              const loc = await resolveActionLocator(page, step.selector, step.text);
-              if (!loc) throw new Error('Target uncheck tidak ditemukan: ' + (step.selector || step.text || ''));
+              const loc = await resolveActionLocator(page, stepSel, stepText);
+              if (!loc) throw new Error('Target uncheck tidak ditemukan: ' + (stepSel || stepText || ''));
               await loc.uncheck({ timeout: 5000 });
               await page.waitForTimeout(150);
             } else if (t === 'select') {
-              const loc = await resolveActionLocator(page, step.selector, step.text);
-              if (!loc) throw new Error('Target select tidak ditemukan: ' + (step.selector || step.text || ''));
-              await loc.selectOption(String(step.value || ''), { timeout: 5000 });
+              const loc = await resolveActionLocator(page, stepSel, stepText);
+              if (!loc) throw new Error('Target select tidak ditemukan: ' + (stepSel || stepText || ''));
+              await loc.selectOption(String(stepVal || ''), { timeout: 5000 });
               await page.waitForTimeout(200);
             } else if (t === 'press') {
-              const key = String(step.value || step.text || 'Enter');
-              if (step.selector) {
-                const loc = await resolveActionLocator(page, step.selector, step.text);
-                if (!loc) throw new Error('Target press tidak ditemukan: ' + step.selector);
+              const key = String(stepVal || stepText || 'Enter');
+              if (stepSel) {
+                const loc = await resolveActionLocator(page, stepSel, stepText);
+                if (!loc) throw new Error('Target press tidak ditemukan: ' + stepSel);
                 await loc.press(key, { timeout: 5000 });
               } else {
                 await page.keyboard.press(key);
@@ -1109,95 +1255,19 @@ function checkElementCountMatch(actual, expectedStr) {
                 page.waitForTimeout(350),
               ]);
             } else if (t === 'scroll_to') {
-              const loc = await resolveActionLocator(page, step.selector, step.text);
-              if (!loc) throw new Error('Target scroll_to tidak ditemukan: ' + (step.selector || step.text || ''));
+              const loc = await resolveActionLocator(page, stepSel, stepText);
+              if (!loc) throw new Error('Target scroll_to tidak ditemukan: ' + (stepSel || stepText || ''));
               await loc.scrollIntoViewIfNeeded().catch(() => {});
               await page.waitForTimeout(300);
             }
           } catch (err) {
             actionErrors.push(vpPrefix + String(err && err.message ? err.message : err).slice(0, 220));
+            if (stopOnActionError) break;
           }
         }
 
         for (const a of assertions) {
-          const type = String(a.type || '');
-          const sel = a.selector || null;
-          const txt = a.text || null;
-          const exp = a.expected != null ? String(a.expected) : null;
-          const label = vpPrefix + type + ':' + (sel || txt || exp || '');
-          try {
-            if (type === 'textVisible') {
-              const needle = txt || exp || '';
-              if (!needle) {
-                results.push({ kind: 'assertion', target: label, passed: false, detail: 'Parameter text/expected wajib diisi untuk textVisible' });
-              } else {
-                const loc = sel ? page.locator(sel).first() : page.getByText(needle, { exact: false }).first();
-                if (!sel) await loc.waitFor({ state: 'visible', timeout: 2500 }).catch(() => {});
-                const vis = sel
-                  ? ((await loc.innerText({ timeout: 3000 }).catch(() => '')).includes(needle))
-                  : await loc.isVisible().catch(() => false);
-                results.push({ kind: 'assertion', target: label, passed: Boolean(vis), detail: vis ? 'Teks ditemukan' : 'Teks tidak terlihat: ' + needle });
-              }
-            } else if (type === 'textAbsent') {
-              const needle = txt || exp || '';
-              if (!needle) {
-                results.push({ kind: 'assertion', target: label, passed: false, detail: 'Parameter text/expected wajib diisi untuk textAbsent' });
-              } else {
-                const vis = await page.getByText(needle, { exact: false }).first().isVisible().catch(() => false);
-                results.push({ kind: 'assertion', target: label, passed: !vis, detail: !vis ? 'Teks absen sesuai harapan' : 'Teks masih terlihat: ' + needle });
-              }
-            } else if (type === 'selectorVisible') {
-              const loc = sel ? page.locator(sel).first() : null;
-              if (loc) await loc.waitFor({ state: 'visible', timeout: 2500 }).catch(() => {});
-              const vis = loc ? await loc.isVisible().catch(() => false) : false;
-              results.push({ kind: 'assertion', target: label, passed: Boolean(vis), detail: vis ? 'Elemen terlihat' : 'Elemen tidak terlihat: ' + sel });
-            } else if (type === 'selectorHidden') {
-              const vis = sel ? await page.locator(sel).first().isVisible().catch(() => false) : true;
-              results.push({ kind: 'assertion', target: label, passed: !vis, detail: !vis ? 'Elemen tersembunyi/tidak ada' : 'Elemen masih terlihat: ' + sel });
-            } else if (type === 'urlContains') {
-              const curUrl = page.url();
-              const sub = exp || txt || '';
-              const okUrl = Boolean(sub) && curUrl.includes(sub);
-              results.push({ kind: 'assertion', target: label, passed: okUrl, detail: sub ? ('URL saat ini: ' + curUrl) : 'Parameter expected/text wajib diisi untuk urlContains' });
-            } else if (type === 'valueEquals') {
-              const actual = sel ? await page.locator(sel).first().inputValue({ timeout: 3500 }).catch(() => '') : '';
-              const want = exp != null ? exp : (txt || '');
-              const eq = actual === want;
-              results.push({ kind: 'assertion', target: label, passed: eq, detail: 'actual=' + actual.slice(0, 100) + ', expected=' + want.slice(0, 100) });
-            } else if (type === 'elementCount') {
-              if (!sel || exp == null) {
-                results.push({ kind: 'assertion', target: label, passed: false, detail: 'selector dan expected wajib diisi untuk elementCount' });
-              } else {
-                const cnt = await page.locator(sel).count().catch(() => 0);
-                const passedCnt = checkElementCountMatch(cnt, exp);
-                results.push({ kind: 'assertion', target: label, passed: passedCnt, detail: 'count=' + cnt + ', expected=' + exp });
-              }
-            } else if (type === 'hasClass') {
-              const clsName = exp || txt || '';
-              if (!sel || !clsName) {
-                results.push({ kind: 'assertion', target: label, passed: false, detail: 'selector dan expected wajib diisi untuk hasClass' });
-              } else {
-                const clsAttr = await page.locator(sel).first().getAttribute('class', { timeout: 3000 }).catch(() => '');
-                const tokens = String(clsAttr || '').split(/\s+/).filter(Boolean);
-                const okCls = tokens.includes(clsName);
-                results.push({ kind: 'assertion', target: label, passed: okCls, detail: 'class="' + String(clsAttr || '').slice(0, 120) + '"' });
-              }
-            } else if (type === 'attributeEquals') {
-              const attrName = txt || '';
-              const want = exp != null ? exp : '';
-              if (!sel || !attrName) {
-                results.push({ kind: 'assertion', target: label, passed: false, detail: 'selector dan text (nama atribut) wajib diisi untuk attributeEquals' });
-              } else {
-                const actualAttr = await page.locator(sel).first().getAttribute(attrName, { timeout: 3000 }).catch(() => null);
-                const okAttr = String(actualAttr ?? '') === want;
-                results.push({ kind: 'assertion', target: label, passed: okAttr, detail: attrName + '=' + String(actualAttr) + ', expected=' + want });
-              }
-            } else {
-              results.push({ kind: 'assertion', target: label, passed: false, detail: 'Tipe assertion tidak dikenal: ' + type });
-            }
-          } catch (aErr) {
-            results.push({ kind: 'assertion', target: label, passed: false, detail: String(aErr && aErr.message ? aErr.message : aErr).slice(0, 180) });
-          }
+          await runSingleAssertion(page, a, vpPrefix, results, stepVars);
         }
 
         const evalRes = await page.evaluate(() => {
@@ -1270,12 +1340,32 @@ function checkElementCountMatch(actual, expectedStr) {
   }
 
   const extractedVars = {};
+  const cookieJar = {};
+  function storeSetCookies(resp) {
+    try {
+      const list = (typeof resp.headers.getSetCookie === 'function')
+        ? resp.headers.getSetCookie()
+        : (resp.headers.get('set-cookie') ? [resp.headers.get('set-cookie')] : []);
+      for (const rawCookie of list) {
+        if (!rawCookie) continue;
+        const firstPart = String(rawCookie).split(';')[0].trim();
+        const eqIdx = firstPart.indexOf('=');
+        if (eqIdx > 0) {
+          const cName = firstPart.slice(0, eqIdx).trim();
+          const cVal = firstPart.slice(eqIdx + 1).trim();
+          if (cName) cookieJar[cName] = cVal;
+        }
+      }
+    } catch {}
+  }
+
   for (const chk of apiChecks) {
+    const apiVars = Object.assign({ runId, timestamp: String(Date.now()), viewport: 'api' }, extractedVars);
     const method = String(chk.method || 'GET').toUpperCase();
-    const rawApiPath = interpolateTemplate(String(chk.path || '/'), extractedVars);
+    const rawApiPath = interpolateTemplate(String(chk.path || '/'), apiVars);
     const apiPath = rawApiPath;
     const expectedStatus = (chk.expectedStatus !== undefined && chk.expectedStatus !== null) ? Number(chk.expectedStatus) : 200;
-    const bodyContains = chk.bodyContains ? interpolateTemplate(String(chk.bodyContains), extractedVars) : null;
+    const bodyContains = chk.bodyContains ? interpolateTemplate(String(chk.bodyContains), apiVars) : null;
     if (!/^\/(?!\/)[^\s#]*$/.test(apiPath) || apiPath.includes('..') || apiPath.includes('://')) {
       results.push({ kind: 'api', target: method + ' ' + apiPath, passed: false, detail: 'Interpolated API path tidak valid: ' + apiPath });
       continue;
@@ -1287,18 +1377,22 @@ function checkElementCountMatch(actual, expectedStr) {
       const reqHeaders = {};
       if (chk.headers && typeof chk.headers === 'object') {
         for (const hk of Object.keys(chk.headers)) {
-          reqHeaders[hk] = interpolateTemplate(String(chk.headers[hk]), extractedVars);
+          reqHeaders[hk] = interpolateTemplate(String(chk.headers[hk]), apiVars);
         }
+      }
+      if (Object.keys(cookieJar).length > 0 && !Object.keys(reqHeaders).some(k => k.toLowerCase() === 'cookie')) {
+        reqHeaders['Cookie'] = Object.entries(cookieJar).map(([k, v]) => k + '=' + v).join('; ');
       }
       const fetchOpts = { method, signal: controller.signal, headers: reqHeaders };
       if (chk.jsonBody && method !== 'GET' && method !== 'HEAD') {
         if (!Object.keys(reqHeaders).some(k => k.toLowerCase() === 'content-type')) {
           reqHeaders['Content-Type'] = 'application/json';
         }
-        fetchOpts.body = interpolateTemplate(String(chk.jsonBody), extractedVars);
+        fetchOpts.body = interpolateTemplate(String(chk.jsonBody), apiVars);
       }
       const resp = await fetch(fullApiUrl, fetchOpts);
       clearTimeout(timer);
+      storeSetCookies(resp);
       const bodyText = await resp.text();
       const statusOk = expectedStatus > 0 ? resp.status === expectedStatus : (resp.status >= 200 && resp.status < 300);
       const bodyOk = !bodyContains || bodyText.includes(bodyContains);
