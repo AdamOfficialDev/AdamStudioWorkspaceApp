@@ -34,6 +34,7 @@ import com.adamstudio.workspace.ui.theme.LocalStudioColors
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
@@ -74,6 +75,10 @@ fun WorkspaceVmControlTab(
     onGenerateSignedUrl: suspend (Int) -> Result<Pair<String, String?>> = { Result.failure(UnsupportedOperationException("Belum tersedia")) },
     onResolvePortUrl: suspend (Int) -> Result<String> = { Result.failure(UnsupportedOperationException("Belum tersedia")) },
     onCreateCustomSandbox: suspend (DaytonaCreateSandboxRequest) -> Result<String> = { Result.failure(UnsupportedOperationException("Belum tersedia")) },
+    onListSandboxesResult: (suspend () -> Result<List<DaytonaSandboxSummary>>)? = null,
+    onStopSandboxById: (suspend (String) -> Boolean)? = null,
+    onOpenFilesTab: () -> Unit = {},
+    onShowToast: (String) -> Unit = {},
 ) {
     val colors = LocalStudioColors.current
     val context = LocalContext.current
@@ -85,6 +90,8 @@ fun WorkspaceVmControlTab(
     var sandboxes by remember { mutableStateOf<List<DaytonaSandboxSummary>>(emptyList()) }
     var loadingSandboxes by remember { mutableStateOf(false) }
     var sandboxesLoadedOnce by remember(hasDaytonaKey) { mutableStateOf(false) }
+    var sandboxesError by remember(hasDaytonaKey) { mutableStateOf<String?>(null) }
+    var busySandboxIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var confirmDeleteSandbox by remember { mutableStateOf<String?>(null) }
 
     var showCustomVmDialog by remember { mutableStateOf(false) }
@@ -95,14 +102,64 @@ fun WorkspaceVmControlTab(
     var envText by remember(workspace.daytonaSandboxId) { mutableStateOf("") }
     var envLoading by remember(workspace.daytonaSandboxId) { mutableStateOf(false) }
     var envSaving by remember(workspace.daytonaSandboxId) { mutableStateOf(false) }
+    var envSaved by remember(workspace.daytonaSandboxId) { mutableStateOf(false) }
+    var envLoadedOnce by remember(workspace.daytonaSandboxId) { mutableStateOf(false) }
     var envError by remember(workspace.daytonaSandboxId) { mutableStateOf<String?>(null) }
+    var copiedPortUrl by remember { mutableStateOf(false) }
 
-    LaunchedEffect(hasDaytonaKey, workspace.daytonaSandboxId) {
-        if (hasDaytonaKey && !sandboxesLoadedOnce && !loadingSandboxes) {
-            loadingSandboxes = true
-            sandboxes = runCatching { onListSandboxes() }.getOrDefault(emptyList())
-            sandboxesLoadedOnce = true
-            loadingSandboxes = false
+    LaunchedEffect(copiedPortUrl) {
+        if (copiedPortUrl) {
+            delay(1800)
+            copiedPortUrl = false
+        }
+    }
+
+    suspend fun fetchSandboxesList(): Result<List<DaytonaSandboxSummary>> {
+        return onListSandboxesResult?.invoke() ?: runCatching { onListSandboxes() }
+    }
+
+    suspend fun refreshSandboxes() {
+        if (loadingSandboxes) return
+        loadingSandboxes = true
+        sandboxesError = null
+        fetchSandboxesList()
+            .onSuccess { list ->
+                sandboxes = list
+                sandboxesError = null
+            }
+            .onFailure { err ->
+                sandboxesError = err.message ?: "Gagal memuat daftar VM Daytona"
+            }
+        sandboxesLoadedOnce = true
+        loadingSandboxes = false
+    }
+
+    fun loadVmEnvFromSandbox() {
+        if (envLoading) return
+        scope.launch {
+            envLoading = true
+            envError = null
+            envSaved = false
+            onReadVmEnv()
+                .onSuccess {
+                    envText = it
+                    envLoadedOnce = true
+                }
+                .onFailure { envError = it.message ?: "Gagal membaca .env dari VM" }
+            envLoading = false
+        }
+    }
+
+    LaunchedEffect(
+        hasDaytonaKey,
+        workspace.daytonaSandboxId,
+        workspace.deployNonce,
+        workspace.hostingMode,
+        workspace.hostingAlwaysOn,
+        workspace.hostingPublic,
+    ) {
+        if (hasDaytonaKey) {
+            refreshSandboxes()
         }
     }
 
@@ -141,6 +198,7 @@ fun WorkspaceVmControlTab(
                 onArchiveSandbox = onArchiveSandbox,
                 onStopSandbox = onStopSandbox,
                 onGenerateSignedUrl = onGenerateSignedUrl,
+                onShowToast = onShowToast,
             )
 
             DaytonaTelemetryDashboardCard(
@@ -165,43 +223,62 @@ fun WorkspaceVmControlTab(
                 onInspectVm = onInspectVm,
                 onToggleEnvEditor = {
                     showEnvEditor = !showEnvEditor
-                    if (showEnvEditor && envText.isEmpty() && !envLoading) {
-                        scope.launch {
-                            envLoading = true
-                            envError = null
-                            onReadVmEnv()
-                                .onSuccess { envText = it }
-                                .onFailure { envError = it.message }
-                            envLoading = false
-                        }
+                    if (showEnvEditor && !envLoadedOnce && !envLoading) {
+                        loadVmEnvFromSandbox()
                     }
                 },
-                onEnvTextChange = { envText = it },
+                onEnvTextChange = {
+                    envText = it
+                    envError = null
+                    envSaved = false
+                },
                 onSaveEnv = {
-                    if (!envSaving) {
+                    if (!envSaving && !envLoading && !daytonaBusy) {
                         scope.launch {
                             envSaving = true
                             envError = null
-                            onSaveVmEnv(envText).onFailure { envError = it.message }
+                            envSaved = false
+                            onSaveVmEnv(envText)
+                                .onSuccess {
+                                    envSaved = true
+                                    onShowToast("File .env disimpan ke VM")
+                                }
+                                .onFailure { envError = it.message ?: "Gagal menyimpan .env ke VM" }
                             envSaving = false
                         }
                     }
                 },
+                onRefreshEnv = { loadVmEnvFromSandbox() },
                 onCopyPortUrl = { port ->
                     scope.launch {
-                        onResolvePortUrl(port).onSuccess { url ->
-                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cm.setPrimaryClip(ClipData.newPlainText("daytona-port-$port", url))
-                        }
+                        onResolvePortUrl(port)
+                            .onSuccess { url ->
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("daytona-port-$port", url))
+                                copiedPortUrl = true
+                                onShowToast("URL port :$port disalin")
+                            }
+                            .onFailure { err ->
+                                onShowToast(err.message ?: "Gagal menyalin URL port :$port")
+                            }
                     }
                 },
                 onOpenPortUrl = { port ->
                     scope.launch {
-                        onResolvePortUrl(port).onSuccess { url ->
-                            runCatching { uriHandler.openUri(url) }
-                        }
+                        onResolvePortUrl(port)
+                            .onSuccess { url ->
+                                runCatching { uriHandler.openUri(url) }
+                                    .onFailure { err ->
+                                        onShowToast(err.message ?: "Gagal membuka URL port :$port")
+                                    }
+                            }
+                            .onFailure { err ->
+                                onShowToast(err.message ?: "Gagal menyelesaikan URL port :$port")
+                            }
                     }
                 },
+                copiedPortUrl = copiedPortUrl,
+                envSaved = envSaved,
             )
 
             DaytonaVmFleetCard(
@@ -209,21 +286,36 @@ fun WorkspaceVmControlTab(
                 sandboxes = sandboxes,
                 loadingSandboxes = loadingSandboxes,
                 sandboxesLoadedOnce = sandboxesLoadedOnce,
+                sandboxesError = sandboxesError,
+                busySandboxIds = busySandboxIds,
+                daytonaBusy = daytonaBusy,
                 selectedPort = selectedPort,
                 onRefreshSandboxes = {
-                    if (!loadingSandboxes) {
+                    scope.launch { refreshSandboxes() }
+                },
+                onStartSandbox = { sbId ->
+                    if (sbId !in busySandboxIds) {
                         scope.launch {
-                            loadingSandboxes = true
-                            sandboxes = runCatching { onListSandboxes() }.getOrDefault(emptyList())
-                            sandboxesLoadedOnce = true
-                            loadingSandboxes = false
+                            busySandboxIds = busySandboxIds + sbId
+                            val ok = runCatching { onStartSandbox(sbId) }.getOrDefault(false)
+                            if (ok) {
+                                refreshSandboxes()
+                            }
+                            busySandboxIds = busySandboxIds - sbId
                         }
                     }
                 },
-                onStartSandbox = { sbId ->
-                    scope.launch {
-                        if (onStartSandbox(sbId)) {
-                            sandboxes = runCatching { onListSandboxes() }.getOrDefault(sandboxes)
+                onStopSandbox = onStopSandboxById?.let { stopFn ->
+                    { sbId: String ->
+                        if (sbId !in busySandboxIds) {
+                            scope.launch {
+                                busySandboxIds = busySandboxIds + sbId
+                                val ok = runCatching { stopFn(sbId) }.getOrDefault(false)
+                                if (ok) {
+                                    refreshSandboxes()
+                                }
+                                busySandboxIds = busySandboxIds - sbId
+                            }
                         }
                     }
                 },
@@ -240,8 +332,8 @@ fun WorkspaceVmControlTab(
         workspace.plan?.let { plan ->
             EmergentPlanCard(
                 plan = plan,
-                hasWorkspaceFiles = false,
-                onOpenIde = {},
+                hasWorkspaceFiles = workspace.files.isNotEmpty(),
+                onOpenIde = onOpenFilesTab,
             )
         } ?: Surface(
             shape = RoundedCornerShape(16.dp),
@@ -277,7 +369,7 @@ fun WorkspaceVmControlTab(
                     onCreateCustomSandbox(req)
                         .onSuccess {
                             showCustomVmDialog = false
-                            sandboxes = runCatching { onListSandboxes() }.getOrDefault(sandboxes)
+                            refreshSandboxes()
                         }
                         .onFailure { err ->
                             createCustomVmError = err.message ?: "Gagal membuat Daytona VM custom."
@@ -290,13 +382,19 @@ fun WorkspaceVmControlTab(
 
     ConfirmDeleteSandboxDialog(
         targetId = confirmDeleteSandbox,
+        deleting = confirmDeleteSandbox != null && confirmDeleteSandbox in busySandboxIds,
         onDismiss = { confirmDeleteSandbox = null },
         onConfirmDelete = { targetId ->
-            scope.launch {
-                if (onDeleteSandbox(targetId)) {
-                    sandboxes = sandboxes.filterNot { it.id == targetId }
+            if (targetId !in busySandboxIds) {
+                scope.launch {
+                    busySandboxIds = busySandboxIds + targetId
+                    val ok = runCatching { onDeleteSandbox(targetId) }.getOrDefault(false)
+                    if (ok) {
+                        sandboxes = sandboxes.filterNot { it.id == targetId }
+                    }
+                    busySandboxIds = busySandboxIds - targetId
+                    confirmDeleteSandbox = null
                 }
-                confirmDeleteSandbox = null
             }
         },
     )

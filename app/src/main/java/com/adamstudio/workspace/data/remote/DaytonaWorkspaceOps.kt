@@ -946,7 +946,25 @@ internal suspend fun DaytonaClient.readDevLogsImpl(
     apiKey: String,
     apiUrl: String? = null,
 ): DaytonaExecResult {
-    val cmd = "if [ -f /tmp/adam-dev.log ]; then tail -n 80 /tmp/adam-dev.log; else echo 'Belum ada log dev server di /tmp/adam-dev.log'; fi"
+    val cmd = """
+        LOG_SHOWN=0
+        if [ -f /tmp/adam-dev.log ]; then
+          tail -n 80 /tmp/adam-dev.log
+          LOG_SHOWN=1
+        elif [ -f "${'$'}HOME/adam-app/.adam-host/host.log" ]; then
+          tail -n 80 "${'$'}HOME/adam-app/.adam-host/host.log"
+          LOG_SHOWN=1
+        fi
+        if [ -f /tmp/adam-tunnel.log ]; then
+          echo ""
+          echo "=== Cloudflare Tunnel Log ==="
+          tail -n 20 /tmp/adam-tunnel.log
+          LOG_SHOWN=1
+        fi
+        if [ "${'$'}LOG_SHOWN" -eq 0 ]; then
+          echo 'Belum ada log dev server di /tmp/adam-dev.log atau ~/.adam-app/.adam-host/host.log'
+        fi
+    """.trimIndent()
     return execCommand(sandboxId, null, cmd, apiKey = apiKey, apiUrl = apiUrl)
 }
 

@@ -677,6 +677,10 @@ private fun AdamStudioRootScreen(
                     onGenerateSignedUrl = { port -> viewModel.generateSignedPreviewUrl(port) },
                     onResolvePortUrl = viewModel::resolveDaytonaPortUrl,
                     onCreateCustomSandbox = viewModel::createCustomDaytonaSandbox,
+                    onSelectWorkspacePort = viewModel::selectWorkspacePort,
+                    onListSandboxesResult = viewModel::listDaytonaSandboxesResult,
+                    onStopSandboxById = viewModel::stopDaytonaSandboxById,
+                    onShowToast = viewModel::showToast,
                 )
             }
         }

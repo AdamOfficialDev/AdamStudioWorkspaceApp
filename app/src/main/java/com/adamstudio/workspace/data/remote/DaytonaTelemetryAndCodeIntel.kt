@@ -1321,17 +1321,38 @@ internal suspend fun DaytonaClient.inspectVmTelemetryImpl(
     var metaAutoStop: Int? = null
     var metaAutoArchive: Int? = null
     var metaAutoDelete: Int? = null
-    suspendRunCatching {
-        val (code, raw) = daytonaRequest("$base/sandbox/${URLEncoder.encode(sandboxId, "UTF-8")}", apiKey)
-        if (code in 200..299) {
-            val obj = json.parseToJsonElement(raw).jsonObject
+    val (metaCode, metaRaw) = daytonaRequest("$base/sandbox/${URLEncoder.encode(sandboxId, "UTF-8")}", apiKey)
+    if (metaCode == 404) {
+        error("Sandbox $sandboxId tidak ditemukan atau sudah dihapus.")
+    }
+    if (metaCode in 200..299) {
+        runCatching {
+            val obj = json.parseToJsonElement(metaRaw).jsonObject
             sandboxState = obj["state"]?.jsonPrimitive?.contentOrNull ?: "started"
             metaMemGb = obj["memory"]?.jsonPrimitive?.intOrNull
+                ?: (obj["resources"] as? kotlinx.serialization.json.JsonObject)?.get("memory")?.jsonPrimitive?.intOrNull
             metaPublic = obj["public"]?.jsonPrimitive?.booleanOrNull ?: true
             metaAutoStop = obj["autoStopInterval"]?.jsonPrimitive?.intOrNull
             metaAutoArchive = obj["autoArchiveInterval"]?.jsonPrimitive?.intOrNull
             metaAutoDelete = obj["autoDeleteInterval"]?.jsonPrimitive?.intOrNull
         }
+    } else if (metaCode in 400..599) {
+        error(extractErrorMessage(metaRaw, metaCode))
+    }
+    if (sandboxState.lowercase() !in setOf("started", "running")) {
+        return@suspendRunCatching DaytonaVmTelemetry(
+            sandboxId = sandboxId,
+            state = sandboxState,
+            cwd = currentCwd,
+            memoryTotalMb = (metaMemGb ?: 0) * 1024,
+            devServerRunning = false,
+            isPublic = metaPublic,
+            autoStopInterval = metaAutoStop,
+            autoArchiveInterval = metaAutoArchive,
+            autoDeleteInterval = metaAutoDelete,
+            hostingMode = if (sandboxState.equals("stopped", true) || sandboxState.equals("archived", true)) "stopped" else null,
+            hostingSupervisorAlive = false,
+        )
     }
     val probeCmd = """
 export PATH="/usr/local/bin:${'$'}HOME/.local/bin:${'$'}PATH"
@@ -1363,9 +1384,12 @@ TUNNEL_URL="${'$'}(cat "${'$'}HOST_DIR/tunnel.url" 2>/dev/null || echo '')"
 case "${'$'}TUNNEL_URL" in
   https://api.trycloudflare.com*|https://www.trycloudflare.com*) TUNNEL_URL="" ;;
 esac
-if [ -n "${'$'}TUNNEL_URL" ] && [ -f /tmp/adam-tunnel.pid ]; then
+if [ -n "${'$'}TUNNEL_URL" ]; then
   TP="${'$'}(cat /tmp/adam-tunnel.pid 2>/dev/null || echo '')"
-  if [ -z "${'$'}TP" ] || ! kill -0 "${'$'}TP" 2>/dev/null; then TUNNEL_URL=""; fi
+  if [ -z "${'$'}TP" ] || ! kill -0 "${'$'}TP" 2>/dev/null; then
+    TUNNEL_URL=""
+    rm -f "${'$'}HOST_DIR/tunnel.url"
+  fi
 fi
 PORTS="${'$'}(ss -tln 2>/dev/null | awk 'NR>1 {print ${'$'}4}' | sed -E 's/.*:([0-9]+)$/\1/' | sort -nu | tr '\n' ',')"
 if [ -z "${'$'}PORTS" ] && command -v netstat >/dev/null 2>&1; then
@@ -1462,10 +1486,11 @@ internal suspend fun DaytonaClient.readEnvFileImpl(
     apiKey: String,
     apiUrl: String? = null,
 ): Result<String> = suspendRunCatching {
-    val cmd = "if [ -f \"\$HOME/adam-app/.env\" ]; then cat \"\$HOME/adam-app/.env\"; else echo ''; fi"
-    val res = execCommand(sandboxId, null, cmd, timeoutSec = 20, apiKey = apiKey, apiUrl = apiUrl)
+    val activeId = ensureSandbox(sandboxId, "", apiKey, apiUrl).getOrThrow()
+    val cmd = "if [ -f \"\$HOME/adam-app/.env\" ]; then cat \"\$HOME/adam-app/.env\"; fi"
+    val res = execCommand(activeId, null, cmd, timeoutSec = 20, apiKey = apiKey, apiUrl = apiUrl)
     if (res.exitCode != 0) error(res.output.ifBlank { "Gagal membaca .env dari VM" })
-    res.output
+    res.output.trimEnd('\r', '\n')
 }
 
 internal suspend fun DaytonaClient.writeEnvFileImpl(
@@ -1474,9 +1499,10 @@ internal suspend fun DaytonaClient.writeEnvFileImpl(
     apiKey: String,
     apiUrl: String? = null,
 ): Result<Unit> = suspendRunCatching {
+    val activeId = ensureSandbox(sandboxId, "", apiKey, apiUrl).getOrThrow()
     val b64 = toB64(envContent)
     val cmd = "mkdir -p \"\$HOME/adam-app\" && printf '%s' '$b64' | base64 -d > \"\$HOME/adam-app/.env\""
-    val res = execCommand(sandboxId, null, cmd, timeoutSec = 20, apiKey = apiKey, apiUrl = apiUrl)
+    val res = execCommand(activeId, null, cmd, timeoutSec = 20, apiKey = apiKey, apiUrl = apiUrl)
     if (res.exitCode != 0) error(res.output.ifBlank { "Gagal menyimpan .env ke VM" })
 }
 

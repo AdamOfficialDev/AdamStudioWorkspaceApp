@@ -1336,21 +1336,39 @@ internal suspend fun DaytonaClient.restartHostingServiceImpl(
     apiKey: String,
     apiUrl: String? = null,
 ): DaytonaHostingStatus = suspendRunCatching {
+    val activeId = ensureSandbox(sandboxId, "", apiKey, apiUrl).getOrThrow()
     val hostDir = "\$HOME/adam-app/.adam-host"
-    val probeExpr = buildLocalHttpProbe(port)
     val cmd = """
 $VM_PATH_BOOTSTRAP
 if [ ! -x "$hostDir/start-host.sh" ]; then
   echo "__NO_HOST_CONFIG__"
   exit 2
 fi
+TARGET_PORT=$port
+if [ "${'$'}TARGET_PORT" = "5173" ] && [ -f "$hostDir/port" ]; then
+  SAVED_PORT="${'$'}(cat "$hostDir/port" 2>/dev/null | tr -dc '0-9')"
+  [ -n "${'$'}SAVED_PORT" ] && TARGET_PORT="${'$'}SAVED_PORT"
+fi
+_adam_probe_port() {
+  P="${'$'}1"
+  if command -v curl >/dev/null 2>&1; then
+    ST="${'$'}(curl -sS -m 3 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${'$'}P" 2>/dev/null || echo 000)"
+    [ "${'$'}ST" != "000" ] && [ "${'$'}ST" -lt 500 ]
+  elif command -v wget >/dev/null 2>&1; then
+    wget -qO- "http://127.0.0.1:${'$'}P" >/dev/null 2>&1
+  elif command -v node >/dev/null 2>&1; then
+    node -e "fetch('http://127.0.0.1:${'$'}P').then(r=>process.exit(r.ok||r.status<500?0:1)).catch(()=>process.exit(1))"
+  else
+    python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:${'$'}P')"
+  fi
+}
 bash "$hostDir/start-host.sh"
 for i in ${'$'}(seq 1 60); do
-  if ($probeExpr) >/dev/null 2>&1; then
+  if _adam_probe_port "${'$'}TARGET_PORT" >/dev/null 2>&1; then
     sleep 1.5
     SUP_PID="${'$'}(cat "$hostDir/supervisor.pid" 2>/dev/null || echo '')"
     APP_PID="${'$'}(cat "$hostDir/app.pid" 2>/dev/null || echo '')"
-    if ($probeExpr) >/dev/null 2>&1 && [ -n "${'$'}SUP_PID" ] && kill -0 "${'$'}SUP_PID" 2>/dev/null && [ -n "${'$'}APP_PID" ] && kill -0 "${'$'}APP_PID" 2>/dev/null; then
+    if _adam_probe_port "${'$'}TARGET_PORT" >/dev/null 2>&1 && [ -n "${'$'}SUP_PID" ] && kill -0 "${'$'}SUP_PID" 2>/dev/null && [ -n "${'$'}APP_PID" ] && kill -0 "${'$'}APP_PID" 2>/dev/null; then
       STACK_NAME="${'$'}(cat "$hostDir/stack" 2>/dev/null || echo '')"
       API_PORT_V="${'$'}(cat "$hostDir/api_port" 2>/dev/null || echo '')"
       TUNNEL_V=""
@@ -1361,23 +1379,24 @@ for i in ${'$'}(seq 1 60); do
         fi
       fi
       echo "__ADAM_HOST_READY__=1"
+      echo "__ADAM_PORT__=${'$'}TARGET_PORT"
       echo "__ADAM_SUP_PID__=${'$'}SUP_PID"
       echo "__ADAM_STACK__=${'$'}STACK_NAME"
       echo "__ADAM_API_PORT__=${'$'}API_PORT_V"
       echo "__ADAM_TUNNEL_URL__=${'$'}TUNNEL_V"
       exit 0
     fi
-    echo "Service tidak stabil setelah restart di :$port"
+    echo "Service tidak stabil setelah restart di :${'$'}TARGET_PORT"
     tail -n 25 "$hostDir/host.log" 2>/dev/null || true
     exit 1
   fi
   sleep 0.4
 done
-echo "Timeout restart service di :$port"
+echo "Timeout restart service di :${'$'}TARGET_PORT"
 tail -n 25 "$hostDir/host.log" 2>/dev/null || true
 exit 1
 """.trimIndent()
-    val res = execCommand(sandboxId, null, cmd, timeoutSec = 60, apiKey = apiKey, apiUrl = apiUrl)
+    val res = execCommand(activeId, null, cmd, timeoutSec = 60, apiKey = apiKey, apiUrl = apiUrl)
     if (res.output.contains("__NO_HOST_CONFIG__")) {
         return@suspendRunCatching DaytonaHostingStatus(
             ok = false,
@@ -1386,10 +1405,10 @@ exit 1
             message = "Belum ada konfigurasi Production Host di VM. Jalankan Host Production dulu.",
         )
     }
-    if (res.exitCode != 0 || !res.output.contains("__ADAM_HOST_READY__=1")) {
+    if (res.exitCode != 0 || (!res.output.contains("__ADAM_HOST_READY__=1") && !res.output.contains("__ADAM_RESTART_READY__=1"))) {
         return@suspendRunCatching DaytonaHostingStatus(
             ok = false,
-            sandboxId = sandboxId,
+            sandboxId = activeId,
             port = port,
             message = "Restart service hosting gagal di port $port.",
             output = res.output,
@@ -1401,17 +1420,18 @@ exit 1
         ?.trim()
         ?.takeIf { it.isNotBlank() }
 
+    val activePort = tagVal("__ADAM_PORT__=")?.toIntOrNull()?.takeIf { it in 1024..65535 } ?: port
     val supPid = tagVal("__ADAM_SUP_PID__=")
     val stackSummary = tagVal("__ADAM_STACK__=").orEmpty()
     val apiPortVal = tagVal("__ADAM_API_PORT__=")?.toIntOrNull()
     val tunnelVal = sanitizeQuickTunnelUrl(tagVal("__ADAM_TUNNEL_URL__="))
-    val summary = runCatching { getSandboxSummary(sandboxId, apiKey, apiUrl).getOrNull() }.getOrNull()
-    val (url, token) = getPreviewUrl(sandboxId, port, apiKey, apiUrl)
+    val summary = runCatching { getSandboxSummary(activeId, apiKey, apiUrl).getOrNull() }.getOrNull()
+    val (url, token) = getPreviewUrl(activeId, activePort, apiKey, apiUrl)
     DaytonaHostingStatus(
         ok = true,
-        sandboxId = sandboxId,
+        sandboxId = activeId,
         mode = "production",
-        port = port,
+        port = activePort,
         apiPort = apiPortVal,
         hostingUrl = url,
         previewToken = token,
@@ -1419,9 +1439,10 @@ exit 1
         supervisorAlive = true,
         pid = supPid,
         stackSummary = stackSummary,
+        listeningPorts = listOfNotNull(activePort, apiPortVal).distinct(),
         alwaysOnEnabled = summary?.autoStopInterval == 0,
         isPublic = summary?.isPublic ?: true,
-        message = "Production Host berhasil di-restart di :$port",
+        message = "Production Host berhasil di-restart di :$activePort",
         output = res.output,
     )
 }.getOrElse { e ->
@@ -1482,63 +1503,103 @@ echo "__ADAM_HOST_STOPPED__=1"
     DaytonaHostingStatus(ok = false, sandboxId = sandboxId, mode = "stopped", port = port, message = e.message ?: "Gagal menghentikan service hosting")
 }
 
+internal fun buildStartQuickTunnelShellScript(port: Int): String {
+    val hostDir = "\$HOME/adam-app/.adam-host"
+    return """
+$VM_PATH_BOOTSTRAP
+mkdir -p "${'$'}HOME/.local/bin" "$hostDir"
+if ! command -v cloudflared >/dev/null 2>&1 || ! cloudflared --version >/dev/null 2>&1; then
+  ARCH="${'$'}(uname -m 2>/dev/null || echo x86_64)"
+  case "${'$'}ARCH" in
+    aarch64|arm64) CF_BIN="cloudflared-linux-arm64" ;;
+    *) CF_BIN="cloudflared-linux-amd64" ;;
+  esac
+  CF_TMP="${'$'}HOME/.local/bin/.cloudflared.tmp.${'$'}${'$'}"
+  CF_DST="${'$'}HOME/.local/bin/cloudflared"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL --retry 2 --connect-timeout 15 --max-time 60 "https://github.com/cloudflare/cloudflared/releases/latest/download/${'$'}CF_BIN" -o "${'$'}CF_TMP"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -qT 60 -O "${'$'}CF_TMP" "https://github.com/cloudflare/cloudflared/releases/latest/download/${'$'}CF_BIN"
+  else
+    echo "curl/wget tidak tersedia untuk mengunduh cloudflared" && exit 1
+  fi
+  if [ -s "${'$'}CF_TMP" ] && ! head -c 128 "${'$'}CF_TMP" 2>/dev/null | grep -qiE '<html|<!doctype'; then
+    chmod +x "${'$'}CF_TMP" && mv -f "${'$'}CF_TMP" "${'$'}CF_DST"
+  else
+    rm -f "${'$'}CF_TMP"
+    echo "Gagal mengunduh binary cloudflared (file kosong/tidak valid)" && exit 1
+  fi
+  cloudflared --version >/dev/null 2>&1 || { echo "Binary cloudflared tidak valid"; exit 1; }
+fi
+if [ -f /tmp/adam-tunnel.pid ]; then
+  TP="${'$'}(cat /tmp/adam-tunnel.pid 2>/dev/null || true)"
+  if [ -n "${'$'}TP" ]; then
+    pkill -TERM -P "${'$'}TP" >/dev/null 2>&1 || true
+    kill -TERM -"${'$'}TP" "${'$'}TP" >/dev/null 2>&1 || true
+  fi
+  rm -f /tmp/adam-tunnel.pid
+fi
+pkill -x cloudflared >/dev/null 2>&1 || true
+sleep 0.2
+rm -f /tmp/adam-tunnel.log "$hostDir/tunnel.url"
+CF_PROTO=""
+if cloudflared tunnel --help 2>&1 | grep -q -- '--protocol'; then
+  CF_PROTO="--protocol http2"
+fi
+launch_cf_tunnel() {
+  PROTO_OPT="${'$'}1"
+  rm -f /tmp/adam-tunnel.log /tmp/adam-tunnel.pid
+  nohup bash -c 'echo $$ > /tmp/adam-tunnel.pid; exec cloudflared tunnel --no-autoupdate $1 --url "$2"' _ "${'$'}PROTO_OPT" "http://127.0.0.1:$port" > /tmp/adam-tunnel.log 2>&1 < /dev/null &
+  for i in ${'$'}(seq 1 40); do
+    URL="${'$'}(grep -oE 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' /tmp/adam-tunnel.log 2>/dev/null | grep -Ev '^https://(api|www|update|cdn|dash|developers|blog|support)\.trycloudflare\.com${'$'}' | tail -n 1 || true)"
+    if [ -n "${'$'}URL" ]; then
+      printf '%s' "${'$'}URL" > "$hostDir/tunnel.url"
+      echo "1" > "$hostDir/tunnel.enabled"
+      echo "__ADAM_TUNNEL_URL__=${'$'}URL"
+      return 0
+    fi
+    TP="${'$'}(cat /tmp/adam-tunnel.pid 2>/dev/null || echo '')"
+    if [ "${'$'}i" -ge 3 ] && [ -n "${'$'}TP" ] && ! kill -0 "${'$'}TP" 2>/dev/null; then
+      break
+    fi
+    sleep 0.5
+  done
+  return 1
+}
+if launch_cf_tunnel "${'$'}CF_PROTO"; then
+  exit 0
+fi
+if [ -n "${'$'}CF_PROTO" ]; then
+  if [ -f /tmp/adam-tunnel.pid ]; then
+    TP2="${'$'}(cat /tmp/adam-tunnel.pid 2>/dev/null || true)"
+    [ -n "${'$'}TP2" ] && kill -TERM "${'$'}TP2" >/dev/null 2>&1 || true
+    rm -f /tmp/adam-tunnel.pid
+  fi
+  if launch_cf_tunnel ""; then
+    exit 0
+  fi
+fi
+tail -n 25 /tmp/adam-tunnel.log 2>/dev/null || true
+exit 1
+""".trimIndent()
+}
+
 internal suspend fun DaytonaClient.startQuickTunnelImpl(
     sandboxId: String,
     port: Int = 5173,
     apiKey: String,
     apiUrl: String? = null,
 ): Result<String> = suspendRunCatching {
-    val hostDir = "\$HOME/adam-app/.adam-host"
-    val cmd = """
-$VM_PATH_BOOTSTRAP
-mkdir -p "${'$'}HOME/.local/bin" "$hostDir"
-if ! command -v cloudflared >/dev/null 2>&1; then
-  ARCH="${'$'}(uname -m 2>/dev/null || echo x86_64)"
-  case "${'$'}ARCH" in
-    aarch64|arm64) CF_BIN="cloudflared-linux-arm64" ;;
-    *) CF_BIN="cloudflared-linux-amd64" ;;
-  esac
-  if command -v curl >/dev/null 2>&1; then
-    curl -fsSL "https://github.com/cloudflare/cloudflared/releases/latest/download/${'$'}CF_BIN" -o "${'$'}HOME/.local/bin/cloudflared" && chmod +x "${'$'}HOME/.local/bin/cloudflared"
-  elif command -v wget >/dev/null 2>&1; then
-    wget -qO "${'$'}HOME/.local/bin/cloudflared" "https://github.com/cloudflare/cloudflared/releases/latest/download/${'$'}CF_BIN" && chmod +x "${'$'}HOME/.local/bin/cloudflared"
-  else
-    echo "curl/wget tidak tersedia untuk mengunduh cloudflared" && exit 1
-  fi
-fi
-if [ -f /tmp/adam-tunnel.pid ]; then
-  TP="${'$'}(cat /tmp/adam-tunnel.pid 2>/dev/null || true)"
-  [ -n "${'$'}TP" ] && kill "${'$'}TP" >/dev/null 2>&1 || true
-  rm -f /tmp/adam-tunnel.pid
-fi
-rm -f /tmp/adam-tunnel.log "$hostDir/tunnel.url"
-if command -v setsid >/dev/null 2>&1; then
-  setsid nohup cloudflared tunnel --no-autoupdate --url "http://127.0.0.1:$port" > /tmp/adam-tunnel.log 2>&1 < /dev/null &
-else
-  nohup cloudflared tunnel --no-autoupdate --url "http://127.0.0.1:$port" > /tmp/adam-tunnel.log 2>&1 < /dev/null &
-fi
-echo "${'$'}!" > /tmp/adam-tunnel.pid
-for i in ${'$'}(seq 1 50); do
-  URL="${'$'}(grep -oE 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' /tmp/adam-tunnel.log 2>/dev/null | grep -Ev '^https://(api|www|update|cdn|dash|developers|blog|support)\.trycloudflare\.com${'$'}' | tail -n 1 || true)"
-  if [ -n "${'$'}URL" ]; then
-    printf '%s' "${'$'}URL" > "$hostDir/tunnel.url"
-    echo "1" > "$hostDir/tunnel.enabled"
-    echo "__ADAM_TUNNEL_URL__=${'$'}URL"
-    exit 0
-  fi
-  sleep 0.5
-done
-tail -n 25 /tmp/adam-tunnel.log 2>/dev/null || true
-exit 1
-""".trimIndent()
-    val res = execCommand(sandboxId, null, cmd, timeoutSec = 90, apiKey = apiKey, apiUrl = apiUrl)
+    val activeId = ensureSandbox(sandboxId, "", apiKey, apiUrl).getOrThrow()
+    val cmd = buildStartQuickTunnelShellScript(port)
+    val res = execCommand(activeId, null, cmd, timeoutSec = 110, apiKey = apiKey, apiUrl = apiUrl)
     val rawUrl = res.output.lineSequence()
         .firstOrNull { it.startsWith("__ADAM_TUNNEL_URL__=") }
         ?.removePrefix("__ADAM_TUNNEL_URL__=")
         ?.trim()
     val url = sanitizeQuickTunnelUrl(rawUrl)
     if (res.exitCode != 0 || url.isNullOrBlank()) {
-        error("Gagal membuka Cloudflare Quick Tunnel: ${res.output.takeLast(300)}")
+        error("Gagal membuka Cloudflare Quick Tunnel: ${res.output.takeLast(350)}")
     }
     url
 }
@@ -1580,11 +1641,26 @@ if [ -n "${'$'}SUP_PID" ] && kill -0 "${'$'}SUP_PID" 2>/dev/null && ($probeExpr)
   exit 0
 fi
 rm -f "$hostDir/tunnel.url" /tmp/adam-tunnel.pid /tmp/adam-tunnel.log
+pkill -x cloudflared >/dev/null 2>&1 || true
 TARGET_PORT="${'$'}(cat "$hostDir/port" 2>/dev/null || echo '$port')"
+[ -z "${'$'}TARGET_PORT" ] && TARGET_PORT="$port"
+_adam_probe_port() {
+  P="${'$'}1"
+  if command -v curl >/dev/null 2>&1; then
+    ST="${'$'}(curl -sS -m 3 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${'$'}P" 2>/dev/null || echo 000)"
+    [ "${'$'}ST" != "000" ] && [ "${'$'}ST" -lt 500 ]
+  elif command -v wget >/dev/null 2>&1; then
+    wget -qO- "http://127.0.0.1:${'$'}P" >/dev/null 2>&1
+  elif command -v node >/dev/null 2>&1; then
+    node -e "fetch('http://127.0.0.1:${'$'}P').then(r=>process.exit(r.ok||r.status<500?0:1)).catch(()=>process.exit(1))"
+  else
+    python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:${'$'}P')"
+  fi
+}
 bash "$hostDir/start-host.sh"
 READY=0
 for i in ${'$'}(seq 1 50); do
-  if ($probeExpr) >/dev/null 2>&1; then
+  if _adam_probe_port "${'$'}TARGET_PORT" >/dev/null 2>&1; then
     READY=1
     break
   fi
@@ -1592,16 +1668,19 @@ for i in ${'$'}(seq 1 50); do
 done
 if [ "${'$'}READY" = "1" ]; then
   if [ "${'$'}(cat "$hostDir/tunnel.enabled" 2>/dev/null || echo '0')" = "1" ] && command -v cloudflared >/dev/null 2>&1; then
-    if command -v setsid >/dev/null 2>&1; then
-      setsid nohup cloudflared tunnel --no-autoupdate --url "http://127.0.0.1:${'$'}TARGET_PORT" > /tmp/adam-tunnel.log 2>&1 < /dev/null &
-    else
-      nohup cloudflared tunnel --no-autoupdate --url "http://127.0.0.1:${'$'}TARGET_PORT" > /tmp/adam-tunnel.log 2>&1 < /dev/null &
+    CF_PROTO=""
+    if cloudflared tunnel --help 2>&1 | grep -q -- '--protocol'; then
+      CF_PROTO="--protocol http2"
     fi
-    echo "${'$'}!" > /tmp/adam-tunnel.pid
+    nohup bash -c 'echo $$ > /tmp/adam-tunnel.pid; exec cloudflared tunnel --no-autoupdate $1 --url "$2"' _ "${'$'}CF_PROTO" "http://127.0.0.1:${'$'}TARGET_PORT" > /tmp/adam-tunnel.log 2>&1 < /dev/null &
     for j in ${'$'}(seq 1 30); do
       TURL="${'$'}(grep -oE 'https://[a-zA-Z0-9-]+\.trycloudflare\.com' /tmp/adam-tunnel.log 2>/dev/null | grep -Ev '^https://(api|www|update|cdn|dash|developers|blog|support)\.trycloudflare\.com${'$'}' | tail -n 1 || true)"
       if [ -n "${'$'}TURL" ]; then
         printf '%s' "${'$'}TURL" > "$hostDir/tunnel.url"
+        break
+      fi
+      TP="${'$'}(cat /tmp/adam-tunnel.pid 2>/dev/null || echo '')"
+      if [ "${'$'}j" -ge 3 ] && [ -n "${'$'}TP" ] && ! kill -0 "${'$'}TP" 2>/dev/null; then
         break
       fi
       sleep 0.5

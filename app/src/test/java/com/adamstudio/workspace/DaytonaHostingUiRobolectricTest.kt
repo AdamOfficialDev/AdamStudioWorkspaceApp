@@ -1,6 +1,10 @@
 package com.adamstudio.workspace
 
+import android.content.ClipboardManager
 import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -9,9 +13,12 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
+import com.adamstudio.workspace.data.model.EmergentPlan
+import com.adamstudio.workspace.data.model.EmergentPlanTask
 import com.adamstudio.workspace.data.model.VirtualWorkspace
 import com.adamstudio.workspace.data.model.WorkspaceFile
 import com.adamstudio.workspace.data.remote.DaytonaCreateSandboxRequest
+import com.adamstudio.workspace.data.remote.DaytonaSandboxSummary
 import com.adamstudio.workspace.data.remote.DaytonaVmTelemetry
 import com.adamstudio.workspace.ui.sheets.workspace.WorkspaceVmControlTab
 import com.adamstudio.workspace.ui.theme.AdamStudioTheme
@@ -258,5 +265,210 @@ class DaytonaHostingUiRobolectricTest {
 
         composeTestRule.onNodeWithTag("hosting_logs_button").performScrollTo().performClick()
         assertTrue(fetchedLogs)
+    }
+
+    @Test
+    fun cloudflareTunnelBox_fleetRetryAndStop_and_blueprintOpenIde_workEndToEnd() {
+        var listAttempts = 0
+        var stoppedFleetId: String? = null
+        var openedFilesTab = false
+
+        val ws = VirtualWorkspace(
+            projectId = "proj-audit",
+            files = linkedMapOf("index.html" to WorkspaceFile("index.html", "<h1>App</h1>", "html")),
+            daytonaSandboxId = "sb-audit-1",
+            daytonaPreviewUrl = null, // Intentionally null to verify CF tunnel renders independently
+            selectedPort = 5173,
+            hostingMode = "production",
+            hostingTunnelUrl = "https://audit-tunnel.trycloudflare.com",
+            plan = EmergentPlan(
+                title = "Audit Plan",
+                summary = "Summary",
+                status = "ready",
+                tasks = listOf(EmergentPlanTask("1", "Setup", status = "completed")),
+            ),
+        )
+
+        composeTestRule.setContent {
+            AdamStudioTheme {
+                WorkspaceVmControlTab(
+                    workspace = ws,
+                    vmTelemetry = null,
+                    vmTelemetryLoading = false,
+                    daytonaBusy = false,
+                    hasDaytonaKey = true,
+                    selectedPort = 5173,
+                    totalLines = 10,
+                    onSelectPort = {},
+                    onDeployPreview = {},
+                    onSyncToDaytona = {},
+                    onPullFromDaytona = {},
+                    onStopSandbox = {},
+                    onInspectVm = {},
+                    onOpenDaytonaSettings = {},
+                    onListSandboxes = { emptyList() },
+                    onListSandboxesResult = {
+                        listAttempts += 1
+                        if (listAttempts == 1) {
+                            Result.failure(IllegalStateException("Network timeout"))
+                        } else {
+                            Result.success(
+                                listOf(
+                                    DaytonaSandboxSummary(
+                                        id = "sb-audit-1",
+                                        name = "audit-box",
+                                        state = "started",
+                                        isPublic = true,
+                                    )
+                                )
+                            )
+                        }
+                    },
+                    onAttachSandbox = { _, _ -> },
+                    onStartSandbox = { true },
+                    onStopSandboxById = { id ->
+                        stoppedFleetId = id
+                        true
+                    },
+                    onDeleteSandbox = { true },
+                    onReadVmEnv = { Result.success("") },
+                    onSaveVmEnv = { Result.success(Unit) },
+                    onOpenFilesTab = { openedFilesTab = true },
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        // CF Tunnel buttons must appear even when daytonaPreviewUrl is null
+        composeTestRule.onNodeWithTag("hosting_open_tunnel_button").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("hosting_copy_tunnel_button").performScrollTo().assertIsDisplayed()
+
+        // Fleet error banner + Retry must load the sandbox list and expose Stop button
+        composeTestRule.onNodeWithTag("fleet_error_banner").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("fleet_retry_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("fleet_stop_button_sb-audit-1").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals("sb-audit-1", stoppedFleetId)
+
+        // Blueprint Open IDE must open Files tab when workspace has files
+        composeTestRule.onNodeWithTag("plan_card_open_ide_button").performScrollTo().performClick()
+        assertTrue(openedFilesTab)
+    }
+
+    @Test
+    fun signedUrlAndTelemetryPortActions_and_envEditorFlow_workEndToEnd() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val toasts = mutableListOf<String>()
+        var savedEnv = ""
+        var readEnvCalls = 0
+        var activePort by mutableIntStateOf(5173)
+
+        val ws = VirtualWorkspace(
+            projectId = "proj-env",
+            files = linkedMapOf("index.html" to WorkspaceFile("index.html", "<h1>App</h1>", "html")),
+            daytonaSandboxId = "sb-env-1",
+            daytonaPreviewUrl = null, // Signed Link must still appear when hasVmActive is true
+            selectedPort = 5173,
+            hostingMode = "production",
+        )
+        val telemetry = DaytonaVmTelemetry(
+            sandboxId = "sb-env-1",
+            state = "started",
+            isPublic = false,
+            autoStopInterval = 0,
+            hostingMode = "production",
+            hostingSupervisorAlive = true,
+            listeningPorts = listOf(3001, 5173),
+        )
+
+        composeTestRule.setContent {
+            AdamStudioTheme {
+                WorkspaceVmControlTab(
+                    workspace = ws,
+                    vmTelemetry = telemetry,
+                    vmTelemetryLoading = false,
+                    daytonaBusy = false,
+                    hasDaytonaKey = true,
+                    selectedPort = activePort,
+                    totalLines = 5,
+                    onSelectPort = { activePort = it },
+                    onDeployPreview = {},
+                    onSyncToDaytona = {},
+                    onPullFromDaytona = {},
+                    onStopSandbox = {},
+                    onInspectVm = {},
+                    onOpenDaytonaSettings = {},
+                    onListSandboxes = { emptyList() },
+                    onAttachSandbox = { _, _ -> },
+                    onStartSandbox = { true },
+                    onDeleteSandbox = { true },
+                    onReadVmEnv = {
+                        readEnvCalls += 1
+                        Result.success("PORT=5173")
+                    },
+                    onSaveVmEnv = { text ->
+                        savedEnv = text
+                        Result.success(Unit)
+                    },
+                    onGenerateSignedUrl = { port ->
+                        Result.success("https://$port-sb-env-1.daytona.app" to "a+b=c/d")
+                    },
+                    onResolvePortUrl = { port ->
+                        if (port == 3001) {
+                            Result.success("https://3001-sb-env-1.daytona.app")
+                        } else {
+                            Result.failure(IllegalStateException("Port $port offline"))
+                        }
+                    },
+                    onShowToast = { toasts.add(it) },
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        // Signed Link works even without daytonaPreviewUrl and URL-encodes special chars in token
+        composeTestRule.onNodeWithTag("hosting_signed_url_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        val signedClip = cm.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
+        assertEquals("https://5173-sb-env-1.daytona.app?token=a%2Bb%3Dc%2Fd", signedClip)
+        composeTestRule.onNodeWithText("Signed URL Disalin!").assertIsDisplayed()
+
+        // Switch listening port to 3001 and verify clipboard + feedback state
+        composeTestRule.onNodeWithTag("telemetry_port_chip_3001").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(3001, activePort)
+
+        composeTestRule.onNodeWithTag("telemetry_copy_port_url_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals("https://3001-sb-env-1.daytona.app", cm.primaryClip?.getItemAt(0)?.text?.toString())
+        composeTestRule.onNodeWithText("URL :3001 Disalin!").assertIsDisplayed()
+
+        // Switch back to 5173 where onResolvePortUrl fails and confirm error toast is surfaced
+        composeTestRule.onNodeWithTag("telemetry_port_chip_5173").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("telemetry_open_port_url_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertTrue(toasts.any { it.contains("Port 5173 offline") })
+
+        // Open .env editor -> loads from VM -> edit -> save -> badge shows -> refresh reloads
+        composeTestRule.onNodeWithTag("telemetry_toggle_env_button").performScrollTo().performClick()
+        composeTestRule.mainClock.advanceTimeBy(500)
+        composeTestRule.waitForIdle()
+        assertEquals(1, readEnvCalls)
+        composeTestRule.onNodeWithTag("telemetry_env_editor_card").performScrollTo().assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("telemetry_env_input").performScrollTo().performTextInput("\nAPI_KEY=xyz")
+        composeTestRule.onNodeWithTag("telemetry_env_save_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertTrue(savedEnv.contains("PORT=5173") && savedEnv.contains("API_KEY=xyz"))
+        composeTestRule.onNodeWithTag("telemetry_env_saved_badge").performScrollTo().assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("telemetry_env_refresh_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(2, readEnvCalls)
+        composeTestRule.onNodeWithTag("telemetry_env_saved_badge").assertDoesNotExist()
     }
 }

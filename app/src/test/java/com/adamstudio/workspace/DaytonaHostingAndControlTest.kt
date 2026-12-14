@@ -13,6 +13,7 @@ import com.adamstudio.workspace.data.remote.KeyPoolCooldownManager
 import com.adamstudio.workspace.data.remote.WorkspaceRuntimeTopology
 import com.adamstudio.workspace.data.remote.buildDaytonaDeclarations
 import com.adamstudio.workspace.data.remote.buildSafeEnvLoaderSnippet
+import com.adamstudio.workspace.data.remote.buildStartQuickTunnelShellScript
 import com.adamstudio.workspace.data.remote.detectPreferredBackendPort
 import com.adamstudio.workspace.data.remote.detectWorkspaceTopology
 import com.adamstudio.workspace.data.remote.executeAgentTool
@@ -1018,6 +1019,193 @@ class DaytonaHostingAndControlTest {
                 logFile.delete()
             }
         }
+    }
+
+    @Test
+    fun startQuickTunnelScript_passesBashSyntaxUsesHttp2AndTracksRealPidWithoutSetsid() {
+        val script = buildStartQuickTunnelShellScript(5173)
+        assertTrue(script.contains("echo \$\$ > /tmp/adam-tunnel.pid"))
+        assertTrue(script.contains("exec cloudflared tunnel --no-autoupdate"))
+        assertTrue(script.contains("--protocol http2"))
+        assertTrue("Tunnel script must kill exact cloudflared binary with pkill -x", script.contains("pkill -x cloudflared"))
+        assertFalse("Tunnel script must NOT use pkill -f which self-kills bash -lc wrapper", script.contains("pkill -f"))
+        assertFalse("Should not launch with setsid which detaches PID tracking", script.contains("setsid cloudflared"))
+
+        if (System.getProperty("os.name")?.lowercase()?.contains("win") != true) {
+            val proc = ProcessBuilder("bash", "-n").redirectErrorStream(true).start()
+            proc.outputStream.bufferedWriter().use { it.write(script) }
+            val out = proc.inputStream.bufferedReader().readText()
+            assertEquals("Tunnel launch script must pass bash -n: $out", 0, proc.waitFor())
+
+            // Verify pkill -x cloudflared does NOT self-kill when parent bash -lc arg string contains "cloudflared tunnel"
+            val selfKillCheck = ProcessBuilder(
+                "bash",
+                "-lc",
+                "pkill -x cloudflared >/dev/null 2>&1 || true; echo SURVIVED_CLOUDFLARED_TUNNEL_ARG",
+            ).redirectErrorStream(true).start()
+            val selfKillOut = selfKillCheck.inputStream.bufferedReader().readText().trim()
+            assertEquals("pkill -x cloudflared must not self-kill parent bash -lc", 0, selfKillCheck.waitFor())
+            assertTrue(selfKillOut.contains("SURVIVED_CLOUDFLARED_TUNNEL_ARG"))
+
+            val pidFile = File.createTempFile("adam-pid-check", ".pid")
+            try {
+                val pidCmd = "nohup bash -c 'echo \$\$ > \"${pidFile.absolutePath}\"; exec sleep 1' >/dev/null 2>&1 < /dev/null & sleep 0.15; TP=\$(cat \"${pidFile.absolutePath}\"); kill -0 \"\$TP\" && echo ALIVE && kill -TERM \"\$TP\" 2>/dev/null || true"
+                val pidProc = ProcessBuilder("bash", "-c", pidCmd).redirectErrorStream(true).start()
+                val pidOut = pidProc.inputStream.bufferedReader().readText().trim()
+                assertEquals(0, pidProc.waitFor())
+                assertTrue("Expected real child PID to be alive, got: $pidOut", pidOut.contains("ALIVE"))
+            } finally {
+                pidFile.delete()
+            }
+        }
+    }
+
+    @Test
+    fun restartHostingService_probesDynamicTargetPortAndReturnsPreviewUrl() = runBlocking {
+        var capturedCmd = ""
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                val body = when {
+                    req.method == "GET" && path == "/api/sandbox/sb-dyn" ->
+                        """{"id":"sb-dyn","state":"started","public":true,"autoStopInterval":0}"""
+                    req.method == "GET" && path == "/api/sandbox/sb-dyn/toolbox-proxy-url" ->
+                        """{"url":"https://tb.daytona.local/sb-dyn"}"""
+                    req.method == "GET" && path == "/api/sandbox/sb-dyn/ports/3001/preview-url" ->
+                        """{"url":"https://3001-sb-dyn.daytona.app","token":"pTok"}"""
+                    req.method == "POST" && path.endsWith("/process/execute") -> {
+                        val buf = Buffer()
+                        req.body?.writeTo(buf)
+                        capturedCmd = JSONObject(buf.readUtf8()).optString("command")
+                        JSONObject().put("exitCode", 0).put("result", "__ADAM_RESTART_READY__=1\n").toString()
+                    }
+                    else -> """{"ok":true}"""
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val client = DaytonaClient(mockHttp)
+        val res = client.restartHostingService(
+            sandboxId = "sb-dyn",
+            port = 3001,
+            apiKey = "k",
+            apiUrl = "https://mock.daytona.local/api",
+        )
+        assertTrue("Restart failed: msg=${res.message}, out=${res.output}, captured=${capturedCmd.take(120)}", res.ok)
+        assertEquals("https://3001-sb-dyn.daytona.app", res.hostingUrl)
+        assertEquals(listOf(3001), res.listeningPorts)
+        assertTrue("Restart script must pass TARGET_PORT=3001 dynamically", capturedCmd.contains("TARGET_PORT=3001") && capturedCmd.contains("_adam_probe_port \"\$TARGET_PORT\""))
+    }
+
+    @Test
+    fun fleetListResult_stoppedTelemetry_and_missingEnvFile_handleAllCasesCleanly() = runBlocking {
+        var listResponseCode = 200
+        var listBody = """
+            {"items":[
+              {"id":"sb-arr-1","name":"web-prod","state":"started","public":true,"autoStopInterval":0,"resources":{"cpu":2,"memory":4,"disk":20}}
+            ]}
+        """.trimIndent()
+        var execCalledForStopped = false
+
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                when {
+                    req.method == "GET" && path == "/api/sandbox" -> {
+                        Response.Builder()
+                            .request(req)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(listResponseCode)
+                            .message(if (listResponseCode == 200) "OK" else "Unauthorized")
+                            .body(listBody.toResponseBody("application/json".toMediaType()))
+                            .build()
+                    }
+                    req.method == "GET" && path == "/api/sandbox/sb-stopped" -> {
+                        Response.Builder()
+                            .request(req)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .body("""{"id":"sb-stopped","state":"stopped","public":false,"autoStopInterval":15,"resources":{"memory":4}}""".toResponseBody("application/json".toMediaType()))
+                            .build()
+                    }
+                    req.method == "GET" && path == "/api/sandbox/sb-running" -> {
+                        Response.Builder()
+                            .request(req)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .body("""{"id":"sb-running","state":"started"}""".toResponseBody("application/json".toMediaType()))
+                            .build()
+                    }
+                    req.method == "GET" && path.endsWith("/toolbox-proxy-url") -> {
+                        Response.Builder()
+                            .request(req)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .body("""{"url":"https://tb.daytona.local/sb-running"}""".toResponseBody("application/json".toMediaType()))
+                            .build()
+                    }
+                    req.method == "POST" && path.endsWith("/process/execute") -> {
+                        if (path.contains("sb-stopped")) execCalledForStopped = true
+                        Response.Builder()
+                            .request(req)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .body(JSONObject().put("exitCode", 0).put("result", "").toString().toResponseBody("application/json".toMediaType()))
+                            .build()
+                    }
+                    else -> {
+                        Response.Builder()
+                            .request(req)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .body("""{}""".toResponseBody("application/json".toMediaType()))
+                            .build()
+                    }
+                }
+            }
+            .build()
+
+        val client = DaytonaClient(mockHttp)
+        val wrappedList = client.listSandboxesResult("k", "https://mock.daytona.local/api").getOrThrow()
+        assertEquals(1, wrappedList.size)
+        assertEquals("sb-arr-1", wrappedList[0].id)
+        assertEquals(2, wrappedList[0].cpu)
+        assertEquals(4, wrappedList[0].memory)
+        assertEquals(20, wrappedList[0].disk)
+
+        listBody = """[{"id":"sb-raw","state":"stopped","cpu":1,"memory":2,"disk":10}]"""
+        val rawList = client.listSandboxesResult("k", "https://mock.daytona.local/api").getOrThrow()
+        assertEquals(1, rawList.size)
+        assertEquals("sb-raw", rawList[0].id)
+
+        listResponseCode = 401
+        listBody = """{"message":"Invalid API key"}"""
+        val errList = client.listSandboxesResult("bad", "https://mock.daytona.local/api")
+        assertTrue(errList.isFailure)
+        assertTrue(errList.exceptionOrNull()?.message?.contains("Invalid API key") == true)
+
+        val stoppedTelemetry = client.inspectVmTelemetry("sb-stopped", apiKey = "k", apiUrl = "https://mock.daytona.local/api").getOrThrow()
+        assertEquals("stopped", stoppedTelemetry.state)
+        assertFalse(stoppedTelemetry.devServerRunning)
+        assertEquals(4096, stoppedTelemetry.memoryTotalMb)
+        assertFalse("Stopped VM inspection must not execute toolbox command", execCalledForStopped)
+
+        val envRes = client.readEnvFile("sb-running", "k", "https://mock.daytona.local/api").getOrThrow()
+        assertEquals("", envRes)
     }
 
     private fun createTempDirCompat(prefix: String): File =

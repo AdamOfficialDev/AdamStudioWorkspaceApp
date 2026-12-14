@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.MonitorHeart
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
@@ -29,11 +30,15 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -60,6 +65,7 @@ import com.patrykandpatrick.vico.core.cartesian.axis.VerticalAxis
 import com.patrykandpatrick.vico.core.cartesian.data.CartesianChartModelProducer
 import com.patrykandpatrick.vico.core.cartesian.data.lineSeries
 import com.patrykandpatrick.vico.core.cartesian.layer.LineCartesianLayer
+import kotlinx.coroutines.delay
 
 @Composable
 internal fun DaytonaUnconfiguredBanner(
@@ -146,8 +152,11 @@ internal fun DaytonaTelemetryDashboardCard(
     onToggleEnvEditor: () -> Unit,
     onEnvTextChange: (String) -> Unit,
     onSaveEnv: () -> Unit,
+    onRefreshEnv: () -> Unit = {},
     onCopyPortUrl: (Int) -> Unit = {},
     onOpenPortUrl: (Int) -> Unit = {},
+    copiedPortUrl: Boolean = false,
+    envSaved: Boolean = false,
 ) {
     val colors = LocalStudioColors.current
     Surface(
@@ -194,6 +203,7 @@ internal fun DaytonaTelemetryDashboardCard(
                             color = colors.emerald.copy(alpha = 0.14f),
                             borderColor = colors.emerald.copy(alpha = 0.42f),
                             pressedScale = 0.94f,
+                            modifier = Modifier.testTag("telemetry_probe_vm_button"),
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -235,6 +245,7 @@ internal fun DaytonaTelemetryDashboardCard(
                         color = colors.emerald,
                         borderColor = colors.emerald,
                         pressedScale = 0.95f,
+                        modifier = Modifier.testTag("telemetry_deploy_button"),
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
@@ -260,6 +271,7 @@ internal fun DaytonaTelemetryDashboardCard(
                         color = colors.primary.copy(alpha = 0.14f),
                         borderColor = colors.primary.copy(alpha = 0.4f),
                         pressedScale = 0.95f,
+                        modifier = Modifier.testTag("telemetry_sync_button"),
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
@@ -286,6 +298,7 @@ internal fun DaytonaTelemetryDashboardCard(
                             color = colors.secondary,
                             borderColor = colors.border,
                             pressedScale = 0.95f,
+                            modifier = Modifier.testTag("telemetry_pull_button"),
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
@@ -305,10 +318,12 @@ internal fun DaytonaTelemetryDashboardCard(
 
                         StudioInteractiveSurface(
                             onClick = onToggleEnvEditor,
+                            enabled = !daytonaBusy,
                             shape = RoundedCornerShape(9.dp),
                             color = if (showEnvEditor) colors.amber.copy(alpha = 0.16f) else colors.secondary,
                             borderColor = if (showEnvEditor) colors.amber.copy(alpha = 0.45f) else colors.border,
                             pressedScale = 0.95f,
+                            modifier = Modifier.testTag("telemetry_toggle_env_button"),
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
@@ -334,6 +349,7 @@ internal fun DaytonaTelemetryDashboardCard(
                             color = colors.destructive.copy(alpha = 0.14f),
                             borderColor = colors.destructive.copy(alpha = 0.4f),
                             pressedScale = 0.95f,
+                            modifier = Modifier.testTag("telemetry_stop_button"),
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
@@ -371,6 +387,23 @@ internal fun DaytonaTelemetryDashboardCard(
                 }
 
                 if (vmTelemetry != null && vmTelemetry.sandboxId == workspace.daytonaSandboxId) {
+                    val vmStateLower = vmTelemetry.state.lowercase()
+                    if (vmStateLower in setOf("stopped", "archived")) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.amber.copy(alpha = 0.12f),
+                            border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.4f)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = "VM berstatus ${vmTelemetry.state.uppercase()} — tekan Start di Fleet atau Deploy :$selectedPort untuk menyalakan kembali.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.amber,
+                                modifier = Modifier.padding(10.dp),
+                            )
+                        }
+                    }
+
                     val memFraction = if (vmTelemetry.memoryTotalMb > 0) {
                         (vmTelemetry.memoryUsedMb.toFloat() / vmTelemetry.memoryTotalMb.toFloat()).coerceIn(0f, 1f)
                     } else 0f
@@ -507,6 +540,7 @@ internal fun DaytonaTelemetryDashboardCard(
                                             shape = RoundedCornerShape(7.dp),
                                             color = if (isSelected) colors.emerald.copy(alpha = 0.16f) else colors.secondary,
                                             border = BorderStroke(1.dp, if (isSelected) colors.emerald.copy(alpha = 0.45f) else colors.border),
+                                            modifier = Modifier.testTag("telemetry_port_chip_$port"),
                                         ) {
                                             Text(
                                                 text = ":$port",
@@ -528,16 +562,18 @@ internal fun DaytonaTelemetryDashboardCard(
                                     StudioInteractiveSurface(
                                         onClick = { onCopyPortUrl(selectedPort) },
                                         shape = RoundedCornerShape(8.dp),
-                                        color = colors.secondary,
-                                        borderColor = colors.border,
+                                        color = if (copiedPortUrl) colors.emerald.copy(alpha = 0.14f) else colors.secondary,
+                                        borderColor = if (copiedPortUrl) colors.emerald.copy(alpha = 0.45f) else colors.border,
                                         pressedScale = 0.94f,
-                                        modifier = Modifier.weight(1f),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("telemetry_copy_port_url_button"),
                                     ) {
                                         Text(
-                                            text = "Salin URL :$selectedPort",
+                                            text = if (copiedPortUrl) "URL :$selectedPort Disalin!" else "Salin URL :$selectedPort",
                                             fontFamily = JetBrainsMonoFontFamily,
                                             fontSize = 10.sp,
-                                            color = colors.foreground,
+                                            color = if (copiedPortUrl) colors.emerald else colors.foreground,
                                             textAlign = TextAlign.Center,
                                             maxLines = 1,
                                             softWrap = false,
@@ -552,7 +588,9 @@ internal fun DaytonaTelemetryDashboardCard(
                                         color = colors.primary.copy(alpha = 0.14f),
                                         borderColor = colors.primary.copy(alpha = 0.4f),
                                         pressedScale = 0.94f,
-                                        modifier = Modifier.weight(1f),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("telemetry_open_port_url_button"),
                                     ) {
                                         Text(
                                             text = "Buka Preview :$selectedPort",
@@ -579,7 +617,9 @@ internal fun DaytonaTelemetryDashboardCard(
                         shape = RoundedCornerShape(12.dp),
                         color = colors.codeBackground,
                         border = BorderStroke(1.dp, colors.border),
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("telemetry_env_editor_card"),
                     ) {
                         Column(
                             modifier = Modifier.padding(12.dp),
@@ -597,8 +637,53 @@ internal fun DaytonaTelemetryDashboardCard(
                                     fontWeight = FontWeight.SemiBold,
                                     color = colors.amber,
                                 )
-                                if (envLoading) {
-                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = colors.amber)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    if (envSaved && !envSaving) {
+                                        Surface(
+                                            shape = RoundedCornerShape(50),
+                                            color = colors.emerald.copy(alpha = 0.14f),
+                                            border = BorderStroke(1.dp, colors.emerald.copy(alpha = 0.4f)),
+                                            modifier = Modifier.testTag("telemetry_env_saved_badge"),
+                                        ) {
+                                            Text(
+                                                text = "Tersimpan",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = colors.emerald,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                            )
+                                        }
+                                    }
+                                    if (envLoading) {
+                                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = colors.amber)
+                                    }
+                                    StudioInteractiveSurface(
+                                        onClick = onRefreshEnv,
+                                        enabled = !envLoading && !envSaving && !daytonaBusy,
+                                        shape = RoundedCornerShape(7.dp),
+                                        color = colors.secondary,
+                                        borderColor = colors.border,
+                                        pressedScale = 0.94f,
+                                        modifier = Modifier.testTag("telemetry_env_refresh_button"),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Icon(Icons.Filled.Refresh, contentDescription = "Muat ulang .env", tint = colors.amber, modifier = Modifier.size(12.dp))
+                                            Text(
+                                                text = "Muat Ulang",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontSize = 10.sp,
+                                                color = colors.foreground,
+                                            )
+                                        }
+                                    }
                                 }
                             }
                             if (!envError.isNullOrBlank()) {
@@ -611,6 +696,8 @@ internal fun DaytonaTelemetryDashboardCard(
                             StudioInputField(
                                 value = envText,
                                 onValueChange = onEnvTextChange,
+                                inputTestTag = "telemetry_env_input",
+                                enabled = !envLoading && !envSaving && !daytonaBusy,
                                 placeholder = "PORT=5173\nVITE_API_URL=https://...",
                                 monospace = true,
                                 singleLine = false,
@@ -624,10 +711,12 @@ internal fun DaytonaTelemetryDashboardCard(
                             ) {
                                 StudioInteractiveSurface(
                                     onClick = onSaveEnv,
+                                    enabled = !envSaving && !envLoading && !daytonaBusy,
                                     shape = RoundedCornerShape(9.dp),
                                     color = colors.emerald,
                                     borderColor = colors.emerald,
                                     pressedScale = 0.95f,
+                                    modifier = Modifier.testTag("telemetry_env_save_button"),
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),

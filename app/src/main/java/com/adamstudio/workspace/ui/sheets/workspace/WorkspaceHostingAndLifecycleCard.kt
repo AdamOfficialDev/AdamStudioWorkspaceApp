@@ -60,6 +60,7 @@ import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.net.URLEncoder
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -83,28 +84,34 @@ internal fun DaytonaHostingAndControlCard(
     onArchiveSandbox: () -> Unit,
     onStopSandbox: () -> Unit,
     onGenerateSignedUrl: suspend (Int) -> Result<Pair<String, String?>>,
+    onShowToast: (String) -> Unit = {},
 ) {
     val colors = LocalStudioColors.current
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
     val scope = rememberCoroutineScope()
 
-    val effectiveMode = vmTelemetry?.hostingMode ?: workspace.hostingMode
+    val scopedTelemetry = vmTelemetry?.takeIf {
+        !workspace.daytonaSandboxId.isNullOrBlank() && it.sandboxId == workspace.daytonaSandboxId
+    }
+    val vmState = scopedTelemetry?.state?.lowercase().orEmpty()
+    val isVmStoppedOrArchived = vmState in setOf("stopped", "archived")
+    val effectiveMode = scopedTelemetry?.hostingMode ?: workspace.hostingMode
     val isProdMode = effectiveMode.equals("production", ignoreCase = true)
-    val isStoppedMode = effectiveMode.equals("stopped", ignoreCase = true)
+    val isStoppedMode = effectiveMode.equals("stopped", ignoreCase = true) || isVmStoppedOrArchived
     var preDeployAlwaysOn by remember(workspace.projectId) { mutableStateOf(true) }
-    val effectiveAutoStop = vmTelemetry?.autoStopInterval ?: if (hasVmActive) {
+    val effectiveAutoStop = scopedTelemetry?.autoStopInterval ?: if (hasVmActive) {
         if (workspace.hostingAlwaysOn) 0 else 15
     } else {
         if (preDeployAlwaysOn) 0 else 15
     }
     val isAlwaysOn = if (hasVmActive) {
-        vmTelemetry?.autoStopInterval?.let { it == 0 } ?: workspace.hostingAlwaysOn
+        scopedTelemetry?.autoStopInterval?.let { it == 0 } ?: workspace.hostingAlwaysOn
     } else {
         preDeployAlwaysOn
     }
-    val isPublic = vmTelemetry?.isPublic ?: workspace.hostingPublic
-    val effectiveTunnelUrl = sanitizeQuickTunnelUrl(vmTelemetry?.hostingTunnelUrl ?: workspace.hostingTunnelUrl)
+    val isPublic = scopedTelemetry?.isPublic ?: workspace.hostingPublic
+    val effectiveTunnelUrl = sanitizeQuickTunnelUrl(scopedTelemetry?.hostingTunnelUrl ?: workspace.hostingTunnelUrl)
 
     var copiedUrl by remember { mutableStateOf(false) }
     var copiedSigned by remember { mutableStateOf(false) }
@@ -178,21 +185,24 @@ internal fun DaytonaHostingAndControlCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    val supAlive = vmTelemetry?.hostingSupervisorAlive == true
-                    val portListening = vmTelemetry?.listeningPorts?.contains(selectedPort) == true
-                    val hasCrashLoop = supAlive && !portListening && vmTelemetry.hostingRestartCount > 0
+                    val supAlive = scopedTelemetry?.hostingSupervisorAlive == true && !isVmStoppedOrArchived
+                    val portListening = scopedTelemetry?.listeningPorts?.contains(selectedPort) == true
+                    val restartCount = scopedTelemetry?.hostingRestartCount ?: 0
+                    val hasCrashLoop = supAlive && !portListening && restartCount > 0
                     val supLabel = when {
-                        hasCrashLoop -> "Crash-Loop • :$selectedPort DOWN (${vmTelemetry.hostingRestartCount}x)"
+                        vmState == "archived" -> "VM ARCHIVED"
+                        vmState == "stopped" -> "VM STOPPED"
+                        hasCrashLoop -> "Crash-Loop • :$selectedPort DOWN (${restartCount}x)"
                         supAlive && !portListening -> "Supervisor Standby • :$selectedPort DOWN"
-                        supAlive -> "Supervisor UP • ${vmTelemetry.hostingRestartCount}x restart"
-                        vmTelemetry?.devServerRunning == true && portListening -> "Live Process UP :$selectedPort"
-                        vmTelemetry?.devServerRunning == true -> "Process UP (:$selectedPort DOWN)"
+                        supAlive -> "Supervisor UP • ${restartCount}x restart"
+                        scopedTelemetry?.devServerRunning == true && portListening -> "Live Process UP :$selectedPort"
+                        scopedTelemetry?.devServerRunning == true -> "Process UP (:$selectedPort DOWN)"
                         isStoppedMode -> "Service Stopped"
                         hasVmActive -> "Process Standby"
                         else -> "VM Belum Aktif"
                     }
                     val statusHealthy = (supAlive && portListening) ||
-                        (vmTelemetry?.devServerRunning == true && portListening)
+                        (scopedTelemetry?.devServerRunning == true && portListening)
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = colors.background.copy(alpha = 0.75f),
@@ -223,7 +233,7 @@ internal fun DaytonaHostingAndControlCard(
                                 text = supLabel,
                                 fontFamily = JetBrainsMonoFontFamily,
                                 fontSize = 10.sp,
-                                color = if (hasCrashLoop) colors.destructive else colors.foreground,
+                                color = if (hasCrashLoop || isVmStoppedOrArchived) colors.destructive else colors.foreground,
                                 maxLines = 1,
                                 softWrap = false,
                             )
@@ -231,13 +241,15 @@ internal fun DaytonaHostingAndControlCard(
                     }
                     HostingStatusBadge(
                         text = when {
+                            vmState == "archived" -> "VM ARCHIVED"
+                            vmState == "stopped" -> "VM STOPPED"
                             isProdMode -> "PROD HOST"
                             isStoppedMode -> "STOPPED"
                             else -> "DEV PREVIEW"
                         },
                         accent = when {
+                            isVmStoppedOrArchived || isStoppedMode -> colors.destructive
                             isProdMode -> colors.emerald
-                            isStoppedMode -> colors.destructive
                             else -> colors.primary
                         },
                         testTag = "hosting_mode_badge",
@@ -443,9 +455,38 @@ internal fun DaytonaHostingAndControlCard(
                     }
                 }
 
-                // Public URL & Signed Link Box
-                val previewUrl = workspace.daytonaPreviewUrl
-                if (!previewUrl.isNullOrBlank()) {
+                // Hint if port is not listening before/with Cloudflare Tunnel
+                if (hasVmActive && scopedTelemetry != null && !isVmStoppedOrArchived && !scopedTelemetry.listeningPorts.contains(selectedPort)) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = colors.amber.copy(alpha = 0.1f),
+                        border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.36f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "Port :$selectedPort belum aktif di VM — jalankan Host Production atau Dev Preview dahulu sebelum membuka Cloudflare Tunnel.",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 10.5.sp,
+                            color = colors.amber,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        )
+                    }
+                }
+
+                // Public URL & Signed Link Box (renders when Preview URL, Cloudflare Tunnel, or active VM exists)
+                val previewUrl = workspace.daytonaPreviewUrl?.takeIf { it.isNotBlank() }
+                if (previewUrl != null || !effectiveTunnelUrl.isNullOrBlank() || !signedError.isNullOrBlank() || hasVmActive) {
+                    val resolvedOpenUrl = remember(previewUrl, isPublic, workspace.daytonaPreviewToken) {
+                        val base = previewUrl.orEmpty()
+                        val tok = workspace.daytonaPreviewToken?.takeIf { it.isNotBlank() }
+                        if (!isPublic && tok != null && base.isNotBlank() && !base.contains("token=")) {
+                            val sep = if (base.contains("?")) "&" else "?"
+                            val encodedTok = runCatching { URLEncoder.encode(tok, "UTF-8") }.getOrDefault(tok)
+                            "$base${sep}token=$encodedTok"
+                        } else {
+                            base
+                        }
+                    }
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = colors.background.copy(alpha = 0.78f),
@@ -456,51 +497,56 @@ internal fun DaytonaHostingAndControlCard(
                             modifier = Modifier.padding(11.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Text(
-                                    text = previewUrl,
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    fontSize = 11.sp,
-                                    color = colors.emerald,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                StudioAnimatedCopyPill(
-                                    copied = copiedUrl,
-                                    idleLabel = "Copy",
-                                    copiedLabel = "Copied",
-                                    onClick = {
-                                        copyClipboard("hosting-url", previewUrl)
-                                        copiedUrl = true
-                                    },
-                                    modifier = Modifier.testTag("hosting_copy_url_button"),
-                                )
-                                StudioInteractiveSurface(
-                                    onClick = { runCatching { uriHandler.openUri(previewUrl) } },
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = colors.primary.copy(alpha = 0.14f),
-                                    borderColor = colors.primary.copy(alpha = 0.4f),
-                                    pressedScale = 0.94f,
-                                    modifier = Modifier.testTag("hosting_open_browser_button"),
+                            if (previewUrl != null) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    Text(
+                                        text = previewUrl,
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontSize = 11.sp,
+                                        color = colors.emerald,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    StudioAnimatedCopyPill(
+                                        copied = copiedUrl,
+                                        idleLabel = "Copy",
+                                        copiedLabel = "Copied",
+                                        onClick = {
+                                            copyClipboard("hosting-url", resolvedOpenUrl)
+                                            copiedUrl = true
+                                        },
+                                        modifier = Modifier.testTag("hosting_copy_url_button"),
+                                    )
+                                    StudioInteractiveSurface(
+                                        onClick = {
+                                            runCatching { uriHandler.openUri(resolvedOpenUrl) }
+                                                .onFailure { onShowToast(it.message ?: "Gagal membuka URL hosting") }
+                                        },
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = colors.primary.copy(alpha = 0.14f),
+                                        borderColor = colors.primary.copy(alpha = 0.4f),
+                                        pressedScale = 0.94f,
+                                        modifier = Modifier.testTag("hosting_open_browser_button"),
                                     ) {
-                                        Icon(Icons.AutoMirrored.Filled.OpenInNew, null, tint = colors.primary, modifier = Modifier.size(12.dp))
-                                        Text(
-                                            text = "Open",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = colors.primary,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                        )
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Icon(Icons.AutoMirrored.Filled.OpenInNew, null, tint = colors.primary, modifier = Modifier.size(12.dp))
+                                            Text(
+                                                text = "Open",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.primary,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -516,8 +562,15 @@ internal fun DaytonaHostingAndControlCard(
                                             scope.launch {
                                                 signedError = null
                                                 onGenerateSignedUrl(selectedPort)
-                                                    .onSuccess { (url, _) ->
-                                                        copyClipboard("signed-preview-url", url)
+                                                    .onSuccess { (url, tok) ->
+                                                        val finalSignedUrl = if (!tok.isNullOrBlank() && !url.contains("token=")) {
+                                                            val sep = if (url.contains("?")) "&" else "?"
+                                                            val encodedTok = runCatching { URLEncoder.encode(tok, "UTF-8") }.getOrDefault(tok)
+                                                            "$url${sep}token=$encodedTok"
+                                                        } else {
+                                                            url
+                                                        }
+                                                        copyClipboard("signed-preview-url", finalSignedUrl)
                                                         copiedSigned = true
                                                     }
                                                     .onFailure { signedError = it.message }
@@ -547,7 +600,10 @@ internal fun DaytonaHostingAndControlCard(
                                 }
                                 if (!effectiveTunnelUrl.isNullOrBlank()) {
                                     StudioInteractiveSurface(
-                                        onClick = { runCatching { uriHandler.openUri(effectiveTunnelUrl) } },
+                                        onClick = {
+                                            runCatching { uriHandler.openUri(effectiveTunnelUrl) }
+                                                .onFailure { onShowToast(it.message ?: "Gagal membuka URL Cloudflare Tunnel") }
+                                        },
                                         shape = RoundedCornerShape(8.dp),
                                         color = colors.amber.copy(alpha = 0.14f),
                                         borderColor = colors.amber.copy(alpha = 0.45f),
@@ -606,6 +662,7 @@ internal fun DaytonaHostingAndControlCard(
                         "Aktifkan autoStopInterval = 0 saat deploy Production Host"
                     },
                     checked = isAlwaysOn,
+                    enabled = !daytonaBusy,
                     onCheckedChange = { wantAlwaysOn ->
                         if (hasVmActive) {
                             onUpdateAutoStop(if (wantAlwaysOn) 0 else 15)
@@ -623,6 +680,7 @@ internal fun DaytonaHostingAndControlCard(
                         title = "Public Hosting URL",
                         subtitle = "Izinkan akses URL preview publik langsung tanpa preview token",
                         checked = isPublic,
+                        enabled = !daytonaBusy,
                         onCheckedChange = onUpdateSandboxPublic,
                         accent = colors.primary,
                         modifier = Modifier.testTag("hosting_public_switch"),
@@ -633,6 +691,7 @@ internal fun DaytonaHostingAndControlCard(
                         options = listOf(0 to "0m (Always)", 15 to "15m", 60 to "60m", 360 to "6h"),
                         selected = effectiveAutoStop,
                         accent = colors.emerald,
+                        enabled = !daytonaBusy,
                         testTagPrefix = "autostop_chip_",
                         onSelect = onUpdateAutoStop,
                     )
@@ -640,8 +699,9 @@ internal fun DaytonaHostingAndControlCard(
                     LifecyclePresetRow(
                         title = "Auto-Archive",
                         options = listOf(0 to "Max (0)", 60 to "1h", 1440 to "24h", 10080 to "7d"),
-                        selected = vmTelemetry?.autoArchiveInterval,
+                        selected = scopedTelemetry?.autoArchiveInterval,
                         accent = colors.primary,
+                        enabled = !daytonaBusy,
                         testTagPrefix = "autoarchive_chip_",
                         onSelect = onUpdateAutoArchive,
                     )
@@ -649,8 +709,9 @@ internal fun DaytonaHostingAndControlCard(
                     LifecyclePresetRow(
                         title = "Auto-Delete",
                         options = listOf(-1 to "Never (-1)", 1440 to "24h", 10080 to "7d"),
-                        selected = vmTelemetry?.autoDeleteInterval,
+                        selected = scopedTelemetry?.autoDeleteInterval,
                         accent = colors.amber,
+                        enabled = !daytonaBusy,
                         testTagPrefix = "autodelete_chip_",
                         onSelect = onUpdateAutoDelete,
                     )
@@ -785,6 +846,7 @@ private fun LifecyclePresetRow(
     options: List<Pair<Int, String>>,
     selected: Int?,
     accent: Color,
+    enabled: Boolean = true,
     testTagPrefix: String,
     onSelect: (Int) -> Unit,
 ) {
@@ -808,6 +870,7 @@ private fun LifecyclePresetRow(
                 val active = selected == value
                 StudioInteractiveSurface(
                     onClick = { onSelect(value) },
+                    enabled = enabled,
                     shape = RoundedCornerShape(8.dp),
                     color = if (active) accent.copy(alpha = 0.16f) else colors.secondary,
                     borderColor = if (active) accent.copy(alpha = 0.5f) else colors.border,

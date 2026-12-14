@@ -137,6 +137,10 @@ fun WorkspacePanelSheet(
     onGenerateSignedUrl: suspend (Int) -> Result<Pair<String, String?>> = { Result.failure(UnsupportedOperationException("Belum tersedia")) },
     onResolvePortUrl: suspend (Int) -> Result<String> = { Result.failure(UnsupportedOperationException("Belum tersedia")) },
     onCreateCustomSandbox: suspend (DaytonaCreateSandboxRequest) -> Result<String> = { Result.failure(UnsupportedOperationException("Belum tersedia")) },
+    onSelectWorkspacePort: (Int) -> Unit = {},
+    onListSandboxesResult: (suspend () -> Result<List<DaytonaSandboxSummary>>)? = null,
+    onStopSandboxById: (suspend (String) -> Boolean)? = null,
+    onShowToast: (String) -> Unit = {},
 ) {
     BackHandler { onClose() }
 
@@ -167,15 +171,17 @@ fun WorkspacePanelSheet(
     val hasVmActive = !workspace.daytonaSandboxId.isNullOrBlank()
     var autoProbedSandboxId by remember(workspace.projectId) { mutableStateOf<String?>(null) }
     LaunchedEffect(selectedTab, workspace.daytonaSandboxId, hasDaytonaKey, daytonaBusy) {
+        if (selectedTab != 3) {
+            autoProbedSandboxId = null
+            return@LaunchedEffect
+        }
         val sbId = workspace.daytonaSandboxId
         if (
-            selectedTab == 3 &&
             hasDaytonaKey &&
             !sbId.isNullOrBlank() &&
             !daytonaBusy &&
             !vmTelemetryLoading &&
-            autoProbedSandboxId != sbId &&
-            (vmTelemetry == null || vmTelemetry.sandboxId != sbId)
+            autoProbedSandboxId != sbId
         ) {
             autoProbedSandboxId = sbId
             onInspectVm()
@@ -331,6 +337,8 @@ fun WorkspacePanelSheet(
 
                         val isLivePreview = hasVmActive && !workspace.daytonaPreviewUrl.isNullOrBlank()
                         val portDownInTelemetry = vmTelemetry != null &&
+                            vmTelemetry.sandboxId == workspace.daytonaSandboxId &&
+                            (vmTelemetry.state.equals("started", true) || vmTelemetry.state.equals("running", true)) &&
                             isLivePreview &&
                             !vmTelemetry.listeningPorts.contains(selectedPort)
                         val vmSyncPending = hasVmActive && !workspace.vmBacked && !daytonaBusy
@@ -478,7 +486,10 @@ fun WorkspacePanelSheet(
                     hasDaytonaKey = hasDaytonaKey,
                     selectedPort = selectedPort,
                     isTabVisible = selectedTab == 0,
-                    onSelectPort = { selectedPort = it },
+                    onSelectPort = {
+                        selectedPort = it
+                        onSelectWorkspacePort(it)
+                    },
                     onDeployPreview = onDeployPreview,
                     onDeployPreviewMode = onDeployPreviewMode,
                     onFetchDevLogsAndOpenTerminal = {
@@ -556,7 +567,10 @@ fun WorkspacePanelSheet(
                                     hasDaytonaKey = hasDaytonaKey,
                                     selectedPort = selectedPort,
                                     totalLines = totalLines,
-                                    onSelectPort = { selectedPort = it },
+                                    onSelectPort = {
+                                        selectedPort = it
+                                        onSelectWorkspacePort(it)
+                                    },
                                     onDeployPreview = onDeployPreview,
                                     onSyncToDaytona = onSyncToDaytona,
                                     onPullFromDaytona = onPullFromDaytona,
@@ -586,6 +600,10 @@ fun WorkspacePanelSheet(
                                     onGenerateSignedUrl = onGenerateSignedUrl,
                                     onResolvePortUrl = onResolvePortUrl,
                                     onCreateCustomSandbox = onCreateCustomSandbox,
+                                    onListSandboxesResult = onListSandboxesResult,
+                                    onStopSandboxById = onStopSandboxById,
+                                    onOpenFilesTab = { selectedTab = 1 },
+                                    onShowToast = onShowToast,
                                 )
                             }
                         }

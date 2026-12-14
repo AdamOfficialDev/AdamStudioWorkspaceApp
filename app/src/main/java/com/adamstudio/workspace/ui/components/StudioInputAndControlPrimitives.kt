@@ -54,6 +54,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.onFocusChanged
@@ -100,6 +101,7 @@ fun StudioInputField(
     accent: Color = LocalStudioColors.current.primary,
     helperText: String? = null,
     showClearButton: Boolean = false,
+    enabled: Boolean = true,
     maxAreaHeight: Dp = 180.dp,
 ) {
     val colors = LocalStudioColors.current
@@ -223,6 +225,7 @@ fun StudioInputField(
                     BasicTextField(
                         value = value,
                         onValueChange = onValueChange,
+                        enabled = enabled,
                         singleLine = singleLine,
                         minLines = minLines,
                         maxLines = if (singleLine) 1 else maxOf(maxLines, 24),
@@ -231,7 +234,7 @@ fun StudioInputField(
                             fontFamily = if (monospace) JetBrainsMonoFontFamily else MaterialTheme.typography.bodySmall.fontFamily,
                             fontSize = if (monospace) 12.sp else 13.sp,
                             lineHeight = 19.sp,
-                            color = colors.foreground,
+                            color = if (enabled) colors.foreground else colors.mutedForeground,
                         ),
                         cursorBrush = SolidColor(accent),
                         modifier = Modifier
@@ -240,7 +243,7 @@ fun StudioInputField(
                             .let { m -> if (!inputTestTag.isNullOrBlank()) m.testTag(inputTestTag) else m },
                     )
                 }
-                if (showClearButton && value.isNotEmpty()) {
+                if (showClearButton && value.isNotEmpty() && enabled) {
                     Box(
                         modifier = Modifier
                             .size(26.dp)
@@ -603,6 +606,7 @@ fun StudioPremiumSwitchRow(
     onCheckedChange: (Boolean) -> Unit,
     subtitle: String? = null,
     accent: Color = LocalStudioColors.current.primary,
+    enabled: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalStudioColors.current
@@ -630,7 +634,7 @@ fun StudioPremiumSwitchRow(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .clickable {
+            .clickable(enabled = enabled) {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onCheckedChange(!checked)
             }
@@ -648,14 +652,14 @@ fun StudioPremiumSwitchRow(
                 text = title,
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
-                color = colors.foreground,
+                color = if (enabled) colors.foreground else colors.mutedForeground,
             )
             if (!subtitle.isNullOrBlank()) {
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     fontSize = 11.sp,
-                    color = colors.mutedForeground,
+                    color = colors.mutedForeground.copy(alpha = if (enabled) 1f else 0.7f),
                 )
             }
         }
@@ -664,7 +668,7 @@ fun StudioPremiumSwitchRow(
                 .width(44.dp)
                 .height(25.dp)
                 .clip(CircleShape)
-                .background(trackColor)
+                .background(if (enabled) trackColor else trackColor.copy(alpha = 0.5f))
                 .border(1.dp, trackBorder, CircleShape),
             contentAlignment = Alignment.CenterStart,
         ) {
@@ -672,7 +676,7 @@ fun StudioPremiumSwitchRow(
                 modifier = Modifier
                     .offset { IntOffset(thumbOffset.roundToPx(), 0) }
                     .size(19.dp)
-                    .background(Color.White, CircleShape),
+                    .background(Color.White.copy(alpha = if (enabled) 1f else 0.7f), CircleShape),
             )
         }
     }

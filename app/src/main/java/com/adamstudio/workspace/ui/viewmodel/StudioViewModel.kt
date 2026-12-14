@@ -1085,16 +1085,19 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun syncFilesToDaytona() = syncFilesToDaytonaImpl()
     fun pullFilesFromDaytona() = pullFilesFromDaytonaImpl()
     fun fetchDaytonaDevLogs() = fetchDaytonaDevLogsImpl()
+    fun selectWorkspacePort(port: Int) = selectWorkspacePortImpl(port)
     fun deployDaytonaPreview(port: Int = 5173, preferBundle: Boolean = true) = deployDaytonaPreviewImpl(port, preferBundle)
     fun stopDaytonaSandbox() = stopDaytonaSandboxImpl()
     fun attachDaytonaSandbox(sandboxId: String, port: Int = 5173) = attachDaytonaSandboxImpl(sandboxId, port)
     suspend fun deleteDaytonaSandbox(sandboxId: String): Boolean = deleteDaytonaSandboxImpl(sandboxId)
     suspend fun listDaytonaSandboxes(): List<DaytonaSandboxSummary> = listDaytonaSandboxesImpl()
+    suspend fun listDaytonaSandboxesResult(): Result<List<DaytonaSandboxSummary>> = listDaytonaSandboxesResultImpl()
     fun inspectDaytonaVm(
         silent: Boolean = false,
         targetConversationId: String? = activeConversationId.value,
     ) = inspectDaytonaVmImpl(silent, targetConversationId)
     suspend fun startDaytonaSandboxById(sandboxId: String): Boolean = startDaytonaSandboxByIdImpl(sandboxId)
+    suspend fun stopDaytonaSandboxById(sandboxId: String): Boolean = stopDaytonaSandboxByIdImpl(sandboxId)
     suspend fun readDaytonaEnv(): Result<String> = readDaytonaEnvImpl()
     suspend fun saveDaytonaEnv(content: String): Result<Unit> = saveDaytonaEnvImpl(content)
     fun deployProductionHost(
