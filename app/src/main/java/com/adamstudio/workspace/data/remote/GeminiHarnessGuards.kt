@@ -176,7 +176,8 @@ internal class AgentDoomLoopTracker(
         private val DEFAULT_MUTATING_TOOLS = setOf(
             "workspace_init_project", "workspace_write_file", "workspace_write_files",
             "workspace_patch_file", "workspace_patch_files", "workspace_delete_file", "workspace_rollback",
-            "sandbox_clone_github", "sandbox_run_command", "sandbox_install_packages",
+            "generate_web_asset",
+            "sandbox_clone_github", "sandbox_install_packages",
         )
 
         private val HIGH_IMPACT_FAILURE_TOOLS = setOf(
@@ -853,6 +854,15 @@ internal class AgentWorkingScratchpad {
     }
 }
 
+internal data class VisualCaptureIssueSnapshot(
+    val wcagContrastIssueCount: Int = 0,
+    val clippedElementCount: Int = 0,
+    val placeholderTextCount: Int = 0,
+    val unloadedFontCount: Int = 0,
+    val deadControlCount: Int = 0,
+    val emptySvgCount: Int = 0,
+)
+
 internal class BehavioralVerificationTracker {
     var wroteFilesInRun: Boolean = false
         private set
@@ -861,6 +871,8 @@ internal class BehavioralVerificationTracker {
     var wroteInteractiveCodeInRun: Boolean = false
         private set
     var staticOrBuildVerified: Boolean = false
+        private set
+    var vmBuildPassedInRun: Boolean = false
         private set
     var selfReviewRunInRun: Boolean = false
         private set
@@ -877,11 +889,59 @@ internal class BehavioralVerificationTracker {
     var visualIssuesPendingInRun: Boolean = false
         private set
 
+    private var beforeVisualBaseline: VisualCaptureIssueSnapshot? = null
+
     private val uiFileRegex = Regex("""\.(tsx|jsx|html|css|scss|vue|svelte)$""", RegexOption.IGNORE_CASE)
     private val interactiveContentRegex = Regex(
         """(<form\b|onSubmit=|handleSubmit\b|fetch\(|/api/|express\(|FastAPI\(|sqlite|prisma|drizzle|auth/)""",
         RegexOption.IGNORE_CASE,
     )
+
+    private fun extractSoftIssueSnapshot(captures: JSONArray): VisualCaptureIssueSnapshot {
+        var wcag = 0
+        var clipped = 0
+        var placeholder = 0
+        var unloadedFonts = 0
+        var deadControls = 0
+        var emptySvgs = 0
+        for (i in 0 until captures.length()) {
+            val c = captures.optJSONObject(i) ?: continue
+            wcag += c.optInt("wcagContrastIssueCount", 0)
+            clipped += c.optInt("clippedElementCount", 0)
+            placeholder += c.optInt("placeholderTextCount", 0)
+            unloadedFonts += c.optInt("unloadedFontCount", 0)
+            deadControls += c.optInt("deadControlCount", 0)
+            emptySvgs += c.optInt("emptySvgCount", 0)
+        }
+        return VisualCaptureIssueSnapshot(
+            wcagContrastIssueCount = wcag,
+            clippedElementCount = clipped,
+            placeholderTextCount = placeholder,
+            unloadedFontCount = unloadedFonts,
+            deadControlCount = deadControls,
+            emptySvgCount = emptySvgs,
+        )
+    }
+
+    private fun hasSevereCaptureIssue(captures: JSONArray): Boolean {
+        for (i in 0 until captures.length()) {
+            val c = captures.optJSONObject(i) ?: continue
+            val consoleErrs = c.optJSONArray("consoleErrors")?.length() ?: 0
+            val pageErrs = c.optJSONArray("pageErrors")?.length() ?: 0
+            val httpErrs = c.optJSONArray("httpErrors")?.length() ?: 0
+            val actErrs = c.optJSONArray("actionErrors")?.length() ?: 0
+            val overflow = c.optInt("horizontalOverflowPx", 0)
+            val rootLen = c.optInt("rootTextLength", 1)
+            val brokenImg = c.optInt("brokenImageCount", 0)
+            val cls = c.optDouble("clsScore", 0.0)
+            if (consoleErrs > 0 || pageErrs > 0 || httpErrs > 0 || actErrs > 0 ||
+                overflow > 0 || rootLen == 0 || brokenImg > 0 || (!cls.isNaN() && cls > 0.25)
+            ) {
+                return true
+            }
+        }
+        return false
+    }
 
     private fun touchesUiFiles(toolName: String, args: JSONObject, result: AgentToolResult): Boolean {
         return when (toolName) {
@@ -889,6 +949,7 @@ internal class BehavioralVerificationTracker {
                 val tpl = args.optString("template", "vite-react-ts")
                 !com.adamstudio.workspace.domain.WorkspaceEngine.isBackendOnlyTemplate(tpl)
             }
+            "generate_web_asset" -> true
             "workspace_write_file", "workspace_patch_file" -> {
                 uiFileRegex.containsMatchIn(args.optString("path"))
             }
@@ -945,7 +1006,15 @@ internal class BehavioralVerificationTracker {
             (stagedArr?.length() ?: 0) > 0 || result.json.optBoolean("workspaceUpdated", false)
             )
         if (ok && (
-                toolName in setOf("workspace_init_project", "workspace_write_file", "workspace_write_files", "workspace_patch_file", "workspace_patch_files", "sandbox_install_packages") ||
+                toolName in setOf(
+                    "workspace_init_project",
+                    "workspace_write_file",
+                    "workspace_write_files",
+                    "workspace_patch_file",
+                    "workspace_patch_files",
+                    "generate_web_asset",
+                    "sandbox_install_packages",
+                ) ||
                     (toolName == "workspace_rollback" && result.json.optBoolean("changed", false)) ||
                     (toolName == "sandbox_sync_vm" && args.optString("direction", "pull").trim().lowercase() == "pull" && result.json.optInt("pulledCount", 0) > 0) ||
                     subAgentWroteFiles
@@ -977,6 +1046,7 @@ internal class BehavioralVerificationTracker {
             )
         }
         if (ok && (isActionAwareMutatingToolCall(toolName, args, mutatingTools) || subAgentWroteFiles)) {
+            vmBuildPassedInRun = false
             testPassedInRun = false
             e2ePassedInRun = false
             hasSelfReviewBlockers = false
@@ -988,6 +1058,7 @@ internal class BehavioralVerificationTracker {
                 hasSelfReviewBlockers = (result.json.optJSONArray("blockers")?.length() ?: 0) > 0
             }
             "workspace_verify_project" -> {
+                vmBuildPassedInRun = ok && result.json.optBoolean("vmBuildRan", false)
                 val srObj = result.json.optJSONObject("selfReview")
                 if (srObj != null) {
                     selfReviewRunInRun = true
@@ -998,6 +1069,8 @@ internal class BehavioralVerificationTracker {
                 val ct = args.optString("checkType", "all").trim().lowercase()
                 if (ct == "test") {
                     testPassedInRun = ok
+                } else if (ct in setOf("all", "build", "")) {
+                    vmBuildPassedInRun = ok
                 }
             }
             "sandbox_e2e_verify" -> {
@@ -1024,9 +1097,43 @@ internal class BehavioralVerificationTracker {
             }
             "sandbox_capture_screenshot" -> {
                 if (ok) {
-                    val hasIssues = result.json.optBoolean("hasVisualOrRuntimeIssues", false)
-                    visualIssuesPendingInRun = hasIssues
-                    browserQaPassedInRun = !hasIssues
+                    val phase = result.json.optString("phase", args.optString("phase", "check"))
+                        .trim()
+                        .lowercase()
+                    val capturesArr = result.json.optJSONArray("captures")
+                    if (phase == "before") {
+                        if (capturesArr != null && capturesArr.length() > 0) {
+                            beforeVisualBaseline = extractSoftIssueSnapshot(capturesArr)
+                        }
+                        visualIssuesPendingInRun = false
+                        browserQaPassedInRun = false
+                    } else {
+                        val hasBlockingIssues = if (capturesArr != null && capturesArr.length() > 0) {
+                            val severe = hasSevereCaptureIssue(capturesArr)
+                            val snap = extractSoftIssueSnapshot(capturesArr)
+                            val base = beforeVisualBaseline
+                            val softRegressionOrNew = if (base == null) {
+                                snap.wcagContrastIssueCount > 0 ||
+                                    snap.clippedElementCount > 0 ||
+                                    snap.placeholderTextCount > 0 ||
+                                    snap.unloadedFontCount > 0 ||
+                                    snap.deadControlCount >= 2 ||
+                                    snap.emptySvgCount >= 2
+                            } else {
+                                snap.wcagContrastIssueCount > base.wcagContrastIssueCount ||
+                                    snap.clippedElementCount > base.clippedElementCount ||
+                                    snap.placeholderTextCount > base.placeholderTextCount ||
+                                    snap.unloadedFontCount > base.unloadedFontCount ||
+                                    snap.deadControlCount > base.deadControlCount ||
+                                    snap.emptySvgCount > base.emptySvgCount
+                            }
+                            severe || softRegressionOrNew
+                        } else {
+                            result.json.optBoolean("hasVisualOrRuntimeIssues", false)
+                        }
+                        visualIssuesPendingInRun = hasBlockingIssues
+                        browserQaPassedInRun = !hasBlockingIssues
+                    }
                 }
             }
         }

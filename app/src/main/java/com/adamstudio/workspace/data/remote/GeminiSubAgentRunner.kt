@@ -69,7 +69,7 @@ internal object GeminiSubAgentRunner {
             SUBAGENT_ALLOWED_TOOLS + setOf("workspace_verify_project") + if (daytonaActive) setOf("sandbox_check_project") else emptySet()
         "worker_implementer" ->
             SUBAGENT_ALLOWED_TOOLS + WORKER_WRITE_TOOLS + if (daytonaActive) {
-                setOf("sandbox_check_project", "sandbox_run_command", "sandbox_read_logs", "sandbox_install_packages")
+                setOf("sandbox_check_project", "sandbox_run_command", "sandbox_install_packages")
             } else {
                 emptySet()
             }
@@ -449,7 +449,6 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
                 null
             }
             val blocked = blockedByRole || scopeError != null
-            if (!blocked) collectCitedPathsFromArgs(fc.args, citedFiles)
             val preDoom = if (blocked) null else doomLoopTracker.checkBeforeExecution(fc.name, fc.args)
             val cacheKey = "${fc.name}::${fc.args}"
             val startedAt = System.currentTimeMillis()
@@ -472,6 +471,7 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
                     prep = prep,
                     normRole = normRole,
                     isWorkerRole = true,
+                    cleanScope = cleanScope,
                     stagedFiles = stagedFiles,
                     readCache = readCache,
                     activeModel = activeModel,
@@ -493,6 +493,7 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
                             prep = prep,
                             normRole = normRole,
                             isWorkerRole = false,
+                            cleanScope = cleanScope,
                             stagedFiles = stagedFiles,
                             readCache = readCache,
                             activeModel = activeModel,
@@ -525,6 +526,7 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
                     if (fc.name !in subMutatingTools) {
                         readCache[prep.cacheKey] = execOut.json
                     }
+                    collectCitedPathsFromArgs(fc.args, citedFiles)
                     collectCitedPathsFromResult(execOut.json, citedFiles)
                     val sum = execOut.json.optString("summary").take(140)
                     if (sum.isNotBlank() && toolFindings.size < 14) {
@@ -639,6 +641,7 @@ private suspend fun GeminiEngine.executeSubAgentCall(
     prep: SubBatchPrep,
     normRole: String,
     isWorkerRole: Boolean,
+    cleanScope: List<String> = emptyList(),
     stagedFiles: MutableSet<String>,
     readCache: HashMap<String, JSONObject>,
     activeModel: String,
@@ -670,10 +673,13 @@ private suspend fun GeminiEngine.executeSubAgentCall(
             AgentToolResult(true, readCache[prep.cacheKey]!!)
         }
         else -> {
+            val wsBefore = currentSubWsProvider()
+            val revertedOutOfScopePaths = linkedSetOf<String>()
+            val inScopePulledPaths = linkedSetOf<String>()
             val res = executeAgentTool(
                 name = fc.name,
                 args = fc.args,
-                workspace = currentSubWsProvider(),
+                workspace = wsBefore,
                 githubProject = githubProject,
                 attachmentFiles = attachmentFiles,
                 settings = settings,
@@ -685,7 +691,29 @@ private suspend fun GeminiEngine.executeSubAgentCall(
                 onUsage = onUsage,
                 onWorkspaceUpdate = { nextWs ->
                     if (isWorkerRole) {
-                        updateSubWs(nextWs)
+                        if (fc.name == "sandbox_run_command" && cleanScope.isNotEmpty()) {
+                            val filteredFiles = LinkedHashMap(nextWs.files)
+                            val allKeys = (wsBefore.files.keys + nextWs.files.keys).distinct()
+                            for (p in allKeys) {
+                                val prevFile = wsBefore.files[p]
+                                val curFile = nextWs.files[p]
+                                if (prevFile?.content != curFile?.content) {
+                                    if (GeminiSubAgentRunner.isPathWithinScope(p, cleanScope)) {
+                                        if (curFile != null) inScopePulledPaths.add(p)
+                                    } else {
+                                        revertedOutOfScopePaths.add(p)
+                                        if (prevFile != null) {
+                                            filteredFiles[p] = prevFile
+                                        } else {
+                                            filteredFiles.remove(p)
+                                        }
+                                    }
+                                }
+                            }
+                            updateSubWs(nextWs.copy(files = filteredFiles))
+                        } else {
+                            updateSubWs(nextWs)
+                        }
                     }
                 },
                 onClarification = { /* Sub-agent never emits clarifications */ },
@@ -714,6 +742,15 @@ private suspend fun GeminiEngine.executeSubAgentCall(
                         readCache.clear()
                     }
                     "sandbox_run_command" -> {
+                        if (inScopePulledPaths.isNotEmpty()) {
+                            stagedFiles.addAll(inScopePulledPaths)
+                        }
+                        if (revertedOutOfScopePaths.isNotEmpty()) {
+                            res.json.put(
+                                "scopeNotice",
+                                "File di luar scopePaths dibatalkan dari workspace lokal: ${revertedOutOfScopePaths.joinToString(", ")}",
+                            )
+                        }
                         if (res.json.optInt("syncedFromVm", 0) > 0) readCache.clear()
                     }
                 }

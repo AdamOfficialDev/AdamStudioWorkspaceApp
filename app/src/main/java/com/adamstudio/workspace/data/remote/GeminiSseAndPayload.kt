@@ -57,6 +57,7 @@ internal suspend fun GeminiEngine.streamSingleRound(
     autoFallback: Boolean,
     fallbackModel: String,
     geminiBaseUrl: String = AppSettings.DEFAULT_GEMINI_BASE_URL,
+    allowToolStrippingOn400: Boolean = true,
     callbacks: GeminiStreamCallbacks,
 ): SingleRoundResult {
     val normalizedBaseUrl = StudioFormatUtils.normalizeGeminiBaseUrl(geminiBaseUrl)
@@ -244,7 +245,7 @@ internal suspend fun GeminiEngine.streamSingleRound(
                             useToolConfig = false
                             return@executeCancellable RoundOutcome.RetryNow
                         }
-                        if (useTools && Regex("tool|function", RegexOption.IGNORE_CASE).containsMatchIn(errText)) {
+                        if (allowToolStrippingOn400 && useTools && Regex("tool|function", RegexOption.IGNORE_CASE).containsMatchIn(errText)) {
                             useTools = false
                             return@executeCancellable RoundOutcome.RetryNow
                         }

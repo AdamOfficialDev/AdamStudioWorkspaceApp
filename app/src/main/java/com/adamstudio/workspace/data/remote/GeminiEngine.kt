@@ -442,7 +442,8 @@ class GeminiEngine(
         val mutatingTools = setOf(
             "workspace_init_project", "workspace_write_file", "workspace_write_files",
             "workspace_patch_file", "workspace_patch_files", "workspace_delete_file", "workspace_rollback",
-            "sandbox_clone_github", "sandbox_run_command", "sandbox_install_packages",
+            "generate_web_asset",
+            "sandbox_clone_github", "sandbox_install_packages",
         )
         val readCache = HashMap<String, JSONObject>()
         val doomLoopTracker = AgentDoomLoopTracker(mutatingTools)
@@ -500,11 +501,6 @@ class GeminiEngine(
                 null
             }
             val scratchpadBlock = scratchpad.renderCompactBlock(cpSummary)
-            val roundSysPrompt = if (scratchpadBlock.isNotBlank()) {
-                "$sysPrompt\n\n$scratchpadBlock"
-            } else {
-                sysPrompt
-            }
 
             compactOlderToolTurnsInPlace(
                 workingContents = workingContents,
@@ -512,16 +508,17 @@ class GeminiEngine(
                 keepRecentToolRounds = 6,
                 keepRecentInlineDataRounds = 1,
                 keepRecentCodeReadRounds = 12,
-                systemInstruction = roundSysPrompt,
+                systemInstruction = sysPrompt,
                 maxContextTokensBudget = 320_000,
             )
+            val roundContents = injectEphemeralScratchpadIntoContents(workingContents, scratchpadBlock)
             val roundTools = if (clarificationEmitted || !declarationsEnabled) null else activeDeclarations
 
             val result = streamSingleRound(
                 targetModel = activeModel,
                 apiKeys = apiKeys,
-                contents = workingContents,
-                systemInstruction = roundSysPrompt,
+                contents = roundContents,
+                systemInstruction = sysPrompt,
                 maxOutputTokens = settings.maxOutputTokens,
                 includeThoughts = settings.includeThoughts,
                 thinkingLevel = settings.thinkingLevel,
@@ -531,6 +528,7 @@ class GeminiEngine(
                 autoFallback = settings.autoFallbackOnOverload,
                 fallbackModel = settings.fallbackModel,
                 geminiBaseUrl = settings.geminiBaseUrl,
+                allowToolStrippingOn400 = !isEmergent,
                 callbacks = callbacks,
             )
 
@@ -694,6 +692,7 @@ class GeminiEngine(
                                                 qaComparisonGroupOverride = null,
                                                 preferredModel = activeModel,
                                                 checkpointStore = checkpointStore,
+                                                vmBuildPassed = verificationTracker.vmBuildPassedInRun,
                                                 onUsage = { usage -> callbacks.onUsage(usage) },
                                                 onWorkspaceUpdate = { /* Read-only batch never mutates workspace */ },
                                                 onClarification = {},
@@ -854,6 +853,7 @@ class GeminiEngine(
                                     qaComparisonGroupOverride = qaGroupOverride,
                                     preferredModel = activeModel,
                                     checkpointStore = checkpointStore,
+                                    vmBuildPassed = verificationTracker.vmBuildPassedInRun,
                                     onUsage = { usage -> callbacks.onUsage(usage) },
                                     onWorkspaceUpdate = { nextWs ->
                                         val synced = syncCheckpointsToWorkspace(nextWs) ?: nextWs
@@ -1205,15 +1205,55 @@ private data class QuadPrep(
     val cachedJson: JSONObject?,
 )
 
+internal fun injectEphemeralScratchpadIntoContents(
+    workingContents: JSONArray,
+    scratchpadBlock: String,
+): JSONArray {
+    if (scratchpadBlock.isBlank()) return workingContents
+    val copy = JSONArray()
+    val len = workingContents.length()
+    for (i in 0 until len) {
+        val turn = workingContents.optJSONObject(i) ?: continue
+        if (i == len - 1 && turn.optString("role") == "user") {
+            val origParts = turn.optJSONArray("parts") ?: JSONArray()
+            val nextParts = JSONArray()
+            for (pIdx in 0 until origParts.length()) {
+                nextParts.put(origParts.opt(pIdx))
+            }
+            nextParts.put(JSONObject().put("text", scratchpadBlock))
+            val clonedTurn = JSONObject()
+                .put("role", "user")
+                .put("parts", nextParts)
+            copy.put(clonedTurn)
+        } else {
+            copy.put(turn)
+        }
+    }
+    val lastTurn = if (len > 0) workingContents.optJSONObject(len - 1) else null
+    if (lastTurn == null || lastTurn.optString("role") != "user") {
+        copy.put(
+            JSONObject()
+                .put("role", "user")
+                .put("parts", JSONArray().put(JSONObject().put("text", scratchpadBlock))),
+        )
+    }
+    return copy
+}
+
 internal fun isActionAwareMutatingToolCall(
     toolName: String,
     args: JSONObject,
     mutatingTools: Set<String> = setOf(
         "workspace_init_project", "workspace_write_file", "workspace_write_files",
         "workspace_patch_file", "workspace_patch_files", "workspace_delete_file", "workspace_rollback",
-        "sandbox_clone_github", "sandbox_run_command", "sandbox_install_packages",
+        "generate_web_asset",
+        "sandbox_clone_github", "sandbox_install_packages",
     ),
 ): Boolean {
+    if (toolName == "sandbox_run_command") {
+        val cmd = args.optString("command", "")
+        return cmd.isNotBlank() && !isReadOnlySandboxCommand(cmd)
+    }
     if (toolName in mutatingTools) return true
     return when (toolName) {
         "sandbox_sync_vm" -> args.optString("direction", "pull").trim().lowercase() == "pull"
@@ -1231,7 +1271,8 @@ internal fun updateVerifiedStateAfterTool(
     mutatingTools: Set<String> = setOf(
         "workspace_init_project", "workspace_write_file", "workspace_write_files",
         "workspace_patch_file", "workspace_patch_files", "workspace_delete_file", "workspace_rollback",
-        "sandbox_clone_github", "sandbox_run_command", "sandbox_install_packages",
+        "generate_web_asset",
+        "sandbox_clone_github", "sandbox_install_packages",
     ),
 ): Boolean {
     if (ok && isActionAwareMutatingToolCall(toolName, args, mutatingTools)) {

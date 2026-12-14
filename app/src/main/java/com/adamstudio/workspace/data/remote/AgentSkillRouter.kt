@@ -19,11 +19,11 @@ internal data class SkillRoutingResult(
 internal object AgentSkillRouter {
 
     private val uiPromptRegex = Regex(
-        """\b(ui|ux|design|desain|tampilan|layout|halaman|page|landing|dashboard|komponen|component|section|card|modal|drawer|tabs?|form|tabel|table|chart|grafik|css|tailwind|html|react|frontend|web|website|aplikasi|app|buatkan|bangun|rapikan|percantik|responsive|mobile|tema|warna|dark\s*mode|hero|header|footer|navbar|sidebar|tombol|button|ikon|icon|font|tipografi|typography|animasi|animation|grid|menu|pricing|checkout|login|register|profil|profile)\b""",
+        """\b(ui|ux|design|desain|tampilan|layout|halaman|page|landing|dashboard|komponen|component|section|card|modal|drawer|tabs?|form|tabel|table|chart|grafik|css|tailwind|html|react|frontend|web|website|rapikan|percantik|responsive|mobile|tema|warna|dark\s*mode|hero|header|footer|navbar|sidebar|tombol|button|ikon|icon|font|tipografi|typography|animasi|animation|grid|pricing|checkout|login|register)\b""",
         RegexOption.IGNORE_CASE,
     )
     private val pureBackendOrLogicRegex = Regex(
-        """\b(endpoint|rest\s*api|express|server|backend|database|schema|migration|sql|sqlite|postgres|jwt|auth\s*middleware|webhook|cron|parser|algoritma|algorithm|unit\s*test)\b""",
+        """\b(endpoint|rest\s*api|express|fastapi|flask|django|server|backend|database|schema|migration|sql|sqlite|postgres|jwt|auth\s*middleware|webhook|cron|cli|worker|queue|daemon|script|scraper|pipeline|microservice|grpc|redis|kafka|rabbitmq|parser|algoritma|algorithm|unit\s*test)\b""",
         RegexOption.IGNORE_CASE,
     )
     private val debugPromptRegex = Regex(

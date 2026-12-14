@@ -454,9 +454,20 @@ class EliteAgentHarnessTest {
         assertTrue(contents0.toString().contains("LIVE USER STEERING"))
         assertTrue(contents0.toString().contains("Prioritaskan komponen Header"))
 
-        // Verify scratchpad was injected on parent final round
+        // Verify scratchpad was injected ephemerally into contents while keeping systemInstruction static across rounds
         val lastParentPayload = capturedPayloads.last()
-        assertTrue(lastParentPayload.getJSONObject("systemInstruction").toString().contains("AGENT WORKING SCRATCHPAD"))
+        val lastParentContents = lastParentPayload.getJSONArray("contents")
+        for (i in 1 until lastParentContents.length()) {
+            val prevRole = lastParentContents.getJSONObject(i - 1).getString("role")
+            val curRole = lastParentContents.getJSONObject(i).getString("role")
+            assertFalse("Gemini contents must strictly alternate user/model turns, found $prevRole -> $curRole", prevRole == curRole)
+        }
+        assertTrue(lastParentContents.toString().contains("AGENT WORKING SCRATCHPAD"))
+        assertFalse(lastParentPayload.getJSONObject("systemInstruction").toString().contains("AGENT WORKING SCRATCHPAD"))
+        assertEquals(
+            payload0.getJSONObject("systemInstruction").toString(),
+            lastParentPayload.getJSONObject("systemInstruction").toString(),
+        )
 
         // Verify sub-agent fallback synthesis produced a valid report in functionResponse
         assertTrue(lastParentPayload.toString().contains("Ringkasan Otomatis Sub-Agent"))

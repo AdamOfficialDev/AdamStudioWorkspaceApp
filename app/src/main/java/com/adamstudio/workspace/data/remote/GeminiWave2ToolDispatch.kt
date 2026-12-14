@@ -20,6 +20,7 @@ internal suspend fun GeminiEngine.executeWave2HarnessTool(
     latestUserPrompt: String,
     preferredModel: String,
     checkpointStore: WorkspaceCheckpointStore?,
+    vmBuildPassed: Boolean = false,
     onWorkspaceUpdate: (VirtualWorkspace) -> Unit,
     onUsage: (TokenUsage) -> Unit,
     onStatus: (String) -> Unit,
@@ -160,6 +161,7 @@ internal suspend fun GeminiEngine.executeWave2HarnessTool(
         val report = WorkspaceSelfReviewEngine.analyze(
             ws = ws,
             daytonaActive = settings.daytonaApiKey.isNotBlank(),
+            vmBuildPassed = vmBuildPassed,
         )
         AgentToolResult(report.ok, report.toJson())
     }

@@ -349,6 +349,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
     qaComparisonGroupOverride: String? = null,
     preferredModel: String = com.adamstudio.workspace.data.model.ModelCatalog.DEFAULT_FAST_MODEL_ID,
     checkpointStore: WorkspaceCheckpointStore? = null,
+    vmBuildPassed: Boolean = false,
     onUsage: (TokenUsage) -> Unit = {},
     onWorkspaceUpdate: (VirtualWorkspace) -> Unit,
     onClarification: (EmergentClarification) -> Unit,
@@ -1295,6 +1296,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
 
             val finalOk = combinedIssues.isEmpty() && buildCheckPassed
             reportJson.put("ok", finalOk)
+            reportJson.put("vmBuildRan", vmBuildRan)
             reportJson.put("issues", JSONArray(combinedIssues))
             reportJson.put("nodeRootsChecked", JSONArray(nodeRoots))
             reportJson.put("pythonRootsChecked", JSONArray(pythonRoots))
@@ -1449,6 +1451,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
                 latestUserPrompt = latestUserPrompt,
                 preferredModel = preferredModel,
                 checkpointStore = checkpointStore,
+                vmBuildPassed = vmBuildPassed,
                 onWorkspaceUpdate = onWorkspaceUpdate,
                 onUsage = onUsage,
                 onStatus = onStatus,
