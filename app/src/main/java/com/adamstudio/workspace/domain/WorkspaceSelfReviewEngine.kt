@@ -54,6 +54,7 @@ object WorkspaceSelfReviewEngine {
     fun analyze(
         ws: VirtualWorkspace,
         daytonaActive: Boolean = false,
+        vmBuildPassed: Boolean = false,
     ): SelfReviewReport {
         val files = ws.files
         if (files.isEmpty()) {
@@ -78,16 +79,33 @@ object WorkspaceSelfReviewEngine {
         val suggestions = mutableListOf<String>()
 
         // 1. Static verifier check
-        val (staticOk, staticMap) = WorkspaceToolHelpers.verifyWorkspaceProject(files, daytonaActive = daytonaActive)
-        val staticIssues = (staticMap["issues"] as? List<*>)?.mapNotNull { it?.toString()?.takeIf(String::isNotBlank) }.orEmpty()
-        val staticWarnings = (staticMap["warnings"] as? List<*>)?.mapNotNull { it?.toString()?.takeIf(String::isNotBlank) }.orEmpty()
+        val (rawStaticOk, staticMap) = WorkspaceToolHelpers.verifyWorkspaceProject(
+            files = files,
+            daytonaActive = daytonaActive,
+            extraKnownPaths = ws.vmFileTree,
+        )
+        val rawStaticIssues = (staticMap["issues"] as? List<*>)?.mapNotNull { it?.toString()?.takeIf(String::isNotBlank) }.orEmpty()
+        val rawStaticWarnings = (staticMap["warnings"] as? List<*>)?.mapNotNull { it?.toString()?.takeIf(String::isNotBlank) }.orEmpty()
+        val staticIssues = mutableListOf<String>()
+        val downgradedStaticWarnings = mutableListOf<String>()
+        rawStaticIssues.forEach { msg ->
+            val isSoftImportMiss = msg.contains("yang tidak ada di workspace.", ignoreCase = true) ||
+                msg.contains("tidak tersedia di bundle inti", ignoreCase = true)
+            if (daytonaActive && vmBuildPassed && isSoftImportMiss) {
+                downgradedStaticWarnings.add("$msg (terverifikasi lolos compiler VM)")
+            } else {
+                staticIssues.add(msg)
+            }
+        }
+        val staticOk = rawStaticOk || staticIssues.isEmpty()
         if (staticIssues.isNotEmpty()) {
             blockers.addAll(staticIssues)
             score -= minOf(50, staticIssues.size * 22)
         }
-        if (staticWarnings.isNotEmpty()) {
-            warnings.addAll(staticWarnings)
-            score -= minOf(15, staticWarnings.size * 4)
+        val combinedStaticWarnings = rawStaticWarnings + downgradedStaticWarnings
+        if (combinedStaticWarnings.isNotEmpty()) {
+            warnings.addAll(combinedStaticWarnings)
+            score -= minOf(15, combinedStaticWarnings.size * 4)
         }
 
         val allKnownPaths = (files.keys + ws.vmFileTree)

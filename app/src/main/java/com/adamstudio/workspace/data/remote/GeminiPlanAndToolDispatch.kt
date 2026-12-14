@@ -1172,7 +1172,11 @@ internal suspend fun GeminiEngine.executeAgentTool(
         "workspace_verify_project" -> {
             val daytonaActive = settings.daytonaApiKey.isNotBlank()
             var workingWs = ws
-            val (staticOk, reportMap) = WorkspaceToolHelpers.verifyWorkspaceProject(workingWs.files, daytonaActive = daytonaActive)
+            val (staticOk, reportMap) = WorkspaceToolHelpers.verifyWorkspaceProject(
+                files = workingWs.files,
+                daytonaActive = daytonaActive,
+                extraKnownPaths = workingWs.vmFileTree,
+            )
             val reportJson = JSONObject(reportMap)
             val rawStaticIssues = mutableListOf<String>()
             reportJson.optJSONArray("issues")?.let { arr ->
@@ -1321,7 +1325,11 @@ internal suspend fun GeminiEngine.executeAgentTool(
             if (workingWs != ws) {
                 onWorkspaceUpdate(workingWs)
             }
-            val selfReview = WorkspaceSelfReviewEngine.analyze(workingWs, daytonaActive = daytonaActive)
+            val selfReview = WorkspaceSelfReviewEngine.analyze(
+                ws = workingWs,
+                daytonaActive = daytonaActive,
+                vmBuildPassed = vmBuildRan && buildCheckPassed,
+            )
             reportJson.put("selfReview", selfReview.toJson())
             if (finalOk && selfReview.ok) {
                 checkpointStore?.saveCheckpoint("verified-green", workingWs, autoCreated = true)

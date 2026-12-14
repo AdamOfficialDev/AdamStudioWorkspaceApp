@@ -31,6 +31,7 @@ import com.adamstudio.workspace.data.remote.validatePackageSpecs
 import com.adamstudio.workspace.data.remote.validateReadOnlySqliteQuery
 import com.adamstudio.workspace.domain.WorkspaceEngine
 import com.adamstudio.workspace.domain.WorkspaceSelfReviewEngine
+import com.adamstudio.workspace.domain.WorkspaceToolHelpers
 import kotlinx.coroutines.runBlocking
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -1197,5 +1198,79 @@ class EmergentVmFirstAuditToolsTest {
             "Production mode MUST rebuild/restart when frontend CSS changes: $executedCmdsProd",
             executedCmdsProd.any { it.contains("adam-dev.pid") || it.contains("npm run") || it.contains("PORT=") },
         )
+    }
+
+    @Test
+    fun verifyWorkspaceProject_monorepoAtAliasVmTreeAndVmBuildSoftDowngrade() {
+        val monoAtAliasFiles = linkedMapOf(
+            "frontend/package.json" to WorkspaceFile(
+                "frontend/package.json",
+                """{"name":"fe","dependencies":{"react":"^18.3.1"}}""",
+                "json",
+            ),
+            "frontend/src/App.tsx" to WorkspaceFile(
+                "frontend/src/App.tsx",
+                "import { Hero } from '@/components/Hero';\nimport { Sidebar } from './components/Sidebar';\nexport default function App() { return <div><Hero /><Sidebar /></div>; }\n",
+                "tsx",
+            ),
+            "frontend/src/components/Hero.tsx" to WorkspaceFile(
+                "frontend/src/components/Hero.tsx",
+                "export function Hero() { return <section>Hero</section>; }\n",
+                "tsx",
+            ),
+        )
+        val vmTree = monoAtAliasFiles.keys.toList() + "frontend/src/components/Sidebar.tsx"
+
+        // Without vmFileTree extraKnownPaths, Sidebar.tsx is missing locally
+        val (withoutTreeOk, withoutTreeMap) = WorkspaceToolHelpers.verifyWorkspaceProject(
+            files = monoAtAliasFiles,
+            daytonaActive = true,
+        )
+        assertFalse(withoutTreeOk)
+        @Suppress("UNCHECKED_CAST")
+        val withoutTreeIssues = withoutTreeMap["issues"] as List<String>
+        assertFalse("Monorepo @/components/Hero MUST resolve to frontend/src/components/Hero.tsx: $withoutTreeIssues", withoutTreeIssues.any { it.contains("@/components/Hero") })
+        assertTrue(withoutTreeIssues.any { it.contains("./components/Sidebar") })
+
+        // With vmFileTree extraKnownPaths, both @/components/Hero and vm-only Sidebar.tsx pass cleanly
+        val (withTreeOk, withTreeMap) = WorkspaceToolHelpers.verifyWorkspaceProject(
+            files = monoAtAliasFiles,
+            daytonaActive = true,
+            extraKnownPaths = vmTree,
+        )
+        assertTrue("Monorepo @/ + vmFileTree should pass cleanly: $withTreeMap", withTreeOk)
+
+        val selfReviewClean = WorkspaceSelfReviewEngine.analyze(
+            ws = VirtualWorkspace(
+                files = monoAtAliasFiles,
+                vmFileTree = vmTree,
+                plan = EmergentPlan(
+                    title = "Monorepo",
+                    summary = "Fe",
+                    filesContract = listOf("frontend/src/App.tsx", "frontend/src/components/Sidebar.tsx"),
+                ),
+            ),
+            daytonaActive = true,
+            vmBuildPassed = false,
+        )
+        assertTrue("SelfReview should pass when vmFileTree satisfies imports & contract: ${selfReviewClean.blockers}", selfReviewClean.ok)
+
+        // When a non-standard relative path or tsconfig alias isn't matched statically, vmBuildPassed=false blocks, vmBuildPassed=true downgrades to warning
+        val customRelativeMissFiles = linkedMapOf(
+            "package.json" to WorkspaceFile("package.json", """{"name":"app","dependencies":{"react":"^18.3.1"}}""", "json"),
+            "src/App.tsx" to WorkspaceFile(
+                "src/App.tsx",
+                "import { Custom } from './generated/Custom';\nexport default function App() { return <Custom />; }\n",
+                "tsx",
+            ),
+        )
+        val customWs = VirtualWorkspace(files = customRelativeMissFiles)
+        val failReview = WorkspaceSelfReviewEngine.analyze(customWs, daytonaActive = true, vmBuildPassed = false)
+        assertFalse(failReview.ok)
+        assertTrue(failReview.blockers.any { it.contains("./generated/Custom") })
+
+        val passedReview = WorkspaceSelfReviewEngine.analyze(customWs, daytonaActive = true, vmBuildPassed = true)
+        assertTrue("vmBuildPassed=true should downgrade soft import miss to warning: ${passedReview.blockers}", passedReview.ok)
+        assertTrue(passedReview.warnings.any { it.contains("./generated/Custom") && it.contains("compiler VM") })
     }
 }

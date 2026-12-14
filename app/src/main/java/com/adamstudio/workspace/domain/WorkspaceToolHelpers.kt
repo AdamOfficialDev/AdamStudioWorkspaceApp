@@ -1006,8 +1006,20 @@ object WorkspaceToolHelpers {
     )
 
     internal fun resolveWorkspaceImportPath(fromPath: String, specifier: String, fileKeys: Set<String>): String? {
-        val resolvedBase = if (specifier.startsWith("@/")) {
-            "src/" + specifier.removePrefix("@/")
+        val resolvedBases = if (specifier.startsWith("@/")) {
+            val aliasTail = specifier.removePrefix("@/")
+            buildList {
+                if (fromPath.contains("/src/")) {
+                    add(fromPath.substringBefore("/src/") + "/src/$aliasTail")
+                }
+                if ('/' in fromPath) {
+                    val topDir = fromPath.substringBefore('/')
+                    if (topDir.isNotBlank() && topDir != "src") {
+                        add("$topDir/src/$aliasTail")
+                    }
+                }
+                add("src/$aliasTail")
+            }.distinct()
         } else {
             val parts = fromPath.split('/').dropLast(1).toMutableList()
             for (seg in specifier.split('/')) {
@@ -1017,22 +1029,25 @@ object WorkspaceToolHelpers {
                     else -> parts.add(seg)
                 }
             }
-            parts.joinToString("/")
+            listOf(parts.joinToString("/"))
         }
-        val candidates = listOf(
-            resolvedBase,
-            "$resolvedBase.tsx",
-            "$resolvedBase.ts",
-            "$resolvedBase.jsx",
-            "$resolvedBase.js",
-            "$resolvedBase.json",
-            "$resolvedBase.css",
-            "$resolvedBase/index.tsx",
-            "$resolvedBase/index.ts",
-            "$resolvedBase/index.jsx",
-            "$resolvedBase/index.js",
-        )
-        return candidates.firstOrNull { it in fileKeys }
+        for (resolvedBase in resolvedBases) {
+            val candidates = listOf(
+                resolvedBase,
+                "$resolvedBase.tsx",
+                "$resolvedBase.ts",
+                "$resolvedBase.jsx",
+                "$resolvedBase.js",
+                "$resolvedBase.json",
+                "$resolvedBase.css",
+                "$resolvedBase/index.tsx",
+                "$resolvedBase/index.ts",
+                "$resolvedBase/index.jsx",
+                "$resolvedBase/index.js",
+            )
+            candidates.firstOrNull { it in fileKeys }?.let { return it }
+        }
+        return null
     }
 
     internal fun extractPackageName(specifier: String): String {
@@ -1455,6 +1470,7 @@ object WorkspaceToolHelpers {
     fun verifyWorkspaceProject(
         files: Map<String, WorkspaceFile>,
         daytonaActive: Boolean = false,
+        extraKnownPaths: Collection<String> = emptyList(),
     ): Pair<Boolean, Map<String, Any>> {
         val paths = files.keys.toList()
         val issues = mutableListOf<String>()
@@ -1512,7 +1528,10 @@ object WorkspaceToolHelpers {
             }
         }
 
-        val fileKeys = files.keys
+        val fileKeys = (files.keys + extraKnownPaths)
+            .map { WorkspaceEngine.normalizeWorkspacePath(it) }
+            .filter { it.isNotBlank() }
+            .toSet()
         val codeExtRegex = Regex("""\.(tsx?|jsx?|mts|cts|mjs|cjs)$""", RegexOption.IGNORE_CASE)
         val uiCodeCount = paths.count { Regex("""^src/.*\.(tsx|jsx)$""", RegexOption.IGNORE_CASE).containsMatchIn(it) }
         for ((path, file) in files) {
