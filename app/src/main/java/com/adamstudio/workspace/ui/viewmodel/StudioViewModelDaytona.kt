@@ -4,10 +4,13 @@ import androidx.lifecycle.viewModelScope
 import com.adamstudio.workspace.data.model.WorkspaceFile
 import com.adamstudio.workspace.data.remote.DaytonaCreateSandboxRequest
 import com.adamstudio.workspace.data.remote.DaytonaSandboxSummary
+import com.adamstudio.workspace.data.remote.detectWorkspaceTopology
+import com.adamstudio.workspace.data.remote.ensureCriticalVmFilesSynced
 import com.adamstudio.workspace.data.remote.resumeHostingOnBootIfConfiguredImpl
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.domain.WorkspaceEngine
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 internal fun StudioViewModel.clearTerminalImpl(convId: String? = null) {
@@ -276,15 +279,20 @@ internal fun StudioViewModel.syncFilesToDaytonaImpl() {
                 val sbId = daytonaClient.ensureSandbox(ws.daytonaSandboxId, ws.projectId.orEmpty(), cfg.daytonaApiKey, cfg.daytonaApiUrl).getOrThrow()
                 val snapshot = updateConversationById(targetConvId, fallback = conv) { latest ->
                     val latestWs = latest.workspace ?: ws
-                    if (latestWs.daytonaSandboxId != sbId || !latestWs.vmBacked) {
-                        latest.copy(workspace = latestWs.copy(daytonaSandboxId = sbId, vmBacked = true))
+                    if (latestWs.daytonaSandboxId != sbId) {
+                        latest.copy(
+                            workspace = latestWs.copy(
+                                daytonaSandboxId = sbId,
+                                vmBacked = false,
+                            )
+                        )
                     } else {
                         latest
                     }
                 }
                 val activeWs = snapshot?.workspace ?: ws
                 val files = WorkspaceEngine.scaffoldRunnableProjectFiles(activeWs.files, activeWs.plan?.title, port = activeWs.selectedPort)
-                daytonaClient.syncFiles(
+                var tb = daytonaClient.syncFiles(
                     sandboxId = sbId,
                     files = files,
                     deletedPaths = activeWs.deletedPaths,
@@ -294,12 +302,32 @@ internal fun StudioViewModel.syncFilesToDaytonaImpl() {
                     apiKey = cfg.daytonaApiKey,
                     apiUrl = cfg.daytonaApiUrl,
                 )
+                val spec = detectWorkspaceTopology(files)
+                val (criticalOk, verifiedTb, criticalNote) = daytonaClient.ensureCriticalVmFilesSynced(
+                    sandboxId = sbId,
+                    toolboxBaseUrl = tb,
+                    spec = spec,
+                    files = files,
+                    deletedPaths = activeWs.deletedPaths,
+                    projectId = activeWs.projectId.orEmpty(),
+                    apiKey = cfg.daytonaApiKey,
+                    apiUrl = cfg.daytonaApiUrl,
+                )
+                tb = verifiedTb
+                if (!criticalOk) {
+                    throw IllegalStateException(criticalNote)
+                }
+                val (allPaths, _) = runCatching {
+                    daytonaClient.listTree(sbId, tb, apiKey = cfg.daytonaApiKey, apiUrl = cfg.daytonaApiUrl)
+                }.getOrDefault(files.map { it.first } to tb)
                 updateConversationById(targetConvId, fallback = conv) { latest ->
                     val latestWs = latest.workspace ?: activeWs
                     latest.copy(
                         workspace = latestWs.copy(
                             daytonaSandboxId = sbId,
                             vmBacked = true,
+                            vmFileTree = allPaths.ifEmpty { files.map { it.first }.sorted() },
+                            vmTotalFiles = if (allPaths.isNotEmpty()) allPaths.size else files.size,
                             deletedPaths = emptyList(),
                         )
                     )
@@ -542,7 +570,11 @@ internal fun StudioViewModel.deployDaytonaPreviewImpl(port: Int = 5173, preferBu
                     updateConversationById(targetConvId, fallback = conv) { latest ->
                         val latestWs = latest.workspace ?: ws
                         latest.copy(
-                            workspace = latestWs.copy(daytonaSandboxId = res.sandboxId, selectedPort = port, vmBacked = true)
+                            workspace = latestWs.copy(
+                                daytonaSandboxId = res.sandboxId,
+                                selectedPort = port,
+                                vmBacked = latestWs.vmBacked && latestWs.daytonaSandboxId == res.sandboxId,
+                            )
                         )
                     }
                 }
@@ -629,12 +661,18 @@ internal fun StudioViewModel.attachDaytonaSandboxImpl(sandboxId: String, port: I
                             daytonaSandboxId = activeId,
                             daytonaPreviewUrl = preview?.first,
                             daytonaPreviewToken = preview?.second,
-                            vmBacked = true,
+                            vmBacked = latestWs.vmBacked && latestWs.daytonaSandboxId == activeId,
                         )
                     )
                 }
                 showToast("Terhubung ke VM $activeId")
                 inspectDaytonaVmImpl(silent = true, targetConversationId = targetConvId)
+                val latestFiles = conversations.value.find { it.id == targetConvId }?.workspace?.files.orEmpty()
+                if (latestFiles.isEmpty()) {
+                    pullFilesFromDaytonaImpl()
+                } else {
+                    scheduleDebouncedVmSyncImpl(targetConvId, delayMs = 250L)
+                }
             }.onFailure { err ->
                 if (err is CancellationException) throw err
                 showToast(err.message ?: "Gagal menghubungkan VM")
@@ -882,7 +920,12 @@ internal fun StudioViewModel.deployProductionHostImpl(
                 if (!status.sandboxId.isNullOrBlank()) {
                     updateConversationById(targetConvId, fallback = conv) { latest ->
                         val latestWs = latest.workspace ?: ws
-                        latest.copy(workspace = latestWs.copy(daytonaSandboxId = status.sandboxId, vmBacked = true))
+                        latest.copy(
+                            workspace = latestWs.copy(
+                                daytonaSandboxId = status.sandboxId,
+                                vmBacked = latestWs.vmBacked && latestWs.daytonaSandboxId == status.sandboxId,
+                            )
+                        )
                     }
                 }
                 showToast(status.message ?: "Gagal menjalankan Production Host")
@@ -1313,3 +1356,126 @@ private suspend inline fun <T> suspendRunCatchingResult(crossinline block: suspe
     } catch (e: Throwable) {
         Result.failure(e)
     }
+
+internal fun StudioViewModel.scheduleDebouncedVmSyncImpl(
+    targetConvId: String,
+    delayMs: Long = 1200L,
+) {
+    val cfg = settings.value
+    if (cfg.daytonaApiKey.isBlank()) return
+    debouncedVmSyncJobs.remove(targetConvId)?.cancel()
+    val job = viewModelScope.launch {
+        delay(delayMs)
+        autoSyncWorkspaceToDaytonaIfNeededImpl(targetConvId, triggerReason = "auto-edit")
+    }
+    debouncedVmSyncJobs[targetConvId] = job
+}
+
+internal suspend fun StudioViewModel.autoSyncWorkspaceToDaytonaIfNeededImpl(
+    targetConvId: String,
+    triggerReason: String = "auto",
+) {
+    val cfg = settings.value
+    if (cfg.daytonaApiKey.isBlank()) return
+    val initialConv = conversations.value.find { it.id == targetConvId } ?: return
+    val initialWs = initialConv.workspace ?: return
+    if (initialWs.files.isEmpty() && initialWs.deletedPaths.isEmpty()) return
+
+    if (sessionRegistry.isDaytonaBusy(targetConvId)) {
+        repeat(20) {
+            if (!sessionRegistry.isDaytonaBusy(targetConvId)) return@repeat
+            delay(500)
+        }
+    }
+    if (sessionRegistry.isDaytonaBusy(targetConvId)) return
+    if (sessionRegistry.isStreaming(targetConvId) || streamHandles.containsKey(targetConvId)) return
+
+    val conv = conversations.value.find { it.id == targetConvId } ?: initialConv
+    val ws = conv.workspace ?: return
+    if (ws.files.isEmpty() && ws.deletedPaths.isEmpty()) return
+
+    setDaytonaBusyFor(targetConvId, true, "Auto-sync file ke Daytona VM…")
+    try {
+        runCatching {
+            val sbId = daytonaClient.ensureSandbox(
+                sandboxId = ws.daytonaSandboxId,
+                projectId = ws.projectId.orEmpty(),
+                apiKey = cfg.daytonaApiKey,
+                apiUrl = cfg.daytonaApiUrl,
+            ).getOrThrow()
+
+            val runnableFiles = WorkspaceEngine.scaffoldRunnableProjectFiles(
+                rawFiles = ws.files,
+                projectTitle = ws.plan?.title,
+                port = ws.selectedPort,
+            )
+            val (deltaFiles, delClean, _) = daytonaClient.computeDeltaSyncPlan(
+                sandboxId = sbId,
+                projectId = ws.projectId.orEmpty(),
+                files = runnableFiles,
+                deletedPaths = ws.deletedPaths,
+                forceFull = !ws.vmBacked || ws.daytonaSandboxId != sbId,
+            )
+            if (deltaFiles.isNotEmpty() || delClean.isNotEmpty() || !ws.vmBacked || ws.daytonaSandboxId != sbId) {
+                var tb = daytonaClient.resolveToolboxBaseUrl(sbId, cfg.daytonaApiKey, cfg.daytonaApiUrl)
+                tb = daytonaClient.syncFiles(
+                    sandboxId = sbId,
+                    toolboxBaseUrl = tb,
+                    files = runnableFiles,
+                    deletedPaths = ws.deletedPaths,
+                    allowEmpty = ws.deletedPaths.isNotEmpty(),
+                    projectId = ws.projectId.orEmpty(),
+                    forceFull = !ws.vmBacked || ws.daytonaSandboxId != sbId,
+                    apiKey = cfg.daytonaApiKey,
+                    apiUrl = cfg.daytonaApiUrl,
+                )
+                val spec = detectWorkspaceTopology(runnableFiles)
+                val (criticalOk, verifiedTb, _) = daytonaClient.ensureCriticalVmFilesSynced(
+                    sandboxId = sbId,
+                    toolboxBaseUrl = tb,
+                    spec = spec,
+                    files = runnableFiles,
+                    deletedPaths = ws.deletedPaths,
+                    projectId = ws.projectId.orEmpty(),
+                    apiKey = cfg.daytonaApiKey,
+                    apiUrl = cfg.daytonaApiUrl,
+                )
+                tb = verifiedTb
+                if (criticalOk) {
+                    val (allPaths, _) = runCatching {
+                        daytonaClient.listTree(sbId, tb, apiKey = cfg.daytonaApiKey, apiUrl = cfg.daytonaApiUrl)
+                    }.getOrDefault(runnableFiles.map { it.first } to tb)
+                    updateConversationById(targetConvId, fallback = conv) { latest ->
+                        val latestWs = latest.workspace ?: ws
+                        latest.copy(
+                            workspace = latestWs.copy(
+                                daytonaSandboxId = sbId,
+                                vmBacked = true,
+                                vmFileTree = allPaths.ifEmpty { runnableFiles.map { it.first }.sorted() },
+                                vmTotalFiles = if (allPaths.isNotEmpty()) allPaths.size else runnableFiles.size,
+                                deletedPaths = emptyList(),
+                            )
+                        )
+                    }
+                    if (triggerReason == "emergent-turn" && (deltaFiles.isNotEmpty() || delClean.isNotEmpty())) {
+                        appendTerminalEntry(
+                            TerminalEntry(
+                                id = StudioFormatUtils.generateId(),
+                                kind = "success",
+                                command = "auto-sync -> vm",
+                                output = "Auto-sync selesai: ${deltaFiles.size} file & ${delClean.size} hapus tersinkron ke Daytona VM ($sbId).",
+                                exitCode = 0,
+                            ),
+                            convId = targetConvId,
+                        )
+                    }
+                }
+            }
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } finally {
+        setDaytonaBusyFor(targetConvId, false)
+    }
+}
+

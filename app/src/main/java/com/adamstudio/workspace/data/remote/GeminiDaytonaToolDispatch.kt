@@ -62,10 +62,14 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                 val baseWs = ws.copy(
                     daytonaSandboxId = out.sandboxId,
                     vmBacked = true,
-                    vmFileTree = out.allPaths,
                     vmTotalFiles = out.totalFiles,
                 )
-                val nextWs = WorkspaceEngine.mergeWorkspaceFiles(baseWs, out.files, clearDeletedPaths = true)
+                val nextWs = WorkspaceEngine.mergeWorkspaceFiles(
+                    workspace = baseWs,
+                    entries = out.files,
+                    clearDeletedPaths = true,
+                    replaceProjectFiles = true,
+                ).copy(vmFileTree = out.allPaths)
                 onWorkspaceUpdate(nextWs)
                 checkpointStore?.saveCheckpoint("github-clone", nextWs, autoCreated = true)
             }

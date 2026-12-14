@@ -799,7 +799,11 @@ internal fun StudioViewModel.startAssistantGeneration(
                 errorMsg = finishedWithError,
                 force = true,
             )
-            val postWsFiles = synchronized(streamLock) { latestWs?.files.orEmpty() }
+            val postWsSnapshot = synchronized(streamLock) { latestWs }
+            val postWsFiles = postWsSnapshot?.files.orEmpty()
+            val workspaceChangedThisTurn = postWsFiles != baseConv.workspace?.files ||
+                postWsSnapshot?.deletedPaths?.isNotEmpty() == true ||
+                postWsSnapshot?.vmBacked == false
             if (workingConv.builderMode == BuilderMode.EMERGENT &&
                 postWsFiles.isNotEmpty() &&
                 postWsFiles != baseConv.workspace?.files
@@ -819,6 +823,15 @@ internal fun StudioViewModel.startAssistantGeneration(
                             commitMessage = snapLabel,
                         )
                     }
+                }
+            }
+            if (workingConv.builderMode == BuilderMode.EMERGENT &&
+                currentCfg.daytonaApiKey.isNotBlank() &&
+                postWsFiles.isNotEmpty() &&
+                workspaceChangedThisTurn
+            ) {
+                viewModelScope.launch {
+                    autoSyncWorkspaceToDaytonaIfNeededImpl(targetConvId, triggerReason = "emergent-turn")
                 }
             }
             refreshKeyPoolStatus(probe = false)

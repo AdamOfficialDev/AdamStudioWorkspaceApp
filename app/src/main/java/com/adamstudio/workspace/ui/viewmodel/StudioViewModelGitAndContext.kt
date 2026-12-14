@@ -9,6 +9,8 @@ import com.adamstudio.workspace.data.model.ConversationContextConfig
 import com.adamstudio.workspace.data.model.GitHubProjectContext
 import com.adamstudio.workspace.data.remote.GitHubDiffSummary
 import com.adamstudio.workspace.data.remote.GitHubPushResult
+import com.adamstudio.workspace.data.remote.detectWorkspaceTopology
+import com.adamstudio.workspace.data.remote.ensureCriticalVmFilesSynced
 import com.adamstudio.workspace.domain.LocalGitCommitInfo
 import com.adamstudio.workspace.domain.ParsedImportResult
 import com.adamstudio.workspace.domain.StudioFormatUtils
@@ -16,6 +18,7 @@ import com.adamstudio.workspace.domain.UnifiedFileDiff
 import com.adamstudio.workspace.domain.WorkspaceEngine
 import com.adamstudio.workspace.domain.WorkspaceGitEngine
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
@@ -88,13 +91,22 @@ internal fun StudioViewModel.cloneGitHubRepoIntoEmergentWorkspaceImpl() {
             maxFiles = 1500,
         )
         res.onSuccess { files ->
+            var previousVmPaths: List<String> = emptyList()
             val savedConv = withContext(Dispatchers.Default) {
                 updateConversationById(targetConvId, fallback = conv) { latest ->
+                    val oldWs = latest.workspace
+                    if (oldWs != null) {
+                        previousVmPaths = (oldWs.vmFileTree + oldWs.files.keys).distinct()
+                        oldWs.daytonaSandboxId?.takeIf { it.isNotBlank() }?.let { sbId ->
+                            daytonaClient.syncedFileHashes.remove(sbId)
+                        }
+                    }
                     val mergedWs = WorkspaceEngine.mergeWorkspaceFiles(
-                        workspace = latest.workspace,
+                        workspace = oldWs,
                         entries = files,
                         clearDeletedPaths = true,
-                    )
+                        replaceProjectFiles = true,
+                    ).copy(vmBacked = false)
                     latest.copy(
                         builderMode = BuilderMode.EMERGENT,
                         workspace = mergedWs,
@@ -119,7 +131,13 @@ internal fun StudioViewModel.cloneGitHubRepoIntoEmergentWorkspaceImpl() {
                 return@onSuccess
             }
             if (sessionRegistry.isDaytonaBusy(targetConvId)) {
-                showToast("$repoNote (VM sesi ini sedang sibuk)")
+                repeat(40) {
+                    if (!sessionRegistry.isDaytonaBusy(targetConvId)) return@repeat
+                    delay(500)
+                }
+            }
+            if (sessionRegistry.isDaytonaBusy(targetConvId)) {
+                showToast("$repoNote (VM sesi ini masih sibuk — klik Sync setelah proses selesai)")
                 return@onSuccess
             }
 
@@ -178,18 +196,38 @@ internal fun StudioViewModel.cloneGitHubRepoIntoEmergentWorkspaceImpl() {
                             port = midWs.selectedPort,
                         )
                     }
+                    val runnablePathSet = runnableFiles.map { it.first.replace('\\', '/').trimStart('/') }.toSet()
+                    val staleVmDeletes = previousVmPaths
+                        .map { it.replace('\\', '/').trimStart('/') }
+                        .filter { p -> p.isNotBlank() && p !in runnablePathSet && !p.startsWith(".adam/") }
+                        .distinct()
                     var tb = daytonaClient.resolveToolboxBaseUrl(sbId, cfg.daytonaApiKey, cfg.daytonaApiUrl)
                     tb = daytonaClient.syncFiles(
                         sandboxId = sbId,
                         toolboxBaseUrl = tb,
                         files = runnableFiles,
-                        deletedPaths = emptyList(),
-                        allowEmpty = false,
+                        deletedPaths = staleVmDeletes,
+                        allowEmpty = staleVmDeletes.isNotEmpty(),
                         projectId = midWs.projectId.orEmpty(),
                         forceFull = true,
                         apiKey = cfg.daytonaApiKey,
                         apiUrl = cfg.daytonaApiUrl,
                     )
+                    val spec = detectWorkspaceTopology(runnableFiles)
+                    val (criticalOk, verifiedTb, criticalNote) = daytonaClient.ensureCriticalVmFilesSynced(
+                        sandboxId = sbId,
+                        toolboxBaseUrl = tb,
+                        spec = spec,
+                        files = runnableFiles,
+                        deletedPaths = staleVmDeletes,
+                        projectId = midWs.projectId.orEmpty(),
+                        apiKey = cfg.daytonaApiKey,
+                        apiUrl = cfg.daytonaApiUrl,
+                    )
+                    tb = verifiedTb
+                    if (!criticalOk) {
+                        throw IllegalStateException(criticalNote)
+                    }
                     val (allPaths, _) = runCatching {
                         daytonaClient.listTree(sbId, tb, apiKey = cfg.daytonaApiKey, apiUrl = cfg.daytonaApiUrl)
                     }.getOrDefault(runnableFiles.map { it.first } to tb)

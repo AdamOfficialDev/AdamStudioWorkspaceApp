@@ -415,6 +415,9 @@ $ensureViteSnippet
   else
     echo "[$label] node_modules cache up-to-date."
   fi
+else
+  echo "[$label] Error: package.json tidak ditemukan di $dirPath (sinkronisasi file VM belum lengkap)." >&2
+  exit 1
 fi
 """.trimIndent()
         val res = execCommand(sandboxId, tb, cmd, timeoutSec = 240, apiKey = apiKey, apiUrl = apiUrl)
@@ -441,6 +444,9 @@ if [ -f requirements.txt ]; then
   else
     echo "[$label] Python .venv cache up-to-date."
   fi
+else
+  echo "[$label] Error: requirements.txt tidak ditemukan di $dirPath (sinkronisasi file VM belum lengkap)." >&2
+  exit 1
 fi
 """.trimIndent()
         val res = execCommand(sandboxId, tb, cmd, timeoutSec = 240, apiKey = apiKey, apiUrl = apiUrl)
@@ -789,6 +795,30 @@ internal suspend fun DaytonaClient.deployProductionHostImpl(
         }
 
         val spec = detectWorkspaceTopology(files)
+        val (criticalOk, verifiedTb, criticalNote) = ensureCriticalVmFilesSynced(
+            sandboxId = sbId,
+            toolboxBaseUrl = tb,
+            spec = spec,
+            files = files,
+            deletedPaths = deletedPaths,
+            projectId = projectId,
+            apiKey = apiKey,
+            apiUrl = apiUrl,
+        )
+        tb = verifiedTb
+        if (!criticalOk) {
+            return@suspendRunCatching DaytonaHostingStatus(
+                ok = false,
+                sandboxId = sbId,
+                mode = "production",
+                port = port,
+                stackSummary = spec.summary,
+                alwaysOnEnabled = alwaysOn,
+                isPublic = makePublic,
+                message = "File proyek penting tidak lengkap di Daytona VM sebelum hosting.",
+                output = criticalNote,
+            )
+        }
         val effectiveApiPort = apiPort ?: detectPreferredBackendPort(files, spec, port)
         val (instOk, installLog) = installDependenciesForTopology(sbId, tb, spec, files, apiKey, apiUrl)
         if (!instOk) {
@@ -801,7 +831,7 @@ internal suspend fun DaytonaClient.deployProductionHostImpl(
                 alwaysOnEnabled = alwaysOn,
                 isPublic = makePublic,
                 message = "Install dependencies gagal saat menyiapkan Production Host.",
-                output = installLog,
+                output = listOf(criticalNote, installLog).filter { it.isNotBlank() }.joinToString("\n"),
             )
         }
 

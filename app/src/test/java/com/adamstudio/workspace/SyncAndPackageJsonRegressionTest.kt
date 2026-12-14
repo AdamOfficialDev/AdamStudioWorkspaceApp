@@ -842,4 +842,445 @@ class SyncAndPackageJsonRegressionTest {
             assertEquals("buildVmNpmSyncSnippet must have valid bash syntax: $bashOut", 0, proc.waitFor())
         }
     }
+
+    @Test
+    fun installDependenciesForTopology_failsExplicitlyWhenManifestMissingOnVm() = runBlocking {
+        val capturedCommands = mutableListOf<String>()
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                val body = if (path.endsWith("/process/execute")) {
+                    val buf = Buffer()
+                    req.body?.writeTo(buf)
+                    val cmd = JSONObject(buf.readUtf8()).optString("command")
+                    capturedCommands.add(cmd)
+                    JSONObject()
+                        .put("exitCode", 1)
+                        .put("result", "[root] Error: package.json tidak ditemukan di \$HOME/adam-app (sinkronisasi file VM belum lengkap).")
+                        .toString()
+                } else {
+                    """{}"""
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val client = DaytonaClient(mockHttp)
+        val files = listOf(
+            "package.json" to """{"name":"spa","scripts":{"build":"vite build"},"dependencies":{"react":"^18.3.1"}}""",
+            "index.html" to "<div id='root'></div>",
+            "src/App.tsx" to "export default function App(){return null}",
+        )
+        val spec = detectWorkspaceTopology(files)
+
+        val (ok, output) = client.installDependenciesForTopology(
+            sandboxId = "sb-missing-pkg",
+            toolboxBaseUrl = "https://proxy.daytona.local/toolbox",
+            spec = spec,
+            files = files,
+            apiKey = "dt-key",
+            apiUrl = "https://mock.daytona.local/api",
+        )
+
+        assertFalse("Install MUST fail when package.json is missing on VM", ok)
+        assertTrue("Failure log must explain missing package.json", output.contains("package.json tidak ditemukan"))
+        val installScript = unquoteShell(capturedCommands.single())
+        assertTrue("Install script must have explicit else exit 1 for missing package.json", installScript.contains("package.json tidak ditemukan"))
+        assertTrue(installScript.contains("exit 1"))
+        if (System.getProperty("os.name")?.lowercase()?.contains("win") != true) {
+            val inner = installScript.removePrefix("bash -lc '").removeSuffix("'")
+            val proc = ProcessBuilder("bash", "-n").redirectErrorStream(true).start()
+            proc.outputStream.bufferedWriter().use { it.write(inner) }
+            val bashOut = proc.inputStream.bufferedReader().readText()
+            assertEquals("installNodeDir script must have valid bash syntax: $bashOut", 0, proc.waitFor())
+        }
+    }
+
+    @Test
+    fun deployAndPreview_autoRecoversViaFullSyncWhenCriticalVmFilesMissingAfterSync() = runBlocking {
+        var criticalProbes = 0
+        var uploadedAfterRecovery = emptySet<String>()
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                val body = when {
+                    req.method == "GET" && path == "/api/sandbox/sb-rec" ->
+                        """{"id":"sb-rec","state":"started"}"""
+                    req.method == "GET" && path == "/api/sandbox/sb-rec/toolbox-proxy-url" ->
+                        """{"url":"https://proxy.daytona.local/toolbox"}"""
+                    req.method == "GET" && path.endsWith("/ports/5173/preview-url") ->
+                        """{"url":"https://5173-sb-rec.daytona.app","token":"tok"}"""
+                    path.endsWith("/process/execute") -> {
+                        val buf = Buffer()
+                        req.body?.writeTo(buf)
+                        val cmd = JSONObject(buf.readUtf8()).optString("command")
+                        val unquoted = unquoteShell(cmd)
+                        val gzMatch = Regex("&& printf '%s' '([^']+)' \\| python3 /tmp/adam-apply\\.py").find(unquoted)
+                        val out = when {
+                            cmd.contains("__ADAM_VM_OK__") -> "__ADAM_VM_OK__\n"
+                            cmd.contains("__ADAM_VM_CRITICAL_MISSING__") -> {
+                                criticalProbes += 1
+                                if (criticalProbes == 1) "__ADAM_VM_CRITICAL_MISSING__:package.json, index.html\n"
+                                else "__ADAM_VM_CRITICAL_OK__\n"
+                            }
+                            gzMatch != null -> {
+                                val arr = JSONArray(String(gunzipFromBase64(gzMatch.groupValues[1]), StandardCharsets.UTF_8))
+                                uploadedAfterRecovery = (0 until arr.length()).map { arr.getJSONObject(it).getString("p") }.toSet()
+                                "synced"
+                            }
+                            cmd.contains("OLD_DIST_HASH") -> "__ADAM_VITE_PREVIEW__\n"
+                            cmd.contains("/tmp/adam-dev.pid") -> "READY port=5173 mode=bundle\n"
+                            else -> "ok"
+                        }
+                        JSONObject().put("exitCode", 0).put("result", out).toString()
+                    }
+                    else -> """{}"""
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val client = DaytonaClient(mockHttp)
+        val files = listOf(
+            "package.json" to """{"name":"bakso-app","scripts":{"dev":"vite","build":"vite build"},"dependencies":{"react":"^18.3.1"}}""",
+            "index.html" to "<!doctype html><html><body><div id='root'></div></body></html>",
+            "src/App.tsx" to "export default function App(){return <div>Bakso</div>}\n".repeat(45),
+        )
+        // Simulate warm cache claiming files are synced when VM disk is actually missing them
+        client.markSyncedFiles("sb-rec", "proj-rec", files)
+
+        val res = client.deployAndPreview(
+            sandboxId = "sb-rec",
+            projectId = "proj-rec",
+            files = files,
+            port = 5173,
+            preferBundle = true,
+            apiKey = "dt-key",
+            apiUrl = "https://mock.daytona.local/api",
+        )
+
+        assertTrue("Expected deploy to succeed after full-sync auto-recovery: ${res.message} / ${res.output}", res.ok)
+        assertEquals(2, criticalProbes)
+        assertEquals(setOf("package.json", "index.html", "src/App.tsx"), uploadedAfterRecovery)
+        assertTrue(res.output.orEmpty().contains("Auto-recovery"))
+    }
+
+    @Test
+    fun deployAndPreview_failsInsteadOfFalseExitZeroWhenIndexHtmlUnresolvable() = runBlocking {
+        val executed = mutableListOf<String>()
+        var devServerStarted = false
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                val body = when {
+                    req.method == "GET" && path == "/api/sandbox/sb-unres" ->
+                        """{"id":"sb-unres","state":"started"}"""
+                    req.method == "GET" && path == "/api/sandbox/sb-unres/toolbox-proxy-url" ->
+                        """{"url":"https://proxy.daytona.local/toolbox"}"""
+                    path.endsWith("/process/execute") -> {
+                        val buf = Buffer()
+                        req.body?.writeTo(buf)
+                        val cmd = JSONObject(buf.readUtf8()).optString("command")
+                        executed.add(cmd)
+                        if (cmd.contains("/tmp/adam-dev.pid")) devServerStarted = true
+                        val out = when {
+                            cmd.contains("OLD_DIST_HASH") ->
+                                """
+                                x Build failed in 7ms
+                                error during build:
+                                Could not resolve entry module "index.html".
+                                """.trimIndent()
+                            else -> "ok"
+                        }
+                        JSONObject().put("exitCode", 0).put("result", out).toString()
+                    }
+                    else -> """{}"""
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val client = DaytonaClient(mockHttp)
+        val res = client.deployAndPreview(
+            sandboxId = "sb-unres",
+            projectId = "proj-unres",
+            files = listOf(
+                "package.json" to """{"name":"spa","scripts":{"dev":"vite","build":"vite build"},"dependencies":{"react":"^18.3.1"}}""",
+                "index.html" to "<div id='root'></div>",
+                "src/App.tsx" to "export default function App(){return <div>Hi</div>}",
+            ),
+            port = 5173,
+            preferBundle = true,
+            apiKey = "dt-key",
+            apiUrl = "https://mock.daytona.local/api",
+        )
+
+        assertFalse("Missing index.html entry must FAIL deploy instead of returning EXIT 0 mode=dev", res.ok)
+        assertFalse("Broken Vite dev server must NOT be launched when entry index.html cannot resolve", devServerStarted)
+        assertTrue(res.output.orEmpty().contains("Could not resolve entry module"))
+
+        val buildExec = unquoteShell(executed.first { it.contains("OLD_DIST_HASH") })
+        val pkgGuardIdx = buildExec.indexOf("if [ ! -f package.json ]")
+        val htmlGuardIdx = buildExec.indexOf("if [ ! -f index.html ]")
+        val viteInstallIdx = buildExec.indexOf("vite@^5.4.14")
+        assertTrue("buildCmd must guard package.json before installing vite", pkgGuardIdx in 0 until viteInstallIdx)
+        assertTrue("buildCmd must guard index.html before installing vite", htmlGuardIdx in 0 until viteInstallIdx)
+        if (System.getProperty("os.name")?.lowercase()?.contains("win") != true) {
+            val inner = buildExec.removePrefix("bash -lc '").removeSuffix("'")
+            val proc = ProcessBuilder("bash", "-n").redirectErrorStream(true).start()
+            proc.outputStream.bufferedWriter().use { it.write(inner) }
+            val bashOut = proc.inputStream.bufferedReader().readText()
+            assertEquals("buildCmd must have valid bash syntax: $bashOut", 0, proc.waitFor())
+        }
+    }
+
+    @Test
+    fun syncFiles_fallsBackToFullUploadWhenSentinelProbeLacksOkMarkerAndIncludesSubfolderHtml() = runBlocking {
+        val sentinels = com.adamstudio.workspace.data.remote.pickVmSyncSentinels(
+            listOf("frontend/src/App.tsx", "frontend/index.html", "frontend/package.json")
+        )
+        assertTrue(sentinels.contains("frontend/package.json"))
+        assertTrue(sentinels.contains("frontend/index.html"))
+
+        val uploadedCmds = mutableListOf<String>()
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                val body = when {
+                    req.method == "GET" && path.endsWith("/toolbox-proxy-url") ->
+                        """{"url":"https://proxy.daytona.local/toolbox"}"""
+                    path.endsWith("/process/execute") -> {
+                        val buf = Buffer()
+                        req.body?.writeTo(buf)
+                        val cmd = JSONObject(buf.readUtf8()).optString("command")
+                        if (cmd.contains("__ADAM_VM_OK__")) {
+                            return@addInterceptor Response.Builder()
+                                .request(req)
+                                .protocol(Protocol.HTTP_1_1)
+                                .code(500)
+                                .message("Toolbox Error")
+                                .body("""{"error":"toolbox timeout"}""".toResponseBody("application/json".toMediaType()))
+                                .build()
+                        } else {
+                            uploadedCmds.add(cmd)
+                            JSONObject().put("exitCode", 0).put("result", "ok").toString()
+                        }
+                    }
+                    else -> """{}"""
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val client = DaytonaClient(mockHttp)
+        val files = listOf(
+            "package.json" to """{"name":"demo"}""",
+            "index.html" to "<div id='root'></div>",
+            "src/App.tsx" to "export default function App(){return null}\n".repeat(40),
+        )
+        client.markSyncedFiles("sb-probe-fail", "proj-pf", files)
+
+        client.syncFiles(
+            sandboxId = "sb-probe-fail",
+            files = files,
+            projectId = "proj-pf",
+            forceFull = false,
+            apiKey = "dt-key",
+            apiUrl = "https://mock.daytona.local/api",
+        )
+
+        val joined = unquoteShell(uploadedCmds.joinToString("\n"))
+        assertTrue(
+            "Failed sentinel probe must trigger full upload fallback",
+            joined.contains("/tmp/adam-apply.py"),
+        )
+    }
+
+    @Test
+    fun mergeWorkspaceFiles_replaceProjectFiles_clearsOldProjectFilesAndKeepsAdamMetadata() {
+        val oldWs = VirtualWorkspace(
+            projectId = "proj-replace",
+            daytonaSandboxId = "sb-1",
+            vmBacked = true,
+            vmFileTree = listOf("src/OldGhost.tsx", "package.json"),
+            activePath = "src/OldGhost.tsx",
+            entryPath = "src/OldGhost.tsx",
+            deletedPaths = listOf("stale-del.txt"),
+            files = linkedMapOf(
+                ".adam/memory.md" to WorkspaceFile(".adam/memory.md", "memory", "markdown"),
+                "ADAM.md" to WorkspaceFile("ADAM.md", "# Rules", "markdown"),
+                ".cursorrules" to WorkspaceFile(".cursorrules", "rule", "text"),
+                "src/OldGhost.tsx" to WorkspaceFile("src/OldGhost.tsx", "old ghost", "tsx"),
+                "old-config.json" to WorkspaceFile("old-config.json", "{}", "json"),
+            ),
+        )
+
+        val replaced = com.adamstudio.workspace.domain.WorkspaceEngine.mergeWorkspaceFiles(
+            workspace = oldWs,
+            entries = listOf(
+                "package.json" to """{"name":"cloned-repo"}""",
+                "src/App.tsx" to "export default function App() { return <div>Cloned</div>; }",
+            ),
+            clearDeletedPaths = true,
+            replaceProjectFiles = true,
+        )
+
+        assertFalse("Old project source file must be removed", replaced.files.containsKey("src/OldGhost.tsx"))
+        assertFalse("Old project config must be removed", replaced.files.containsKey("old-config.json"))
+        assertTrue(".adam metadata must be preserved", replaced.files.containsKey(".adam/memory.md"))
+        assertTrue("ADAM.md must be preserved", replaced.files.containsKey("ADAM.md"))
+        assertTrue(".cursorrules must be preserved", replaced.files.containsKey(".cursorrules"))
+        assertTrue(replaced.files.containsKey("package.json"))
+        assertTrue(replaced.files.containsKey("src/App.tsx"))
+        assertEquals("src/App.tsx", replaced.entryPath)
+        assertEquals("src/App.tsx", replaced.activePath)
+        assertTrue(replaced.deletedPaths.isEmpty())
+        assertTrue(replaced.vmFileTree.isEmpty())
+    }
+
+    @Test
+    fun sandboxCloneGithub_replacesStaleLocalFilesAndFallsBackFromMainToDefaultBranch() = runBlocking {
+        val executedCommands = mutableListOf<String>()
+        var branchMainAttempted = false
+        var fallbackDefaultCloneAttempted = false
+
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                val body = when {
+                    req.method == "GET" && path == "/api/sandbox/sb-gh" ->
+                        """{"id":"sb-gh","state":"started"}"""
+                    req.method == "GET" && path == "/api/sandbox/sb-gh/toolbox-proxy-url" ->
+                        """{"url":"https://proxy.daytona.local/toolbox"}"""
+                    path.endsWith("/process/execute") -> {
+                        val buf = Buffer()
+                        req.body?.writeTo(buf)
+                        val cmd = JSONObject(buf.readUtf8()).optString("command")
+                        executedCommands.add(cmd)
+                        val unquoted = unquoteShell(cmd)
+                        when {
+                            unquoted.contains("git clone --depth 1 --branch 'main'") -> {
+                                branchMainAttempted = true
+                                fallbackDefaultCloneAttempted = unquoted.contains("|| (rm -rf") &&
+                                    unquoted.contains("git clone --depth 1 'https://")
+                                JSONObject().put("exitCode", 0).put("result", "Cloned via default branch").toString()
+                            }
+                            unquoted.contains("find \$HOME/adam-app") -> {
+                                val out = listOf(
+                                    "package.json",
+                                    "index.html",
+                                    "src/NewMain.tsx",
+                                ).joinToString("\n")
+                                JSONObject().put("exitCode", 0).put("result", out).toString()
+                            }
+                            unquoted.contains("import base64, gzip, json") || unquoted.contains("__ADAM_B64__") || unquoted.contains("adam_pull") || unquoted.contains("base64") -> {
+                                val pulledMap = mapOf(
+                                    "package.json" to """{"name":"repo-master","scripts":{"dev":"vite","build":"vite build"}}""",
+                                    "index.html" to "<div id='root'></div>",
+                                    "src/NewMain.tsx" to "export default function NewMain(){return <div>Master</div>}",
+                                )
+                                val payloadJson = JSONObject().apply {
+                                    pulledMap.forEach { (k, v) ->
+                                        put(k, Base64.getEncoder().encodeToString(v.toByteArray(StandardCharsets.UTF_8)))
+                                    }
+                                }.toString()
+                                val gzB64 = Base64.getEncoder().encodeToString(
+                                    ByteArrayOutputStream().apply {
+                                        java.util.zip.GZIPOutputStream(this).use { it.write(payloadJson.toByteArray(StandardCharsets.UTF_8)) }
+                                    }.toByteArray(),
+                                )
+                                JSONObject().put("exitCode", 0).put("result", "__ADAM_PULL_GZ__\n$gzB64").toString()
+                            }
+                            else -> JSONObject().put("exitCode", 0).put("result", "ok").toString()
+                        }
+                    }
+                    else -> """{}"""
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val daytonaClient = DaytonaClient(mockHttp)
+        val engine = GeminiEngine(
+            keyPoolManager = KeyPoolCooldownManager({ null }, {}, mockHttp),
+            gitHubClient = GitHubClient(mockHttp),
+            daytonaClient = daytonaClient,
+        )
+
+        val initialWs = VirtualWorkspace(
+            projectId = "proj-gh",
+            daytonaSandboxId = "sb-gh",
+            vmBacked = false,
+            deletedPaths = listOf("old-deleted.ts"),
+            files = linkedMapOf(
+                ".adam/notes.md" to WorkspaceFile(".adam/notes.md", "keep me", "markdown"),
+                "src/StaleDraft.tsx" to WorkspaceFile("src/StaleDraft.tsx", "stale draft", "tsx"),
+            ),
+        )
+        var latestWs = initialWs
+        val res = engine.executeAgentTool(
+            name = "sandbox_clone_github",
+            args = JSONObject()
+                .put("owner", "acme")
+                .put("repo", "legacy-master-repo")
+                .put("branch", "main"),
+            workspace = initialWs,
+            githubProject = null,
+            settings = AppSettings(daytonaApiKey = "dt-key", daytonaApiUrl = "https://mock.daytona.local/api"),
+            latestUserPrompt = "clone repo acme/legacy-master-repo",
+            isResumeTurn = false,
+            explicitResetRequested = false,
+            onWorkspaceUpdate = { latestWs = it },
+            onClarification = {},
+            onPlan = {},
+            onStatus = {},
+        )
+
+        assertTrue("sandbox_clone_github should succeed: ${res.json}", res.ok)
+        assertTrue("Should attempt --branch 'main' first", branchMainAttempted)
+        assertTrue("Should include fallback clone without --branch when 'main' is absent", fallbackDefaultCloneAttempted)
+        assertFalse("Stale local draft file must NOT remain after sandbox_clone_github", latestWs.files.containsKey("src/StaleDraft.tsx"))
+        assertTrue("Metadata .adam/notes.md should be preserved", latestWs.files.containsKey(".adam/notes.md"))
+        assertTrue(latestWs.files.containsKey("package.json"))
+        assertTrue(latestWs.files.containsKey("src/NewMain.tsx"))
+        assertTrue(latestWs.vmBacked)
+        assertTrue(latestWs.deletedPaths.isEmpty())
+        assertEquals(listOf("package.json", "index.html", "src/NewMain.tsx"), latestWs.vmFileTree)
+    }
 }
+

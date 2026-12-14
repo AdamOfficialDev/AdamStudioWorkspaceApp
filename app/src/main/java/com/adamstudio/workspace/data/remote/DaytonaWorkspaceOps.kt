@@ -67,7 +67,7 @@ private suspend fun DaytonaClient.warmSyncedFileHashesFromVm(
     val candidatesGzB64 = gzipCompressToBase64(JSONArray(cleanCandidates).toString().toByteArray(StandardCharsets.UTF_8))
     val pyScript = """
 import base64, gzip, hashlib, json, os
-app_dir = os.path.expanduser(${JSONObject.quote(appDir.replace("\$HOME", "~"))})
+app_dir = os.environ.get('ADAM_APP_DIR') or os.path.expanduser(${JSONObject.quote(appDir.replace("\$HOME", "~"))})
 expected_pid = base64.b64decode('$pidB64').decode('utf-8')
 if not os.path.isdir(app_dir):
     print('__ADAM_HASH_NOAPP__')
@@ -109,7 +109,7 @@ print('__ADAM_HASHES_START__')
 print(base64.b64encode(raw_gz).decode('ascii'))
 print('__ADAM_HASHES_END__')
 """.trimIndent()
-    val cmd = "command -v python3 >/dev/null 2>&1 || exit 127; printf '%s' '${toB64(pyScript)}' | base64 -d | python3 -"
+    val cmd = "export ADAM_APP_DIR=\"$appDir\"; command -v python3 >/dev/null 2>&1 || exit 127; printf '%s' '${toB64(pyScript)}' | base64 -d | python3 -"
     val res = runCatching {
         execCommand(sandboxId, toolboxBaseUrl, cmd, timeoutSec = 30, apiKey = apiKey, apiUrl = apiUrl)
     }.getOrNull() ?: return false to toolboxBaseUrl
@@ -143,7 +143,7 @@ internal fun pickVmSyncSentinels(paths: Iterable<String>): List<String> {
     cleanPaths.filter { it in rootManifests }.sorted().forEach { if (out.size < 4) out.add(it) }
     cleanPaths.filter { p ->
         p.count { it == '/' } == 1 &&
-            p.substringAfter('/') in setOf("package.json", "requirements.txt", "pyproject.toml")
+            p.substringAfter('/') in setOf("package.json", "requirements.txt", "pyproject.toml", "index.html")
     }.sorted().forEach { if (out.size < 4) out.add(it) }
     if (out.isEmpty()) {
         cleanPaths.firstOrNull()?.let { out.add(it) }
@@ -227,7 +227,7 @@ internal suspend fun DaytonaClient.syncFilesImpl(
         if (probeRes != null && probeRes.toolboxBaseUrl.isNotBlank()) {
             lastTb = probeRes.toolboxBaseUrl
         }
-        if (probeRes != null && probeRes.output.contains("__ADAM_VM_MISSING__")) {
+        if (probeRes == null || probeRes.output.contains("__ADAM_VM_MISSING__")) {
             syncedFileHashes.remove(sandboxId)
             val fullPlan = computeDeltaSyncPlan(
                 sandboxId = sandboxId,
@@ -309,7 +309,7 @@ internal suspend fun DaytonaClient.syncFilesImpl(
 
         val pyApplyScript = """
 import base64, gzip, json, os, sys
-app_dir = os.path.expanduser(${JSONObject.quote(expandedAppDir)})
+app_dir = os.environ.get('ADAM_APP_DIR') or os.path.expanduser(${JSONObject.quote(expandedAppDir)})
 items = json.loads(gzip.decompress(base64.b64decode(sys.stdin.read().strip())).decode('utf-8'))
 for it in items:
     rel = it['p'].replace('\\\\', '/').lstrip('/')
@@ -330,10 +330,11 @@ for it in items:
             coroutineContext.ensureActive()
             val gzB64 = gzipCompressToBase64(chunkArr.toString().toByteArray(StandardCharsets.UTF_8))
             val uploadCmd = if (gzB64.length <= 22_000) {
-                "command -v python3 >/dev/null 2>&1 || exit 127; printf '%s' '$pyApplyB64' | base64 -d > /tmp/adam-apply.py && printf '%s' '$gzB64' | python3 /tmp/adam-apply.py && rm -f /tmp/adam-apply.py"
+                "export ADAM_APP_DIR=\"$appDir\"; command -v python3 >/dev/null 2>&1 || exit 127; printf '%s' '$pyApplyB64' | base64 -d > /tmp/adam-apply.py && printf '%s' '$gzB64' | python3 /tmp/adam-apply.py && rm -f /tmp/adam-apply.py"
             } else {
                 val tmpGz = "/tmp/adam-up-${(10000..99999).random()}.gz.b64"
                 val parts = mutableListOf<String>()
+                parts.add("export ADAM_APP_DIR=\"$appDir\"")
                 parts.add("command -v python3 >/dev/null 2>&1 || exit 127")
                 parts.add("rm -f $tmpGz")
                 var off = 0
@@ -431,6 +432,114 @@ internal suspend fun DaytonaClient.getPreviewUrlImpl(
     return url to token
 }
 
+internal fun collectCriticalVmPaths(
+    spec: DetectedTopologySpec,
+    files: List<Pair<String, String>>,
+): List<String> {
+    val normPaths = files.map { it.first.replace('\\', '/').trimStart('/') }.toSet()
+    val critical = LinkedHashSet<String>()
+    if ("package.json" in normPaths) critical.add("package.json")
+    if (spec.frontendDir != "." && "${spec.frontendDir}/package.json" in normPaths) {
+        critical.add("${spec.frontendDir}/package.json")
+    }
+    if ("requirements.txt" in normPaths) critical.add("requirements.txt")
+    val beDir = spec.backendDir
+    if (!beDir.isNullOrBlank() && beDir != ".") {
+        if ("$beDir/package.json" in normPaths) critical.add("$beDir/package.json")
+        if ("$beDir/requirements.txt" in normPaths) critical.add("$beDir/requirements.txt")
+    }
+    val feHtml = if (spec.frontendDir == ".") "index.html" else "${spec.frontendDir}/index.html"
+    if (feHtml in normPaths) critical.add(feHtml)
+    return critical.toList()
+}
+
+internal fun isFatalUnrecoverableBuildFailure(output: String): Boolean {
+    if (output.isBlank()) return false
+    if (output.contains("__ADAM_MISSING_ENTRY__")) return true
+    if (output.contains("Could not resolve entry module", ignoreCase = true)) return true
+    if (Regex("""ENOENT.*\b(package\.json|index\.html)\b""", RegexOption.IGNORE_CASE).containsMatchIn(output)) return true
+    return false
+}
+
+internal suspend fun DaytonaClient.ensureCriticalVmFilesSynced(
+    sandboxId: String,
+    toolboxBaseUrl: String?,
+    spec: DetectedTopologySpec,
+    files: List<Pair<String, String>>,
+    deletedPaths: List<String> = emptyList(),
+    appDir: String = "\$HOME/adam-app",
+    projectId: String = "",
+    apiKey: String,
+    apiUrl: String?,
+): Triple<Boolean, String, String> {
+    val criticalPaths = collectCriticalVmPaths(spec, files)
+    var nextTb = toolboxBaseUrl
+    if (criticalPaths.isEmpty()) {
+        return Triple(true, nextTb ?: resolveToolboxBaseUrl(sandboxId, apiKey, apiUrl), "")
+    }
+    val quotedList = criticalPaths.joinToString(" ") { shellQuote(it) }
+    val checkCmd = """
+MISSING=""
+for rel in $quotedList; do
+  if [ ! -f "$appDir/${'$'}rel" ]; then
+    MISSING="${'$'}{MISSING}${'$'}{MISSING:+, }${'$'}rel"
+  fi
+done
+if [ -n "${'$'}MISSING" ]; then
+  echo "__ADAM_VM_CRITICAL_MISSING__:${'$'}MISSING"
+else
+  echo "__ADAM_VM_CRITICAL_OK__"
+fi
+""".trimIndent()
+
+    val res1 = runCatching {
+        execCommand(sandboxId, nextTb, checkCmd, timeoutSec = 20, apiKey = apiKey, apiUrl = apiUrl)
+    }.getOrNull()
+    if (res1 != null && res1.toolboxBaseUrl.isNotBlank()) {
+        nextTb = res1.toolboxBaseUrl
+    }
+    val needsRecovery = res1 == null || res1.exitCode != 0 || res1.output.contains("__ADAM_VM_CRITICAL_MISSING__")
+    if (!needsRecovery) {
+        return Triple(true, nextTb ?: resolveToolboxBaseUrl(sandboxId, apiKey, apiUrl), "")
+    }
+
+    syncedFileHashes.remove(sandboxId)
+    nextTb = syncFiles(
+        sandboxId = sandboxId,
+        toolboxBaseUrl = nextTb,
+        files = files,
+        deletedPaths = deletedPaths,
+        allowEmpty = deletedPaths.isNotEmpty(),
+        appDir = appDir,
+        projectId = projectId,
+        forceFull = true,
+        apiKey = apiKey,
+        apiUrl = apiUrl,
+    )
+    val res2 = runCatching {
+        execCommand(sandboxId, nextTb, checkCmd, timeoutSec = 20, apiKey = apiKey, apiUrl = apiUrl)
+    }.getOrNull()
+    if (res2 != null && res2.toolboxBaseUrl.isNotBlank()) {
+        nextTb = res2.toolboxBaseUrl
+    }
+    val stillMissing = res2 == null || res2.exitCode != 0 || res2.output.contains("__ADAM_VM_CRITICAL_MISSING__")
+    if (stillMissing) {
+        val missingList = res2?.output
+            ?.substringAfter("__ADAM_VM_CRITICAL_MISSING__:", "")
+            ?.lineSequence()
+            ?.firstOrNull()
+            ?.trim()
+            ?.ifBlank { null }
+            ?: criticalPaths.joinToString(", ")
+        return Triple(
+            false,
+            nextTb,
+            "Sinkronisasi VM tidak lengkap: file penting tidak ditemukan di $appDir ($missingList). Jalankan Sync atau Pull lalu Deploy ulang.",
+        )
+    }
+    return Triple(true, nextTb, "Auto-recovery: file proyek penting disinkronkan ulang ke Daytona VM.")
+}
+
 internal suspend fun DaytonaClient.deployAndPreviewImpl(
     sandboxId: String?,
     projectId: String = "",
@@ -450,6 +559,26 @@ internal suspend fun DaytonaClient.deployAndPreviewImpl(
         }
         val appDir = "\$HOME/adam-app"
         val spec = detectWorkspaceTopology(files)
+        val (criticalOk, verifiedTb, criticalNote) = ensureCriticalVmFilesSynced(
+            sandboxId = sbId,
+            toolboxBaseUrl = tb,
+            spec = spec,
+            files = files,
+            deletedPaths = deletedPaths,
+            appDir = appDir,
+            projectId = projectId,
+            apiKey = apiKey,
+            apiUrl = apiUrl,
+        )
+        tb = verifiedTb
+        if (!criticalOk) {
+            return DaytonaDeployResult(
+                ok = false,
+                sandboxId = sbId,
+                message = "Sinkronisasi file VM gagal (${spec.summary}).",
+                output = criticalNote,
+            )
+        }
         val pkgContent = files.firstOrNull { it.first.replace('\\', '/').trimStart('/') == "package.json" }?.second.orEmpty()
         val normPaths = files.map { it.first.replace('\\', '/').trimStart('/') }.toSet()
         val apiPort = detectPreferredBackendPort(files, spec, port)
@@ -460,7 +589,7 @@ internal suspend fun DaytonaClient.deployAndPreviewImpl(
                 ok = false,
                 sandboxId = sbId,
                 message = "Install dependencies gagal di Daytona (${spec.summary}).",
-                output = installOutput,
+                output = listOf(criticalNote, installOutput).filter { it.isNotBlank() }.joinToString("\n"),
             )
         }
 
@@ -468,12 +597,13 @@ internal suspend fun DaytonaClient.deployAndPreviewImpl(
         val feDirExpr = if (spec.frontendDir == ".") appDir else "$appDir/${spec.frontendDir}"
         val isViteSpaOnly = spec.topology == WorkspaceRuntimeTopology.VITE_SPA
         var usePreviewBundleServer = false
-        var buildNote = ""
+        var buildNote = criticalNote
         if (isViteSpaOnly && preferBundle) {
             val srcSignature = contentSha256Hex(
                 files.sortedBy { it.first }.joinToString("\n") { "${it.first}:${contentSha256Hex(it.second)}" }
             )
             val fePkgPath = if (spec.frontendDir == ".") "package.json" else "${spec.frontendDir}/package.json"
+            val feHtmlPath = if (spec.frontendDir == ".") "index.html" else "${spec.frontendDir}/index.html"
             val fePkgContent = files.firstOrNull { it.first.replace('\\', '/').trimStart('/') == fePkgPath }?.second.orEmpty()
             val feBuildScript = runCatching {
                 JSONObject(fePkgContent).optJSONObject("scripts")?.optString("build").orEmpty().trim()
@@ -500,11 +630,23 @@ else
 fi
 """.trimIndent()
             }
+            val pkgGuard = if (fePkgPath in normPaths) {
+                "if [ ! -f package.json ]; then echo \"__ADAM_MISSING_ENTRY__: package.json tidak ditemukan di $feDirExpr\"; exit 1; fi"
+            } else {
+                ":"
+            }
+            val htmlGuard = if (feHtmlPath in normPaths) {
+                "if [ ! -f index.html ]; then echo \"__ADAM_MISSING_ENTRY__: index.html tidak ditemukan di $feDirExpr\"; exit 1; fi"
+            } else {
+                ":"
+            }
             val buildCmd = """
 $pathBootstrap
 unset NPM_CONFIG_PRODUCTION npm_config_production NPM_CONFIG_OMIT npm_config_omit
 export npm_config_update_notifier=false
 cd $feDirExpr || exit 1
+$pkgGuard
+$htmlGuard
 OLD_DIST_HASH="$(cat .adam-dist-hash 2>/dev/null || echo '')"
 if [ -f dist/index.html ] && [ "${'$'}OLD_DIST_HASH" = "$srcSignature" ]; then
   echo "__ADAM_VITE_PREVIEW__ (cache valid)"
@@ -521,7 +663,9 @@ fi
             tb = buildRes.toolboxBaseUrl
             if (buildRes.output.contains("__ADAM_VITE_PREVIEW__")) {
                 usePreviewBundleServer = true
-                buildNote = "Mode Fast Bundle (vite build + preview)"
+                buildNote = listOf(criticalNote, "Mode Fast Bundle (vite build + preview)")
+                    .filter { it.isNotBlank() }
+                    .joinToString("\n")
             } else {
                 val cleanedLines = buildRes.output
                     .lineSequence()
@@ -533,13 +677,23 @@ fi
                             trimmed != "__ADAM_VITE_DEV_FALLBACK__" &&
                             trimmed != "__ADAM_VITE_PREVIEW__"
                     }
+                    .map { line -> line.replace("__ADAM_MISSING_ENTRY__:", "").trimStart() }
                     .toList()
                 val conciseSummary = cleanedLines.take(8).joinToString("\n").take(500)
-                buildNote = if (conciseSummary.isNotBlank()) {
+                if (isFatalUnrecoverableBuildFailure(buildRes.output)) {
+                    return DaytonaDeployResult(
+                        ok = false,
+                        sandboxId = sbId,
+                        message = "Deploy gagal: entry/manifest proyek (index.html / package.json) tidak ditemukan di Daytona VM.",
+                        output = listOf(criticalNote, installOutput, conciseSummary).filter { it.isNotBlank() }.joinToString("\n"),
+                    )
+                }
+                val fallbackSummary = if (conciseSummary.isNotBlank()) {
                     "Fast Bundle dilewati (beralih ke Live Dev Server):\n$conciseSummary"
                 } else {
                     "Fast Bundle dilewati — menjalankan Live Dev Server."
                 }
+                buildNote = listOf(criticalNote, fallbackSummary).filter { it.isNotBlank() }.joinToString("\n")
             }
         }
 
@@ -770,7 +924,7 @@ private suspend fun DaytonaClient.pullFilesBatchFromVm(
         val specsGzB64 = gzipCompressToBase64(specsJson.toByteArray(StandardCharsets.UTF_8))
         val pyScript = """
 import base64, gzip, hashlib, json, os
-app_dir = os.path.expanduser('~/adam-app')
+app_dir = os.environ.get('ADAM_APP_DIR') or os.path.expanduser('~/adam-app')
 specs = json.loads(gzip.decompress(base64.b64decode('$specsGzB64')).decode('utf-8'))
 changed = []
 for item in specs:
@@ -803,7 +957,7 @@ else:
     print('__ADAM_BATCH_GZ_END__')
 """.trimIndent()
         val pyB64 = toB64(pyScript)
-        val cmd = "command -v python3 >/dev/null 2>&1 || exit 127; printf '%s' '$pyB64' | base64 -d | python3 -"
+        val cmd = "export ADAM_APP_DIR=\"\$HOME/adam-app\"; command -v python3 >/dev/null 2>&1 || exit 127; printf '%s' '$pyB64' | base64 -d | python3 -"
         val res = runCatching {
             execCommand(sandboxId, curTb, cmd, timeoutSec = 90, apiKey = apiKey, apiUrl = apiUrl)
         }.getOrNull()
@@ -1561,7 +1715,12 @@ internal suspend fun DaytonaClient.cloneGitHubIntoSandboxImpl(
             ""
         }
         val scrubRemoteCmd = " && git -C $appDir remote set-url origin ${shellQuote(cleanUrl)}"
-        val cloneCmd = "rm -rf $appDir && mkdir -p $appDir && git clone --depth 1 --branch ${shellQuote(branch)} ${shellQuote(authUrl)} $appDir$scrubRemoteCmd$pidCmd"
+        val cloneStep = if (branch.isBlank() || branch == "main") {
+            "(git clone --depth 1 --branch ${shellQuote(branch.ifBlank { "main" })} ${shellQuote(authUrl)} $appDir || (rm -rf $appDir && mkdir -p $appDir && git clone --depth 1 ${shellQuote(authUrl)} $appDir))"
+        } else {
+            "git clone --depth 1 --branch ${shellQuote(branch)} ${shellQuote(authUrl)} $appDir"
+        }
+        val cloneCmd = "rm -rf $appDir && mkdir -p $appDir && $cloneStep$scrubRemoteCmd$pidCmd"
         val cloneRes = execCommand(sbId, tb, cloneCmd, timeoutSec = 120, apiKey = apiKey, apiUrl = apiUrl)
         tb = cloneRes.toolboxBaseUrl
         val safeOutput = sanitizeSecretInOutput(cloneRes.output, githubToken)

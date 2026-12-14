@@ -103,6 +103,9 @@ internal fun StudioViewModel.sendArtifactToWorkspaceImpl(
         setActiveArtifactFor(targetId, null)
         setWorkspaceSheetOpenFor(targetId, true)
         showToast("Dikirim ke Workspace: $targetPath")
+        if (conv.workspace?.daytonaSandboxId != null || conv.builderMode == BuilderMode.EMERGENT) {
+            scheduleDebouncedVmSyncImpl(targetId, delayMs = 600L)
+        }
     }
 }
 
@@ -128,6 +131,9 @@ internal fun StudioViewModel.updateWorkspaceFileContentImpl(path: String, conten
             val nextWs = WorkspaceEngine.upsertWorkspaceFile(latest.workspace, path, content)
             latest.copy(workspace = nextWs, updatedAt = System.currentTimeMillis())
         }
+        if (conv.workspace?.daytonaSandboxId != null) {
+            scheduleDebouncedVmSyncImpl(targetId, delayMs = 1500L)
+        }
     }
 }
 
@@ -139,6 +145,9 @@ internal fun StudioViewModel.createWorkspaceFileImpl(path: String) {
             val nextWs = WorkspaceEngine.upsertWorkspaceFile(latest.workspace, path, "")
             latest.copy(workspace = nextWs, updatedAt = System.currentTimeMillis())
         }
+        if (conv.workspace?.daytonaSandboxId != null) {
+            scheduleDebouncedVmSyncImpl(targetId, delayMs = 800L)
+        }
     }
 }
 
@@ -149,6 +158,9 @@ internal fun StudioViewModel.deleteWorkspaceFileImpl(path: String) {
         updateConversationById(targetId, fallback = conv) { latest ->
             val nextWs = WorkspaceEngine.removeWorkspaceFile(latest.workspace, path)
             latest.copy(workspace = nextWs, updatedAt = System.currentTimeMillis())
+        }
+        if (conv.workspace?.daytonaSandboxId != null) {
+            scheduleDebouncedVmSyncImpl(targetId, delayMs = 800L)
         }
     }
 }
@@ -172,6 +184,9 @@ internal fun StudioViewModel.renameWorkspaceFileImpl(oldPath: String, newRawPath
             latest.copy(workspace = nextWs, updatedAt = System.currentTimeMillis())
         }
         showToast("Dipindahkan ke $cleanNew")
+        if (ws.daytonaSandboxId != null) {
+            scheduleDebouncedVmSyncImpl(targetId, delayMs = 800L)
+        }
     }
 }
 
@@ -219,6 +234,9 @@ internal fun StudioViewModel.scaffoldWorkspaceConfigsImpl() {
             showToast("Konfigurasi runnable (Vite/TS/Tailwind) sudah lengkap")
         } else {
             showToast("$addedCount file konfigurasi proyek ditambahkan")
+            if (ws.daytonaSandboxId != null) {
+                scheduleDebouncedVmSyncImpl(targetId, delayMs = 600L)
+            }
         }
     }
 }

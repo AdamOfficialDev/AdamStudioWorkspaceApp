@@ -396,6 +396,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         get() = sessionRegistry.vmTelemetryHistoryByConv
     internal val vmTelemetryErrorByConv: ConcurrentHashMap<String, String>
         get() = sessionRegistry.vmTelemetryErrorByConv
+    internal val debouncedVmSyncJobs = ConcurrentHashMap<String, Job>()
 
     internal val _terminalEntries = MutableStateFlow(defaultTerminalWelcomeEntries())
     val terminalEntries: StateFlow<List<TerminalEntry>> = _terminalEntries.asStateFlow()

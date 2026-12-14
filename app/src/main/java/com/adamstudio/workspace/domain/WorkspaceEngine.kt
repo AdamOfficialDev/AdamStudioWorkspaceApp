@@ -137,6 +137,7 @@ object WorkspaceEngine {
         workspace: VirtualWorkspace?,
         entries: List<Pair<String, String>>,
         clearDeletedPaths: Boolean = false,
+        replaceProjectFiles: Boolean = false,
     ): VirtualWorkspace {
         val base = workspace ?: createEmptyWorkspace()
         if (entries.isEmpty()) {
@@ -147,8 +148,18 @@ object WorkspaceEngine {
             }
         }
         val now = System.currentTimeMillis()
-        val nextFiles = base.files.toMutableMap()
-        val nextVmTreeSet = if (base.vmFileTree.isNotEmpty()) LinkedHashSet(base.vmFileTree) else null
+        val nextFiles = if (replaceProjectFiles) {
+            base.files.filterKeys { k ->
+                k.startsWith(".adam/") || k == "ADAM.md" || k == ".cursorrules"
+            }.toMutableMap()
+        } else {
+            base.files.toMutableMap()
+        }
+        val nextVmTreeSet = if (!replaceProjectFiles && base.vmFileTree.isNotEmpty()) {
+            LinkedHashSet(base.vmFileTree)
+        } else {
+            null
+        }
         var firstAddedPath: String? = null
         val addedCleanPaths = HashSet<String>(entries.size * 2)
         for ((rawPath, content) in entries) {
@@ -169,8 +180,8 @@ object WorkspaceEngine {
         } else {
             base.deletedPaths.filterNot { it in addedCleanPaths }
         }
-        val entryPath = pickEntryPath(nextFiles, base.entryPath)
-        val activePath = if (base.activePath.isNotBlank() && nextFiles.containsKey(base.activePath)) {
+        val entryPath = pickEntryPath(nextFiles, if (replaceProjectFiles) "" else base.entryPath)
+        val activePath = if (!replaceProjectFiles && base.activePath.isNotBlank() && nextFiles.containsKey(base.activePath)) {
             base.activePath
         } else {
             entryPath.ifBlank { firstAddedPath.orEmpty() }
@@ -181,7 +192,7 @@ object WorkspaceEngine {
             activePath = activePath,
             entryPath = entryPath,
             lastBuildError = null,
-            vmFileTree = nextVmTreeSet?.sorted() ?: base.vmFileTree,
+            vmFileTree = nextVmTreeSet?.sorted() ?: if (replaceProjectFiles) emptyList() else base.vmFileTree,
             deletedPaths = nextDeleted,
             updatedAt = now,
         )
