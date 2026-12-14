@@ -160,7 +160,6 @@ internal suspend fun GeminiEngine.executeWave2HarnessTool(
     "workspace_self_review" -> {
         val report = WorkspaceSelfReviewEngine.analyze(
             ws = ws,
-            daytonaActive = settings.daytonaApiKey.isNotBlank(),
             vmBuildPassed = vmBuildPassed,
         )
         AgentToolResult(report.ok, report.toJson())

@@ -343,7 +343,7 @@ class SyncAndPackageJsonRegressionTest {
     }
 
     @Test
-    fun workspaceInitProject_fallbackResetClearsVmCacheAndVmBacked() = runBlocking {
+    fun workspaceInitProject_failsFastWithoutFallbackWhenDaytonaUnavailable() = runBlocking {
         val failingHttp = OkHttpClient.Builder()
             .addInterceptor { chain ->
                 Response.Builder()
@@ -390,11 +390,10 @@ class SyncAndPackageJsonRegressionTest {
             onStatus = {},
         )
 
-        assertTrue(res.ok)
-        assertEquals("instant-template", res.json.getString("mode"))
-        assertFalse("vmBacked must be reset until template files sync to VM", updatedWs.vmBacked)
-        assertFalse("Stale syncedFileHashes must be cleared on template fallback init", daytonaClient.syncedFileHashes.containsKey("sb-init"))
-        assertTrue("Local workspace must contain generated package.json", updatedWs.files.containsKey("package.json"))
+        assertFalse("Daytona-only workspace_init_project must fail when Daytona is unavailable", res.ok)
+        assertFalse(res.json.optBoolean("fallbackFromDaytona", false))
+        assertTrue(res.json.optString("error").contains("Daytona", ignoreCase = true))
+        assertEquals("Workspace must not silently fall back to local instant template", initialWs, updatedWs)
     }
 
     @Test

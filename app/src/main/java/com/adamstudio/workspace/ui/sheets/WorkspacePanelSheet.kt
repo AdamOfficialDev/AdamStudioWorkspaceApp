@@ -52,7 +52,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.adamstudio.workspace.data.model.VirtualWorkspace
-import com.adamstudio.workspace.data.model.VisualTarget
 import com.adamstudio.workspace.data.remote.DaytonaCreateSandboxRequest
 import com.adamstudio.workspace.data.remote.DaytonaSandboxSummary
 import com.adamstudio.workspace.data.remote.DaytonaVmTelemetry
@@ -123,7 +122,6 @@ fun WorkspacePanelSheet(
     onDeleteSandbox: suspend (String) -> Boolean = { false },
     onReadVmEnv: suspend () -> Result<String> = { Result.success("") },
     onSaveVmEnv: suspend (String) -> Result<Unit> = { Result.success(Unit) },
-    onAttachVisualTarget: (VisualTarget) -> Unit = {},
     onDeployProductionHost: (Int, Boolean, Boolean, Boolean) -> Unit = { port, _, _, _ -> onDeployPreview(port) },
     onRestartHostingService: (Int) -> Unit = {},
     onStopHostingService: (Int) -> Unit = {},
@@ -355,7 +353,8 @@ fun WorkspacePanelSheet(
                             isLivePreview -> "Daytona Live :$selectedPort"
                             vmSyncPending -> "VM Sync Pending"
                             hasVmActive -> "Daytona VM"
-                            else -> "Sandbox"
+                            hasDaytonaKey -> "Daytona Idle"
+                            else -> "Setup Daytona"
                         }
                         StudioInteractiveSurface(
                             onClick = {
@@ -497,9 +496,9 @@ fun WorkspacePanelSheet(
                         onFetchDevLogs()
                     },
                     onOpenVmTab = { selectedTab = 3 },
+                    onOpenDaytonaSettings = onOpenDaytonaSettings,
                     onCloseSheet = onClose,
                     onFixWithAi = onFixWithAi,
-                    onAttachVisualTarget = onAttachVisualTarget,
                 )
 
                 if (selectedTab != 0) {

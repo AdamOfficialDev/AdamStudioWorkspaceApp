@@ -424,7 +424,7 @@ class SmartHarnessMaxUpgradeTest {
     }
 
     @Test
-    fun webViewCompilerSupportsAdaptiveThemesLocalSvgAssetsDynamicEsmAndPreservesFooter() {
+    fun verifyWorkspaceProject_warnsOnUndeclaredPackageDepsAndBuildsFullstackSqliteTemplate() {
         var ws = WorkspaceEngine.initProjectTemplate(
             WorkspaceEngine.createEmptyWorkspace(),
             "vite-react-ts",
@@ -432,48 +432,22 @@ class SmartHarnessMaxUpgradeTest {
         ).first
         ws = WorkspaceEngine.upsertWorkspaceFile(
             ws,
-            "public/assets/logo.svg",
-            """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="24" fill="#0ea5e9"/></svg>""",
-        )
-        ws = WorkspaceEngine.upsertWorkspaceFile(
-            ws,
             "src/App.tsx",
             """
             import z from 'zod';
             export default function App() {
-              return <div><img src="/assets/logo.svg" alt="Logo" /></div>;
+              return <div>{String(!!z)}</div>;
             }
             """.trimIndent(),
         )
-        val (html, _) = WorkspaceEngine.compileWorkspaceToHtml(ws)
-        assertTrue(html.contains("prefers-color-scheme:dark"))
-        assertTrue(html.contains("https://esm.sh/"))
-        val footerMatch = Regex("""\}\)\("([^"]+)"\);""").find(html)
-        assertTrue("AuditFixesAndFeaturesTest footer compatibility must remain intact", footerMatch != null)
-        val decodedPayload = String(java.util.Base64.getDecoder().decode(footerMatch!!.groupValues[1]), Charsets.UTF_8)
-        assertTrue(decodedPayload.contains("data:image/svg+xml;charset=utf-8,"))
-        assertTrue(decodedPayload.contains("/assets/logo.svg"))
-
-        // verifyWorkspaceProject in offline mode warns on zod (esm.sh) instead of erroring, but blocks express
-        val (okZod, reportZod) = WorkspaceToolHelpers.verifyWorkspaceProject(ws.files, daytonaActive = false)
+        val (okZod, reportZod) = WorkspaceToolHelpers.verifyWorkspaceProject(ws.files)
         assertTrue(okZod)
         @Suppress("UNCHECKED_CAST")
         val warnList = (reportZod["warnings"] as? List<String>).orEmpty().joinToString("\n")
-        assertTrue(warnList.contains("esm.sh"))
+        assertTrue(warnList.contains("package.json"))
 
-        val wsWithExpress = WorkspaceEngine.upsertWorkspaceFile(
-            ws,
-            "src/App.tsx",
-            "import express from 'express'; export default function App() { return <div />; }",
-        )
-        val (okExpress, _) = WorkspaceToolHelpers.verifyWorkspaceProject(wsWithExpress.files, daytonaActive = false)
-        assertFalse(okExpress)
-    }
-
-    @Test
-    fun fullstackViteSqliteTemplateScaffoldsDbTestsAndDaytonaDeclarationGate() {
         assertEquals("fullstack-vite-sqlite", WorkspaceEngine.normalizeTemplateId("sqlite-fullstack"))
-        val (ws, files) = WorkspaceEngine.initProjectTemplate(
+        val (sqlWs, files) = WorkspaceEngine.initProjectTemplate(
             WorkspaceEngine.createEmptyWorkspace(),
             "fullstack-vite-sqlite",
             "SQLite Notes",
@@ -481,17 +455,14 @@ class SmartHarnessMaxUpgradeTest {
         assertTrue(files.contains("server/db.ts"))
         assertTrue(files.contains("server/index.ts"))
         assertTrue(files.contains("server/app.test.ts"))
-        assertTrue(ws.files["package.json"]!!.content.contains("better-sqlite3"))
-        assertTrue(ws.files["package.json"]!!.content.contains("vitest"))
-        assertTrue(ws.files["src/index.css"]!!.content.contains("prefers-color-scheme: dark"))
+        assertTrue(sqlWs.files["package.json"]!!.content.contains("better-sqlite3"))
+        assertTrue(sqlWs.files["package.json"]!!.content.contains("vitest"))
+        assertTrue(sqlWs.files["src/index.css"]!!.content.contains("prefers-color-scheme: dark"))
 
-        val onlineInitDecl = buildWorkspaceDeclarations(daytonaActive = true)
+        val initDecl = buildWorkspaceDeclarations()
             .first { it.optString("name") == "workspace_init_project" }
-        assertTrue(onlineInitDecl.toString().contains("fullstack-vite-sqlite"))
-
-        val offlineInitDecl = buildWorkspaceDeclarations(daytonaActive = false)
-            .first { it.optString("name") == "workspace_init_project" }
-        assertFalse(offlineInitDecl.toString().contains("fullstack-vite-sqlite"))
+        assertTrue(initDecl.toString().contains("fullstack-vite-sqlite"))
+        assertTrue(initDecl.toString().contains("python-fastapi"))
     }
 
     @Test

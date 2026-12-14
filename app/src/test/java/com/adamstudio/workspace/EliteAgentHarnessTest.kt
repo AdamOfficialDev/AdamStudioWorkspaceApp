@@ -279,7 +279,7 @@ class EliteAgentHarnessTest {
                 "backend/main.py" to WorkspaceFile("backend/main.py", "import fastapi\nimport httpx\n", "python"),
             ),
         )
-        val review = WorkspaceSelfReviewEngine.analyze(wsPyAndApp, daytonaActive = true)
+        val review = WorkspaceSelfReviewEngine.analyze(wsPyAndApp)
         assertTrue("components/UnusedWidget.tsx should be detected as orphan", review.unwiredModules.contains("components/UnusedWidget.tsx"))
         assertFalse("app/page.tsx is a framework route and must NOT be marked orphan", review.unwiredModules.contains("app/page.tsx"))
         assertFalse("app/layout.tsx is a framework layout and must NOT be marked orphan", review.unwiredModules.contains("app/layout.tsx"))
@@ -379,6 +379,22 @@ class EliteAgentHarnessTest {
         val mockHttp = OkHttpClient.Builder()
             .addInterceptor { chain ->
                 val req = chain.request()
+                val u = req.url.toString()
+                if (!req.url.host.contains("generativelanguage.googleapis.com")) {
+                    val dBody = when {
+                        u.endsWith("/toolbox-proxy-url") -> """{"url":"https://tb.daytona.example/sb-elite"}"""
+                        u.endsWith("/process/execute") -> """{"exitCode":0,"result":"__ADAM_VERIFY_BUILD_OK__"}"""
+                        u.contains("/sandbox") -> """{"id":"sb-elite","state":"started"}"""
+                        else -> """{"ok":true}"""
+                    }
+                    return@addInterceptor Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(dBody.toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
                 val buf = Buffer()
                 req.body?.writeTo(buf)
                 capturedPayloads.add(JSONObject(buf.readUtf8()))
@@ -415,7 +431,7 @@ class EliteAgentHarnessTest {
         engine.runChatStream(
             model = "gemini-2.5-flash",
             messages = listOf(ChatMessage(id = "u1", role = "user", content = "Inspeksi A dan B")),
-            settings = AppSettings(apiKey = "AIzaMockKey1234567890", demoMode = false, autoFallbackOnOverload = false),
+            settings = AppSettings(apiKey = "AIzaMockKey1234567890", daytonaApiKey = "dt_mock_test", demoMode = false, autoFallbackOnOverload = false),
             builderMode = BuilderMode.EMERGENT,
             workspaceInitial = initialWs,
             githubProject = null,
@@ -493,12 +509,6 @@ class EliteAgentHarnessTest {
         assertTrue(indexCss.contains("--surface:"))
         assertTrue(indexCss.contains("--accent:"))
         assertTrue(indexCss.contains("prefers-reduced-motion"))
-
-        val (compiled, kind) = WorkspaceEngine.compileWorkspaceToHtml(scaffoldedWs)
-        assertEquals("react-tsx", kind)
-        assertTrue(compiled.contains("@keyframes adamFadeUp"))
-        assertTrue(compiled.contains("adam-motion-enter"))
-        assertTrue(compiled.contains("window.__setAdamInspector"))
     }
 
     @Test
@@ -525,7 +535,7 @@ class EliteAgentHarnessTest {
             "src/pages/P3.tsx" to WorkspaceFile("src/pages/P3.tsx", "export const P3 = () => null;", "tsx"),
             "src/pages/P4.tsx" to WorkspaceFile("src/pages/P4.tsx", "export const P4 = () => null;", "tsx"),
         )
-        val (ok, report) = WorkspaceToolHelpers.verifyWorkspaceProject(dirtyFiles, daytonaActive = false)
+        val (ok, report) = WorkspaceToolHelpers.verifyWorkspaceProject(dirtyFiles)
         assertTrue(ok)
         @Suppress("UNCHECKED_CAST")
         val warnings = report["warnings"] as List<String>
@@ -534,7 +544,7 @@ class EliteAgentHarnessTest {
         assertTrue(warnings.any { it.contains("alt") })
         assertTrue(warnings.any { it.contains("CLS") })
 
-        val review = WorkspaceSelfReviewEngine.analyze(VirtualWorkspace(files = dirtyFiles), daytonaActive = false)
+        val review = WorkspaceSelfReviewEngine.analyze(VirtualWorkspace(files = dirtyFiles))
         assertTrue(review.suggestions.any { it.contains("React.lazy") })
         assertTrue(review.suggestions.any { it.contains("<label>") })
 

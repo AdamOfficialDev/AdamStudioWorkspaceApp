@@ -1,6 +1,8 @@
 package com.adamstudio.workspace
 
 import com.adamstudio.workspace.data.model.AppSettings
+import com.adamstudio.workspace.data.model.BuilderMode
+import com.adamstudio.workspace.data.model.ChatMessage
 import com.adamstudio.workspace.data.model.VirtualWorkspace
 import com.adamstudio.workspace.data.model.WorkspaceFile
 import com.adamstudio.workspace.data.remote.AgentToolResult
@@ -8,6 +10,7 @@ import com.adamstudio.workspace.data.remote.AgentWorkingScratchpad
 import com.adamstudio.workspace.data.remote.BehavioralVerificationTracker
 import com.adamstudio.workspace.data.remote.DaytonaClient
 import com.adamstudio.workspace.data.remote.GeminiEngine
+import com.adamstudio.workspace.data.remote.GeminiStreamCallbacks
 import com.adamstudio.workspace.data.remote.GitHubClient
 import com.adamstudio.workspace.data.remote.KeyPoolCooldownManager
 import com.adamstudio.workspace.data.remote.buildWorkspaceDeclarations
@@ -195,9 +198,9 @@ class ScaffoldingHarnessUpgradeTest {
         assertFalse(badDepRes.ok)
         assertTrue(badDepRes.json.getString("error").contains("extraDependencies"))
 
-        // 2. Server template warning when Daytona inactive
+        // 2. Reject workspace_init_project immediately when DAYTONA_API_KEY is missing
         var currentWs = VirtualWorkspace()
-        val offlineServerRes = engine.executeAgentTool(
+        val missingKeyRes = engine.executeAgentTool(
             name = "workspace_init_project",
             args = JSONObject()
                 .put("template", "python-fastapi")
@@ -213,21 +216,24 @@ class ScaffoldingHarnessUpgradeTest {
             onPlan = {},
             onStatus = {},
         )
-        assertTrue(offlineServerRes.ok)
-        assertTrue(offlineServerRes.json.optString("warning").contains("Daytona VM"))
+        assertFalse(missingKeyRes.ok)
+        assertTrue(missingKeyRes.json.optString("error").contains("DAYTONA_API_KEY"))
 
-        // 3. Switching stack with overwrite = true cleans old files while keeping ADAM.md & .adam/memory.json
+        // 3. Switching stack via static-html with overwrite = true cleans old files while keeping ADAM.md & .adam/memory.json and syncs to Daytona VM
+        val syncEngine = newEngine(DaytonaClient(mockDaytonaHttp(execExitCode = 0, execOutput = "ok")))
+        currentWs = WorkspaceEngine.upsertWorkspaceFile(currentWs, "app/main.py", "print('old')")
+        currentWs = WorkspaceEngine.upsertWorkspaceFile(currentWs, "requirements.txt", "fastapi")
         currentWs = WorkspaceEngine.upsertWorkspaceFile(currentWs, "ADAM.md", "# Project Notes\n")
         currentWs = WorkspaceEngine.upsertWorkspaceFile(currentWs, ".adam/memory.json", """{"notes":["keep"]}""")
-        val overwriteRes = engine.executeAgentTool(
+        val overwriteRes = syncEngine.executeAgentTool(
             name = "workspace_init_project",
             args = JSONObject()
-                .put("template", "vite-react-ts")
+                .put("template", "static-html")
                 .put("overwrite", true),
             workspace = currentWs,
             githubProject = null,
-            settings = AppSettings(apiKey = "AIzaMock", daytonaApiKey = ""),
-            latestUserPrompt = "ganti ke react",
+            settings = AppSettings(apiKey = "AIzaMock", daytonaApiKey = "dt-mock"),
+            latestUserPrompt = "ganti ke html",
             isResumeTurn = false,
             explicitResetRequested = false,
             onWorkspaceUpdate = { currentWs = it },
@@ -235,20 +241,23 @@ class ScaffoldingHarnessUpgradeTest {
             onPlan = {},
             onStatus = {},
         )
-        assertTrue(overwriteRes.ok)
+        assertTrue("Expected static-html VM sync init to succeed: ${overwriteRes.json}", overwriteRes.ok)
+        assertEquals("daytona-vm-sync", overwriteRes.json.getString("mode"))
+        assertTrue(currentWs.vmBacked)
         assertFalse(currentWs.files.containsKey("app/main.py"))
         assertFalse(currentWs.files.containsKey("requirements.txt"))
-        assertTrue(currentWs.files.containsKey("src/App.tsx"))
+        assertTrue(currentWs.files.containsKey("index.html"))
         assertTrue(currentWs.files.containsKey("ADAM.md"))
         assertTrue(currentWs.files.containsKey(".adam/memory.json"))
 
         // 4. Re-running with overwrite = false sets alreadyInitialized
-        val reInitRes = engine.executeAgentTool(
+        currentWs = WorkspaceEngine.upsertWorkspaceFile(currentWs, "package.json", """{"name":"app"}""")
+        val reInitRes = syncEngine.executeAgentTool(
             name = "workspace_init_project",
-            args = JSONObject().put("template", "vite-react-ts"),
+            args = JSONObject().put("template", "static-html"),
             workspace = currentWs,
             githubProject = null,
-            settings = AppSettings(apiKey = "AIzaMock", daytonaApiKey = ""),
+            settings = AppSettings(apiKey = "AIzaMock", daytonaApiKey = "dt-mock"),
             latestUserPrompt = "init lagi",
             isResumeTurn = false,
             explicitResetRequested = false,
@@ -288,9 +297,9 @@ class ScaffoldingHarnessUpgradeTest {
         assertFalse(npm404Res.ok)
         assertTrue(npm404Res.json.getString("error").contains("extraDependencies") || npm404Res.json.getString("summary").contains("extraDependencies"))
 
-        // 6. Daytona infra failure falls back cleanly with fallbackFromDaytona + warning
+        // 6. Daytona infra failure MUST fail cleanly (Daytona Only — no local instant-template fallback)
         val infraFailEngine = newEngine(DaytonaClient(mockDaytonaHttp(failSandboxLookup = true)))
-        val fallbackRes = infraFailEngine.executeAgentTool(
+        val infraFailRes = infraFailEngine.executeAgentTool(
             name = "workspace_init_project",
             args = JSONObject().put("template", "vite-react-ts"),
             workspace = VirtualWorkspace(),
@@ -304,9 +313,9 @@ class ScaffoldingHarnessUpgradeTest {
             onPlan = {},
             onStatus = {},
         )
-        assertTrue(fallbackRes.ok)
-        assertTrue(fallbackRes.json.optBoolean("fallbackFromDaytona"))
-        assertTrue(fallbackRes.json.optString("daytonaError").isNotBlank())
+        assertFalse(infraFailRes.ok)
+        assertFalse(infraFailRes.json.optBoolean("fallbackFromDaytona"))
+        assertTrue(infraFailRes.json.optString("error").contains("Daytona", ignoreCase = true))
     }
 
     @Test
@@ -370,22 +379,20 @@ class ScaffoldingHarnessUpgradeTest {
                 true,
                 JSONObject()
                     .put("ok", true)
-                    .put("mode", "instant-template")
+                    .put("mode", "daytona-cli")
                     .put("template", "vite-react-ts")
-                    .put("fallbackFromDaytona", true)
-                    .put("daytonaError", "timeout")
                     .put("files", JSONArray().put("package.json").put("src/App.tsx")),
             ),
             ws,
         )
         val rendered = scratchpad.renderCompactBlock()
         assertTrue(rendered.contains("Scaffold proyek aktif: vite-react-ts"))
-        assertTrue(rendered.contains("FALLBACK"))
+        assertTrue(rendered.contains("daytona-cli"))
     }
 
     @Test
-    fun declarationsExposeAllTemplatesWithDaytonaAndScopeOfflineTemplates() {
-        val activeDecl = buildWorkspaceDeclarations(daytonaActive = true)
+    fun declarationsExposeAllFullstackAndVmTemplates() {
+        val activeDecl = buildWorkspaceDeclarations()
             .first { it.getString("name") == "workspace_init_project" }
         val activeEnum = activeDecl
             .getJSONObject("parameters")
@@ -396,15 +403,39 @@ class ScaffoldingHarnessUpgradeTest {
         assertTrue("fullstack-vite-express" in activeList)
         assertTrue("python-fastapi" in activeList)
         assertTrue("nextjs-app" in activeList)
+        assertTrue("static-html" in activeList)
+    }
 
-        val offlineDecl = buildWorkspaceDeclarations(daytonaActive = false)
-            .first { it.getString("name") == "workspace_init_project" }
-        val offlineEnum = offlineDecl
-            .getJSONObject("parameters")
-            .getJSONObject("properties")
-            .getJSONObject("template")
-            .getJSONArray("enum")
-        val offlineList = (0 until offlineEnum.length()).map { offlineEnum.getString(it) }
-        assertEquals(listOf("vite-react-ts", "vite-vanilla-ts", "static-html"), offlineList)
+    @Test
+    fun runChatStream_emergentRequiresDaytonaApiKeyFailFast() = runBlocking {
+        val engine = newEngine()
+        var errorMsg: String? = null
+        var finished = false
+        engine.runChatStream(
+            model = "gemini-2.5-pro",
+            messages = listOf(ChatMessage(id = "u1", role = "user", content = "Buat app dashboard")),
+            settings = AppSettings(apiKey = "AIzaMock", daytonaApiKey = "", demoMode = false),
+            builderMode = BuilderMode.EMERGENT,
+            workspaceInitial = null,
+            githubProject = null,
+            sessionSystemInstruction = null,
+            continueFrom = null,
+            callbacks = object : GeminiStreamCallbacks {
+                override fun onDelta(text: String) {}
+                override fun onThought(text: String) {}
+                override fun onStatus(status: String) {}
+                override fun onToolEvent(trace: com.adamstudio.workspace.data.model.ToolTraceItem) {}
+                override fun onPlan(plan: com.adamstudio.workspace.data.model.EmergentPlan) {}
+                override fun onClarification(clarification: com.adamstudio.workspace.data.model.EmergentClarification) {}
+                override fun onWorkspaceChanged(workspace: VirtualWorkspace) {}
+                override fun onGrounding(grounding: com.adamstudio.workspace.data.model.GroundingMetadataInfo) {}
+                override fun onUsage(usage: com.adamstudio.workspace.data.model.TokenUsage) {}
+                override fun onIncomplete(reason: String, canRetry: Boolean) {}
+                override fun onFinish(usedModel: String, finishReason: String?) { finished = true }
+                override fun onError(message: String, retryable: Boolean) { errorMsg = message }
+            },
+        )
+        assertFalse(finished)
+        assertTrue(errorMsg?.contains("DAYTONA_API_KEY") == true)
     }
 }

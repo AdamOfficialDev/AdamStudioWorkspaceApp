@@ -96,7 +96,7 @@ internal object GeminiSubAgentRunner {
         val exposeGitHub = hasGitHubTools && !daytonaActive
         val allowedDecls = buildList {
             addAll(buildCodeIntelDeclarations())
-            addAll(buildWorkspaceDeclarations(daytonaActive = daytonaActive))
+            addAll(buildWorkspaceDeclarations())
             addAll(buildWebResearchDeclarations())
             if (exposeGitHub) addAll(buildGitHubDeclarations())
             if (hasDaytonaLogs || daytonaActive) addAll(buildDaytonaDeclarations())

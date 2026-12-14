@@ -150,17 +150,9 @@ internal fun buildCodeIntelDeclarations(): List<JSONObject> = listOf(
     ),
 )
 
-internal fun buildWorkspaceDeclarations(daytonaActive: Boolean = true): List<JSONObject> {
-    val initTemplateEnum = if (daytonaActive) {
-        """["vite-react-ts","vite-vanilla-ts","nextjs-app","fullstack-vite-express","fullstack-vite-sqlite","node-express-api","python-fastapi","static-html"]"""
-    } else {
-        """["vite-react-ts","vite-vanilla-ts","static-html"]"""
-    }
-    val initDesc = if (daytonaActive) {
-        "Scaffold proyek baru sekaligus dalam 1 langkah via CLI resmi di Daytona (npm/pip) atau template instan. Mendukung SPA (`vite-react-ts`, `vite-vanilla-ts`, `static-html`), SSR (`nextjs-app`), fullstack (`fullstack-vite-express`, `fullstack-vite-sqlite` dengan DB SQLite persisten + Vitest), dan backend API (`node-express-api`, `python-fastapi`). Gunakan ini daripada menulis package.json/vite.config/tsconfig/requirements.txt satu per satu."
-    } else {
-        "Scaffold proyek client-side baru sekaligus dalam 1 langkah (template instan WebView lokal: `vite-react-ts`, `vite-vanilla-ts`, `static-html`; template fullstack/Next.js/backend butuh DAYTONA_API_KEY). Gunakan ini daripada menulis package.json/vite.config/tsconfig satu per satu."
-    }
+internal fun buildWorkspaceDeclarations(): List<JSONObject> {
+    val initTemplateEnum = """["vite-react-ts","vite-vanilla-ts","nextjs-app","fullstack-vite-express","fullstack-vite-sqlite","node-express-api","python-fastapi","static-html"]"""
+    val initDesc = "Scaffold proyek baru sekaligus dalam 1 langkah via CLI resmi di Daytona VM (npm/pip) atau template HTML yang disinkronkan ke Daytona VM. Mendukung SPA (`vite-react-ts`, `vite-vanilla-ts`, `static-html`), SSR (`nextjs-app`), fullstack (`fullstack-vite-express`, `fullstack-vite-sqlite` dengan DB SQLite persisten + Vitest), dan backend API (`node-express-api`, `python-fastapi`). Gunakan ini daripada menulis package.json/vite.config/tsconfig/requirements.txt satu per satu."
     return listOf(
         toolDecl("emergent_ask_clarification", "Tampilkan kartu pertanyaan interaktif + rekomendasi AI.", """{"type":"OBJECT","properties":{"title":{"type":"STRING"},"subtitle":{"type":"STRING"},"recommendation":{"type":"STRING"},"questions":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"id":{"type":"STRING"},"question":{"type":"STRING"},"type":{"type":"STRING"},"placeholder":{"type":"STRING"},"allowCustomInput":{"type":"BOOLEAN"},"options":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"id":{"type":"STRING"},"label":{"type":"STRING"},"description":{"type":"STRING"},"recommended":{"type":"BOOLEAN"}},"required":["id","label"]}}},"required":["id","question","type"]}}},"required":["title","questions"]}"""),
         toolDecl(

@@ -3,7 +3,6 @@ package com.adamstudio.workspace.ui.sheets.workspace
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.os.Handler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
@@ -27,7 +26,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.filled.AdsClick
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Description
@@ -57,8 +55,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.adamstudio.workspace.data.model.VirtualWorkspace
-import com.adamstudio.workspace.data.model.VisualTarget
-import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.data.remote.sanitizeQuickTunnelUrl
 import com.adamstudio.workspace.ui.components.PulsingStatusDot
 import com.adamstudio.workspace.ui.components.StudioAnimatedCopyPill
@@ -67,50 +63,12 @@ import com.adamstudio.workspace.ui.components.StudioInteractiveSurface
 import com.adamstudio.workspace.ui.components.studioLazyVerticalScrollbar
 import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
-import org.json.JSONObject
 
 internal data class WorkspaceConsoleEntry(
     val id: String,
     val level: String,
     val message: String,
 )
-
-internal fun dispatchWorkspaceBridgeMessage(
-    raw: String,
-    mainHandler: Handler,
-    onBuildError: (String) -> Unit,
-    onBuildOk: () -> Unit,
-    onConsole: (String, String) -> Unit,
-    onElementSelected: (VisualTarget) -> Unit = {},
-) {
-    runCatching {
-        val obj = JSONObject(raw)
-        val type = obj.optString("type")
-        val payload = obj.optJSONObject("payload") ?: JSONObject()
-        mainHandler.post {
-            when (type) {
-                "build-error" -> onBuildError(payload.optString("error", "Runtime/build error"))
-                "build-ok" -> onBuildOk()
-                "console" -> {
-                    val level = payload.optString("level", "log")
-                    val msg = payload.optString("message", "")
-                    if (msg.isNotBlank()) onConsole(level, msg)
-                }
-                "element-selected" -> {
-                    onElementSelected(
-                        VisualTarget(
-                            id = StudioFormatUtils.generateId(),
-                            tagName = payload.optString("tagName", "element"),
-                            selector = payload.optString("selector", "element"),
-                            textSnippet = payload.optString("textSnippet", ""),
-                            outerHtml = payload.optString("outerHtml", ""),
-                        ),
-                    )
-                }
-            }
-        }
-    }
-}
 
 internal enum class IdeViewport(val label: String, val badge: String) {
     FULL("Full", "100% Responsive"),
@@ -121,7 +79,6 @@ internal enum class IdeViewport(val label: String, val badge: String) {
 @Composable
 internal fun WorkspacePreviewControlsBar(
     workspace: VirtualWorkspace,
-    useCloudVmPreview: Boolean,
     hasDaytonaKey: Boolean,
     daytonaBusy: Boolean,
     selectedPort: Int,
@@ -130,7 +87,6 @@ internal fun WorkspacePreviewControlsBar(
     showSandboxConsole: Boolean,
     sandboxErrorCount: Int,
     sandboxLogsCount: Int,
-    onUseCloudVmPreviewChange: (Boolean) -> Unit,
     onShowPortMenuChange: (Boolean) -> Unit,
     onSelectPort: (Int) -> Unit,
     preferBundlePreview: Boolean = true,
@@ -138,8 +94,6 @@ internal fun WorkspacePreviewControlsBar(
     onDeployPreview: (Int) -> Unit,
     onDeployPreviewWithMode: (Int, Boolean) -> Unit = { port, _ -> onDeployPreview(port) },
     onSelectViewport: (IdeViewport) -> Unit,
-    inspectorEnabled: Boolean = false,
-    onToggleInspector: () -> Unit = {},
     onToggleSandboxConsole: () -> Unit,
     onReload: () -> Unit,
 ) {
@@ -153,64 +107,34 @@ internal fun WorkspacePreviewControlsBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        val sandboxBg by animateColorAsState(
-            targetValue = if (!useCloudVmPreview) colors.emerald.copy(alpha = 0.16f) else colors.secondary,
-            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-            label = "sandbox_bg",
-        )
-        val sandboxBorder by animateColorAsState(
-            targetValue = if (!useCloudVmPreview) colors.emerald.copy(alpha = 0.6f) else colors.border,
-            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-            label = "sandbox_border",
-        )
-        StudioInteractiveSurface(
-            onClick = { onUseCloudVmPreviewChange(false) },
-            shape = RoundedCornerShape(9.dp),
-            color = sandboxBg,
-            borderColor = sandboxBorder,
-            pressedScale = 0.94f,
-        ) {
-            Text(
-                text = "Sandbox",
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = if (!useCloudVmPreview) FontWeight.SemiBold else FontWeight.Medium,
-                color = if (!useCloudVmPreview) colors.emerald else colors.foreground,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-            )
+        val vmLive = !workspace.daytonaPreviewUrl.isNullOrBlank()
+        val vmTint = when {
+            vmLive -> colors.emerald
+            hasDaytonaKey -> colors.primary
+            else -> colors.amber
         }
-
-        if (!workspace.daytonaPreviewUrl.isNullOrBlank()) {
-            val vmBg by animateColorAsState(
-                targetValue = if (useCloudVmPreview) colors.primary.copy(alpha = 0.18f) else colors.secondary,
-                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                label = "vm_bg",
-            )
-            val vmBorder by animateColorAsState(
-                targetValue = if (useCloudVmPreview) colors.primary.copy(alpha = 0.6f) else colors.border,
-                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                label = "vm_border",
-            )
-            StudioInteractiveSurface(
-                onClick = { onUseCloudVmPreviewChange(true) },
-                shape = RoundedCornerShape(9.dp),
-                color = vmBg,
-                borderColor = vmBorder,
-                pressedScale = 0.94f,
+        Surface(
+            shape = RoundedCornerShape(9.dp),
+            color = vmTint.copy(alpha = 0.14f),
+            border = BorderStroke(1.dp, vmTint.copy(alpha = 0.45f)),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    PulsingStatusDot(color = colors.emerald, active = useCloudVmPreview, size = 6.dp)
-                    Icon(Icons.Filled.Cloud, null, modifier = Modifier.size(13.dp), tint = colors.primary)
-                    Text(
-                        text = "Daytona VM",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.primary,
-                    )
-                }
+                PulsingStatusDot(color = vmTint, active = vmLive, size = 6.dp)
+                Icon(Icons.Filled.Cloud, null, modifier = Modifier.size(13.dp), tint = vmTint)
+                Text(
+                    text = when {
+                        vmLive -> "Daytona VM"
+                        hasDaytonaKey -> "VM Idle"
+                        else -> "Setup Daytona"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = vmTint,
+                )
             }
         }
 
@@ -339,49 +263,6 @@ internal fun WorkspacePreviewControlsBar(
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                         color = if (active) colors.primary else colors.foreground,
-                    )
-                }
-            }
-        }
-
-        if (!useCloudVmPreview) {
-            val inspectBg by animateColorAsState(
-                targetValue = if (inspectorEnabled) colors.emerald else colors.secondary,
-                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                label = "ws_inspect_bg",
-            )
-            val inspectBorder by animateColorAsState(
-                targetValue = if (inspectorEnabled) colors.emerald else colors.border,
-                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                label = "ws_inspect_border",
-            )
-            StudioInteractiveSurface(
-                onClick = onToggleInspector,
-                shape = RoundedCornerShape(9.dp),
-                color = inspectBg,
-                borderColor = inspectBorder,
-                pressedScale = 0.94f,
-                modifier = Modifier.testTag("workspace_inspector_toggle"),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    if (inspectorEnabled) {
-                        PulsingStatusDot(color = colors.primaryForeground, size = 6.dp)
-                    }
-                    Icon(
-                        Icons.Filled.AdsClick,
-                        contentDescription = "Inspeksi elemen visual",
-                        modifier = Modifier.size(13.dp),
-                        tint = if (inspectorEnabled) colors.primaryForeground else colors.foreground,
-                    )
-                    Text(
-                        text = if (inspectorEnabled) "Inspect ON" else "Inspect",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (inspectorEnabled) colors.primaryForeground else colors.foreground,
                     )
                 }
             }

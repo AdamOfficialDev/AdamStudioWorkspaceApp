@@ -269,9 +269,6 @@ object WorkspaceEngine {
         )
     }
 
-    fun compileWorkspaceToHtml(workspace: VirtualWorkspace): Pair<String, String> =
-        compileWorkspaceHtmlImpl(workspace)
-
     fun scaffoldRunnableProjectFiles(
         rawFiles: Map<String, WorkspaceFile>,
         projectTitle: String?,

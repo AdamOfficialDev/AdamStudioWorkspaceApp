@@ -663,7 +663,6 @@ private fun AdamStudioRootScreen(
                     onDeleteSandbox = viewModel::deleteDaytonaSandbox,
                     onReadVmEnv = viewModel::readDaytonaEnv,
                     onSaveVmEnv = viewModel::saveDaytonaEnv,
-                    onAttachVisualTarget = { target -> viewModel.attachVisualTarget(target, wsSheetKey) },
                     onDeployProductionHost = viewModel::deployProductionHost,
                     onRestartHostingService = viewModel::restartHostingService,
                     onStopHostingService = viewModel::stopHostingService,

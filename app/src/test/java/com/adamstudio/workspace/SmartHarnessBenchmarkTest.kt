@@ -425,13 +425,60 @@ class SmartHarnessBenchmarkTest {
             ),
             // Round 3: Verify project
             sseToolCallsTurn(listOf("workspace_verify_project" to JSONObject())),
-            // Round 4: Final concise answer
+            // Round 4: Daytona real-browser & API E2E QA
+            sseToolCallsTurn(
+                listOf(
+                    "sandbox_e2e_verify" to JSONObject()
+                        .put("route", "/")
+                        .put("assertions", JSONArray().put(JSONObject().put("type", "textVisible").put("text", "Adam Commerce"))),
+                ),
+            ),
+            // Round 5: Final concise answer
             sseTextTurn("Bug kalkulasi PPN setelah diskon di `CommerceOrderEngine.ts` (5.050+ baris) beserta UI `CheckoutSummaryCard.tsx` dan route `/api/checkout/calculate` selesai diperbaiki dan terverifikasi."),
         )
 
         val mockHttp = OkHttpClient.Builder()
             .addInterceptor { chain ->
                 val req = chain.request()
+                val u = req.url.toString()
+                if (!req.url.host.contains("generativelanguage.googleapis.com")) {
+                    val dBody = when {
+                        u.endsWith("/toolbox-proxy-url") -> """{"url":"https://tb.daytona.example/sb-bench"}"""
+                        u.endsWith("/process/execute") -> {
+                            val b = Buffer()
+                            req.body?.writeTo(b)
+                            val cmdTxt = b.readUtf8()
+                            when {
+                                cmdTxt.contains("__ALIVE__") -> """{"exitCode":0,"result":"__ALIVE__"}"""
+                                cmdTxt.contains("adam-e2e") || cmdTxt.contains("adam-pw") -> {
+                                    val e2ePayload = JSONObject()
+                                        .put("ok", true)
+                                        .put("results", JSONArray().put(JSONObject().put("kind", "assertion").put("target", "textVisible:Adam Commerce").put("passed", true).put("detail", "OK")))
+                                        .put("consoleErrors", JSONArray())
+                                        .put("pageErrors", JSONArray())
+                                        .put("httpErrors", JSONArray())
+                                        .put("actionErrors", JSONArray())
+                                        .put("pageTextPreview", "Adam Commerce")
+                                        .toString()
+                                    JSONObject()
+                                        .put("exitCode", 0)
+                                        .put("result", "__ADAM_E2E_START__\n$e2ePayload\n__ADAM_E2E_END__")
+                                        .toString()
+                                }
+                                else -> """{"exitCode":0,"result":"__ADAM_VERIFY_BUILD_OK__"}"""
+                            }
+                        }
+                        u.contains("/sandbox") -> """{"id":"sb-bench","state":"started"}"""
+                        else -> """{"ok":true}"""
+                    }
+                    return@addInterceptor Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(dBody.toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
                 val buf = Buffer()
                 req.body?.writeTo(buf)
                 capturedPayloads.add(JSONObject(buf.readUtf8()))
@@ -469,7 +516,7 @@ class SmartHarnessBenchmarkTest {
                     content = "Tolong perbaiki bug perhitungan PPN di fitur checkout calculateCheckoutTotals supaya dihitung setelah diskon dan tampilkan catatan hemat pajak di ringkasan UI serta dukung loyaltyTier di backend route",
                 ),
             ),
-            settings = AppSettings(apiKey = "AIzaMockKey1234567890", demoMode = false, autoFallbackOnOverload = false),
+            settings = AppSettings(apiKey = "AIzaMockKey1234567890", daytonaApiKey = "dt_mock_test", demoMode = false, autoFallbackOnOverload = false),
             builderMode = BuilderMode.EMERGENT,
             workspaceInitial = ws,
             githubProject = null,
@@ -503,9 +550,9 @@ class SmartHarnessBenchmarkTest {
         assertTrue("First payload must contain architecture map", firstSysText.contains("WORKSPACE ARCHITECTURE MAP"))
         assertTrue("First payload must pinpoint calculateCheckoutTotals line in 5k engine", firstSysText.contains("CommerceOrderEngine.ts"))
 
-        // Verify total tracing/tool count dropped dramatically (4 calls total vs previous 122-call loop!)
-        assertEquals("Expected exact 4 tool executions (trace + read_symbol + patch_files + verify)", 4, toolEvents.size)
-        assertTrue("Should finish all 4 rounds cleanly", toolEvents.all { it.status == "done" })
+        // Verify total tracing/tool count dropped dramatically (5 calls total including Daytona E2E vs previous 122-call loop!)
+        assertEquals("Expected exact 5 tool executions (trace + read_symbol + patch_files + verify + e2e)", 5, toolEvents.size)
+        assertTrue("Should finish all rounds cleanly", toolEvents.all { it.status == "done" })
 
         val patchTrace = toolEvents.first { it.name == "workspace_patch_files" }
         assertTrue("Atomic batch patch should compute unified diff lines", !patchTrace.diffLines.isNullOrEmpty())

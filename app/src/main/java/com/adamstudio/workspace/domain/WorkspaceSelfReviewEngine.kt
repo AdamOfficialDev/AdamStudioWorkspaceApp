@@ -53,7 +53,6 @@ object WorkspaceSelfReviewEngine {
 
     fun analyze(
         ws: VirtualWorkspace,
-        daytonaActive: Boolean = false,
         vmBuildPassed: Boolean = false,
     ): SelfReviewReport {
         val files = ws.files
@@ -81,7 +80,6 @@ object WorkspaceSelfReviewEngine {
         // 1. Static verifier check
         val (rawStaticOk, staticMap) = WorkspaceToolHelpers.verifyWorkspaceProject(
             files = files,
-            daytonaActive = daytonaActive,
             extraKnownPaths = ws.vmFileTree,
         )
         val rawStaticIssues = (staticMap["issues"] as? List<*>)?.mapNotNull { it?.toString()?.takeIf(String::isNotBlank) }.orEmpty()
@@ -89,9 +87,8 @@ object WorkspaceSelfReviewEngine {
         val staticIssues = mutableListOf<String>()
         val downgradedStaticWarnings = mutableListOf<String>()
         rawStaticIssues.forEach { msg ->
-            val isSoftImportMiss = msg.contains("yang tidak ada di workspace.", ignoreCase = true) ||
-                msg.contains("tidak tersedia di bundle inti", ignoreCase = true)
-            if (daytonaActive && vmBuildPassed && isSoftImportMiss) {
+            val isSoftImportMiss = msg.contains("yang tidak ada di workspace.", ignoreCase = true)
+            if (vmBuildPassed && isSoftImportMiss) {
                 downgradedStaticWarnings.add("$msg (terverifikasi lolos compiler VM)")
             } else {
                 staticIssues.add(msg)

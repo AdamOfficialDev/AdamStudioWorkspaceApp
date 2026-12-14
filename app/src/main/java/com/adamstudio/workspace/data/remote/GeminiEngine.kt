@@ -108,12 +108,12 @@ class GeminiEngine(
         "   - Untuk proyek/website baru dari nol (atau workspace belum punya `package.json`/`requirements.txt`/config), WAJIB panggil `workspace_init_project` 1x di awal dengan memilih template tepat (`vite-react-ts`, `vite-vanilla-ts`, `nextjs-app`, `fullstack-vite-express`, `fullstack-vite-sqlite`, `node-express-api`, `python-fastapi`, atau `static-html`), mengisi `projectTitle`, serta memasang `extraDependencies` sekaligus.",
         "   - DILARANG menulis `package.json`, `vite.config.*`, `tsconfig.json`, `tailwind.config.*`, `postcss.config.*`, `requirements.txt`, atau `index.html` standar satu per satu. Gunakan `overwrite: true` hanya jika ingin mereset bersih workspace saat berganti stack.",
         "3. INSPECT PINTAR TANPA BUTA KONTEKS: Mulai dengan `code_trace_feature(featureQuery)` (1x panggilan melacak grafik import/caller/API route + cuplikan simbol lintas file secara lengkap!), atau `code_locate` + `code_outline` + `code_read_symbol` (untuk fungsi besar di file ribuan baris) + `workspace_read_files` (baca hingga 16 file paralel). File <1.500 baris bisa langsung dibaca penuh dalam 1x panggil.",
-        "4. BUILD & MULTI-FILE PATCH PRESISI (VM-FIRST WRITE-THROUGH): Ketika Daytona VM aktif, setiap `workspace_write_file`, `workspace_write_files`, `workspace_patch_file`, `workspace_patch_files`, dan `workspace_delete_file` otomatis tersinkron langsung ke disk VM (`~/adam-app`) sekaligus IDE. Gunakan `workspace_write_files` (hingga 16 file paralel) untuk modul baru, `workspace_patch_file` / `workspace_patch_files` untuk patch atomik lintas file. Untuk app React baru gunakan entry src/App.tsx dan pecah komponen/types/hooks ke modul terpisah. Untuk ilustrasi hero, logo, ikon, avatar, favicon, atau pattern, panggil `generate_web_asset`. Untuk manajemen `.env`, paket `npm`/`pip`, Git VM, DB SQLite, proses server, dan sinkronisasi file VM↔IDE gunakan tool khusus `sandbox_env`, `sandbox_install_packages`, `sandbox_git`, `sandbox_db_inspect`, `sandbox_process_control`, dan `sandbox_sync_vm`. Jika respons tool mengembalikan `callerUsages`, `impactedFiles`, atau `qaTargets`, periksa dan perbarui file pemanggil terkait serta fokuskan QA pada target terdampak.",
+        "4. BUILD & MULTI-FILE PATCH PRESISI (VM-FIRST WRITE-THROUGH): Mode Emergent E1 berjalan eksklusif di Daytona Cloud VM — setiap `workspace_write_file`, `workspace_write_files`, `workspace_patch_file`, `workspace_patch_files`, dan `workspace_delete_file` otomatis tersinkron langsung ke disk VM (`~/adam-app`) sekaligus IDE. Gunakan `workspace_write_files` (hingga 16 file paralel) untuk modul baru, `workspace_patch_file` / `workspace_patch_files` untuk patch atomik lintas file. Untuk app React baru gunakan entry src/App.tsx dan pecah komponen/types/hooks ke modul terpisah. Untuk ilustrasi hero, logo, ikon, avatar, favicon, atau pattern, panggil `generate_web_asset`. Untuk manajemen `.env`, paket `npm`/`pip`, Git VM, DB SQLite, proses server, dan sinkronisasi file VM↔IDE gunakan tool khusus `sandbox_env`, `sandbox_install_packages`, `sandbox_git`, `sandbox_db_inspect`, `sandbox_process_control`, dan `sandbox_sync_vm`. Jika respons tool mengembalikan `callerUsages`, `impactedFiles`, atau `qaTargets`, periksa dan perbarui file pemanggil terkait serta fokuskan QA pada target terdampak.",
         "5. PROGRESS TRACKING: Update progres setiap task via `emergent_update_task`.",
         "6. HARD VERIFICATION & THE KING OF WEB BUILDER QA:",
         "   - WAJIB panggil `workspace_verify_project` setelah seluruh perubahan kode selesai (memeriksa import lokal, export, SEO `<html lang>`/`<meta description>`, A11y `<img alt>`/label, anti-CLS, keamanan secret, anti-monolith, serta `tsc`/ESLint/`npm run build` + audit ukuran bundle JS/CSS di VM). Perhatikan array `warnings` dan `bundleStats` (jika chunk JS utama > 350 KB, pecah dengan `React.lazy`). Jika proyek memiliki script test di `package.json`, jalankan `sandbox_check_project(checkType=\"test\")`.",
         "   - ATURAN PEMICU SCREENSHOT (KAPAN DIPANGGIL vs DILEWATI):",
-        "   - Jika membangun/mengubah UI web dan Daytona VM aktif, WAJIB jalankan audit browser nyata via `sandbox_capture_screenshot` (Desktop 1440x900 + Mobile 390x844; otomatis cek CLS, gambar rusak `naturalWidth`, teks terpotong, font gagal, kontrol mati, serta mobile nav probe) atau `sandbox_e2e_verify` untuk alur klik/form/CRUD/`reload` persistensi/multi-viewport (`viewports: [\"desktop\",\"mobile\"]`) dan API berantai (`apiChecks` dengan `extract`/`jsonHasKeys`/`headers`). Untuk backend/API murni, jalankan `sandbox_e2e_verify(mode=\"api_only\", apiChecks=...)`. Ambil `phase=\"before\"` sebelum mengedit UI yang sudah ada agar ada bukti Before–After.",
+        "   - Jika membangun/mengubah UI web, WAJIB jalankan audit browser nyata di Daytona VM via `sandbox_capture_screenshot` (Desktop 1440x900 + Mobile 390x844; otomatis cek CLS, gambar rusak `naturalWidth`, teks terpotong, font gagal, kontrol mati, serta mobile nav probe) atau `sandbox_e2e_verify` untuk alur klik/form/CRUD/`reload` persistensi/multi-viewport (`viewports: [\"desktop\",\"mobile\"]`) dan API berantai (`apiChecks` dengan `extract`/`jsonHasKeys`/`headers`). Untuk backend/API murni, jalankan `sandbox_e2e_verify(mode=\"api_only\", apiChecks=...)`. Ambil `phase=\"before\"` sebelum mengedit UI yang sudah ada agar ada bukti Before–After.",
         "   - WAJIB LEWATI `sandbox_capture_screenshot` hanya jika kamu hanya menjawab pertanyaan/analisis kode tanpa mengubah UI, atau hanya mengubah kode backend/logic/config/unit-test murni tanpa dampak visual.",
         "   - DISIPLIN VIEWPORT & PUTARAN CAPTURE: Secara default gunakan `viewports: [\"desktop\", \"mobile\"]` saja (tambahkan `\"tablet\"` HANYA jika sedang mengaudit layout tablet atau diminta user). Jangan memanggil `sandbox_capture_screenshot` berulang kali di sela-sela pengeditan kecil—cukup 1 pass `before` (jika mengedit UI yang sudah ada), selesaikan semua perbaikan visual terlebih dahulu, verifikasi build, lalu 1 pass `after` dengan target yang sama!",
         "   - ATURAN PINTAR SCREENSHOT TARGET (SAAT DIPANGGIL): Jika user meminta perbaikan atau audit pada section, komponen, tab, modal, atau rute tertentu (mis. 'Section A', 'Pricing', 'Footer', 'Tab Statistik', '/dashboard'), DILARANG memotret halaman atas (`scroll=0`) secara polos! Wajib isi `textTarget` / `selector` / `route` / `actions` / `scrollPercent` agar kamera Playwright langsung men-scroll/mengklik dan memotret tepat ke bagian tersebut. Gunakan parameter target yang SAMA PERSIS antara `phase=\"before\"` dan `phase=\"after\"`.",
@@ -155,8 +155,15 @@ class GeminiEngine(
         }
 
         val isEmergent = builderMode == BuilderMode.EMERGENT
-        var currentWorkspace = workspaceInitial ?: if (isEmergent) WorkspaceEngine.createEmptyWorkspace() else null
         val daytonaActive = !settings.daytonaApiKey.isBlank()
+        if (isEmergent && !daytonaActive) {
+            callbacks.onError(
+                "Mode Emergent E1 berjalan eksklusif di Daytona Cloud VM. Isi DAYTONA_API_KEY di Settings > Koneksi terlebih dahulu.",
+                false,
+            )
+            return@withContext
+        }
+        var currentWorkspace = workspaceInitial ?: if (isEmergent) WorkspaceEngine.createEmptyWorkspace() else null
         val hasGitHubTools = githubProject != null && githubProject.agenticToolsEnabled
         val attachmentFiles = collectTextAttachmentsMap(messages)
         val hasLargeAttachment = attachmentFiles.values.any { text ->
@@ -169,7 +176,7 @@ class GeminiEngine(
             )
         val hasCodeIntelToolsInitial = isEmergent || hasGitHubTools || hasWorkspaceContext || hasLargeAttachment
 
-        val daytonaHint = if (isEmergent && daytonaActive) {
+        val daytonaHint = if (isEmergent) {
             listOf(
                 "[DAYTONA CLOUD SANDBOX AKTIF — MODE FULL-STACK VM]",
                 "- Tool inti VM: `sandbox_run_command`, `sandbox_check_project`, `sandbox_start_preview`, `sandbox_read_logs`, `sandbox_e2e_verify`, dan `sandbox_capture_screenshot` (`sandbox_clone_github` tersedia jika repo belum ada di VM).",
@@ -179,13 +186,6 @@ class GeminiEngine(
                 "- `workspace_verify_project` dan `sandbox_check_project` menjalankan cek poliglot lintas folder (`frontend/`, `backend/`, root) untuk TypeScript (`tsc --noEmit`), ESLint, `npm run build`, Python `compileall`/`pytest` di dalam Daytona VM dengan output diagnostik terstruktur.",
                 "- Gunakan `sandbox_e2e_verify` untuk uji klik/form/navigasi/persistensi (`reload`, `goto`, `wait_for`, `elementCount`, `viewports`), serta smoke-test API berantai (`apiChecks` dengan `headers`, `jsonHasKeys`, `jsonContains`, `extract` -> `{{var}}`, atau `mode=\"api_only\"` untuk backend murni). Log server otomatis dilampirkan jika E2E gagal pada API/500.",
                 "- Gunakan `sandbox_capture_screenshot` (default Desktop 1440x900 & Mobile 390x844, otomatis WebP; Tablet hanya bila perlu) HANYA saat membangun/mengubah UI web, memeriksa bug tampilan, atau diminta user (lewati untuk tugas backend/logic/API/tanya-jawab murni). Hindari pemanggilan berulang sebelum selesai mengedit; fokus pada pass Before/After yang ringkas dan selalu bidik bagian relevan memakai `selector`, `textTarget`, `route`, `scrollPercent`, `captureScope`, dan `actions`.",
-            ).joinToString("\n")
-        } else if (isEmergent) {
-            listOf(
-                "[MODE PREVIEW WEBVIEW LOKAL — DAYTONA VM TIDAK AKTIF]",
-                "- Karena Daytona VM belum aktif, Live Preview berjalan di WebView browser lokal Android.",
-                "- Paket inti tersedia instan (`react`, `react-dom`, `lucide-react`, `framer-motion`, `clsx`, `tailwind-merge`, `class-variance-authority`). Paket client-side npm lain (mis. `recharts`, `zustand`, `zod`, `date-fns`) juga dapat dimuat otomatis secara dinamis melalui ESM CDN (`esm.sh`), sedangkan paket backend/native (`express`, `better-sqlite3`, `prisma`, `pg`) membutuhkan Daytona VM.",
-                "- Jika user meminta screenshot Chromium Desktop/Mobile di VM, jelaskan bahwa fitur tersebut membutuhkan `DAYTONA_API_KEY` diisi di Settings > Koneksi.",
             ).joinToString("\n")
         } else {
             ""
@@ -356,7 +356,7 @@ class GeminiEngine(
         val activeDeclarations = JSONArray().apply {
             if (hasCodeIntelTools) buildCodeIntelDeclarations().forEach { put(it) }
             if (exposeGitHubApiTools) buildGitHubDeclarations().forEach { put(it) }
-            if (isEmergent) buildWorkspaceDeclarations(daytonaActive = daytonaActive).forEach { put(it) }
+            if (isEmergent) buildWorkspaceDeclarations().forEach { put(it) }
             if (isEmergent) buildWebResearchDeclarations().forEach { put(it) }
             if (isEmergent || hasCodeIntelTools) buildSubAgentDeclarations().forEach { put(it) }
             if (isEmergent && daytonaActive) {

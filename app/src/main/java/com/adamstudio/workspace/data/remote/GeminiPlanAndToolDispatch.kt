@@ -736,10 +736,18 @@ internal suspend fun GeminiEngine.executeAgentTool(
             val installDeps = args.optBoolean("installDeps", true)
             val overwrite = args.optBoolean("overwrite", false)
             val alreadyInitialized = ws.files.containsKey("package.json") || ws.files.containsKey("requirements.txt")
-            val daytonaActive = settings.daytonaApiKey.isNotBlank()
+            if (settings.daytonaApiKey.isBlank()) {
+                return AgentToolResult(
+                    false,
+                    JSONObject()
+                        .put("ok", false)
+                        .put("template", template)
+                        .put("error", "DAYTONA_API_KEY wajib diisi di Settings > Koneksi untuk menjalankan Mode Emergent E1 (Daytona Only).")
+                        .put("summary", "DAYTONA_API_KEY belum diisi"),
+                )
+            }
 
-            var daytonaFailureMsg: String? = null
-            if (daytonaActive && template != "static-html") {
+            if (template != "static-html") {
                 onStatus("Scaffolding $template via CLI & package manager di Daytona VM…")
                 val cliOut = daytonaClient.initTemplateInSandbox(
                     sandboxId = ws.daytonaSandboxId,
@@ -783,6 +791,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
                         .put("template", template)
                         .put("installDeps", installDeps)
                         .put("overwrite", overwrite)
+                        .put("vmSynced", true)
                         .put("files", JSONArray(syncedPaths))
                         .put("totalVmFiles", cliOut.totalFiles)
                         .put("summary", cliOut.message ?: "Scaffolded $template (${syncedPaths.size} file)")
@@ -798,66 +807,83 @@ internal suspend fun GeminiEngine.executeAgentTool(
                     """(E404|ETARGET|ERESOLVE|404 Not Found|No matching distribution|Could not find a version)""",
                     RegexOption.IGNORE_CASE,
                 ).containsMatchIn(errOutput + "\n" + errMsg)
-                if (isPackageSpecFailure) {
-                    return AgentToolResult(
-                        false,
-                        JSONObject()
-                            .put("ok", false)
-                            .put("mode", "daytona-cli")
-                            .put("template", template)
-                            .put("error", "Gagal memasang paket saat scaffolding: $errMsg")
-                            .put("output", errOutput.takeLast(1800))
-                            .put("summary", "Paket extraDependencies gagal dipasang"),
-                    )
-                }
-                daytonaFailureMsg = errMsg
+                return AgentToolResult(
+                    false,
+                    JSONObject()
+                        .put("ok", false)
+                        .put("mode", "daytona-cli")
+                        .put("template", template)
+                        .put(
+                            "error",
+                            if (isPackageSpecFailure) {
+                                "Gagal memasang paket saat scaffolding: $errMsg"
+                            } else {
+                                "Scaffolding proyek di Daytona VM gagal: $errMsg"
+                            },
+                        )
+                        .put("output", errOutput.takeLast(1800))
+                        .put(
+                            "summary",
+                            if (isPackageSpecFailure) {
+                                "Paket extraDependencies gagal dipasang"
+                            } else {
+                                "Scaffolding Daytona VM gagal"
+                            },
+                        ),
+                )
             }
 
+            // static-html: scaffold minimal files and sync directly to Daytona VM
             val baseWs = if (overwrite) {
+                ws.daytonaSandboxId?.takeIf { it.isNotBlank() }?.let { sbId ->
+                    daytonaClient.syncedFileHashes.remove(sbId)
+                }
                 ws.copy(
                     files = ws.files.filterKeys { k -> k.startsWith(".adam/") || k == "ADAM.md" || k == ".cursorrules" },
                     deletedPaths = emptyList(),
+                    vmBacked = false,
                 )
             } else {
                 ws
             }
-            val preparedWs = resetVmSyncStateForLocalTemplateInit(baseWs, daytonaClient)
             val (nextWs, addedPaths) = WorkspaceEngine.initProjectTemplate(
-                ws = preparedWs,
+                ws = baseWs,
                 template = template,
                 projectTitle = projectTitle,
                 port = ws.selectedPort,
                 extraDependencies = extraDeps,
                 overwrite = overwrite,
             )
-            val (syncedInitWs, initSyncWarn) = if (daytonaActive && daytonaFailureMsg == null) {
-                syncWorkspaceWriteThroughToVm(nextWs, settings, onStatus, forceFull = overwrite)
-            } else {
-                nextWs to null
+            val (syncedInitWs, initSyncWarn) = syncWorkspaceWriteThroughToVm(
+                ws = nextWs,
+                settings = settings,
+                onStatus = onStatus,
+                forceFull = overwrite || !baseWs.vmBacked,
+            )
+            if (initSyncWarn != null || !syncedInitWs.vmBacked) {
+                return AgentToolResult(
+                    false,
+                    JSONObject()
+                        .put("ok", false)
+                        .put("mode", "daytona-vm-sync")
+                        .put("template", template)
+                        .put("error", "Gagal menyinkronkan template static-html ke Daytona VM: ${initSyncWarn ?: "VM tidak aktif"}")
+                        .put("summary", "Sinkronisasi static-html ke Daytona VM gagal"),
+                )
             }
             onWorkspaceUpdate(syncedInitWs)
             checkpointStore?.saveCheckpoint("init-$template", syncedInitWs, autoCreated = true)
             val resp = JSONObject()
                 .put("ok", true)
-                .put("mode", "instant-template")
+                .put("mode", "daytona-vm-sync")
                 .put("template", template)
                 .put("installDeps", false)
                 .put("overwrite", overwrite)
-                .put("vmSynced", syncedInitWs.vmBacked)
+                .put("vmSynced", true)
                 .put("files", JSONArray(addedPaths))
-                .put("summary", "Init $template (${addedPaths.size} file)")
+                .put("summary", "Init $template di Daytona VM (${addedPaths.size} file)")
             if (!overwrite && alreadyInitialized) {
                 resp.put("alreadyInitialized", true)
-            }
-            if (initSyncWarn != null) {
-                resp.put("vmSyncWarning", initSyncWarn)
-            }
-            if (daytonaFailureMsg != null) {
-                resp.put("fallbackFromDaytona", true)
-                resp.put("daytonaError", daytonaFailureMsg)
-                resp.put("warning", "Daytona CLI gagal ($daytonaFailureMsg); fallback ke instant-template lokal.")
-            } else if (!daytonaActive && template in setOf("nextjs-app", "fullstack-vite-express", "fullstack-vite-sqlite", "node-express-api", "python-fastapi")) {
-                resp.put("warning", "Daytona VM belum aktif — template '$template' membutuhkan Daytona VM atau ekspor proyek untuk dijalankan penuh (WebView lokal hanya menjalankan React SPA/HTML statis).")
             }
             okRes(resp)
         }
@@ -1171,11 +1197,18 @@ internal suspend fun GeminiEngine.executeAgentTool(
         }
 
         "workspace_verify_project" -> {
-            val daytonaActive = settings.daytonaApiKey.isNotBlank()
+            if (settings.daytonaApiKey.isBlank()) {
+                return AgentToolResult(
+                    false,
+                    JSONObject()
+                        .put("ok", false)
+                        .put("error", "DAYTONA_API_KEY wajib diisi di Settings > Koneksi untuk verifikasi workspace di Daytona VM.")
+                        .put("summary", "DAYTONA_API_KEY belum diisi"),
+                )
+            }
             var workingWs = ws
             val (staticOk, reportMap) = WorkspaceToolHelpers.verifyWorkspaceProject(
                 files = workingWs.files,
-                daytonaActive = daytonaActive,
                 extraKnownPaths = workingWs.vmFileTree,
             )
             val reportJson = JSONObject(reportMap)
@@ -1186,9 +1219,8 @@ internal suspend fun GeminiEngine.executeAgentTool(
             val softVmImportOrPkgIssues = mutableListOf<String>()
             val hardStaticBlockers = mutableListOf<String>()
             rawStaticIssues.forEach { msg ->
-                val isSoftImportMiss = msg.contains("yang tidak ada di workspace.", ignoreCase = true) ||
-                    msg.contains("tidak tersedia di bundle inti", ignoreCase = true)
-                if (daytonaActive && isSoftImportMiss) {
+                val isSoftImportMiss = msg.contains("yang tidak ada di workspace.", ignoreCase = true)
+                if (isSoftImportMiss) {
                     softVmImportOrPkgIssues.add(msg)
                 } else {
                     hardStaticBlockers.add(msg)
@@ -1203,7 +1235,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
             val nodeRoots = WorkspaceEngine.detectAllNodeRootDirs(workingWs.files, workingWs.vmFileTree)
             val pythonRoots = WorkspaceEngine.detectAllPythonRootDirs(workingWs.files, workingWs.vmFileTree)
             val hasPkgOrReq = nodeRoots.isNotEmpty() || pythonRoots.isNotEmpty()
-            if (hardStaticBlockers.isEmpty() && daytonaActive && hasPkgOrReq) {
+            if (hardStaticBlockers.isEmpty() && hasPkgOrReq) {
                 vmBuildRan = true
                 onStatus("Menjalankan verifikasi poliglot typecheck, lint & build di Daytona VM…")
                 val runBuildRes = runCatching {
@@ -1329,7 +1361,6 @@ internal suspend fun GeminiEngine.executeAgentTool(
             }
             val selfReview = WorkspaceSelfReviewEngine.analyze(
                 ws = workingWs,
-                daytonaActive = daytonaActive,
                 vmBuildPassed = vmBuildRan && buildCheckPassed,
             )
             reportJson.put("selfReview", selfReview.toJson())
@@ -1466,16 +1497,6 @@ internal suspend fun GeminiEngine.executeAgentTool(
     }
 }
 
-internal fun resetVmSyncStateForLocalTemplateInit(
-    ws: VirtualWorkspace,
-    daytonaClient: DaytonaClient,
-): VirtualWorkspace {
-    ws.daytonaSandboxId?.takeIf { it.isNotBlank() }?.let { sbId ->
-        daytonaClient.syncedFileHashes.remove(sbId)
-    }
-    return ws.copy(vmBacked = false)
-}
-
 internal suspend fun GeminiEngine.syncWorkspaceWriteThroughToVm(
     ws: VirtualWorkspace,
     settings: AppSettings,
@@ -1483,7 +1504,7 @@ internal suspend fun GeminiEngine.syncWorkspaceWriteThroughToVm(
     forceFull: Boolean = false,
 ): Pair<VirtualWorkspace, String?> {
     if (settings.daytonaApiKey.isBlank()) {
-        return ws to null
+        return ws.copy(vmBacked = false) to "DAYTONA_API_KEY belum diisi di Settings"
     }
     if (ws.files.isEmpty() && ws.deletedPaths.isEmpty()) {
         return ws to null

@@ -41,7 +41,7 @@ import org.junit.Test
 class EmergentWorkflowV2Test {
 
     @Test
-    fun verifyWorkspaceProject_validatesImportsAliasesBracesPlaceholdersAndOfflinePackages() {
+    fun verifyWorkspaceProject_validatesImportsAliasesBracesPlaceholdersAndPackageDeps() {
         val validFiles = linkedMapOf(
             "package.json" to WorkspaceFile(
                 "package.json",
@@ -59,7 +59,7 @@ class EmergentWorkflowV2Test {
                 "tsx",
             ),
         )
-        val (validOk, validReport) = WorkspaceToolHelpers.verifyWorkspaceProject(validFiles, daytonaActive = false)
+        val (validOk, validReport) = WorkspaceToolHelpers.verifyWorkspaceProject(validFiles)
         assertTrue("Valid workspace should pass verification: $validReport", validOk)
 
         // 1. Broken local @/ alias import
@@ -73,13 +73,13 @@ class EmergentWorkflowV2Test {
                 ),
             )
         }
-        val (aliasOk, aliasReport) = WorkspaceToolHelpers.verifyWorkspaceProject(brokenAlias, daytonaActive = false)
+        val (aliasOk, aliasReport) = WorkspaceToolHelpers.verifyWorkspaceProject(brokenAlias)
         assertFalse(aliasOk)
         @Suppress("UNCHECKED_CAST")
         val aliasIssues = aliasReport["issues"] as List<String>
         assertTrue(aliasIssues.any { it.contains("@/components/Missing") })
 
-        // 2. Unsupported npm dependency in offline mode vs allowed with Daytona active
+        // 2. Undeclared external npm dependency warns for package.json install in Daytona VM
         val withAxios = validFiles.toMutableMap().apply {
             put(
                 "src/components/Hero.tsx",
@@ -90,14 +90,8 @@ class EmergentWorkflowV2Test {
                 ),
             )
         }
-        val (offlineOk, offlineReport) = WorkspaceToolHelpers.verifyWorkspaceProject(withAxios, daytonaActive = false)
-        assertFalse(offlineOk)
-        @Suppress("UNCHECKED_CAST")
-        val offlineIssues = offlineReport["issues"] as List<String>
-        assertTrue(offlineIssues.any { it.contains("axios") })
-
-        val (daytonaOk, daytonaReport) = WorkspaceToolHelpers.verifyWorkspaceProject(withAxios, daytonaActive = true)
-        assertTrue("With Daytona active, external package should pass with warning instead of hard offline error", daytonaOk)
+        val (daytonaOk, daytonaReport) = WorkspaceToolHelpers.verifyWorkspaceProject(withAxios)
+        assertTrue("External package should pass static check with package.json warning", daytonaOk)
         @Suppress("UNCHECKED_CAST")
         val daytonaWarnings = daytonaReport["warnings"] as List<String>
         assertTrue(daytonaWarnings.any { it.contains("axios") })
@@ -113,7 +107,7 @@ class EmergentWorkflowV2Test {
                 ),
             )
         }
-        val (syntaxOk, syntaxReport) = WorkspaceToolHelpers.verifyWorkspaceProject(brokenSyntax, daytonaActive = true)
+        val (syntaxOk, syntaxReport) = WorkspaceToolHelpers.verifyWorkspaceProject(brokenSyntax)
         assertFalse(syntaxOk)
         @Suppress("UNCHECKED_CAST")
         val syntaxIssues = syntaxReport["issues"] as List<String>

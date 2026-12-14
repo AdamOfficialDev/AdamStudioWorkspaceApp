@@ -689,13 +689,8 @@ internal class AgentWorkingScratchpad {
             "workspace_init_project" -> {
                 if (result.ok) {
                     val tpl = result.json.optString("template", args.optString("template"))
-                    val mode = result.json.optString("mode", "instant-template")
-                    val fbWarn = if (result.json.optBoolean("fallbackFromDaytona", false)) {
-                        " [FALLBACK: ${result.json.optString("daytonaError").take(80)}]"
-                    } else {
-                        ""
-                    }
-                    scaffoldSummary = "$tpl ($mode)$fbWarn"
+                    val mode = result.json.optString("mode", "daytona-cli")
+                    scaffoldSummary = "$tpl ($mode)"
                     val arr = result.json.optJSONArray("files")
                     if (arr != null) {
                         for (i in 0 until arr.length()) {

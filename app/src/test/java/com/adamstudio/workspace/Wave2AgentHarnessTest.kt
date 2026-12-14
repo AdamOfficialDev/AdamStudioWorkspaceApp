@@ -310,12 +310,10 @@ class Wave2AgentHarnessTest {
         assertTrue(sysSection.contains("npm run build"))
         assertTrue(sysSection.contains(".cursorrules"))
 
-        // Verify .adam/memory.json & ADAM.md never break verifyWorkspaceProject, pickEntryPath, or HTML compiler
-        val (verifyOk, verifyMap) = WorkspaceToolHelpers.verifyWorkspaceProject(ws.files, daytonaActive = true)
+        // Verify .adam/memory.json & ADAM.md never break verifyWorkspaceProject or pickEntryPath
+        val (verifyOk, verifyMap) = WorkspaceToolHelpers.verifyWorkspaceProject(ws.files)
         assertTrue("Workspace verify failed because of memory files: ${verifyMap["issues"]}", verifyOk)
         assertEquals("src/App.tsx", WorkspaceEngine.pickEntryPath(ws.files))
-        val (_, htmlKind) = WorkspaceEngine.compileWorkspaceToHtml(ws)
-        assertEquals("react-tsx", htmlKind)
     }
 
     @Test
@@ -362,7 +360,7 @@ class Wave2AgentHarnessTest {
             ),
         )
 
-        val badReport = WorkspaceSelfReviewEngine.analyze(brokenWs, daytonaActive = true)
+        val badReport = WorkspaceSelfReviewEngine.analyze(brokenWs)
         assertFalse(badReport.ok)
         assertTrue("Score must drop significantly (<75), was ${badReport.readinessScore}", badReport.readinessScore < 75)
         assertTrue("src/MissingContract.tsx" in badReport.missingContractFiles)
@@ -507,6 +505,22 @@ class Wave2AgentHarnessTest {
         val mockHttp = OkHttpClient.Builder()
             .addInterceptor { chain ->
                 val req = chain.request()
+                val u = req.url.toString()
+                if (!req.url.host.contains("generativelanguage.googleapis.com")) {
+                    val dBody = when {
+                        u.endsWith("/toolbox-proxy-url") -> """{"url":"https://tb.daytona.example/sb-sub"}"""
+                        u.endsWith("/process/execute") -> """{"exitCode":0,"result":"__ADAM_VERIFY_BUILD_OK__"}"""
+                        u.contains("/sandbox") -> """{"id":"sb-sub","state":"started"}"""
+                        else -> """{"ok":true}"""
+                    }
+                    return@addInterceptor Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(dBody.toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
                 val buf = Buffer()
                 req.body?.writeTo(buf)
                 recordedRequests.add(JSONObject(buf.readUtf8()))
@@ -545,7 +559,7 @@ class Wave2AgentHarnessTest {
         engine.runChatStream(
             model = "gemini-2.5-flash",
             messages = listOf(ChatMessage(id = "m1", role = "user", content = "Audit aplikasi ini")),
-            settings = AppSettings(apiKey = "AIzaMockKey1234567890", demoMode = false, autoFallbackOnOverload = false),
+            settings = AppSettings(apiKey = "AIzaMockKey1234567890", daytonaApiKey = "dt_mock_test", demoMode = false, autoFallbackOnOverload = false),
             builderMode = BuilderMode.EMERGENT,
             workspaceInitial = latestWs,
             githubProject = null,

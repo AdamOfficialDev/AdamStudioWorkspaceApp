@@ -973,29 +973,6 @@ object WorkspaceToolHelpers {
         return Result.success(current)
     }
 
-    private val offlinePreviewSupportedPackages = setOf(
-        "react",
-        "react-dom",
-        "lucide-react",
-        "framer-motion",
-        "clsx",
-        "tailwind-merge",
-        "class-variance-authority",
-        "tailwindcss",
-    )
-
-    private val dynamicEsmClientPackages = setOf(
-        "zod", "zustand", "recharts", "date-fns", "sonner",
-        "react-hook-form", "@tanstack/react-query", "@tanstack/react-table",
-        "canvas-confetti", "nanoid",
-    )
-
-    private val serverOnlyPackages = setOf(
-        "express", "fastify", "hono", "koa", "better-sqlite3", "sqlite3",
-        "prisma", "@prisma/client", "pg", "mysql2", "mongoose", "cors",
-        "jsonwebtoken", "bcryptjs", "nodemailer", "dotenv", "multer",
-    )
-
     internal val nodeBuiltinModules = setOf(
         "fs", "path", "os", "url", "http", "https", "crypto", "stream", "util",
         "events", "buffer", "child_process", "process", "assert", "zlib", "net", "tls",
@@ -1469,7 +1446,6 @@ object WorkspaceToolHelpers {
 
     fun verifyWorkspaceProject(
         files: Map<String, WorkspaceFile>,
-        daytonaActive: Boolean = false,
         extraKnownPaths: Collection<String> = emptyList(),
     ): Pair<Boolean, Map<String, Any>> {
         val paths = files.keys.toList()
@@ -1601,20 +1577,8 @@ object WorkspaceToolHelpers {
                         }
                     } else if (!isToolingConfigFile && !spec.startsWith("http://") && !spec.startsWith("https://") && !spec.startsWith("node:")) {
                         val pkg = extractPackageName(spec)
-                        if (pkg !in nodeBuiltinModules) {
-                            if (!daytonaActive && pkg !in offlinePreviewSupportedPackages) {
-                                if (pkg in dynamicEsmClientPackages) {
-                                    warnings.add(
-                                        "$path mengimpor paket '$pkg' — Preview WebView Lokal akan memuatnya dinamis via esm.sh saat online.",
-                                    )
-                                } else {
-                                    issues.add(
-                                        "$path mengimpor paket '$pkg' yang tidak tersedia di bundle inti Preview WebView Lokal (aktifkan Daytona VM atau pasang via package.json/VM untuk dukungan penuh).",
-                                    )
-                                }
-                            } else if (daytonaActive && declaredPkgDeps.isNotEmpty() && pkg !in declaredPkgDeps) {
-                                warnings.add("$path mengimpor '$pkg' yang belum tercantum di package.json — pastikan sudah di-install.")
-                            }
+                        if (pkg !in nodeBuiltinModules && declaredPkgDeps.isNotEmpty() && pkg !in declaredPkgDeps) {
+                            warnings.add("$path mengimpor '$pkg' yang belum tercantum di package.json — pastikan sudah di-install.")
                         }
                     }
                 }
@@ -1636,7 +1600,6 @@ object WorkspaceToolHelpers {
             "ok" to issues.isEmpty(),
             "fileCount" to paths.size,
             "entryPath" to entry,
-            "daytonaActive" to daytonaActive,
             "issues" to issues,
             "warnings" to warnings,
         )

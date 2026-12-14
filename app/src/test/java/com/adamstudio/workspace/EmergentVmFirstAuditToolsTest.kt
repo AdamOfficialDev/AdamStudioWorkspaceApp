@@ -288,7 +288,7 @@ class EmergentVmFirstAuditToolsTest {
 
     @Test
     fun cleanupAndGating_legacyAliasesRemoved_alreadyClonedOmitted_andSixNewToolsDeclared() {
-        val wsDecls = buildWorkspaceDeclarations(daytonaActive = true).map { it.getString("name") }.toSet()
+        val wsDecls = buildWorkspaceDeclarations().map { it.getString("name") }.toSet()
         assertFalse("Legacy workspace_file_outline must not be declared", wsDecls.contains("workspace_file_outline"))
         assertFalse("Legacy workspace_read_file must not be declared", wsDecls.contains("workspace_read_file"))
         assertFalse("Legacy workspace_search must not be declared", wsDecls.contains("workspace_search"))
@@ -412,7 +412,6 @@ class EmergentVmFirstAuditToolsTest {
                     filesContract = listOf("frontend/src/App.tsx", "frontend/src/components/TopNav.tsx"),
                 ),
             ),
-            daytonaActive = true,
         )
         assertFalse("TopNav exists in vmFileTree so must not flag missing contract file: ${review.missingContractFiles}", review.missingContractFiles.contains("frontend/src/components/TopNav.tsx"))
         assertFalse("axios is in frontend/package.json so must not flag missing dependency: ${review.missingPackageDeps}", review.missingPackageDeps.contains("axios"))
@@ -1224,7 +1223,6 @@ class EmergentVmFirstAuditToolsTest {
         // Without vmFileTree extraKnownPaths, Sidebar.tsx is missing locally
         val (withoutTreeOk, withoutTreeMap) = WorkspaceToolHelpers.verifyWorkspaceProject(
             files = monoAtAliasFiles,
-            daytonaActive = true,
         )
         assertFalse(withoutTreeOk)
         @Suppress("UNCHECKED_CAST")
@@ -1235,7 +1233,6 @@ class EmergentVmFirstAuditToolsTest {
         // With vmFileTree extraKnownPaths, both @/components/Hero and vm-only Sidebar.tsx pass cleanly
         val (withTreeOk, withTreeMap) = WorkspaceToolHelpers.verifyWorkspaceProject(
             files = monoAtAliasFiles,
-            daytonaActive = true,
             extraKnownPaths = vmTree,
         )
         assertTrue("Monorepo @/ + vmFileTree should pass cleanly: $withTreeMap", withTreeOk)
@@ -1250,7 +1247,6 @@ class EmergentVmFirstAuditToolsTest {
                     filesContract = listOf("frontend/src/App.tsx", "frontend/src/components/Sidebar.tsx"),
                 ),
             ),
-            daytonaActive = true,
             vmBuildPassed = false,
         )
         assertTrue("SelfReview should pass when vmFileTree satisfies imports & contract: ${selfReviewClean.blockers}", selfReviewClean.ok)
@@ -1265,11 +1261,11 @@ class EmergentVmFirstAuditToolsTest {
             ),
         )
         val customWs = VirtualWorkspace(files = customRelativeMissFiles)
-        val failReview = WorkspaceSelfReviewEngine.analyze(customWs, daytonaActive = true, vmBuildPassed = false)
+        val failReview = WorkspaceSelfReviewEngine.analyze(customWs, vmBuildPassed = false)
         assertFalse(failReview.ok)
         assertTrue(failReview.blockers.any { it.contains("./generated/Custom") })
 
-        val passedReview = WorkspaceSelfReviewEngine.analyze(customWs, daytonaActive = true, vmBuildPassed = true)
+        val passedReview = WorkspaceSelfReviewEngine.analyze(customWs, vmBuildPassed = true)
         assertTrue("vmBuildPassed=true should downgrade soft import miss to warning: ${passedReview.blockers}", passedReview.ok)
         assertTrue(passedReview.warnings.any { it.contains("./generated/Custom") && it.contains("compiler VM") })
     }

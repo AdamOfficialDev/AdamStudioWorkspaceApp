@@ -88,12 +88,57 @@ class Wave1AgentHarnessTest {
             ),
             sseTextTurn("Aplikasi selesai dibuat!"),
             sseToolTurn("workspace_verify_project", JSONObject()),
+            sseToolTurn(
+                "sandbox_e2e_verify",
+                JSONObject()
+                    .put("route", "/")
+                    .put("assertions", JSONArray().put(JSONObject().put("type", "textVisible").put("text", "Halo"))),
+            ),
             sseTextTurn("Sudah diverifikasi dan lolos tanpa error."),
         )
 
         val mockHttp = OkHttpClient.Builder()
             .addInterceptor { chain ->
                 val req = chain.request()
+                val u = req.url.toString()
+                if (!req.url.host.contains("generativelanguage.googleapis.com")) {
+                    val dBody = when {
+                        u.endsWith("/toolbox-proxy-url") -> """{"url":"https://tb.daytona.example/sb-gate-a"}"""
+                        u.endsWith("/process/execute") -> {
+                            val b = Buffer()
+                            req.body?.writeTo(b)
+                            val cmdTxt = b.readUtf8()
+                            when {
+                                cmdTxt.contains("__ALIVE__") -> """{"exitCode":0,"result":"__ALIVE__"}"""
+                                cmdTxt.contains("adam-e2e") || cmdTxt.contains("adam-pw") -> {
+                                    val e2ePayload = JSONObject()
+                                        .put("ok", true)
+                                        .put("results", JSONArray().put(JSONObject().put("kind", "assertion").put("target", "textVisible:Halo").put("passed", true).put("detail", "OK")))
+                                        .put("consoleErrors", JSONArray())
+                                        .put("pageErrors", JSONArray())
+                                        .put("httpErrors", JSONArray())
+                                        .put("actionErrors", JSONArray())
+                                        .put("pageTextPreview", "Halo")
+                                        .toString()
+                                    JSONObject()
+                                        .put("exitCode", 0)
+                                        .put("result", "__ADAM_E2E_START__\n$e2ePayload\n__ADAM_E2E_END__")
+                                        .toString()
+                                }
+                                else -> """{"exitCode":0,"result":"__ADAM_VERIFY_BUILD_OK__"}"""
+                            }
+                        }
+                        u.contains("/sandbox") -> """{"id":"sb-gate-a","state":"started"}"""
+                        else -> """{"ok":true}"""
+                    }
+                    return@addInterceptor Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(dBody.toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
                 val buf = Buffer()
                 req.body?.writeTo(buf)
                 capturedPayloads.add(JSONObject(buf.readUtf8()))
@@ -125,7 +170,7 @@ class Wave1AgentHarnessTest {
         engine.runChatStream(
             model = "gemini-2.5-flash",
             messages = listOf(ChatMessage(id = "u1", role = "user", content = "Buatkan app React")),
-            settings = AppSettings(apiKey = "AIzaMockKey1234567890", demoMode = false, autoFallbackOnOverload = false),
+            settings = AppSettings(apiKey = "AIzaMockKey1234567890", daytonaApiKey = "dt_mock_test", demoMode = false, autoFallbackOnOverload = false),
             builderMode = BuilderMode.EMERGENT,
             workspaceInitial = VirtualWorkspace(
                 projectId = "gate-a",
@@ -154,12 +199,12 @@ class Wave1AgentHarnessTest {
 
         assertTrue(finished)
         assertNull("Expected clean completion after forced verify gate pass, got: $incompleteMsg", incompleteMsg)
-        assertEquals(4, roundIdx)
+        assertEquals(5, roundIdx)
         assertTrue(statuses.any { it.contains("Gerbang verifikasi otomatis") })
         assertTrue(capturedPayloads[2].toString().contains("HARNESS VERIFICATION GATE"))
         assertTrue(latestWs?.files?.containsKey("src/App.tsx") == true)
 
-        // Scenario B: Agent keeps stopping without verifying -> bounded to 2 retries then emits incomplete warning
+        // Scenario B: Agent keeps stopping without verifying -> bounded to 3 Daytona gate retries then emits incomplete warning
         var unverifiedRounds = 0
         val brokenResponses = listOf(
             sseToolTurn(
@@ -171,10 +216,26 @@ class Wave1AgentHarnessTest {
             sseTextTurn("Selesai!"),
             sseTextTurn("Benar-benar selesai!"),
             sseTextTurn("Masih berhenti."),
+            sseTextTurn("Tetap berhenti."),
         )
         val mockBrokenHttp = OkHttpClient.Builder()
             .addInterceptor { chain ->
                 val req = chain.request()
+                val u = req.url.toString()
+                if (!req.url.host.contains("generativelanguage.googleapis.com")) {
+                    val dBody = when {
+                        u.endsWith("/toolbox-proxy-url") -> """{"url":"https://tb.daytona.example/sb-gate-b"}"""
+                        u.contains("/sandbox") -> """{"id":"sb-gate-b","state":"started"}"""
+                        else -> """{"ok":true}"""
+                    }
+                    return@addInterceptor Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(dBody.toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
                 val bodyStr = brokenResponses.getOrElse(unverifiedRounds) { sseTextTurn("Stop") }
                 unverifiedRounds += 1
                 Response.Builder()
@@ -199,7 +260,7 @@ class Wave1AgentHarnessTest {
         engineBroken.runChatStream(
             model = "gemini-2.5-flash",
             messages = listOf(ChatMessage(id = "u2", role = "user", content = "Edit file")),
-            settings = AppSettings(apiKey = "AIzaMockKey1234567890", demoMode = false, autoFallbackOnOverload = false),
+            settings = AppSettings(apiKey = "AIzaMockKey1234567890", daytonaApiKey = "dt_mock_test", demoMode = false, autoFallbackOnOverload = false),
             builderMode = BuilderMode.EMERGENT,
             workspaceInitial = VirtualWorkspace(
                 projectId = "gate-b",
@@ -228,7 +289,7 @@ class Wave1AgentHarnessTest {
                 override fun onError(message: String, retryable: Boolean) {}
             },
         )
-        assertEquals("Should enforce up to 2 gate retries (1 write + 3 text turns)", 4, unverifiedRounds)
+        assertEquals("Should enforce up to 3 Daytona gate retries (1 write + 4 text turns)", 5, unverifiedRounds)
         assertTrue(brokenIncomplete.orEmpty().contains("workspace_verify_project"))
         assertEquals("verifying", brokenPlan?.status)
     }
@@ -294,7 +355,7 @@ class Wave1AgentHarnessTest {
         engine.runChatStream(
             model = "gemini-2.5-flash",
             messages = listOf(ChatMessage(id = "u1", role = "user", content = "Patch App.tsx")),
-            settings = AppSettings(apiKey = "AIzaMockKey1234567890", demoMode = false, autoFallbackOnOverload = false),
+            settings = AppSettings(apiKey = "AIzaMockKey1234567890", daytonaApiKey = "dt_mock_test", demoMode = false, autoFallbackOnOverload = false),
             builderMode = BuilderMode.EMERGENT,
             workspaceInitial = VirtualWorkspace(
                 projectId = "doom-test",
@@ -958,9 +1019,26 @@ class Wave1AgentHarnessTest {
         )
         val vHttp = OkHttpClient.Builder()
             .addInterceptor { chain ->
+                val req = chain.request()
+                val u = req.url.toString()
+                if (!req.url.host.contains("generativelanguage.googleapis.com")) {
+                    val dBody = when {
+                        u.endsWith("/toolbox-proxy-url") -> """{"url":"https://tb.daytona.example/sb-vsep"}"""
+                        u.endsWith("/process/execute") -> """{"exitCode":0,"result":"__ADAM_VERIFY_BUILD_OK__"}"""
+                        u.contains("/sandbox") -> """{"id":"sb-vsep","state":"started"}"""
+                        else -> """{"ok":true}"""
+                    }
+                    return@addInterceptor Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(dBody.toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
                 val bodyStr = vResponses.getOrElse(vRound++) { sseTextTurn("OK") }
                 Response.Builder()
-                    .request(chain.request())
+                    .request(req)
                     .protocol(Protocol.HTTP_1_1)
                     .code(200)
                     .message("OK")
@@ -979,7 +1057,7 @@ class Wave1AgentHarnessTest {
         vEngine.runChatStream(
             model = "gemini-2.5-flash",
             messages = listOf(ChatMessage(id = "u1", role = "user", content = "Buat komponen V")),
-            settings = AppSettings(apiKey = "AIzaMockKey1234567890", demoMode = false, autoFallbackOnOverload = false),
+            settings = AppSettings(apiKey = "AIzaMockKey1234567890", daytonaApiKey = "dt_mock_test", demoMode = false, autoFallbackOnOverload = false),
             builderMode = BuilderMode.EMERGENT,
             workspaceInitial = VirtualWorkspace(
                 projectId = "v-sep",

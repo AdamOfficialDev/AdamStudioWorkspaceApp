@@ -499,7 +499,7 @@ internal fun WorkspaceEnvironmentMetadataCard(
                 ) {
                     WorkspaceTelemetryTile(
                         label = "Project ID",
-                        value = workspace.projectId ?: "local-sandbox",
+                        value = workspace.projectId ?: "-",
                         accent = colors.foreground,
                         modifier = Modifier.weight(1f),
                     )
@@ -523,7 +523,7 @@ internal fun WorkspaceEnvironmentMetadataCard(
                     )
                     WorkspaceTelemetryTile(
                         label = "Preview URL",
-                        value = workspace.daytonaPreviewUrl ?: "In-App Sandbox",
+                        value = workspace.daytonaPreviewUrl ?: "Belum di-deploy",
                         accent = if (!workspace.daytonaPreviewUrl.isNullOrBlank()) colors.primary else colors.mutedForeground,
                         modifier = Modifier.weight(1f),
                     )

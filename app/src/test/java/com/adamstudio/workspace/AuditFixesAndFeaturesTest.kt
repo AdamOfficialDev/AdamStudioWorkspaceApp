@@ -96,7 +96,7 @@ class AuditFixesAndFeaturesTest {
                 "tsx",
             ),
         )
-        val (okClean, reportClean) = WorkspaceToolHelpers.verifyWorkspaceProject(cleanTodoApp, daytonaActive = false)
+        val (okClean, reportClean) = WorkspaceToolHelpers.verifyWorkspaceProject(cleanTodoApp)
         assertTrue("Clean Todo App with JSON import and regex should pass: $reportClean", okClean)
 
         val stubWithComment = cleanTodoApp.toMutableMap().apply {
@@ -112,7 +112,7 @@ class AuditFixesAndFeaturesTest {
                 ),
             )
         }
-        val (okStub, reportStub) = WorkspaceToolHelpers.verifyWorkspaceProject(stubWithComment, daytonaActive = false)
+        val (okStub, reportStub) = WorkspaceToolHelpers.verifyWorkspaceProject(stubWithComment)
         assertFalse(okStub)
         @Suppress("UNCHECKED_CAST")
         val issues = reportStub["issues"] as List<String>
@@ -147,51 +147,6 @@ class AuditFixesAndFeaturesTest {
         assertEquals(4, diags[2].line)
         assertEquals(12, diags[2].column)
         assertEquals("BUILD", diags[2].code)
-    }
-
-    @Test
-    fun compileWorkspaceToHtml_includesJsonModulesAndVisualInspectorBridge() {
-        val reactWs = VirtualWorkspace(
-            projectId = "compiler-test",
-            files = linkedMapOf(
-                "src/data/config.json" to WorkspaceFile(
-                    "src/data/config.json",
-                    """{"brand":"Adam Studio","version":2}""",
-                    "json",
-                ),
-                "src/App.tsx" to WorkspaceFile(
-                    "src/App.tsx",
-                    "import cfg from './data/config.json';\nexport default function App() { return <h1>{cfg.brand}</h1>; }",
-                    "tsx",
-                ),
-            ),
-            entryPath = "src/App.tsx",
-        )
-        val (reactHtml, mode) = WorkspaceEngine.compileWorkspaceToHtml(reactWs)
-        assertEquals("react-tsx", mode)
-        assertTrue(reactHtml.contains("window.__setAdamInspector"))
-        assertTrue(reactHtml.contains("element-selected"))
-        assertTrue(reactHtml.contains("""/\.json$/i.test(modPath)"""))
-
-        // Decode embedded base64 payload to ensure src/data/config.json is bundled
-        val b64Match = Regex("""\}\)\("([^"]+)"\);""").find(reactHtml)
-        assertNotNull("Expected embedded base64 payload in compiled React HTML", b64Match)
-        val decodedJson = String(Base64.getDecoder().decode(b64Match!!.groupValues[1]), StandardCharsets.UTF_8)
-        val payloadObj = JSONObject(decodedJson)
-        assertTrue(payloadObj.getJSONObject("modules").has("src/data/config.json"))
-
-        // Static HTML mode must also include inspector bridge
-        val htmlWs = VirtualWorkspace(
-            projectId = "static-test",
-            files = linkedMapOf(
-                "index.html" to WorkspaceFile("index.html", "<!doctype html><html><head></head><body><h1>Hi</h1></body></html>", "html"),
-            ),
-            entryPath = "index.html",
-        )
-        val (staticHtml, staticMode) = WorkspaceEngine.compileWorkspaceToHtml(htmlWs)
-        assertEquals("html", staticMode)
-        assertTrue(staticHtml.contains("window.__setAdamInspector"))
-        assertTrue(staticHtml.contains("element-selected"))
     }
 
     @Test

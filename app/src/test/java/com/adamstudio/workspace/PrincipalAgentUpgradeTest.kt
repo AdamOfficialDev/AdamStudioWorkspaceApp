@@ -132,7 +132,7 @@ class PrincipalAgentUpgradeTest {
             ),
         )
 
-        val (ok, report) = WorkspaceToolHelpers.verifyWorkspaceProject(leakyFiles, daytonaActive = true)
+        val (ok, report) = WorkspaceToolHelpers.verifyWorkspaceProject(leakyFiles)
         assertFalse(ok)
         @Suppress("UNCHECKED_CAST")
         val issues = report["issues"] as List<String>
@@ -271,7 +271,7 @@ class PrincipalAgentUpgradeTest {
         engine.runChatStream(
             model = "gemini-2.5-flash",
             messages = listOf(ChatMessage(id = "u1", role = "user", content = "Buatkan dashboard SaaS + REST API Express", createdAt = 1L)),
-            settings = AppSettings(apiKey = "AIzaMockKey1234567890", demoMode = false, autoFallbackOnOverload = false),
+            settings = AppSettings(apiKey = "AIzaMockKey1234567890", daytonaApiKey = "dt_mock_test", demoMode = false, autoFallbackOnOverload = false),
             builderMode = BuilderMode.EMERGENT,
             workspaceInitial = null,
             githubProject = null,
@@ -343,7 +343,7 @@ class PrincipalAgentUpgradeTest {
         val dependents = WorkspaceToolHelpers.findFileDependents(files, listOf("server/db.js"))
         assertEquals(listOf("server/routes.js"), dependents["server/db.js"])
 
-        val (ok, report) = WorkspaceToolHelpers.verifyWorkspaceProject(files, daytonaActive = true)
+        val (ok, report) = WorkspaceToolHelpers.verifyWorkspaceProject(files)
         assertFalse(ok)
         @Suppress("UNCHECKED_CAST")
         val issues = report["issues"] as List<String>
@@ -379,7 +379,7 @@ class PrincipalAgentUpgradeTest {
             args = JSONObject(),
             workspace = brokenWs,
             githubProject = null,
-            settings = AppSettings(),
+            settings = AppSettings(daytonaApiKey = "dt-mock"),
             latestUserPrompt = "verifikasi",
             isResumeTurn = false,
             explicitResetRequested = false,
@@ -423,7 +423,7 @@ class PrincipalAgentUpgradeTest {
             args = JSONObject(),
             workspace = warnWs,
             githubProject = null,
-            settings = AppSettings(),
+            settings = AppSettings(daytonaApiKey = "dt-mock"),
             latestUserPrompt = "verifikasi",
             isResumeTurn = false,
             explicitResetRequested = false,
@@ -455,7 +455,7 @@ class PrincipalAgentUpgradeTest {
             "package.json" to WorkspaceFile("package.json", """{"name":"api","dependencies":{"fastify":"^5.0.0"}}""", "json"),
             "server.mjs" to WorkspaceFile("server.mjs", "import { ok } from './missing-mod.mjs';\nconst s = 'ghp_12345678901234567890123456';", "javascript"),
         )
-        val (mjsOk, mjsRep) = WorkspaceToolHelpers.verifyWorkspaceProject(mjsFiles, daytonaActive = true)
+        val (mjsOk, mjsRep) = WorkspaceToolHelpers.verifyWorkspaceProject(mjsFiles)
         assertFalse(mjsOk)
         @Suppress("UNCHECKED_CAST")
         val mjsIssues = mjsRep["issues"] as List<String>
