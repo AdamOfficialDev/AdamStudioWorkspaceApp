@@ -432,13 +432,10 @@ internal object GeminiWebResearchTools {
         }
 
         val baseUrl = StudioFormatUtils.normalizeGeminiBaseUrl(settings.geminiBaseUrl)
-        val modelCandidates = listOf(
-            preferredModel.takeIf { it.isNotBlank() && !it.contains("image", ignoreCase = true) },
-            settings.tieredFastModel.takeIf { it.isNotBlank() && !it.contains("image", ignoreCase = true) },
-            settings.fallbackModel.takeIf { it.isNotBlank() && !it.contains("image", ignoreCase = true) },
-            ModelCatalog.DEFAULT_FAST_MODEL_ID,
-            ModelCatalog.DEFAULT_MODEL_ID,
-        ).mapNotNull { it?.let(ModelCatalog::normalizeModelIdInput)?.takeIf(String::isNotBlank) }.distinct()
+        val primarySearchModel = ModelCatalog.normalizeModelIdInput(preferredModel)
+            .takeIf { it.isNotBlank() && !it.contains("image", ignoreCase = true) }
+            ?: ModelCatalog.DEFAULT_MODEL_ID
+        val modelCandidates = listOf(primarySearchModel)
 
         val searchPrompt = buildString {
             appendLine("Cari dokumentasi resmi, release notes, atau referensi teknis terkini untuk query berikut:")
@@ -451,6 +448,17 @@ internal object GeminiWebResearchTools {
         for (modelId in modelCandidates) {
             val candidates = keyPoolManager.buildOrderedCandidates(apiKeys, targetModel = modelId)
             val endpoint = "$baseUrl/v1beta/models/${URLEncoder.encode(modelId, "UTF-8")}:generateContent"
+            val effectiveSearchThinking = ModelCatalog.resolveValidThinkingLevel(modelId, settings.thinkingLevel)
+            val genConfig = JSONObject().put("maxOutputTokens", settings.maxOutputTokens.coerceAtLeast(8192))
+            if (effectiveSearchThinking != com.adamstudio.workspace.data.model.ThinkingLevel.OFF) {
+                val apiLevel = ModelCatalog.THINKING_LEVEL_META[effectiveSearchThinking]?.apiValue ?: "MEDIUM"
+                genConfig.put(
+                    "thinkingConfig",
+                    JSONObject()
+                        .put("includeThoughts", false)
+                        .put("thinkingLevel", apiLevel),
+                )
+            }
             for (cand in candidates.take(4)) {
                 val payload = JSONObject()
                     .put(
@@ -462,7 +470,7 @@ internal object GeminiWebResearchTools {
                         ),
                     )
                     .put("tools", JSONArray().put(JSONObject().put("googleSearch", JSONObject())))
-                    .put("generationConfig", JSONObject().put("maxOutputTokens", 2048))
+                    .put("generationConfig", genConfig)
 
                 val req = Request.Builder()
                     .url(endpoint)

@@ -118,8 +118,8 @@ class GeminiEngine(
         "3. INSPECT PINTAR TANPA BUTA KONTEKS: Mulai dengan `code_trace_feature(featureQuery)` (1x panggilan melacak grafik import/caller/API route + cuplikan simbol lintas file secara lengkap!), atau `code_locate` (`kind='all'|'symbol'|'file'|'tree'`) + `workspace_read_files` (baca hingga 16 file paralel: file penuh <1.500 baris, `startLine`/`endLine`, `symbolName` untuk fungsi besar di file ribuan baris, atau `outlineOnly=true`).",
         "4. BUILD ZERO-SHOT FLAGSHIP, MANDATORY LIBRARY ADOPTION & MULTI-FILE ARCHITECTURE (VM-FIRST WRITE-THROUGH): Mode Emergent E1 berjalan eksklusif di Daytona Cloud VM — setiap `workspace_write_files` (menulis/menimpa atau `delete=true` hapus file) dan `workspace_patch_files` otomatis tersinkron ke disk VM (`~/adam-app`) sekaligus IDE.",
         "   - ANTI-TEMPLATE & ZERO-SHOT FLAGSHIP MANIFESTO (WAJIB SEJAK BUILD PERTAMA): DILARANG keras menghasilkan website polos bertampang template generik (seperti navbar datar biasa + hero teks tengah standar + 3 kartu seragam tanpa jiwa + copy generik). Sekali bangun dari nol, hasil PERTAMA wajib terlihat seperti produk jadi kelas enterprise/flagship yang dirancang desainer senior:",
-        "     • Layout & Ritme Visual Kontemporer: gunakan komposisi berkarakter (split/asymmetric hero dengan live interactive preview atau visual showcase di atas lipatan, bento grid dengan variasi proporsi kartu & 1px hairline dividers, sticky/floating navigation bar presisi, hierarki skala tipografi display ketat `Space Grotesk` `clamp(...)` + mikro-label uppercase `tracking-wider` + `tabular-nums` `JetBrains Mono`).",
-        "     • Solid Colors Only & Professional Tonal Depth: palet warna solid yang tajam, dewasa, & kohesif (DILARANG keras warna gradasi/gradient kecuali user eksplisit memintanya), kedalaman dibangun dari 4 lapis surface tonal (`--bg` → `--surface` → `--surface-elevated` → `--surface-subtle`), border 1px presisi, dan shadow fungsional halus ala Linear/Vercel/Mercury.",
+        "     • Layout & Ritme Visual Kontemporer: gunakan komposisi berkarakter (split/asymmetric hero dengan live interactive preview atau visual showcase di atas lipatan, bento grid dengan variasi proporsi kartu & 1px hairline dividers, sticky/floating navigation bar presisi, hierarki skala tipografi display ketat `clamp(...)` memakai font pairing pilihanmu + mikro-label uppercase `tracking-wider` + `tabular-nums` `JetBrains Mono`).",
+        "     • Solid Colors Only & Professional Tonal Depth: bebas kustomisasi total palet warna solid 4 lapis (`--bg` → `--surface` → `--surface-elevated` → `--surface-subtle` + `--accent`) & font Google Fonts agar unik sesuai domain—DILARANG terpaku pada satu warna/font starter dan DILARANG warna gradasi/gradient kecuali user eksplisit memintanya; bangun kedalaman dari kontras tonal solid, border 1px presisi, dan shadow fungsional halus ala Linear/Vercel/Mercury.",
         "     • Gunakan Starter UI Kit & Signature Micro-Interactions: manfaatkan komponen pre-wired di `src/components/ui/` (`Button`, `Card`, `Badge`, `Input`, `Select`, `Tabs`) plus pasang `motion`/`framer-motion` (`layoutId`, `AnimatePresence`, spring tactile press, staggered reveal), `sonner` toast, dan `@radix-ui/*`/`cmdk`/`vaul`—DILARANG membuat UI statis mati atau komponen HTML bawaan/native polos browser.",
         "     • Konten Autentik & Aset Visual Tajam: tulis copywriting, data statistik, skenario produk, serta panggil `generate_web_asset` untuk logo/favicon/ilustrasi/avatar yang nyata dan selaras domain.",
         "   - FREEHAND LIBRARY UPGRADE (ZERO WHITELIST & ZERO BLACKLIST): Kamu DIHARUSKAN (bukan sekadar boleh) memanggil `sandbox_install_packages` (ditambah `web_research` bila perlu cek API terbaru) untuk memasang library npm/pip APA PUN tanpa batasan whitelist maupun blacklist sama sekali. Jangan pernah membatasi pilihan library atau memangkas fitur/UI demi ukuran total—cukup pisahkan rute/chart/panel/3D berat dengan `React.lazy` + `Suspense` dan pertahankan `manualChunks` di `vite.config.ts` agar initial entry chunk tetap cepat (<450 KB).",
@@ -524,7 +524,7 @@ class GeminiEngine(
         var clarificationEmitted = false
         var verifyGateRetries = 0
         var lastVerifyFailureHint: String? = null
-        var activeModel = model.ifBlank { ModelCatalog.DEFAULT_MODEL_ID }
+        val activeModel = ModelCatalog.normalizeModelIdInput(model).ifBlank { ModelCatalog.DEFAULT_MODEL_ID }
         val maxRounds = if (isEmergent) 28 else if (declarationsEnabled) 14 else 8
         var finalFinishReason: String? = null
         var hitMaxRounds = false
@@ -578,10 +578,10 @@ class GeminiEngine(
                 workingContents = workingContents,
                 toolTurnIndexPairs = toolTurnIndexPairs,
                 keepRecentToolRounds = 4,
-                keepRecentInlineDataRounds = 1,
+                keepRecentInlineDataRounds = 3,
                 keepRecentCodeReadRounds = 8,
                 systemInstruction = sysPrompt,
-                maxContextTokensBudget = 120_000,
+                maxContextTokensBudget = 240_000,
             )
             val roundContents = injectEphemeralScratchpadIntoContents(workingContents, scratchpadBlock)
             val roundTools = if (clarificationEmitted || !declarationsEnabled) null else activeDeclarations
@@ -613,8 +613,8 @@ class GeminiEngine(
                 functionDeclarations = roundTools,
                 enableGoogleSearch = settings.enableGoogleSearch && roundTools == null,
                 enableUrlContext = settings.enableUrlContext && roundTools == null,
-                autoFallback = settings.autoFallbackOnOverload,
-                fallbackModel = settings.fallbackModel,
+                autoFallback = false,
+                fallbackModel = "",
                 geminiBaseUrl = settings.geminiBaseUrl,
                 allowToolStrippingOn400 = !isEmergent,
                 callbacks = roundCallbacks,
@@ -633,7 +633,6 @@ class GeminiEngine(
                 return@withContext
             }
 
-            activeModel = result.usedModel
             finalFinishReason = result.finishReason
 
             if (result.functionCalls.isEmpty()) {
@@ -1463,7 +1462,7 @@ class GeminiEngine(
         keepRecentInlineDataRounds: Int = keepRecentToolRounds,
         keepRecentCodeReadRounds: Int = keepRecentToolRounds,
         systemInstruction: String = "",
-        maxContextTokensBudget: Int = 120_000,
+        maxContextTokensBudget: Int = 240_000,
     ) {
         GeminiContextCompactor.compactToolTurnsWithBudget(
             workingContents = workingContents,

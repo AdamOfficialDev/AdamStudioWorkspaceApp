@@ -1188,7 +1188,7 @@ for (const f of ['tsconfig.app.json','tsconfig.json']) {
     <meta name="description" content="${title.replace("\"", "&quot;")} — aplikasi web modern dengan UI presisi, UX responsif, dan performa tinggi." />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
     <title>${title.replace("<", "&lt;")}</title>
   </head>
   <body class="antialiased">
@@ -1208,6 +1208,24 @@ for (const f of ['tsconfig.app.json','tsconfig.json']) {
         val modernCssPlainB64 = toB64(
             com.adamstudio.workspace.domain.modernBaseStylesCss(includeTailwindDirectives = false),
         )
+        val viteConfigReactB64 = toB64(
+            com.adamstudio.workspace.domain.modernViteReactConfigTs(safePort, apiProxyPort = null),
+        )
+        val viteConfigProxyB64 = toB64(
+            com.adamstudio.workspace.domain.modernViteReactConfigTs(safePort, apiProxyPort = safeApiPort),
+        )
+        val uiKitB64Entries = buildList {
+            add("src/lib/cn.ts" to toB64(com.adamstudio.workspace.domain.modernCnHelperTs()))
+            com.adamstudio.workspace.domain.modernUiPrimitivesMap().forEach { (p, c) ->
+                add(p to toB64(c))
+            }
+        }
+        val writeUiKitSnippet = buildString {
+            appendLine("mkdir -p src/lib src/components/ui")
+            uiKitB64Entries.forEach { (relPath, b64) ->
+                appendLine("printf '%s' '$b64' | base64 -d > \"$relPath\"")
+            }
+        }.trimEnd()
 
         val gitignoreB64 = toB64("node_modules/\ndist/\nbuild/\n.next/\nout/\n.venv/\n__pycache__/\n.env\n.env.local\n.DS_Store\n")
 
@@ -1292,6 +1310,7 @@ cd "${'$'}STAGE_DIR"
 printf '%s' '$patchPkgB64' | base64 -d | node --input-type=commonjs -
 node --input-type=commonjs -e "const fs=require('fs');const title=Buffer.from('$titleB64','base64').toString('utf8');const p='src/app/layout.tsx';if(fs.existsSync(p)){let s=fs.readFileSync(p,'utf8');s=s.replace(/title:\s*['\"][^'\"]*['\"]/,'title: '+JSON.stringify(title)).replace(/lang=['\"]en['\"]/,'lang=\"id\"');fs.writeFileSync(p,s);}"
 printf '%s' '$gitignoreB64' | base64 -d > .gitignore
+$writeUiKitSnippet
 if [ "$installFlag" = "1" ] && [ -s package.json ]; then
   unset NPM_CONFIG_PRODUCTION npm_config_production NPM_CONFIG_OMIT npm_config_omit
   export npm_config_update_notifier=false
@@ -1311,23 +1330,7 @@ cd "${'$'}STAGE_DIR"
 node --input-type=commonjs -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));pkg.scripts=Object.assign({},pkg.scripts,{dev:'concurrently -k -n api,web \"npm:dev:api\" \"npm:dev:web\"','dev:web':'vite --host 0.0.0.0 --port $safePort','dev:api':'tsx watch server/index.ts',build:'tsc -p tsconfig.app.json --noEmit && vite build'});pkg.dependencies=Object.assign({},pkg.dependencies||{},{'lucide-react':'^0.469.0',clsx:'^2.1.1','tailwind-merge':'^2.5.4',express:'^4.21.1',cors:'^2.8.5'});pkg.devDependencies=Object.assign({},pkg.devDependencies||{},{'@types/node':'^22.9.0','@types/express':'^5.0.0','@types/cors':'^2.8.17',concurrently:'^9.1.0',tsx:'^4.19.2',tailwindcss:'^3.4.15',postcss:'^8.4.49',autoprefixer:'^10.4.20'});fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
 printf '%s' '$patchPkgB64' | base64 -d | node --input-type=commonjs -
 printf '%s' '$patchTsAliasB64' | base64 -d | node --input-type=commonjs -
-cat > vite.config.ts <<'EOF'
-import { defineConfig } from 'vite';
-import react from '@vitejs/plugin-react';
-import path from 'path';
-
-export default defineConfig({
-  plugins: [react()],
-  resolve: { alias: { '@': path.resolve(__dirname, './src') } },
-  server: {
-    host: '0.0.0.0',
-    port: $safePort,
-    allowedHosts: true,
-    proxy: { '/api': { target: 'http://127.0.0.1:$safeApiPort', changeOrigin: true } },
-  },
-  preview: { host: '0.0.0.0', port: $safePort, allowedHosts: true },
-});
-EOF
+printf '%s' '$viteConfigProxyB64' | base64 -d > vite.config.ts
 printf '%s' '$modernTailwindB64' | base64 -d > tailwind.config.js
 cat > postcss.config.js <<'EOF'
 export default {
@@ -1335,6 +1338,7 @@ export default {
 };
 EOF
 printf '%s' '$modernCssTwB64' | base64 -d > src/index.css
+$writeUiKitSnippet
 mkdir -p server
 cat > server/index.ts <<'EOF'
 import express from 'express';
@@ -1361,23 +1365,7 @@ cd "${'$'}STAGE_DIR"
 node --input-type=commonjs -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));pkg.scripts=Object.assign({},pkg.scripts,{dev:'concurrently -k -n api,web \"npm:dev:api\" \"npm:dev:web\"','dev:web':'vite --host 0.0.0.0 --port $safePort','dev:api':'tsx watch server/index.ts',test:'vitest run',build:'tsc -p tsconfig.app.json --noEmit && vite build'});pkg.dependencies=Object.assign({},pkg.dependencies||{},{'lucide-react':'^0.469.0',clsx:'^2.1.1','tailwind-merge':'^2.5.4',express:'^4.21.1',cors:'^2.8.5','better-sqlite3':'^11.7.0'});pkg.devDependencies=Object.assign({},pkg.devDependencies||{},{'@types/node':'^22.9.0','@types/express':'^5.0.0','@types/cors':'^2.8.17','@types/better-sqlite3':'^7.6.12',concurrently:'^9.1.0',tsx:'^4.19.2',vitest:'^2.1.8',tailwindcss:'^3.4.15',postcss:'^8.4.49',autoprefixer:'^10.4.20'});fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
 printf '%s' '$patchPkgB64' | base64 -d | node --input-type=commonjs -
 printf '%s' '$patchTsAliasB64' | base64 -d | node --input-type=commonjs -
-cat > vite.config.ts <<'EOF'
-import { defineConfig } from 'vite';
-import react from '@vitejs/plugin-react';
-import path from 'path';
-
-export default defineConfig({
-  plugins: [react()],
-  resolve: { alias: { '@': path.resolve(__dirname, './src') } },
-  server: {
-    host: '0.0.0.0',
-    port: $safePort,
-    allowedHosts: true,
-    proxy: { '/api': { target: 'http://127.0.0.1:$safeApiPort', changeOrigin: true } },
-  },
-  preview: { host: '0.0.0.0', port: $safePort, allowedHosts: true },
-});
-EOF
+printf '%s' '$viteConfigProxyB64' | base64 -d > vite.config.ts
 printf '%s' '$modernTailwindB64' | base64 -d > tailwind.config.js
 cat > postcss.config.js <<'EOF'
 export default {
@@ -1385,6 +1373,7 @@ export default {
 };
 EOF
 printf '%s' '$modernCssTwB64' | base64 -d > src/index.css
+$writeUiKitSnippet
 mkdir -p server
 cat > server/db.ts <<'EOF'
 import Database from 'better-sqlite3';
@@ -1562,20 +1551,7 @@ cd "${'$'}STAGE_DIR"
 node --input-type=commonjs -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));pkg.scripts=Object.assign({},pkg.scripts,{dev:'vite --host 0.0.0.0 --port $safePort',build:'tsc -p tsconfig.app.json --noEmit && vite build',preview:'vite preview --host 0.0.0.0 --port $safePort'});pkg.dependencies=Object.assign({},pkg.dependencies||{},{'lucide-react':'^0.469.0',clsx:'^2.1.1','tailwind-merge':'^2.5.4'});pkg.devDependencies=Object.assign({},pkg.devDependencies||{},{'@types/node':'^22.9.0',tailwindcss:'^3.4.15',postcss:'^8.4.49',autoprefixer:'^10.4.20'});fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
 printf '%s' '$patchPkgB64' | base64 -d | node --input-type=commonjs -
 printf '%s' '$patchTsAliasB64' | base64 -d | node --input-type=commonjs -
-cat > vite.config.ts <<'EOF'
-import { defineConfig } from 'vite';
-import react from '@vitejs/plugin-react';
-import path from 'path';
-
-export default defineConfig({
-  plugins: [react()],
-  resolve: {
-    alias: { '@': path.resolve(__dirname, './src') },
-  },
-  server: { host: '0.0.0.0', port: $safePort, allowedHosts: true },
-  preview: { host: '0.0.0.0', port: $safePort, allowedHosts: true },
-});
-EOF
+printf '%s' '$viteConfigReactB64' | base64 -d > vite.config.ts
 printf '%s' '$modernTailwindB64' | base64 -d > tailwind.config.js
 cat > postcss.config.js <<'EOF'
 export default {
@@ -1583,6 +1559,7 @@ export default {
 };
 EOF
 printf '%s' '$modernCssTwB64' | base64 -d > src/index.css
+$writeUiKitSnippet
 printf '%s' '$patchViteHtmlB64' | base64 -d > index.html
 printf '%s' '$gitignoreB64' | base64 -d > .gitignore
 $npmInstallSnippet

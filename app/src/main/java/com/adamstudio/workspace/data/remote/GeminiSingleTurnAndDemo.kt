@@ -90,10 +90,8 @@ internal suspend fun GeminiEngine.generateSingleTurnTextImpl(
     val keys = StudioFormatUtils.parseUniqueApiKeys(rawApiKeys)
     if (keys.isEmpty()) return@withContext Result.failure(IllegalStateException("API Key belum diisi."))
     val baseUrl = StudioFormatUtils.normalizeGeminiBaseUrl(geminiBaseUrl)
-    val models = listOf(preferredModel, ModelCatalog.DEFAULT_FAST_MODEL_ID, ModelCatalog.DEFAULT_MODEL_ID)
-        .map { ModelCatalog.normalizeModelIdInput(it) }
-        .distinct()
-        .filter { it.isNotBlank() }
+    val primaryModel = ModelCatalog.normalizeModelIdInput(preferredModel).ifBlank { ModelCatalog.DEFAULT_MODEL_ID }
+    val models = listOf(primaryModel)
     var lastErr = "Gagal memanggil Gemini."
     for (m in models) {
         val candidates = keyPoolManager.buildOrderedCandidates(keys, targetModel = m)
@@ -200,16 +198,14 @@ internal suspend fun GeminiEngine.transcribeWavAudioImpl(
         if (keys.isEmpty()) return@withContext Result.failure(IllegalStateException("API Key belum diisi."))
         val baseUrl = StudioFormatUtils.normalizeGeminiBaseUrl(geminiBaseUrl)
         val b64 = Base64.encodeToString(wavBytes, Base64.NO_WRAP)
-        val fallbackModels = listOf(model, ModelCatalog.DEFAULT_FAST_MODEL_ID, ModelCatalog.DEFAULT_MODEL_ID)
-            .map { ModelCatalog.normalizeModelIdInput(it) }
-            .distinct()
-            .filter { it.isNotBlank() }
+        val primaryModel = ModelCatalog.normalizeModelIdInput(model).ifBlank { ModelCatalog.DEFAULT_MODEL_ID }
+        val fallbackModels = listOf(primaryModel)
         val parts = JSONArray()
             .put(JSONObject().put("text", "Transkripkan rekaman suara berikut secara akurat dalam bahasa Indonesia atau Inggris sesuai ucapan. Kembalikan HANYA teks transkrip tanpa tanda kutip atau komentar."))
             .put(JSONObject().put("inlineData", JSONObject().put("mimeType", "audio/wav").put("data", b64)))
         val payload = JSONObject()
             .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
-            .put("generationConfig", JSONObject().put("maxOutputTokens", 1024))
+            .put("generationConfig", JSONObject().put("maxOutputTokens", 2048))
             .toString()
 
         for (m in fallbackModels) {
@@ -285,7 +281,7 @@ Rangkum riwayat percakapan berikut agar sesi AI dapat dilanjutkan tanpa kehilang
 ${chunks[i]}
 """.trimIndent()
         }
-        val res = generateSingleTurnText(prompt, model, rawApiKeys, maxTokens = 4096, geminiBaseUrl = geminiBaseUrl)
+        val res = generateSingleTurnText(prompt, model, rawApiKeys, maxTokens = 8192, geminiBaseUrl = geminiBaseUrl)
         if (res.isFailure) return res
         runningSummary = res.getOrThrow()
     }
@@ -302,11 +298,9 @@ internal suspend fun GeminiEngine.generateRasterImageImpl(
     val keys = StudioFormatUtils.parseUniqueApiKeys(rawApiKeys)
     if (keys.isEmpty()) return@withContext Result.failure(IllegalStateException("API Key belum diisi."))
     val baseUrl = StudioFormatUtils.normalizeGeminiBaseUrl(geminiBaseUrl)
-    val imageModels = listOfNotNull(
-        ModelCatalog.normalizeModelIdInput(preferredImageModel).takeIf { it.isNotBlank() },
-        ModelCatalog.DEFAULT_FAST_MODEL_ID,
-        ModelCatalog.DEFAULT_MODEL_ID,
-    ).distinct()
+    val imageModels = listOf(
+        ModelCatalog.normalizeModelIdInput(preferredImageModel).ifBlank { ModelCatalog.DEFAULT_MODEL_ID },
+    )
     var lastErr = "Model generator gambar tidak tersedia."
     for (m in imageModels) {
         val candidates = keyPoolManager.buildOrderedCandidates(keys, targetModel = m)

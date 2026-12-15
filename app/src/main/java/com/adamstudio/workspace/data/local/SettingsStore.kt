@@ -3,6 +3,7 @@ package com.adamstudio.workspace.data.local
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -33,19 +34,31 @@ class SettingsStore(
     private val KEY_ACTIVE_CONV_ID = stringPreferencesKey("active_conversation_id")
     private val KEY_ACTIVE_MODEL_ID = stringPreferencesKey("active_model_id")
     private val KEY_COOLDOWNS_JSON = stringPreferencesKey("key_cooldowns_json_v1")
+    private val KEY_UNLOCK_100_V1 = booleanPreferencesKey("unlock_100_capacity_v1")
 
     val settingsFlow: Flow<AppSettings> = context.studioDataStore.data.map { prefs ->
         val raw = prefs[KEY_SETTINGS]
+        val unlockedMigrated = prefs[KEY_UNLOCK_100_V1] == true
         if (raw.isNullOrBlank()) {
             AppSettings()
         } else {
             val decoded = runCatching { json.decodeFromString<AppSettings>(raw) }.getOrDefault(AppSettings())
-            decoded.copy(
+            val decrypted = decoded.copy(
                 apiKey = vault.decrypt(decoded.apiKey),
                 githubToken = vault.decrypt(decoded.githubToken),
                 daytonaApiKey = vault.decrypt(decoded.daytonaApiKey),
                 cloudflareTunnelToken = vault.decrypt(decoded.cloudflareTunnelToken),
+                autoFallbackOnOverload = false,
             )
+            if (!unlockedMigrated) {
+                decrypted.copy(
+                    autoFallbackOnOverload = false,
+                    enableTieredModelRouting = false,
+                    maxOutputTokens = if (decrypted.maxOutputTokens <= 24576) 65536 else decrypted.maxOutputTokens,
+                )
+            } else {
+                decrypted
+            }
         }
     }
 
@@ -58,17 +71,31 @@ class SettingsStore(
     }
 
     suspend fun migratePlaintextSecretsIfNeeded() {
-        if (!vault.isEncryptionReady) return
-        val raw = context.studioDataStore.data.first()[KEY_SETTINGS] ?: return
+        val prefs = context.studioDataStore.data.first()
+        val raw = prefs[KEY_SETTINGS]
+        val unlockDone = prefs[KEY_UNLOCK_100_V1] == true
+        if (raw.isNullOrBlank()) {
+            if (!unlockDone) {
+                context.studioDataStore.edit { it[KEY_UNLOCK_100_V1] = true }
+            }
+            return
+        }
         val stored = runCatching { json.decodeFromString<AppSettings>(raw) }.getOrNull() ?: return
-        val needsMigration = listOf(stored.apiKey, stored.githubToken, stored.daytonaApiKey, stored.cloudflareTunnelToken)
-            .any { it.isNotBlank() && !it.startsWith(SecretVault.CIPHER_PREFIX) }
-        if (!needsMigration) return
+        val needsSecretMigration = vault.isEncryptionReady && listOf(
+            stored.apiKey,
+            stored.githubToken,
+            stored.daytonaApiKey,
+            stored.cloudflareTunnelToken,
+        ).any { it.isNotBlank() && !it.startsWith(SecretVault.CIPHER_PREFIX) }
+        if (!needsSecretMigration && unlockDone) return
         val decrypted = stored.copy(
             apiKey = vault.decrypt(stored.apiKey),
             githubToken = vault.decrypt(stored.githubToken),
             daytonaApiKey = vault.decrypt(stored.daytonaApiKey),
             cloudflareTunnelToken = vault.decrypt(stored.cloudflareTunnelToken),
+            autoFallbackOnOverload = false,
+            enableTieredModelRouting = if (!unlockDone) false else stored.enableTieredModelRouting,
+            maxOutputTokens = if (!unlockDone && stored.maxOutputTokens <= 24576) 65536 else stored.maxOutputTokens,
         )
         saveSettings(decrypted)
     }
@@ -80,7 +107,8 @@ class SettingsStore(
             .distinct()
             .take(12)
         val sanitized = settings.copy(
-            fallbackModel = ModelCatalog.normalizeModelIdInput(settings.fallbackModel),
+            autoFallbackOnOverload = false,
+            fallbackModel = "",
             tieredFastModel = ModelCatalog.normalizeModelIdInput(settings.tieredFastModel),
             tieredWorkerModel = ModelCatalog.normalizeModelIdInput(settings.tieredWorkerModel),
             customSavedModels = cleanCustomModels,
@@ -98,6 +126,7 @@ class SettingsStore(
         )
         context.studioDataStore.edit { prefs ->
             prefs[KEY_SETTINGS] = json.encodeToString(encryptedForDisk)
+            prefs[KEY_UNLOCK_100_V1] = true
         }
     }
 

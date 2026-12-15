@@ -276,6 +276,7 @@ class SmartHarnessMaxUpgradeTest {
 
         val customCfg = AppSettings(
             apiKey = "test-key",
+            enableTieredModelRouting = true,
             tieredFastModel = "gemini-custom-explorer",
             tieredWorkerModel = "gemini-custom-worker",
         )

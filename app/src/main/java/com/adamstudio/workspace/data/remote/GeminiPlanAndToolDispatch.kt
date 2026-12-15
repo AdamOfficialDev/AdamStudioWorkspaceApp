@@ -351,7 +351,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
     isResumeTurn: Boolean,
     explicitResetRequested: Boolean,
     qaComparisonGroupOverride: String? = null,
-    preferredModel: String = com.adamstudio.workspace.data.model.ModelCatalog.DEFAULT_FAST_MODEL_ID,
+    preferredModel: String = com.adamstudio.workspace.data.model.ModelCatalog.DEFAULT_MODEL_ID,
     checkpointStore: WorkspaceCheckpointStore? = null,
     vmBuildPassed: Boolean = false,
     deferVmSync: Boolean = false,

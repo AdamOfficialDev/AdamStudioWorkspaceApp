@@ -241,7 +241,11 @@ internal suspend fun GeminiEngine.executeWave2HarnessTool(
                     aspectRatio = aspectRatio,
                     rawApiKeys = settings.apiKey,
                     geminiBaseUrl = settings.geminiBaseUrl,
-                    preferredImageModel = settings.tieredFastModel.ifBlank { settings.fallbackModel },
+                    preferredImageModel = if (settings.enableTieredModelRouting && settings.tieredFastModel.isNotBlank()) {
+                        settings.tieredFastModel
+                    } else {
+                        preferredModel
+                    },
                 )
                 if (rasterRes.isSuccess) {
                     val (mime, b64) = rasterRes.getOrThrow()

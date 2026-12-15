@@ -54,19 +54,14 @@ internal suspend fun GeminiEngine.streamSingleRound(
     functionDeclarations: JSONArray?,
     enableGoogleSearch: Boolean,
     enableUrlContext: Boolean,
-    autoFallback: Boolean,
-    fallbackModel: String,
+    autoFallback: Boolean = false,
+    fallbackModel: String = "",
     geminiBaseUrl: String = AppSettings.DEFAULT_GEMINI_BASE_URL,
     allowToolStrippingOn400: Boolean = true,
     callbacks: GeminiStreamCallbacks,
 ): SingleRoundResult {
     val normalizedBaseUrl = StudioFormatUtils.normalizeGeminiBaseUrl(geminiBaseUrl)
-    val modelsToTry = buildList {
-        add(targetModel)
-        if (autoFallback && fallbackModel.isNotBlank() && fallbackModel != targetModel) {
-            add(fallbackModel)
-        }
-    }
+    val modelsToTry = listOf(targetModel)
 
     var lastError = "Semua API key sibuk atau gagal terhubung."
     var lastRetryable = true
@@ -222,14 +217,6 @@ internal suspend fun GeminiEngine.streamSingleRound(
                     lastError = parsedMsg
 
                     if (resp.code == 400) {
-                        if (wantsThinking && errText.contains("thinking", ignoreCase = true)) {
-                            when (currentThinking) {
-                                ThinkingLevel.OFF -> currentThinking = ThinkingLevel.MINIMAL
-                                ThinkingLevel.MINIMAL -> currentThinking = ThinkingLevel.LOW
-                                else -> wantsThinking = false
-                            }
-                            return@executeCancellable RoundOutcome.RetryNow
-                        }
                         if ((useSearch || useUrl) && Regex("url_?context|google_?search|tool|combination", RegexOption.IGNORE_CASE).containsMatchIn(errText)) {
                             if (useTools) {
                                 useSearch = false

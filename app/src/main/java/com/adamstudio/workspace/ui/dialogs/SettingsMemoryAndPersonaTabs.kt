@@ -321,28 +321,42 @@ internal fun SettingsPersonaTab(
             checked = draft.enableUrlContext,
             onCheckedChange = { onDraftChange(draft.copy(enableUrlContext = it)) },
         )
-        StudioPremiumSwitchRow(
-            title = "Auto-Fallback saat Overload",
-            subtitle = "Pindah model cadangan jika model utama sedang sibuk",
-            checked = draft.autoFallbackOnOverload,
-            onCheckedChange = { onDraftChange(draft.copy(autoFallbackOnOverload = it)) },
-        )
-        if (draft.autoFallbackOnOverload) {
-            StudioInputField(
-                value = draft.fallbackModel,
-                onValueChange = { onDraftChange(draft.copy(fallbackModel = it)) },
-                label = "Model Fallback",
-                placeholder = ModelCatalog.DEFAULT_FAST_MODEL_ID,
-                leadingIcon = Icons.Filled.Memory,
-                monospace = true,
-                showClearButton = true,
-                helperText = "Dipakai otomatis saat model utama overload atau rate-limit.",
-                accent = colors.emerald,
-            )
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = colors.emerald.copy(alpha = 0.08f),
+            border = BorderStroke(1.dp, colors.emerald.copy(alpha = 0.28f)),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier.padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Bolt,
+                    contentDescription = null,
+                    tint = colors.emerald,
+                    modifier = Modifier.size(18.dp),
+                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Mode Eksekusi Penuh (Zero Auto-Fallback)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.foreground,
+                    )
+                    Text(
+                        text = "Model dan Thinking Level terkunci 100% sesuai pilihanmu—tidak pernah diturunkan atau dialihkan otomatis saat overload atau di sub-agent.",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontSize = 11.5.sp,
+                        color = colors.mutedForeground,
+                    )
+                }
+            }
         }
         StudioPremiumSwitchRow(
-            title = "Tiered Model Routing (Sub-Agent)",
-            subtitle = "Gunakan model khusus untuk eksplorasi repo, worker/reviewer, dan AI compaction",
+            title = "Tiered Model Routing (Opsional)",
+            subtitle = "Nonaktif secara default agar 100% sub-agent & AI compaction memakai model utama dan thinking level penuh pilihanmu",
             checked = draft.enableTieredModelRouting,
             onCheckedChange = { onDraftChange(draft.copy(enableTieredModelRouting = it)) },
         )
@@ -369,12 +383,12 @@ internal fun SettingsPersonaTab(
                 value = draft.tieredFastModel,
                 onValueChange = { onDraftChange(draft.copy(tieredFastModel = it)) },
                 label = "Model Explorer & Compaction (Fast Tier)",
-                placeholder = draft.fallbackModel.ifBlank { ModelCatalog.DEFAULT_FAST_MODEL_ID },
+                placeholder = ModelCatalog.DEFAULT_FAST_MODEL_ID,
                 leadingIcon = Icons.Filled.Bolt,
                 monospace = true,
                 showClearButton = true,
                 inputTestTag = "settings_tiered_fast_model_input",
-                helperText = "Aktif: $effectiveFast (kosongkan untuk otomatis ikuti Model Fallback).",
+                helperText = "Aktif: $effectiveFast (Thinking Level tetap mengikuti pengaturan utama).",
                 accent = colors.emerald,
             )
             StudioInputField(

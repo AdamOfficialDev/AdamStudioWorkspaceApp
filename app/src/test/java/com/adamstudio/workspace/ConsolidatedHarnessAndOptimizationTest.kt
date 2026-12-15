@@ -478,7 +478,7 @@ class ConsolidatedHarnessAndOptimizationTest {
             ?.optJSONObject("thinkingConfig")
             ?.optString("thinkingLevel")
             .orEmpty()
-        assertEquals("code_explorer tiered fast tier should never drop to LOW when user uses HIGH", "MEDIUM", explorerThinking)
+        assertEquals("code_explorer must preserve exact user HIGH thinking level with zero downgrade", "HIGH", explorerThinking)
     }
 
     @Test

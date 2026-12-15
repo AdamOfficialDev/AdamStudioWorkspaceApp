@@ -349,7 +349,7 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
     } else {
         ModelCatalog.HarnessModelTask.SUBAGENT_REVIEW
     }
-    var activeModel = ModelCatalog.resolveTieredModel(
+    val activeModel = ModelCatalog.resolveTieredModel(
         primaryModel = preferredModel.ifBlank { ModelCatalog.DEFAULT_MODEL_ID },
         task = routingTask,
         geminiBaseUrl = settings.geminiBaseUrl,
@@ -360,16 +360,7 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
     )
     var roundsUsed = 0
     var lastError: String? = null
-    val userThinking = settings.thinkingLevel
-    val desiredRoleThinking = when {
-        userThinking == ThinkingLevel.OFF ||
-            userThinking == ThinkingLevel.MINIMAL ||
-            userThinking == ThinkingLevel.LOW -> userThinking
-        normRole in setOf("worker_implementer", "architect_planner", "security_auditor", "qa_reviewer") ->
-            userThinking
-        settings.enableTieredModelRouting -> ThinkingLevel.MEDIUM
-        else -> userThinking
-    }
+    val desiredRoleThinking = settings.thinkingLevel
 
     val silentCallbacks = object : GeminiStreamCallbacks {
         override fun onDelta(text: String) {
@@ -404,8 +395,9 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
             toolTurnIndexPairs = toolTurnIndexPairs,
             systemInstruction = subSystemPrompt,
             keepRecentToolRounds = 4,
+            keepRecentInlineDataRounds = 3,
             keepRecentCodeReadRounds = 6,
-            maxContextTokensBudget = 120_000,
+            maxContextTokensBudget = 240_000,
         )
 
         val allowToolsThisRound = round < boundedMaxRounds && declarations.length() > 0
@@ -433,14 +425,14 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
             apiKeys = apiKeys,
             contents = workingContents,
             systemInstruction = subSystemPrompt,
-            maxOutputTokens = minOf(settings.maxOutputTokens, 16384),
+            maxOutputTokens = settings.maxOutputTokens,
             includeThoughts = false,
             thinkingLevel = effectiveThinking,
             functionDeclarations = if (allowToolsThisRound) declarations else null,
             enableGoogleSearch = false,
             enableUrlContext = false,
-            autoFallback = settings.autoFallbackOnOverload,
-            fallbackModel = settings.fallbackModel,
+            autoFallback = false,
+            fallbackModel = "",
             geminiBaseUrl = settings.geminiBaseUrl,
             callbacks = silentCallbacks,
         )
@@ -449,7 +441,6 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
             lastError = result.errorMessage ?: "Sub-agent stream gagal"
             break
         }
-        activeModel = result.usedModel
 
         if (result.functionCalls.isEmpty() || !allowToolsThisRound) {
             lastCleanRoundReport = roundDeltaBuffer.toString().trim()

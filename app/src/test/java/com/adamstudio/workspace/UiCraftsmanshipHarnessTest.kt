@@ -37,6 +37,7 @@ import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.json.JSONArray
 import org.json.JSONObject
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -98,7 +99,9 @@ class UiCraftsmanshipHarnessTest {
         assertTrue(tailwindCfg.contains("enter: 'enter 200ms"))
         assertTrue(tailwindCfg.contains("boxShadow"))
         assertTrue(tailwindCfg.contains("display:"))
-        org.junit.Assert.assertEquals(24576, com.adamstudio.workspace.data.model.AppSettings().maxOutputTokens)
+        org.junit.Assert.assertEquals(65536, AppSettings().maxOutputTokens)
+        assertFalse(AppSettings().autoFallbackOnOverload)
+        assertFalse(AppSettings().enableTieredModelRouting)
         assertTrue(reactWs.files.containsKey("src/components/ui/Button.tsx"))
         assertTrue(reactWs.files.containsKey("src/components/ui/Card.tsx"))
         assertTrue(reactWs.files.containsKey("src/components/ui/Badge.tsx"))
@@ -808,5 +811,242 @@ class UiCraftsmanshipHarnessTest {
         )
         assertFalse(trackerGradAllowed.visualIssuesPendingInRun)
         assertTrue(trackerGradAllowed.browserQaPassedInRun)
+    }
+
+    @Test
+    fun zeroFallbackAndFullCapacityUnlock_enforcedAcrossEngineSubAgentsAndDaytona() = runBlocking {
+        // 1. Main stream never switches to fallbackModel even on HTTP 429 and even if autoFallbackOnOverload=true in stale JSON
+        val mainModelsHit = mutableListOf<String>()
+        val mainHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                mainModelsHit.add(req.url.encodedPath)
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(429)
+                    .message("Too Many Requests")
+                    .body("""{"error":{"message":"Quota exceeded for gemini-4-hydrogen"}}""".toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+        val mainEngine = GeminiEngine(
+            keyPoolManager = KeyPoolCooldownManager({ null }, {}, mainHttp),
+            gitHubClient = GitHubClient(mainHttp),
+            daytonaClient = DaytonaClient(mainHttp),
+            streamClient = mainHttp,
+            quickClient = mainHttp,
+        )
+        var mainError: String? = null
+        mainEngine.runChatStream(
+            model = "gemini-4-hydrogen",
+            messages = listOf(ChatMessage(id = "u1", role = "user", content = "Halo")),
+            settings = AppSettings(
+                apiKey = "AIzaMockKey1",
+                demoMode = false,
+                autoFallbackOnOverload = true,
+                fallbackModel = "gemini-3.8-flash",
+                thinkingLevel = com.adamstudio.workspace.data.model.ThinkingLevel.HIGH,
+            ),
+            builderMode = BuilderMode.CHAT,
+            workspaceInitial = null,
+            githubProject = null,
+            sessionSystemInstruction = null,
+            continueFrom = null,
+            callbacks = object : GeminiStreamCallbacks {
+                override fun onDelta(text: String) {}
+                override fun onThought(text: String) {}
+                override fun onStatus(message: String) {}
+                override fun onToolEvent(event: ToolTraceItem) {}
+                override fun onClarification(clarification: EmergentClarification) {}
+                override fun onPlan(plan: EmergentPlan) {}
+                override fun onWorkspaceChanged(workspace: VirtualWorkspace) {}
+                override fun onGrounding(grounding: GroundingMetadataInfo) {}
+                override fun onUsage(usage: TokenUsage) {}
+                override fun onFinish(usedModel: String, finishReason: String?) {}
+                override fun onError(message: String, retryable: Boolean) { mainError = message }
+            },
+        )
+        assertTrue(mainError?.isNotBlank() == true)
+        assertTrue("Every main stream attempt must stay strictly on gemini-4-hydrogen", mainModelsHit.isNotEmpty() && mainModelsHit.all { it.contains("gemini-4-hydrogen") })
+        assertFalse("Must never silently fall back to gemini-3.8-flash", mainModelsHit.any { it.contains("gemini-3.8-flash") })
+
+        // 2. streamSingleRound must never strip thinkingConfig or downgrade thinkingLevel on HTTP 400
+        val thinkingPayloads = mutableListOf<JSONObject>()
+        val thinking400Http = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val buf = okio.Buffer()
+                req.body?.writeTo(buf)
+                thinkingPayloads.add(JSONObject(buf.readUtf8()))
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(400)
+                    .message("Bad Request")
+                    .body("""{"error":{"message":"Invalid thinking config for model"}}""".toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+        val thinkingEngine = GeminiEngine(
+            keyPoolManager = KeyPoolCooldownManager({ null }, {}, thinking400Http),
+            gitHubClient = GitHubClient(thinking400Http),
+            daytonaClient = DaytonaClient(thinking400Http),
+            streamClient = thinking400Http,
+            quickClient = thinking400Http,
+        )
+        val noOpCb = object : GeminiStreamCallbacks {
+            override fun onDelta(text: String) {}
+            override fun onThought(text: String) {}
+            override fun onStatus(message: String) {}
+            override fun onToolEvent(event: ToolTraceItem) {}
+            override fun onClarification(clarification: EmergentClarification) {}
+            override fun onPlan(plan: EmergentPlan) {}
+            override fun onWorkspaceChanged(workspace: VirtualWorkspace) {}
+            override fun onGrounding(grounding: GroundingMetadataInfo) {}
+            override fun onUsage(usage: TokenUsage) {}
+            override fun onFinish(usedModel: String, finishReason: String?) {}
+            override fun onError(message: String, retryable: Boolean) {}
+        }
+        // Exercise via runChatStream so streamSingleRound 400 path runs end-to-end
+        var err400: String? = null
+        thinkingEngine.runChatStream(
+            model = "gemini-4-hydrogen",
+            messages = listOf(ChatMessage(id = "u2", role = "user", content = "Tes thinking")),
+            settings = AppSettings(
+                apiKey = "AIzaMockKey2",
+                demoMode = false,
+                thinkingLevel = com.adamstudio.workspace.data.model.ThinkingLevel.HIGH,
+            ),
+            builderMode = BuilderMode.CHAT,
+            workspaceInitial = null,
+            githubProject = null,
+            sessionSystemInstruction = null,
+            continueFrom = null,
+            callbacks = object : GeminiStreamCallbacks by noOpCb {
+                override fun onError(message: String, retryable: Boolean) { err400 = message }
+            },
+        )
+        assertTrue(err400?.contains("thinking", ignoreCase = true) == true)
+        assertEquals(1, thinkingPayloads.size)
+        assertEquals(
+            "HIGH",
+            thinkingPayloads.first().getJSONObject("generationConfig").getJSONObject("thinkingConfig").getString("thinkingLevel"),
+        )
+
+        // 3. Sub-agents (including code_explorer) keep exact primary model, HIGH thinking level, and full 65536 maxOutputTokens
+        var capturedSubPath = ""
+        var capturedSubBody = JSONObject()
+        val subHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                capturedSubPath = req.url.encodedPath
+                val buf = okio.Buffer()
+                req.body?.writeTo(buf)
+                capturedSubBody = JSONObject(buf.readUtf8())
+                val sse = "data: " + JSONObject().put(
+                    "candidates",
+                    JSONArray().put(
+                        JSONObject().put(
+                            "content",
+                            JSONObject().put("parts", JSONArray().put(JSONObject().put("text", "OK"))),
+                        ).put("finishReason", "STOP"),
+                    ),
+                ).toString() + "\n\n"
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(sse.toResponseBody("text/event-stream".toMediaType()))
+                    .build()
+            }
+            .build()
+        val subEngine = GeminiEngine(
+            keyPoolManager = KeyPoolCooldownManager({ null }, {}, subHttp),
+            gitHubClient = GitHubClient(subHttp),
+            daytonaClient = DaytonaClient(subHttp),
+            streamClient = subHttp,
+            quickClient = subHttp,
+        )
+        val exploreRes = subEngine.runIsolatedSubAgent(
+            role = "code_explorer",
+            goal = "Inspect architecture",
+            scopePaths = emptyList(),
+            maxRounds = 2,
+            preferredModel = "gemini-4-hydrogen",
+            workspace = WorkspaceEngine.createEmptyWorkspace(),
+            githubProject = null,
+            attachmentFiles = emptyMap(),
+            settings = AppSettings(
+                apiKey = "AIzaMockSub",
+                thinkingLevel = com.adamstudio.workspace.data.model.ThinkingLevel.HIGH,
+                maxOutputTokens = 65536,
+            ),
+            latestUserPrompt = "Inspect",
+            onUsage = {},
+            onStatus = {},
+        )
+        assertTrue(exploreRes.ok)
+        assertTrue("code_explorer must stay on primary model gemini-4-hydrogen by default", capturedSubPath.contains("gemini-4-hydrogen"))
+        val subGenCfg = capturedSubBody.getJSONObject("generationConfig")
+        org.junit.Assert.assertEquals(65536, subGenCfg.getInt("maxOutputTokens"))
+        org.junit.Assert.assertEquals("HIGH", subGenCfg.getJSONObject("thinkingConfig").getString("thinkingLevel"))
+
+        // 4. Daytona scaffolder parity: injects Space Grotesk + Plus Jakarta Sans + JetBrains Mono, manualChunks, and src/components/ui kit
+        val capturedScripts = mutableListOf<String>()
+        val dtHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                val bodyStr = when {
+                    req.method == "GET" && path == "/api/sandbox/sb-parity/toolbox-proxy-url" ->
+                        """{"url":"https://proxy.daytona.local/toolbox"}"""
+                    path.endsWith("/process/execute") -> {
+                        val buf = okio.Buffer()
+                        req.body?.writeTo(buf)
+                        val cmd = JSONObject(buf.readUtf8()).optString("command")
+                        capturedScripts.add(cmd)
+                        JSONObject().put("exitCode", 0).put("result", "ok").toString()
+                    }
+                    else -> """{"id":"sb-parity","state":"started"}"""
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(bodyStr.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+        val dtClient = DaytonaClient(dtHttp)
+        val dtRes = dtClient.initTemplateInSandbox(
+            sandboxId = "sb-parity",
+            projectId = "proj-parity",
+            template = "vite-react-ts",
+            projectTitle = "Flagship Parity Test",
+            port = 5173,
+            installDeps = false,
+            apiKey = "dt_mock_parity",
+        )
+        assertTrue(dtRes.ok)
+        val initCmd = capturedScripts.firstOrNull { it.contains("create-vite@5.5.5") }.orEmpty()
+        assertTrue(initCmd.contains("src/lib src/components/ui"))
+        // Decode embedded base64 payloads inside the init command to verify fonts, manualChunks, and UI kit
+        val b64Tokens = Regex("'([A-Za-z0-9+/=]{24,})'").findAll(initCmd).mapNotNull { m ->
+            runCatching {
+                String(java.util.Base64.getDecoder().decode(m.groupValues[1]), java.nio.charset.StandardCharsets.UTF_8)
+            }.getOrNull()
+        }.toList()
+        assertTrue("Daytona index.html must load Space Grotesk + JetBrains Mono + Plus Jakarta Sans", b64Tokens.any {
+            it.contains("Space+Grotesk") && it.contains("JetBrains+Mono") && it.contains("Plus+Jakarta+Sans")
+        })
+        assertTrue("Daytona vite.config.ts must include manualChunks code-splitting", b64Tokens.any {
+            it.contains("manualChunks") && it.contains("chunkSizeWarningLimit")
+        })
+        assertTrue("Daytona template must materialize Select.tsx UI primitive", b64Tokens.any {
+            it.contains("role=\"listbox\"")
+        })
     }
 }
