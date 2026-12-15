@@ -656,7 +656,7 @@ $JS_ACQUIRE_WARM_BROWSER
         }
       }
 
-      const metrics = await page.evaluate(() => {
+      const metrics = await page.evaluate((allowGradients) => {
         const docEl = document.documentElement;
         const body = document.body;
         const root = document.getElementById('root') || document.getElementById('app') || body;
@@ -868,7 +868,7 @@ $JS_ACQUIRE_WARM_BROWSER
           hasCustomScrollbar: wcag.hasCustomScrollbar !== false,
           domAuditWarnings,
         };
-      });
+      }, allowGradients);
 
       let captureMode = 'viewport';
       let buf;

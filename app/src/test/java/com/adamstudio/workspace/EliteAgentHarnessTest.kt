@@ -562,6 +562,20 @@ class EliteAgentHarnessTest {
         assertTrue(heavyBundle.budgetExceeded)
         assertTrue(heavyBundle.warnings.any { it.contains("800 KB") })
         assertTrue(heavyBundle.warnings.any { it.contains("WebP") })
+
+        val splitVendorBundle = WorkspaceToolHelpers.parseProductionBundleStats(
+            """__ADAM_BUNDLE_STATS__{"available":true,"totalJsKb":760.0,"largestJsChunk":"assets/motion-vendor-abc123.js","largestJsKb":420.0,"totalCssKb":28.0,"assetCount":7,"heavyAssets":[]}__ADAM_BUNDLE_STATS_END__""",
+        )
+        assertTrue(splitVendorBundle.available)
+        assertFalse(splitVendorBundle.budgetExceeded)
+        assertTrue(splitVendorBundle.warnings.isEmpty())
+
+        val heavyEntryBundle = WorkspaceToolHelpers.parseProductionBundleStats(
+            """__ADAM_BUNDLE_STATS__{"available":true,"totalJsKb":520.0,"largestJsChunk":"assets/index-abc123.js","largestJsKb":480.0,"totalCssKb":24.0,"assetCount":5,"heavyAssets":[]}__ADAM_BUNDLE_STATS_END__""",
+        )
+        assertTrue(heavyEntryBundle.available)
+        assertTrue(heavyEntryBundle.budgetExceeded)
+        assertTrue(heavyEntryBundle.warnings.any { it.contains("450 KB") })
     }
 
     @Test

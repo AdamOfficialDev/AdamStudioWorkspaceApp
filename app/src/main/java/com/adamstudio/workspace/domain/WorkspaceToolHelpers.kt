@@ -1185,15 +1185,19 @@ object WorkspaceToolHelpers {
         }
         val warnings = mutableListOf<String>()
         var budgetExceeded = false
+        val isSplitVendorOrLazyChunk = Regex(
+            """(^|/)(?:vendor|.*-vendor|chunk-|lazy-|recharts|motion|framer|radix|charts|three|editor|table|icons)[^/]*\.js$""",
+            RegexOption.IGNORE_CASE,
+        ).containsMatchIn(largestJsChunk)
         if (largestJsKb > 800.0) {
             budgetExceeded = true
             warnings.add(
-                "Chunk JS utama '$largestJsChunk' sangat besar (${String.format(java.util.Locale.US, "%.1f", largestJsKb)} KB > 800 KB) — pecah dengan React.lazy() / code-splitting agar FCP & LCP cepat.",
+                "Chunk JS '$largestJsChunk' sangat besar (${String.format(java.util.Locale.US, "%.1f", largestJsKb)} KB > 800 KB) — pecah lagi dengan React.lazy() / dynamic import() agar initial load & LCP tetap instan.",
             )
-        } else if (largestJsKb > 350.0) {
+        } else if (!isSplitVendorOrLazyChunk && largestJsKb > 450.0) {
             budgetExceeded = true
             warnings.add(
-                "Chunk JS '$largestJsChunk' (${String.format(java.util.Locale.US, "%.1f", largestJsKb)} KB) melebihi target budget 350 KB — pertimbangkan lazy-loading rute/komponen berat.",
+                "Initial/entry JS '$largestJsChunk' (${String.format(java.util.Locale.US, "%.1f", largestJsKb)} KB) melebihi target initial budget 450 KB — pisahkan fitur/halaman berat dengan React.lazy() agar first paint tetap kilat.",
             )
         }
         if (heavyAssets.isNotEmpty()) {

@@ -277,4 +277,35 @@ class SmartScreenshotTest {
         assertEquals(2, cap.discoveredSections.size)
         assertTrue(cap.discoveredSections[1].contains("Section A"))
     }
+
+    @Test
+    fun buildSmartScreenshotRunnerJs_passesAllowGradientsIntoBrowserEvaluateContext() {
+        val runnerFalse = buildSmartScreenshotRunnerJs(
+            targetUrl = "http://127.0.0.1:5173/",
+            vpJson = """["desktop"]""",
+            captureScope = "auto",
+            selector = null,
+            textTarget = null,
+            scrollPercent = null,
+            actionsJson = "[]",
+            allowGradients = false,
+        )
+        assertTrue(runnerFalse.contains("const allowGradients = false;"))
+        assertTrue(runnerFalse.contains("await page.evaluate((allowGradients) => {"))
+        assertTrue(runnerFalse.contains("}, allowGradients);"))
+
+        val runnerTrue = buildSmartScreenshotRunnerJs(
+            targetUrl = "http://127.0.0.1:5173/",
+            vpJson = """["desktop"]""",
+            captureScope = "auto",
+            selector = null,
+            textTarget = null,
+            scrollPercent = null,
+            actionsJson = "[]",
+            allowGradients = true,
+        )
+        assertTrue(runnerTrue.contains("const allowGradients = true;"))
+        assertTrue(runnerTrue.contains("await page.evaluate((allowGradients) => {"))
+        assertTrue(runnerTrue.contains("}, allowGradients);"))
+    }
 }

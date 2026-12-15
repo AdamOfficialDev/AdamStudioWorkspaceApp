@@ -958,6 +958,7 @@ export default defineConfig({
     },
   },
   build: {
+    chunkSizeWarningLimit: 850,
     rollupOptions: {
       output: {
         manualChunks(id) {
@@ -968,11 +969,20 @@ export default defineConfig({
           if (id.includes('/node_modules/framer-motion/') || id.includes('/node_modules/motion/')) {
             return 'motion-vendor';
           }
-          if (id.includes('/node_modules/recharts/') || id.includes('/node_modules/d3-')) {
+          if (id.includes('/node_modules/recharts/') || id.includes('/node_modules/d3-') || id.includes('/node_modules/echarts/')) {
             return 'charts-vendor';
           }
-          if (id.includes('/node_modules/@radix-ui/')) {
-            return 'radix-vendor';
+          if (id.includes('/node_modules/@radix-ui/') || id.includes('/node_modules/cmdk/') || id.includes('/node_modules/vaul/') || id.includes('/node_modules/sonner/')) {
+            return 'ui-vendor';
+          }
+          if (id.includes('/node_modules/@tanstack/')) {
+            return 'table-vendor';
+          }
+          if (id.includes('/node_modules/embla-carousel') || id.includes('/node_modules/@dnd-kit/') || id.includes('/node_modules/lenis/')) {
+            return 'interaction-vendor';
+          }
+          if (id.includes('/node_modules/three/') || id.includes('/node_modules/@react-three/')) {
+            return 'three-vendor';
           }
           if (id.includes('/node_modules/lucide-react/')) {
             return 'icons-vendor';

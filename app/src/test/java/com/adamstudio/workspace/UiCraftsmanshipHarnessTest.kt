@@ -481,6 +481,9 @@ class UiCraftsmanshipHarnessTest {
         val daytonaDecls = buildDaytonaDeclarations()
         val installPkgDecl = daytonaDecls.first { it.optString("name") == "sandbox_install_packages" }
         assertTrue(installPkgDecl.optString("description").contains("tanpa whitelist kaku"))
+        assertTrue(installPkgDecl.optString("description").contains("DIHARUSKAN"))
+        assertTrue(capturedEmergentSystem.contains("ZERO-SHOT ANTI-TEMPLATE MANIFESTO"))
+        assertTrue(capturedEmergentSystem.contains("ZERO WHITELIST & ZERO BLACKLIST"))
         val ssDecl = daytonaDecls.first { it.optString("name") == "sandbox_capture_screenshot" }
         assertTrue(ssDecl.optString("description").contains("kritik estetika & UX perfeksionis"))
 
