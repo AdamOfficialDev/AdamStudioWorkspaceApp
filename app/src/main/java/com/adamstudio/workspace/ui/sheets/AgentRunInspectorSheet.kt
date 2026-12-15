@@ -364,7 +364,7 @@ fun AgentRunInspectorSheet(
                                         .testTag("run_inspector_open_ide_button"),
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                                     ) {
@@ -379,6 +379,8 @@ fun AgentRunInspectorSheet(
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.SemiBold,
                                             color = colors.emerald,
+                                            maxLines = 1,
+                                            softWrap = false,
                                         )
                                     }
                                 }
@@ -396,7 +398,7 @@ fun AgentRunInspectorSheet(
                                         .testTag("run_inspector_stop_button"),
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                                     ) {
@@ -411,6 +413,8 @@ fun AgentRunInspectorSheet(
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.SemiBold,
                                             color = colors.destructive,
+                                            maxLines = 1,
+                                            softWrap = false,
                                         )
                                     }
                                 }
@@ -1379,12 +1383,16 @@ private fun InspectorThinkingTab(
                         horizontalArrangement = Arrangement.spacedBy(7.dp),
                         modifier = Modifier.weight(1f),
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.Psychology,
-                            contentDescription = null,
-                            tint = colors.primary,
-                            modifier = Modifier.size(16.dp),
-                        )
+                        if (isStreaming) {
+                            PulsingStatusDot(color = colors.primary, active = true, size = 7.dp)
+                        } else {
+                            Icon(
+                                imageVector = Icons.Filled.Psychology,
+                                contentDescription = null,
+                                tint = colors.primary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
                         Text(
                             text = if (isStreaming) "Reasoning Berlangsung…" else "Reasoning Lengkap",
                             style = MaterialTheme.typography.labelLarge,
@@ -1392,6 +1400,7 @@ private fun InspectorThinkingTab(
                             color = colors.foreground,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
                         BackgroundMetricBadge(
                             text = "$wordCount kata",

@@ -54,6 +54,7 @@ object WorkspaceSelfReviewEngine {
     fun analyze(
         ws: VirtualWorkspace,
         vmBuildPassed: Boolean = false,
+        allowGradients: Boolean = false,
     ): SelfReviewReport {
         val files = ws.files
         if (files.isEmpty()) {
@@ -81,6 +82,7 @@ object WorkspaceSelfReviewEngine {
         val (rawStaticOk, staticMap) = WorkspaceToolHelpers.verifyWorkspaceProject(
             files = files,
             extraKnownPaths = ws.vmFileTree,
+            allowGradients = allowGradients,
         )
         val rawStaticIssues = (staticMap["issues"] as? List<*>)?.mapNotNull { it?.toString()?.takeIf(String::isNotBlank) }.orEmpty()
         val rawStaticWarnings = (staticMap["warnings"] as? List<*>)?.mapNotNull { it?.toString()?.takeIf(String::isNotBlank) }.orEmpty()
@@ -358,6 +360,14 @@ object WorkspaceSelfReviewEngine {
             ) {
                 suggestions.add("CSS memakai `overflow-x: hidden` bersama komponen `sticky` — ganti ke `overflow-x: clip` agar `position: sticky` berfungsi.")
                 score -= 2
+            }
+            if (!allowGradients) {
+                val gradientHits = WorkspaceToolHelpers.uiGradientUsageRegex.findAll(allUiCorpus).count() +
+                    WorkspaceToolHelpers.uiGradientUsageRegex.findAll(cssCorpus).count()
+                if (gradientHits > 0) {
+                    suggestions.add("Terdeteksi $gradientHits penggunaan warna gradasi/gradient — gunakan palet warna solid modern yang bersih tanpa gradasi (kecuali diminta user).")
+                    score -= 3
+                }
             }
         }
 

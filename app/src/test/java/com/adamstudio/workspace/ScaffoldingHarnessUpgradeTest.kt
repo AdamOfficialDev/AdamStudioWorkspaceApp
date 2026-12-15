@@ -438,4 +438,34 @@ class ScaffoldingHarnessUpgradeTest {
         assertFalse(finished)
         assertTrue(errorMsg?.contains("DAYTONA_API_KEY") == true)
     }
+
+    @Test
+    fun daytonaInitTemplate_usesRelativeStageNameAndNodeCopyWithoutCpRn() = runBlocking {
+        val capturedCommands = mutableListOf<String>()
+        val client = DaytonaClient(
+            mockDaytonaHttp(
+                execExitCode = 0,
+                execOutput = "__ADAM_INIT_OK__ package.json\n",
+                capturedCommands = capturedCommands,
+            ),
+        )
+        val res = client.initTemplateInSandbox(
+            sandboxId = "sb-test",
+            projectId = "proj-1",
+            template = "vite-react-ts",
+            projectTitle = "PineScript Studio AI",
+            port = 5173,
+            extraDependencies = emptyList(),
+            installDeps = false,
+            overwrite = false,
+            apiKey = "dt_mock_test",
+        )
+        assertTrue("Expected Daytona initTemplateInSandbox to succeed: ${res.message}", res.ok)
+        val scaffoldCmd = capturedCommands.firstOrNull { it.contains("create-vite@5.5.5") }.orEmpty()
+        assertTrue("Expected create-vite command to be captured", scaffoldCmd.isNotBlank())
+        assertTrue("Expected STAGE_NAME relative target inside STAGE_PARENT", scaffoldCmd.contains("STAGE_NAME=\"adam-stage-"))
+        assertTrue("Expected create-vite invoked with relative \"\$STAGE_NAME\"", scaffoldCmd.contains("create-vite@5.5.5 \"\$STAGE_NAME\""))
+        assertFalse("Must not use GNU-only cp -rn flag", scaffoldCmd.contains("cp -rn"))
+        assertTrue("Expected portable Node CommonJS no-clobber copy", scaffoldCmd.contains("node --input-type=commonjs"))
+    }
 }

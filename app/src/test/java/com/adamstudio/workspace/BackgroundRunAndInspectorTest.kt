@@ -522,6 +522,15 @@ class BackgroundRunAndInspectorTest {
         composeTestRule.onNodeWithTag("run_inspector_tools_content").assertIsDisplayed()
         composeTestRule.onNodeWithTag("tool_diff_toggle_ev-diff").assertIsDisplayed()
 
+        // Live badge on Reasoning tab must stay compact & single-line (no vertical letter wrapping like L/i/v/e)
+        val liveBadgeNode = composeTestRule.onNodeWithText("Live", useUnmergedTree = true)
+        liveBadgeNode.assertIsDisplayed()
+        val liveSize = liveBadgeNode.fetchSemanticsNode().size
+        assertTrue(
+            "Expected single-line Live badge height <= 72px (24dp at xxhdpi), got ${liveSize.width}x${liveSize.height}",
+            liveSize.height in 1..72 && liveSize.width > 0,
+        )
+
         // Switch to Reasoning tab -> complete thought rendered
         composeTestRule.onNodeWithTag("run_inspector_tab_thinking").performClick()
         composeTestRule.waitForIdle()

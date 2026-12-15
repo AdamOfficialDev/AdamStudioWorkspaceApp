@@ -122,8 +122,17 @@ class SmartHarnessMaxUpgradeTest {
             secondaryColor = "#10b981",
         )
         assertTrue(svgLogo.contains("<svg"))
-        assertTrue(svgLogo.contains("linearGradient"))
+        assertFalse(svgLogo.contains("linearGradient"))
         assertTrue(svgLogo.contains("DK"))
+        val svgLogoGrad = WebAssetGenerator.buildBespokeSvg(
+            kind = "logo",
+            prompt = "Minimalist fintech wallet mark with gradient",
+            title = "Dompet Ku",
+            primaryColor = "#0284c7",
+            secondaryColor = "#10b981",
+            allowGradients = true,
+        )
+        assertTrue(svgLogoGrad.contains("linearGradient"))
 
         val svgHero = WebAssetGenerator.buildBespokeSvg(
             kind = "hero",

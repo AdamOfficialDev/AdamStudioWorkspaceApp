@@ -213,11 +213,13 @@ internal suspend fun GeminiEngine.executeWave2HarnessTool(
             val report = WorkspaceSelfReviewEngine.analyze(
                 ws = ws,
                 vmBuildPassed = vmBuildPassed,
+                allowGradients = com.adamstudio.workspace.domain.WorkspaceToolHelpers.isGradientRequestedByUser(latestUserPrompt),
             )
             AgentToolResult(report.ok, report.toJson())
         }
 
         "generate_web_asset" -> {
+            val allowGradients = com.adamstudio.workspace.domain.WorkspaceToolHelpers.isGradientRequestedByUser(latestUserPrompt)
             val kind = args.optString("kind", "illustration").trim().lowercase().ifBlank { "illustration" }
             val prompt = args.optString("prompt", "").trim().ifBlank { latestUserPrompt.take(120) }
             val title = args.optString("title", ws.plan?.title.orEmpty()).trim()
@@ -255,6 +257,7 @@ internal suspend fun GeminiEngine.executeWave2HarnessTool(
                         secondaryColor = secondaryColor,
                         bgColor = bgColor,
                         aspectRatio = aspectRatio,
+                        allowGradients = allowGradients,
                     )
                 }
             } else {
@@ -267,6 +270,7 @@ internal suspend fun GeminiEngine.executeWave2HarnessTool(
                     secondaryColor = secondaryColor,
                     bgColor = bgColor,
                     aspectRatio = aspectRatio,
+                    allowGradients = allowGradients,
                 )
             }
 

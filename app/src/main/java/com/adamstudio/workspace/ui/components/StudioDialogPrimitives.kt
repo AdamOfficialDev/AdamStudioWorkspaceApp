@@ -404,12 +404,19 @@ fun StudioSegmentedTabBar(
                     label = "seg_tab_fg",
                 )
 
+                val tabWeight = if (evenly) {
+                    1f + if (tab.label.length >= 8 && !tab.badge.isNullOrBlank()) 0.22f else 0f
+                } else {
+                    1f
+                }
+
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = bg,
                     border = if (selected) BorderStroke(1.dp, border) else null,
                     modifier = Modifier
-                        .let { if (evenly) it.weight(1f) else it }
+                        .let { if (evenly) it.weight(tabWeight) else it }
+                        .heightIn(min = 36.dp)
                         .scale(scale)
                         .clip(RoundedCornerShape(12.dp))
                         .clickable(
@@ -444,6 +451,7 @@ fun StudioSegmentedTabBar(
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                 color = fg,
                                 maxLines = 1,
+                                softWrap = false,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Box(
@@ -460,16 +468,16 @@ fun StudioSegmentedTabBar(
                         Row(
                             modifier = Modifier
                                 .let { if (evenly) it.fillMaxWidth() else it }
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                .padding(horizontal = if (evenly) 6.dp else 10.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
                         ) {
                             if (tab.icon != null) {
                                 Icon(
                                     imageVector = tab.icon,
                                     contentDescription = null,
                                     tint = if (selected) accent else colors.mutedForeground,
-                                    modifier = Modifier.size(15.dp),
+                                    modifier = Modifier.size(14.dp),
                                 )
                             }
                             Text(
@@ -478,21 +486,42 @@ fun StudioSegmentedTabBar(
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                 color = fg,
                                 maxLines = 1,
+                                softWrap = false,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
                             )
                             if (!tab.badge.isNullOrBlank()) {
+                                val isLiveBadge = tab.badge.equals("Live", ignoreCase = true)
                                 Surface(
                                     shape = RoundedCornerShape(50),
-                                    color = if (selected) accent.copy(alpha = 0.2f) else colors.muted,
+                                    color = when {
+                                        isLiveBadge -> accent.copy(alpha = 0.16f)
+                                        selected -> accent.copy(alpha = 0.2f)
+                                        else -> colors.muted
+                                    },
+                                    border = if (isLiveBadge) BorderStroke(0.8.dp, accent.copy(alpha = 0.42f)) else null,
                                 ) {
-                                    Text(
-                                        text = tab.badge,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontFamily = JetBrainsMonoFontFamily,
-                                        fontSize = 10.sp,
-                                        color = if (selected) accent else colors.mutedForeground,
-                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                                    )
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    ) {
+                                        if (isLiveBadge) {
+                                            PulsingStatusDot(color = accent, active = true, size = 4.5.dp)
+                                        }
+                                        Text(
+                                            text = tab.badge,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            fontSize = if (isLiveBadge) 9.sp else 9.5.sp,
+                                            lineHeight = 11.sp,
+                                            fontWeight = if (isLiveBadge) FontWeight.SemiBold else FontWeight.Medium,
+                                            color = if (selected || isLiveBadge) accent else colors.mutedForeground,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Clip,
+                                        )
+                                    }
                                 }
                             }
                         }

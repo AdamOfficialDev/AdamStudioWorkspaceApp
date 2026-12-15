@@ -38,6 +38,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -54,6 +55,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.adamstudio.workspace.data.model.EmergentClarification
@@ -73,7 +75,12 @@ fun EmergentClarificationCard(
 
     val selectedOptions = remember(clarification.id) { mutableStateMapOf<String, Set<String>>() }
     val customInputs = remember(clarification.id) { mutableStateMapOf<String, String>() }
-    var submittedExpanded by remember(clarification.id) { mutableStateOf(true) }
+    var submittedExpanded by remember(clarification.id) { mutableStateOf(false) }
+    LaunchedEffect(clarification.submitted) {
+        if (clarification.submitted) {
+            submittedExpanded = false
+        }
+    }
 
     val totalQuestions = clarification.questions.size
     val answeredCount = clarification.questions.count { q ->
@@ -227,14 +234,18 @@ fun EmergentClarificationCard(
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = colors.foreground,
+                                maxLines = if (clarification.submitted && !submittedExpanded) 1 else Int.MAX_VALUE,
+                                overflow = TextOverflow.Ellipsis,
                             )
 
-                            clarification.subtitle?.takeIf { it.isNotBlank() }?.let { sub ->
-                                MarkdownInlineText(
-                                    text = sub,
-                                    style = MaterialTheme.typography.bodySmall.copy(lineHeight = 17.sp),
-                                    color = colors.mutedForeground,
-                                )
+                            if (!clarification.submitted || submittedExpanded) {
+                                clarification.subtitle?.takeIf { it.isNotBlank() }?.let { sub ->
+                                    MarkdownInlineText(
+                                        text = sub,
+                                        style = MaterialTheme.typography.bodySmall.copy(lineHeight = 17.sp),
+                                        color = colors.mutedForeground,
+                                    )
+                                }
                             }
                         }
                     }
@@ -373,7 +384,7 @@ fun EmergentClarificationCard(
                     }
 
                     Column(
-                        modifier = Modifier.padding(14.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Row(
@@ -381,7 +392,8 @@ fun EmergentClarificationCard(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
                                 .clickable { submittedExpanded = !submittedExpanded }
-                                .padding(horizontal = 2.dp, vertical = 2.dp),
+                                .testTag("clarification_submitted_toggle")
+                                .padding(horizontal = 2.dp, vertical = 4.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -722,6 +734,7 @@ fun EmergentClarificationCard(
                             text = "Pakai AI",
                             icon = Icons.Filled.AutoAwesome,
                             onClick = {
+                                submittedExpanded = false
                                 onSubmit("Langsung bangun aplikasi dengan semua rekomendasi arsitektur AI terbaikmu.")
                             },
                             tint = colors.foreground,
@@ -733,6 +746,7 @@ fun EmergentClarificationCard(
                             icon = Icons.Filled.RocketLaunch,
                             accent = colors.emerald,
                             onClick = {
+                                submittedExpanded = false
                                 val summary = clarification.questions.joinToString("\n") { q ->
                                     val picked = selectedOptions[q.id].orEmpty().mapNotNull { id ->
                                         q.options.find { it.id == id }?.label

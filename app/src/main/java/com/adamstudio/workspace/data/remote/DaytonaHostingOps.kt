@@ -338,8 +338,8 @@ done
 }
 
 internal const val VM_PATH_BOOTSTRAP =
-    "export PATH=\"/usr/local/bin:\${HOME}/.local/bin:\${PATH}\"; " +
-        "if ! command -v node >/dev/null 2>&1 && [ -s \"\${HOME}/.nvm/nvm.sh\" ]; then . \"\${HOME}/.nvm/nvm.sh\" >/dev/null 2>&1 || true; fi"
+    "export PATH=\"/usr/local/bin:\${HOME}/.local/bin:\${HOME}/.volta/bin:\${HOME}/.fnm/current/bin:\${HOME}/.npm-global/bin:\${PATH}\"; " +
+        "if ! command -v node >/dev/null 2>&1; then for _nvm in \"\${HOME}/.nvm/nvm.sh\" \"/usr/local/nvm/nvm.sh\" \"/root/.nvm/nvm.sh\"; do if [ -s \"\$_nvm\" ]; then . \"\$_nvm\" >/dev/null 2>&1 || true; break; fi; done; fi"
 
 internal suspend fun DaytonaClient.installDependenciesForTopology(
     sandboxId: String,

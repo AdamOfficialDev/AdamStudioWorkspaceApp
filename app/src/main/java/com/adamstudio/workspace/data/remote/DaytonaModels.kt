@@ -176,6 +176,7 @@ data class DaytonaScreenshotCapture(
     val distortedImageCount: Int = 0,
     val smallTapTargetCount: Int = 0,
     val overlapIssueCount: Int = 0,
+    val gradientCount: Int = 0,
 )
 
 data class DaytonaScreenshotResult(

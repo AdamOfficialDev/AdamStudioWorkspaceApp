@@ -168,13 +168,13 @@ internal object GeminiSubAgentRunner {
             listOf(
                 "- Kamu hanya diizinkan menulis/mem-patch file di dalam `scopePaths`: ${cleanScope.joinToString(", ")}.",
                 "- Dilarang memanggil `delegate_subagent` atau mengarang isi kode/baris yang belum dibaca.",
-                "- Khusus modul UI/frontend: patuhi Design Contract, hindari kontrol HTML mentah (`<select>` polos, scrollbar OS default, `window.alert`), gunakan custom popover/listbox + custom thin scrollbar + micro-interaction GPU-friendly (`transform`/`opacity`), responsif 360px–1440px tanpa overflow horizontal, serta 4 state UI (Loading, Empty, Error, Success). Kamu juga bebas memakai `sandbox_install_packages` (jika tersedia) bila komponen butuh library modern (`motion`, `@radix-ui/*`, `recharts`, `sonner`, dll.) agar kualitasnya flagship dan tetap ringan (`React.lazy` bila berat).",
+                "- Khusus modul UI/frontend: patuhi Design Contract, ciptakan UI/UX modern kontemporer dengan warna solid bersih (DILARANG memakai warna gradasi/gradient kecuali diminta user), DILARANG memakai HTML bawaan/mentah browser untuk komponen UI apa pun—SEMUA komponen wajib menggunakan custom component ter-styling penuh (seperti custom popover/listbox) atau UI library modern (`motion`, `@radix-ui/*`, `recharts`, `sonner`, dll., pasang via `sandbox_install_packages` jika tersedia), tambahkan custom thin scrollbar + micro-interaction GPU-friendly (`transform`/`opacity`), responsif 360px–1440px tanpa overflow horizontal, serta 4 state UI (Loading, Empty, Error, Success) dengan bundle tetap ringan (`React.lazy` bila berat).",
                 "- Selesaikan perubahan seefisien mungkin, verifikasi, lalu rangkum file yang diubah beserta hasil verifikasi.",
             )
         } else {
             val uiAuditLine = if (isQaOrArch) {
                 listOf(
-                    "- Untuk file UI/CSS, audit juga apakah ada `<select>` HTML mentah, scrollbar OS default tanpa custom thin scrollbar, animasi layout non-GPU, atau overflow horizontal, pastikan 4 state UI (Loading, Empty, Error, Success) tersedia, serta rekomendasikan library UI/animasi/chart/tabel modern (`motion`, `@radix-ui/*`, `recharts`, `sonner`, `@tanstack/react-table`, dll.) jika masih terlihat standar.",
+                    "- Untuk file UI/CSS, audit juga apakah ada komponen UI yang masih memakai HTML bawaan browser (semua komponen wajib custom component ter-styling penuh atau library UI), apakah ada warna gradasi/gradient yang tidak diminta user (wajib solid colors), apakah scrollbar OS default belum memakai custom thin scrollbar, animasi layout non-GPU, atau overflow horizontal, pastikan 4 state UI (Loading, Empty, Error, Success) tersedia, serta rekomendasikan library UI/animasi/chart/tabel modern (`motion`, `@radix-ui/*`, `recharts`, `sonner`, `@tanstack/react-table`, dll.) jika masih terlihat standar.",
                 )
             } else {
                 emptyList()

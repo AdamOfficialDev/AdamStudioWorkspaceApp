@@ -1325,10 +1325,12 @@ internal suspend fun GeminiEngine.executeAgentTool(
             val checkType = args.optString("checkType", "all").trim().lowercase().ifBlank { "all" }
             val rawSubdir = args.optString("subdir", "").trim()
             val customCmd = args.optString("command", "").trim()
+            val allowGradients = WorkspaceToolHelpers.isGradientRequestedByUser(latestUserPrompt)
             if (checkType == "static") {
                 val report = WorkspaceSelfReviewEngine.analyze(
                     ws = ws,
                     vmBuildPassed = vmBuildPassed,
+                    allowGradients = allowGradients,
                 )
                 return AgentToolResult(report.ok, report.toJson())
             }
@@ -1354,6 +1356,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
             val (staticOk, reportMap) = WorkspaceToolHelpers.verifyWorkspaceProject(
                 files = workingWs.files,
                 extraKnownPaths = workingWs.vmFileTree,
+                allowGradients = allowGradients,
             )
             val reportJson = JSONObject(reportMap)
             val rawStaticIssues = mutableListOf<String>()
@@ -1506,6 +1509,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
             val selfReview = WorkspaceSelfReviewEngine.analyze(
                 ws = workingWs,
                 vmBuildPassed = vmBuildRan && buildCheckPassed,
+                allowGradients = allowGradients,
             )
             reportJson.put("selfReview", selfReview.toJson())
             if (finalOk && selfReview.ok) {
@@ -1646,6 +1650,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
                 settings = settings,
                 qaComparisonGroupOverride = qaComparisonGroupOverride,
                 checkpointStore = checkpointStore,
+                allowGradients = WorkspaceToolHelpers.isGradientRequestedByUser(latestUserPrompt),
                 onWorkspaceUpdate = onWorkspaceUpdate,
                 onScreenshotCaptured = onScreenshotCaptured,
                 onScreenshotCapturedWithMeta = onScreenshotCapturedWithMeta,

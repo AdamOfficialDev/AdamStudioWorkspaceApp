@@ -17,6 +17,7 @@ internal suspend fun DaytonaClient.capturePreviewScreenshotsImpl(
     scrollPercent: Int? = null,
     captureScope: String = "auto",
     actions: List<DaytonaScreenshotAction> = emptyList(),
+    allowGradients: Boolean = false,
     apiKey: String,
     apiUrl: String? = null,
 ): DaytonaScreenshotResult {
@@ -134,6 +135,7 @@ echo "__HOST_MODE__=${'$'}HOST_MODE"
             textTarget = cleanTextTarget,
             scrollPercent = cleanScrollPct,
             actionsJson = actionsJson,
+            allowGradients = allowGradients,
         )
 
         val runnerB64 = toB64(runnerJs)
@@ -235,6 +237,7 @@ echo "__HOST_MODE__=${'$'}HOST_MODE"
                 distortedImageCount = obj.optInt("distortedImageCount", 0),
                 smallTapTargetCount = obj.optInt("smallTapTargetCount", 0),
                 overlapIssueCount = obj.optInt("overlapIssueCount", 0),
+                gradientCount = obj.optInt("gradientCount", 0),
             )
         }
 
@@ -270,10 +273,12 @@ internal fun buildSmartScreenshotRunnerJs(
     textTarget: String?,
     scrollPercent: Int?,
     actionsJson: String,
+    allowGradients: Boolean = false,
 ): String {
     val selectorLiteral = if (selector != null) JSONObject.quote(selector) else "null"
     val textTargetLiteral = if (textTarget != null) JSONObject.quote(textTarget) else "null"
     val scrollPctLiteral = scrollPercent?.toString() ?: "null"
+    val allowGradientsLiteral = if (allowGradients) "true" else "false"
     return """
 const fs = require('fs');
 const path = require('path');
@@ -310,6 +315,7 @@ $JS_ACQUIRE_WARM_BROWSER
   const targetSelector = $selectorLiteral;
   const targetText = $textTargetLiteral;
   const targetScrollPct = $scrollPctLiteral;
+  const allowGradients = $allowGradientsLiteral;
   const actions = $actionsJson;
   const specMap = {
     desktop: { width: 1440, height: 900, isMobile: false, hasTouch: false, deviceScaleFactor: 1 },
@@ -822,7 +828,10 @@ $JS_ACQUIRE_WARM_BROWSER
         if (missingLabelCount > 0) domAuditWarnings.push(missingLabelCount + ' input form tanpa label A11y');
         if (wcag.wcagContrastIssueCount > 0) domAuditWarnings.push(wcag.wcagContrastIssueCount + ' teks kontras WCAG rendah (' + wcag.wcagContrastDetails.join(', ') + ')');
         if (wcag.placeholderTextCount > 0) domAuditWarnings.push(wcag.placeholderTextCount + ' teks placeholder (Lorem/Insert)');
-        if (wcag.rawSelectCount > 0) domAuditWarnings.push(wcag.rawSelectCount + ' kontrol <select> HTML native terdeteksi — ganti ke custom popover dropdown');
+        const totalRawHtmlControls = (wcag.rawSelectCount || 0) + (wcag.rawNativeControlCount || 0);
+        const reportedGradientCount = allowGradients ? 0 : (wcag.gradientCount || 0);
+        if (totalRawHtmlControls > 0) domAuditWarnings.push(totalRawHtmlControls + ' komponen UI HTML bawaan browser terdeteksi — ganti ke custom component atau UI library');
+        if (reportedGradientCount > 0) domAuditWarnings.push(reportedGradientCount + ' elemen memakai warna gradasi — ganti ke warna solid modern');
         if (wcag.hasCustomScrollbar === false) domAuditWarnings.push('Scrollbar OS default terdeteksi — tambahkan custom thin scrollbar di CSS');
         if (domNodeCount > 2200) domAuditWarnings.push('DOM terlalu padat (' + domNodeCount + ' node) — pertimbangkan paginasi/content-visibility: auto');
         if (loadTimeMs > 3500) domAuditWarnings.push('Waktu muat lambat (' + loadTimeMs + 'ms) — periksa bundle/lazy-load');
@@ -854,7 +863,8 @@ $JS_ACQUIRE_WARM_BROWSER
           wcagContrastIssueCount: wcag.wcagContrastIssueCount,
           wcagContrastDetails: wcag.wcagContrastDetails,
           placeholderTextCount: wcag.placeholderTextCount,
-          rawHtmlControlCount: wcag.rawSelectCount || 0,
+          rawHtmlControlCount: totalRawHtmlControls,
+          gradientCount: reportedGradientCount,
           hasCustomScrollbar: wcag.hasCustomScrollbar !== false,
           domAuditWarnings,
         };
@@ -933,6 +943,7 @@ $JS_ACQUIRE_WARM_BROWSER
         wcagContrastDetails: metrics.wcagContrastDetails,
         placeholderTextCount: metrics.placeholderTextCount,
         rawHtmlControlCount: metrics.rawHtmlControlCount,
+        gradientCount: metrics.gradientCount,
         hasCustomScrollbar: metrics.hasCustomScrollbar,
         interactiveProbeNote,
         domAuditWarnings: metrics.domAuditWarnings,

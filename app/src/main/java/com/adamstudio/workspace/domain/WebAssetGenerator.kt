@@ -78,6 +78,7 @@ object WebAssetGenerator {
         secondaryColor: String? = null,
         bgColor: String? = null,
         aspectRatio: String = "16:9",
+        allowGradients: Boolean = false,
     ): String {
         val cleanKind = kind.trim().lowercase().ifBlank { "illustration" }
         val c1 = normalizeHex(primaryColor, "#0EA5E9")
@@ -89,10 +90,10 @@ object WebAssetGenerator {
         val uid = "adam_${(seed % 9000) + 1000}"
 
         return when (cleanKind) {
-            "favicon", "logo", "icon" -> buildEmblemSvg(w, h, c1, c2, bg, safeTitle, extractMonogram(title, prompt), uid, isFavicon = cleanKind == "favicon")
-            "avatar" -> buildAvatarSvg(w, h, c1, c2, bg, safeTitle, uid)
-            "pattern" -> buildPatternSvg(w, h, c1, c2, bg, safeTitle, uid)
-            else -> buildHeroOrIllustrationSvg(w, h, c1, c2, bg, safeTitle, uid, seed)
+            "favicon", "logo", "icon" -> buildEmblemSvg(w, h, c1, c2, bg, safeTitle, extractMonogram(title, prompt), uid, isFavicon = cleanKind == "favicon", allowGradients = allowGradients)
+            "avatar" -> buildAvatarSvg(w, h, c1, c2, bg, safeTitle, uid, allowGradients = allowGradients)
+            "pattern" -> buildPatternSvg(w, h, c1, c2, bg, safeTitle, uid, allowGradients = allowGradients)
+            else -> buildHeroOrIllustrationSvg(w, h, c1, c2, bg, safeTitle, uid, seed, allowGradients = allowGradients)
         }
     }
 
@@ -106,9 +107,22 @@ object WebAssetGenerator {
         monogram: String,
         uid: String,
         isFavicon: Boolean,
+        allowGradients: Boolean,
     ): String {
         val rx = if (isFavicon) 16 else 56
         val fontSize = if (isFavicon) 26 else 96
+        if (!allowGradients) {
+            return """
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 $w $h" width="$w" height="$h" role="img" aria-label="$title">
+  <title>$title</title>
+  <rect x="0" y="0" width="$w" height="$h" rx="$rx" fill="$bg" />
+  <rect x="${w * 0.08}" y="${h * 0.08}" width="${w * 0.84}" height="${h * 0.84}" rx="${rx * 0.82}" fill="$c1" />
+  <rect x="${w * 0.14}" y="${h * 0.14}" width="${w * 0.72}" height="${h * 0.72}" rx="${rx * 0.65}" fill="none" stroke="#FFFFFF" stroke-opacity="0.24" stroke-width="2" />
+  <circle cx="${w * 0.78}" cy="${h * 0.24}" r="${w * 0.07}" fill="$c2" />
+  <text x="50%" y="55%" dominant-baseline="middle" text-anchor="middle" fill="#FFFFFF" font-family="system-ui, -apple-system, sans-serif" font-weight="800" font-size="$fontSize" letter-spacing="-0.03em">${escapeXml(monogram)}</text>
+</svg>
+""".trimIndent() + "\n"
+        }
         return """
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 $w $h" width="$w" height="$h" role="img" aria-label="$title">
   <title>$title</title>
@@ -139,7 +153,27 @@ object WebAssetGenerator {
         bg: String,
         title: String,
         uid: String,
-    ): String = """
+        allowGradients: Boolean,
+    ): String {
+        if (!allowGradients) {
+            return """
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 $w $h" width="$w" height="$h" role="img" aria-label="$title">
+  <title>$title</title>
+  <defs>
+    <clipPath id="${uid}_clip">
+      <circle cx="${w / 2}" cy="${h / 2}" r="${(w * 0.48).toInt()}" />
+    </clipPath>
+  </defs>
+  <circle cx="${w / 2}" cy="${h / 2}" r="${(w * 0.48).toInt()}" fill="$bg" />
+  <g clip-path="url(#${uid}_clip)">
+    <circle cx="${(w * 0.25).toInt()}" cy="${(h * 0.22).toInt()}" r="${(w * 0.45).toInt()}" fill="$c2" fill-opacity="0.18" />
+    <circle cx="${w / 2}" cy="${(h * 0.39).toInt()}" r="${(w * 0.19).toInt()}" fill="$c1" />
+    <path d="M ${(w * 0.18).toInt()} ${(h * 0.96).toInt()} C ${(w * 0.18).toInt()} ${(h * 0.68).toInt()}, ${(w * 0.82).toInt()} ${(h * 0.68).toInt()}, ${(w * 0.82).toInt()} ${(h * 0.96).toInt()} Z" fill="$c1" />
+  </g>
+</svg>
+""".trimIndent() + "\n"
+        }
+        return """
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 $w $h" width="$w" height="$h" role="img" aria-label="$title">
   <title>$title</title>
   <defs>
@@ -159,6 +193,7 @@ object WebAssetGenerator {
   </g>
 </svg>
 """.trimIndent() + "\n"
+    }
 
     private fun buildPatternSvg(
         w: Int,
@@ -168,7 +203,25 @@ object WebAssetGenerator {
         bg: String,
         title: String,
         uid: String,
-    ): String = """
+        allowGradients: Boolean,
+    ): String {
+        if (!allowGradients) {
+            return """
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 $w $h" width="$w" height="$h" role="img" aria-label="$title">
+  <title>$title</title>
+  <defs>
+    <pattern id="${uid}_grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="$c1" stroke-opacity="0.16" stroke-width="1" />
+      <circle cx="0" cy="0" r="1.8" fill="$c2" fill-opacity="0.35" />
+    </pattern>
+  </defs>
+  <rect width="$w" height="$h" fill="$bg" />
+  <rect width="$w" height="$h" fill="url(#${uid}_grid)" />
+  <circle cx="${w / 2}" cy="${h / 2}" r="${(h * 0.32).toInt()}" fill="none" stroke="$c1" stroke-opacity="0.18" stroke-width="1.5" />
+</svg>
+""".trimIndent() + "\n"
+        }
+        return """
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 $w $h" width="$w" height="$h" role="img" aria-label="$title">
   <title>$title</title>
   <defs>
@@ -186,6 +239,7 @@ object WebAssetGenerator {
   <ellipse cx="${w / 2}" cy="${h / 2}" rx="${(w * 0.42).toInt()}" ry="${(h * 0.38).toInt()}" fill="url(#${uid}_fade)" />
 </svg>
 """.trimIndent() + "\n"
+    }
 
     private fun buildHeroOrIllustrationSvg(
         w: Int,
@@ -196,10 +250,41 @@ object WebAssetGenerator {
         title: String,
         uid: String,
         seed: Int,
+        allowGradients: Boolean,
     ): String {
         val bar1 = 42 + (seed % 34)
         val bar2 = 58 + ((seed / 3) % 30)
         val bar3 = 36 + ((seed / 7) % 48)
+        if (!allowGradients) {
+            return """
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 $w $h" width="$w" height="$h" role="img" aria-label="$title">
+  <title>$title</title>
+  <defs>
+    <pattern id="${uid}_dots" width="28" height="28" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.2" fill="#94A3B8" fill-opacity="0.2" />
+    </pattern>
+  </defs>
+  <rect width="$w" height="$h" rx="24" fill="$bg" />
+  <rect width="$w" height="$h" rx="24" fill="url(#${uid}_dots)" />
+  <circle cx="${(w * 0.20).toInt()}" cy="${(h * 0.24).toInt()}" r="${(h * 0.28).toInt()}" fill="$c1" fill-opacity="0.09" />
+  <circle cx="${(w * 0.82).toInt()}" cy="${(h * 0.74).toInt()}" r="${(h * 0.25).toInt()}" fill="$c2" fill-opacity="0.09" />
+  <g transform="translate(${(w * 0.12).toInt()}, ${(h * 0.16).toInt()})">
+    <rect width="${(w * 0.76).toInt()}" height="${(h * 0.68).toInt()}" rx="20" fill="#0F172A" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.5" />
+    <circle cx="28" cy="24" r="5" fill="#F87171" />
+    <circle cx="46" cy="24" r="5" fill="#FBBF24" />
+    <circle cx="64" cy="24" r="5" fill="#34D399" />
+    <rect x="28" y="54" width="${(w * 0.28).toInt()}" height="14" rx="7" fill="$c1" />
+    <rect x="28" y="80" width="${(w * 0.42).toInt()}" height="10" rx="5" fill="#94A3B8" fill-opacity="0.32" />
+    <rect x="28" y="${(h * 0.28).toInt()}" width="${(w * 0.30).toInt()}" height="${(h * 0.30).toInt()}" rx="14" fill="#1E293B" stroke="$c1" stroke-opacity="0.4" />
+    <path d="M ${(w * 0.05).toInt()} ${(h * 0.52).toInt()} Q ${(w * 0.13).toInt()} ${(h * 0.36).toInt()}, ${(w * 0.20).toInt()} ${(h * 0.44).toInt()} T ${(w * 0.31).toInt()} ${(h * 0.33).toInt()}" fill="none" stroke="$c2" stroke-width="4" stroke-linecap="round" />
+    <rect x="${(w * 0.36).toInt()}" y="${(h * 0.28).toInt()}" width="${(w * 0.35).toInt()}" height="${(h * 0.30).toInt()}" rx="14" fill="#1E293B" stroke="#FFFFFF" stroke-opacity="0.1" />
+    <rect x="${(w * 0.39).toInt()}" y="${(h * 0.34).toInt()}" width="${(w * 0.27 * bar1 / 100.0).toInt()}" height="10" rx="5" fill="$c1" />
+    <rect x="${(w * 0.39).toInt()}" y="${(h * 0.41).toInt()}" width="${(w * 0.27 * bar2 / 100.0).toInt()}" height="10" rx="5" fill="$c2" />
+    <rect x="${(w * 0.39).toInt()}" y="${(h * 0.48).toInt()}" width="${(w * 0.27 * bar3 / 100.0).toInt()}" height="10" rx="5" fill="#38BDF8" fill-opacity="0.75" />
+  </g>
+</svg>
+""".trimIndent() + "\n"
+        }
         return """
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 $w $h" width="$w" height="$h" role="img" aria-label="$title">
   <title>$title</title>

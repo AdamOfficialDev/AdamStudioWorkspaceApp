@@ -175,6 +175,19 @@ internal fun StudioViewModel.submitEmergentClarificationImpl(
             }
             latest.copy(messages = updatedMsgs)
         }
+        sessionRegistry.streamStatesByConv.value[targetId]?.let { active ->
+            if (active.messageId == messageId && active.clarification != null) {
+                sessionRegistry.updateStreamState(
+                    targetId,
+                    active.copy(
+                        clarification = active.clarification.copy(
+                            submitted = true,
+                            submittedSummary = summaryText,
+                        ),
+                    ),
+                )
+            }
+        }
         sendMessageImpl(overrideText = summaryText, targetConversationId = targetId)
     }
 }

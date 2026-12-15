@@ -326,7 +326,11 @@ fun ChatMessageList(
                     } else {
                         msg.attachments.orEmpty()
                     }
-                    val effectiveClarification = if (hasLiveOverlay) scopedStream.clarification else msg.clarification
+                    val effectiveClarification = when {
+                        msg.clarification?.submitted == true -> msg.clarification
+                        hasLiveOverlay -> scopedStream.clarification ?: msg.clarification
+                        else -> msg.clarification
+                    }
                     val rawEffectivePlan = when {
                         hasLiveOverlay -> scopedStream.plan ?: msg.plan
                         msg.id == latestPlanMsgId && workspacePlan != null -> workspacePlan

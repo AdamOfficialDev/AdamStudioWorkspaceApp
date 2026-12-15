@@ -283,6 +283,32 @@ function auditWcagAndPlaceholders() {
     if (r.width > 0 && r.height > 0) rawSelectCount += 1;
   }
 
+  let rawNativeControlCount = 0;
+  for (const ctrlEl of Array.from(document.querySelectorAll('input:not([type="hidden"])')).slice(0, 120)) {
+    const st = window.getComputedStyle(ctrlEl);
+    if (st.display === 'none' || st.visibility === 'hidden') continue;
+    if (ctrlEl.getAttribute('aria-hidden') === 'true' || ctrlEl.className.includes('sr-only') || st.opacity === '0') continue;
+    const r = ctrlEl.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) continue;
+    const tp = (ctrlEl.getAttribute('type') || 'text').toLowerCase();
+    const app = String(st.appearance || st.webkitAppearance || '').toLowerCase();
+    const isOsNativeType = tp === 'date' || tp === 'time' || tp === 'datetime-local' || tp === 'color' || tp === 'range' || tp === 'checkbox' || tp === 'radio';
+    if (isOsNativeType && app !== 'none') {
+      rawNativeControlCount += 1;
+    }
+  }
+
+  let gradientCount = 0;
+  for (const gEl of Array.from(document.querySelectorAll('body,body *')).slice(0, 420)) {
+    const st = window.getComputedStyle(gEl);
+    if (st.display === 'none' || st.visibility === 'hidden') continue;
+    const bgImg = String(st.backgroundImage || '');
+    if (/(?:repeating-)?(?:linear|radial|conic)-gradient\s*\(/i.test(bgImg)) {
+      const r = gEl.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) gradientCount += 1;
+    }
+  }
+
   const docHeightNow = Math.max(
     document.documentElement ? document.documentElement.scrollHeight : 0,
     document.body ? document.body.scrollHeight : 0
@@ -317,7 +343,7 @@ function auditWcagAndPlaceholders() {
 
   const bodyText = ((document.body && document.body.innerText) || '').replace(/\s+/g, ' ');
   const phMatches = bodyText.match(/(?:lorem ipsum|dolor sit amet|consectetur adipiscing|\[insert [a-z0-9 _-]{2,28}\])/gi) || [];
-  return { wcagContrastIssueCount, wcagContrastDetails, placeholderTextCount: phMatches.length, rawSelectCount, hasCustomScrollbar };
+  return { wcagContrastIssueCount, wcagContrastDetails, placeholderTextCount: phMatches.length, rawSelectCount, rawNativeControlCount, gradientCount, hasCustomScrollbar };
 }
 """
 

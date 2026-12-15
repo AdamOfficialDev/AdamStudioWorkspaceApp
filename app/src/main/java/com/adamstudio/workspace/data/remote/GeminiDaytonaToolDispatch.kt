@@ -18,6 +18,7 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
     settings: AppSettings,
     qaComparisonGroupOverride: String?,
     checkpointStore: WorkspaceCheckpointStore?,
+    allowGradients: Boolean = false,
     onWorkspaceUpdate: (VirtualWorkspace) -> Unit,
     onScreenshotCaptured: (
         mimeType: String,
@@ -304,6 +305,7 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                 scrollPercent = scrollPercent,
                 captureScope = captureScope,
                 actions = actionsList,
+                allowGradients = allowGradients,
                 apiKey = settings.daytonaApiKey,
                 apiUrl = settings.daytonaApiUrl,
             )
@@ -378,7 +380,8 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                     if (cap.unloadedFontCount > 0) issueBadges.add("Font err ${cap.unloadedFontCount}")
                     if (cap.wcagContrastIssueCount > 0) issueBadges.add("WCAG ${cap.wcagContrastIssueCount}")
                     if (cap.placeholderTextCount > 0) issueBadges.add("Placeholder ${cap.placeholderTextCount}")
-                    if (cap.rawHtmlControlCount > 0) issueBadges.add("RawSelect ${cap.rawHtmlControlCount}")
+                    if (cap.rawHtmlControlCount > 0) issueBadges.add("RawHTML ${cap.rawHtmlControlCount}")
+                    if (!allowGradients && cap.gradientCount > 0) issueBadges.add("Gradasi ${cap.gradientCount}")
                     if (!cap.hasCustomScrollbar) issueBadges.add("OS-Scrollbar")
                     if (cap.maxLongTaskMs >= 200 || cap.longTaskCount >= 3) issueBadges.add("Jank ${cap.maxLongTaskMs}ms")
                     if (cap.consoleErrors.isNotEmpty() || cap.pageErrors.isNotEmpty()) {
@@ -457,6 +460,7 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                         .put("wcagContrastDetails", JSONArray(cap.wcagContrastDetails))
                         .put("placeholderTextCount", cap.placeholderTextCount)
                         .put("rawHtmlControlCount", cap.rawHtmlControlCount)
+                        .put("gradientCount", if (allowGradients) 0 else cap.gradientCount)
                         .put("hasCustomScrollbar", cap.hasCustomScrollbar)
                         .put("clsScore", cap.clsScore)
                         .put("loadTimeMs", cap.loadTimeMs)

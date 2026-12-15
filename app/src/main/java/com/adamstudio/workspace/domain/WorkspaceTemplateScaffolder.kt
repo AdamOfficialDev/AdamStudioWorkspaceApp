@@ -517,7 +517,50 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
   </React.StrictMode>,
 );
 """
+            templateFiles["src/components/ui/Button.tsx"] = """import React from 'react';
+import { cn } from '@/lib/cn';
+
+interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
+  variant?: 'primary' | 'secondary';
+}
+
+export function Button({ variant = 'primary', className, children, ...props }: ButtonProps) {
+  return (
+    <button
+      {...props}
+      className={cn(
+        'adam-interactive inline-flex min-h-[42px] items-center justify-center rounded-xl px-4 py-2 text-sm font-semibold transition-colors focus-visible:outline-none',
+        variant === 'primary'
+          ? 'bg-[var(--accent)] text-white hover:opacity-90'
+          : 'border border-[var(--border)] bg-[var(--surface)] text-[var(--ink)] hover:bg-[var(--surface-elevated)]',
+        className,
+      )}
+    >
+      {children}
+    </button>
+  );
+}
+"""
+            templateFiles["src/components/ui/TextField.tsx"] = """import React from 'react';
+import { cn } from '@/lib/cn';
+
+type TextFieldProps = React.InputHTMLAttributes<HTMLInputElement>;
+
+export function TextField({ className, ...props }: TextFieldProps) {
+  return (
+    <input
+      {...props}
+      className={cn(
+        'w-full min-h-[42px] rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2 text-sm text-[var(--ink)] placeholder:text-[var(--ink-muted)] transition-colors focus:border-[var(--accent)] focus:outline-none',
+        className,
+      )}
+    />
+  );
+}
+"""
             templateFiles["src/App.tsx"] = """import React, { useEffect, useState } from 'react';
+import { Button } from '@/components/ui/Button';
+import { TextField } from '@/components/ui/TextField';
 
 interface WorkspaceItem {
   id: number;
@@ -573,22 +616,21 @@ export default function App() {
           <p className="text-sm text-[var(--ink-muted)] mt-1">Express + SQLite persistent storage ready.</p>
         </header>
         <form onSubmit={handleSubmit} className="flex gap-2">
-          <input
-            aria-label="Judul item baru"
-            value={titleInput}
-            onChange={(e) => setTitleInput(e.target.value)}
-            placeholder="Tambah item baru..."
-            className="flex-1 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm"
-          />
-          <button type="submit" className="rounded-xl bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-white">
-            Simpan
-          </button>
+          <div className="flex-1">
+            <TextField
+              aria-label="Judul item baru"
+              value={titleInput}
+              onChange={(e) => setTitleInput(e.target.value)}
+              placeholder="Tambah item baru..."
+            />
+          </div>
+          <Button type="submit">Simpan</Button>
         </form>
         {loading && <p className="text-sm text-[var(--ink-muted)]">Memuat data…</p>}
         {error && <p className="text-sm text-rose-500">{error}</p>}
         <ul className="space-y-2">
           {items.map((item) => (
-            <li key={item.id} className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-sm">
+            <li key={item.id} className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-sm shadow-soft">
               {item.title}
             </li>
           ))}

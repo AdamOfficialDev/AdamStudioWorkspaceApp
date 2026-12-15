@@ -1214,14 +1214,21 @@ for (const f of ['tsconfig.app.json','tsconfig.json']) {
         val commonHeader = """
 set -e
 export CI=true
-export PATH="/usr/local/bin:${'$'}HOME/.local/bin:${'$'}PATH"
-if ! command -v node >/dev/null 2>&1 && [ -s "${'$'}HOME/.nvm/nvm.sh" ]; then . "${'$'}HOME/.nvm/nvm.sh" >/dev/null 2>&1 || true; fi
+export PATH="/usr/local/bin:${'$'}HOME/.local/bin:${'$'}HOME/.volta/bin:${'$'}HOME/.fnm/current/bin:${'$'}HOME/.npm-global/bin:${'$'}PATH"
+if ! command -v node >/dev/null 2>&1; then
+  for _nvm in "${'$'}HOME/.nvm/nvm.sh" "/usr/local/nvm/nvm.sh" "/root/.nvm/nvm.sh"; do
+    if [ -s "${'$'}_nvm" ]; then . "${'$'}_nvm" >/dev/null 2>&1 || true; break; fi
+  done
+fi
 APP_DIR="${'$'}HOME/adam-app"
-STAGE_DIR="${'$'}HOME/.adam-stage-${'$'}$"
+STAGE_PARENT="${'$'}HOME/.adam-stages"
+STAGE_NAME="adam-stage-${'$'}$"
+STAGE_DIR="${'$'}STAGE_PARENT/${'$'}STAGE_NAME"
 cleanup() { rm -rf "${'$'}STAGE_DIR"; }
 trap cleanup EXIT
 rm -rf "${'$'}STAGE_DIR"
-mkdir -p "${'$'}APP_DIR"
+mkdir -p "${'$'}APP_DIR" "${'$'}STAGE_PARENT"
+cd "${'$'}STAGE_PARENT"
 """.trimIndent()
 
         val finalizeStage = """
@@ -1229,7 +1236,11 @@ if [ "$overwriteFlag" = "1" ]; then
   find "${'$'}APP_DIR" -mindepth 1 -maxdepth 1 ! -name '.adam-project-id' -exec rm -rf {} +
   cp -rf "${'$'}STAGE_DIR"/. "${'$'}APP_DIR/"
 else
-  cp -rn "${'$'}STAGE_DIR"/. "${'$'}APP_DIR/"
+  if command -v node >/dev/null 2>&1; then
+    node --input-type=commonjs -e "const fs=require('fs'),p=require('path');function cp(s,d){fs.mkdirSync(d,{recursive:true});for(const e of fs.readdirSync(s,{withFileTypes:true})){const a=p.join(s,e.name),b=p.join(d,e.name);if(e.isDirectory())cp(a,b);else if(!fs.existsSync(b))fs.copyFileSync(a,b);}}cp(process.argv[1],process.argv[2]);" "${'$'}STAGE_DIR" "${'$'}APP_DIR"
+  else
+    (cd "${'$'}STAGE_DIR" && find . -type d -exec mkdir -p "${'$'}APP_DIR/{}" \; && find . ! -type d -exec sh -c 'for f; do [ -e "${'$'}2/${'$'}f" ] || cp -p "${'$'}1/${'$'}f" "${'$'}2/${'$'}f"; done' _ "${'$'}STAGE_DIR" "${'$'}APP_DIR" {} +)
+  fi
 fi
 cd "${'$'}APP_DIR"
 if [ -n "$pidB64" ]; then printf '%s' '$pidB64' | base64 -d > .adam-project-id; fi
@@ -1248,11 +1259,12 @@ fi
         val script = when (normTemplate) {
             "vite-vanilla-ts" -> """
 $commonHeader
-npx --yes create-vite@5.5.5 "${'$'}STAGE_DIR" --template vanilla-ts </dev/null
+npx --yes create-vite@5.5.5 "${'$'}STAGE_NAME" --template vanilla-ts </dev/null
+if [ ! -d "${'$'}STAGE_DIR" ]; then echo "create-vite gagal membuat ${'$'}STAGE_DIR"; exit 1; fi
 cd "${'$'}STAGE_DIR"
-node -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));pkg.scripts=Object.assign({},pkg.scripts,{dev:'vite --host 0.0.0.0 --port $safePort',build:'tsc --noEmit && vite build',preview:'vite preview --host 0.0.0.0 --port $safePort'});pkg.devDependencies=Object.assign({},pkg.devDependencies||{},{'@types/node':'^22.9.0'});fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
-printf '%s' '$patchPkgB64' | base64 -d | node -
-printf '%s' '$patchTsAliasB64' | base64 -d | node -
+node --input-type=commonjs -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));pkg.scripts=Object.assign({},pkg.scripts,{dev:'vite --host 0.0.0.0 --port $safePort',build:'tsc --noEmit && vite build',preview:'vite preview --host 0.0.0.0 --port $safePort'});pkg.devDependencies=Object.assign({},pkg.devDependencies||{},{'@types/node':'^22.9.0'});fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
+printf '%s' '$patchPkgB64' | base64 -d | node --input-type=commonjs -
+printf '%s' '$patchTsAliasB64' | base64 -d | node --input-type=commonjs -
 cat > vite.config.ts <<'EOF'
 import { defineConfig } from 'vite';
 import path from 'path';
@@ -1274,10 +1286,11 @@ $finalizeStage
                 val skipInstFlag = if (installDeps) "" else "--skip-install"
                 """
 $commonHeader
-npx --yes create-next-app@15.1.7 "${'$'}STAGE_DIR" --ts --tailwind --eslint --app --src-dir --import-alias "@/*" --use-npm --no-git --yes $skipInstFlag </dev/null
+npx --yes create-next-app@15.1.7 "${'$'}STAGE_NAME" --ts --tailwind --eslint --app --src-dir --import-alias "@/*" --use-npm --no-git --yes $skipInstFlag </dev/null
+if [ ! -d "${'$'}STAGE_DIR" ]; then echo "create-next-app gagal membuat ${'$'}STAGE_DIR"; exit 1; fi
 cd "${'$'}STAGE_DIR"
-printf '%s' '$patchPkgB64' | base64 -d | node -
-node -e "const fs=require('fs');const title=Buffer.from('$titleB64','base64').toString('utf8');const p='src/app/layout.tsx';if(fs.existsSync(p)){let s=fs.readFileSync(p,'utf8');s=s.replace(/title:\s*['\"][^'\"]*['\"]/,'title: '+JSON.stringify(title)).replace(/lang=['\"]en['\"]/,'lang=\"id\"');fs.writeFileSync(p,s);}"
+printf '%s' '$patchPkgB64' | base64 -d | node --input-type=commonjs -
+node --input-type=commonjs -e "const fs=require('fs');const title=Buffer.from('$titleB64','base64').toString('utf8');const p='src/app/layout.tsx';if(fs.existsSync(p)){let s=fs.readFileSync(p,'utf8');s=s.replace(/title:\s*['\"][^'\"]*['\"]/,'title: '+JSON.stringify(title)).replace(/lang=['\"]en['\"]/,'lang=\"id\"');fs.writeFileSync(p,s);}"
 printf '%s' '$gitignoreB64' | base64 -d > .gitignore
 if [ "$installFlag" = "1" ] && [ -s package.json ]; then
   unset NPM_CONFIG_PRODUCTION npm_config_production NPM_CONFIG_OMIT npm_config_omit
@@ -1292,11 +1305,12 @@ $finalizeStage
 
             "fullstack-vite-express" -> """
 $commonHeader
-npx --yes create-vite@5.5.5 "${'$'}STAGE_DIR" --template react-ts </dev/null
+npx --yes create-vite@5.5.5 "${'$'}STAGE_NAME" --template react-ts </dev/null
+if [ ! -d "${'$'}STAGE_DIR" ]; then echo "create-vite gagal membuat ${'$'}STAGE_DIR"; exit 1; fi
 cd "${'$'}STAGE_DIR"
-node -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));pkg.scripts=Object.assign({},pkg.scripts,{dev:'concurrently -k -n api,web \"npm:dev:api\" \"npm:dev:web\"','dev:web':'vite --host 0.0.0.0 --port $safePort','dev:api':'tsx watch server/index.ts',build:'tsc -p tsconfig.app.json --noEmit && vite build'});pkg.dependencies=Object.assign({},pkg.dependencies||{},{'lucide-react':'^0.469.0',clsx:'^2.1.1','tailwind-merge':'^2.5.4',express:'^4.21.1',cors:'^2.8.5'});pkg.devDependencies=Object.assign({},pkg.devDependencies||{},{'@types/node':'^22.9.0','@types/express':'^5.0.0','@types/cors':'^2.8.17',concurrently:'^9.1.0',tsx:'^4.19.2',tailwindcss:'^3.4.15',postcss:'^8.4.49',autoprefixer:'^10.4.20'});fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
-printf '%s' '$patchPkgB64' | base64 -d | node -
-printf '%s' '$patchTsAliasB64' | base64 -d | node -
+node --input-type=commonjs -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));pkg.scripts=Object.assign({},pkg.scripts,{dev:'concurrently -k -n api,web \"npm:dev:api\" \"npm:dev:web\"','dev:web':'vite --host 0.0.0.0 --port $safePort','dev:api':'tsx watch server/index.ts',build:'tsc -p tsconfig.app.json --noEmit && vite build'});pkg.dependencies=Object.assign({},pkg.dependencies||{},{'lucide-react':'^0.469.0',clsx:'^2.1.1','tailwind-merge':'^2.5.4',express:'^4.21.1',cors:'^2.8.5'});pkg.devDependencies=Object.assign({},pkg.devDependencies||{},{'@types/node':'^22.9.0','@types/express':'^5.0.0','@types/cors':'^2.8.17',concurrently:'^9.1.0',tsx:'^4.19.2',tailwindcss:'^3.4.15',postcss:'^8.4.49',autoprefixer:'^10.4.20'});fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
+printf '%s' '$patchPkgB64' | base64 -d | node --input-type=commonjs -
+printf '%s' '$patchTsAliasB64' | base64 -d | node --input-type=commonjs -
 cat > vite.config.ts <<'EOF'
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
@@ -1341,11 +1355,12 @@ $finalizeStage
 
             "fullstack-vite-sqlite" -> """
 $commonHeader
-npx --yes create-vite@5.5.5 "${'$'}STAGE_DIR" --template react-ts </dev/null
+npx --yes create-vite@5.5.5 "${'$'}STAGE_NAME" --template react-ts </dev/null
+if [ ! -d "${'$'}STAGE_DIR" ]; then echo "create-vite gagal membuat ${'$'}STAGE_DIR"; exit 1; fi
 cd "${'$'}STAGE_DIR"
-node -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));pkg.scripts=Object.assign({},pkg.scripts,{dev:'concurrently -k -n api,web \"npm:dev:api\" \"npm:dev:web\"','dev:web':'vite --host 0.0.0.0 --port $safePort','dev:api':'tsx watch server/index.ts',test:'vitest run',build:'tsc -p tsconfig.app.json --noEmit && vite build'});pkg.dependencies=Object.assign({},pkg.dependencies||{},{'lucide-react':'^0.469.0',clsx:'^2.1.1','tailwind-merge':'^2.5.4',express:'^4.21.1',cors:'^2.8.5','better-sqlite3':'^11.7.0'});pkg.devDependencies=Object.assign({},pkg.devDependencies||{},{'@types/node':'^22.9.0','@types/express':'^5.0.0','@types/cors':'^2.8.17','@types/better-sqlite3':'^7.6.12',concurrently:'^9.1.0',tsx:'^4.19.2',vitest:'^2.1.8',tailwindcss:'^3.4.15',postcss:'^8.4.49',autoprefixer:'^10.4.20'});fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
-printf '%s' '$patchPkgB64' | base64 -d | node -
-printf '%s' '$patchTsAliasB64' | base64 -d | node -
+node --input-type=commonjs -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));pkg.scripts=Object.assign({},pkg.scripts,{dev:'concurrently -k -n api,web \"npm:dev:api\" \"npm:dev:web\"','dev:web':'vite --host 0.0.0.0 --port $safePort','dev:api':'tsx watch server/index.ts',test:'vitest run',build:'tsc -p tsconfig.app.json --noEmit && vite build'});pkg.dependencies=Object.assign({},pkg.dependencies||{},{'lucide-react':'^0.469.0',clsx:'^2.1.1','tailwind-merge':'^2.5.4',express:'^4.21.1',cors:'^2.8.5','better-sqlite3':'^11.7.0'});pkg.devDependencies=Object.assign({},pkg.devDependencies||{},{'@types/node':'^22.9.0','@types/express':'^5.0.0','@types/cors':'^2.8.17','@types/better-sqlite3':'^7.6.12',concurrently:'^9.1.0',tsx:'^4.19.2',vitest:'^2.1.8',tailwindcss:'^3.4.15',postcss:'^8.4.49',autoprefixer:'^10.4.20'});fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
+printf '%s' '$patchPkgB64' | base64 -d | node --input-type=commonjs -
+printf '%s' '$patchTsAliasB64' | base64 -d | node --input-type=commonjs -
 cat > vite.config.ts <<'EOF'
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
@@ -1461,8 +1476,8 @@ $commonHeader
 mkdir -p "${'$'}STAGE_DIR/src"
 cd "${'$'}STAGE_DIR"
 npm init -y >/dev/null 2>&1
-node -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));pkg.type='module';pkg.scripts={dev:'tsx watch src/server.ts',build:'tsc',start:'node dist/server.js'};pkg.dependencies={express:'^4.21.1',cors:'^2.8.5'};pkg.devDependencies={'@types/cors':'^2.8.17','@types/express':'^5.0.0','@types/node':'^22.9.0',tsx:'^4.19.2',typescript:'^5.6.3'};fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
-printf '%s' '$patchPkgB64' | base64 -d | node -
+node --input-type=commonjs -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));pkg.type='module';pkg.scripts={dev:'tsx watch src/server.ts',build:'tsc',start:'node dist/server.js'};pkg.dependencies={express:'^4.21.1',cors:'^2.8.5'};pkg.devDependencies={'@types/cors':'^2.8.17','@types/express':'^5.0.0','@types/node':'^22.9.0',tsx:'^4.19.2',typescript:'^5.6.3'};fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
+printf '%s' '$patchPkgB64' | base64 -d | node --input-type=commonjs -
 cat > tsconfig.json <<'EOF'
 {
   "compilerOptions": {
@@ -1541,11 +1556,12 @@ $finalizeStage
 
             else -> """
 $commonHeader
-npx --yes create-vite@5.5.5 "${'$'}STAGE_DIR" --template react-ts </dev/null
+npx --yes create-vite@5.5.5 "${'$'}STAGE_NAME" --template react-ts </dev/null
+if [ ! -d "${'$'}STAGE_DIR" ]; then echo "create-vite gagal membuat ${'$'}STAGE_DIR"; exit 1; fi
 cd "${'$'}STAGE_DIR"
-node -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));pkg.scripts=Object.assign({},pkg.scripts,{dev:'vite --host 0.0.0.0 --port $safePort',build:'tsc -p tsconfig.app.json --noEmit && vite build',preview:'vite preview --host 0.0.0.0 --port $safePort'});pkg.dependencies=Object.assign({},pkg.dependencies||{},{'lucide-react':'^0.469.0',clsx:'^2.1.1','tailwind-merge':'^2.5.4'});pkg.devDependencies=Object.assign({},pkg.devDependencies||{},{'@types/node':'^22.9.0',tailwindcss:'^3.4.15',postcss:'^8.4.49',autoprefixer:'^10.4.20'});fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
-printf '%s' '$patchPkgB64' | base64 -d | node -
-printf '%s' '$patchTsAliasB64' | base64 -d | node -
+node --input-type=commonjs -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));pkg.scripts=Object.assign({},pkg.scripts,{dev:'vite --host 0.0.0.0 --port $safePort',build:'tsc -p tsconfig.app.json --noEmit && vite build',preview:'vite preview --host 0.0.0.0 --port $safePort'});pkg.dependencies=Object.assign({},pkg.dependencies||{},{'lucide-react':'^0.469.0',clsx:'^2.1.1','tailwind-merge':'^2.5.4'});pkg.devDependencies=Object.assign({},pkg.devDependencies||{},{'@types/node':'^22.9.0',tailwindcss:'^3.4.15',postcss:'^8.4.49',autoprefixer:'^10.4.20'});fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
+printf '%s' '$patchPkgB64' | base64 -d | node --input-type=commonjs -
+printf '%s' '$patchTsAliasB64' | base64 -d | node --input-type=commonjs -
 cat > vite.config.ts <<'EOF'
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
@@ -1577,10 +1593,11 @@ $finalizeStage
         val execRes = execCommand(sbId, tb, script, timeoutSec = 240, apiKey = apiKey, apiUrl = apiUrl)
         tb = execRes.toolboxBaseUrl
         if (execRes.exitCode != 0) {
+            val tail = execRes.output.lineSequence().map { it.trim() }.filter { it.isNotBlank() }.lastOrNull()?.take(180)
             return DaytonaCloneResult(
                 ok = false,
                 sandboxId = sbId,
-                message = "Scaffolding CLI di Daytona gagal (exit ${execRes.exitCode}).",
+                message = "Scaffolding CLI di Daytona gagal (exit ${execRes.exitCode})${tail?.let { ": $it" } ?: "."}",
                 output = execRes.output,
             )
         }

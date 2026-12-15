@@ -5,9 +5,13 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import com.adamstudio.workspace.data.model.EmergentClarification
+import com.adamstudio.workspace.data.model.EmergentClarificationOption
+import com.adamstudio.workspace.data.model.EmergentClarificationQuestion
 import com.adamstudio.workspace.data.model.EmergentPlan
 import com.adamstudio.workspace.data.model.EmergentPlanTask
 import com.adamstudio.workspace.data.model.ToolTraceItem
+import com.adamstudio.workspace.ui.components.EmergentClarificationCard
 import com.adamstudio.workspace.ui.components.EmergentPlanCard
 import com.adamstudio.workspace.ui.components.ToolTraceCard
 import com.adamstudio.workspace.ui.theme.AdamStudioTheme
@@ -189,5 +193,51 @@ class PlanAndActivityCardsRobolectricTest {
         composeTestRule.onNodeWithTag("tool_diff_toggle_e2").assertIsDisplayed().performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("+new").assertIsDisplayed()
+    }
+
+    @Test
+    fun emergentClarificationCard_collapsesAfterSubmit_andTogglesSummary() {
+        val submittedClarification = EmergentClarification(
+            id = "clar-1",
+            title = "Rancangan MVP Pine Script Generator",
+            subtitle = "Mari tentukan cakupan fitur MVP sebelum membangun aplikasinya.",
+            recommendation = "Gunakan kombinasi Dark Quant Terminal dengan BYOK.",
+            questions = listOf(
+                EmergentClarificationQuestion(
+                    id = "q1",
+                    question = "Fitur MVP apa saja yang ingin diprioritaskan?",
+                    type = "multiple",
+                    options = listOf(
+                        EmergentClarificationOption(id = "o1", label = "Natural Language -> Pine Script", recommended = true),
+                        EmergentClarificationOption(id = "o2", label = "Visual Strategy Builder"),
+                    ),
+                ),
+            ),
+            submitted = true,
+            submittedSummary = "- Fitur MVP: Natural Language -> Pine Script",
+        )
+
+        composeTestRule.setContent {
+            AdamStudioTheme {
+                EmergentClarificationCard(
+                    clarification = submittedClarification,
+                    onSubmit = {},
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("CONFIRMED").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("clarification_submitted_toggle").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Spesifikasi Terpilih (1)").assertIsDisplayed()
+        // Questions & recommendation body must remain collapsed once submitted
+        composeTestRule.onNodeWithText("Fitur MVP apa saja yang ingin diprioritaskan?").assertDoesNotExist()
+        composeTestRule.onNodeWithText("REKOMENDASI ARSITEKTUR AI").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Natural Language -> Pine Script").assertDoesNotExist()
+
+        // Tapping the summary toggle expands the confirmed choices cleanly
+        composeTestRule.onNodeWithTag("clarification_submitted_toggle").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Natural Language -> Pine Script").assertIsDisplayed()
     }
 }

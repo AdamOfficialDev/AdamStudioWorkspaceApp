@@ -25,6 +25,7 @@ import com.adamstudio.workspace.data.remote.KeyPoolCooldownManager
 import com.adamstudio.workspace.data.remote.buildDaytonaDeclarations
 import com.adamstudio.workspace.data.remote.buildSmartScreenshotRunnerJs
 import com.adamstudio.workspace.data.remote.runIsolatedSubAgent
+import com.adamstudio.workspace.domain.WebAssetGenerator
 import com.adamstudio.workspace.domain.WorkspaceEngine
 import com.adamstudio.workspace.domain.WorkspaceSelfReviewEngine
 import com.adamstudio.workspace.domain.WorkspaceToolHelpers
@@ -677,5 +678,117 @@ class UiCraftsmanshipHarnessTest {
         assertTrue(chatRoute.systemSection.contains("MODE CHAT HTML ARTIFACT CANVAS"))
         assertTrue(chatRoute.systemSection.contains("IntersectionObserver"))
         assertTrue(chatRoute.systemSection.contains("touch-action: manipulation"))
+    }
+
+    @Test
+    fun e1HarnessAndVerifiers_enforceModernSolidColorsAndUniversalCustomUiControls() {
+        val emergentRoute = AgentSkillRouter.route(
+            builderMode = BuilderMode.EMERGENT,
+            latestUserPrompt = "Buatkan website SaaS analytics modern",
+            workspace = null,
+            githubProject = null,
+        )
+        assertTrue(emergentRoute.systemSection.contains("SOLID COLORS ONLY"))
+        assertTrue(emergentRoute.systemSection.contains("ZERO RAW HTML CONTROLS"))
+        assertFalse(emergentRoute.systemSection.contains("CSS gradient fallback"))
+        assertFalse(emergentRoute.systemSection.contains("<input type=\"date\">"))
+        assertFalse(emergentRoute.systemSection.contains("checkbox/radio"))
+
+        val emergentPreset = PersonaCatalog.PRESETS.first { it.id == "emergent" }
+        assertTrue(emergentPreset.systemInstruction.contains("warna solid"))
+        assertTrue(emergentPreset.systemInstruction.contains("DILARANG warna gradasi"))
+        assertFalse(emergentPreset.systemInstruction.contains("SVG/gradient fallback"))
+        assertFalse(emergentPreset.systemInstruction.contains("<select>"))
+
+        val rolePrompt = GeminiSubAgentRunner.buildRoleSystemPrompt("worker_implementer", listOf("src/App.tsx"))
+        assertTrue(rolePrompt.contains("warna solid"))
+        assertTrue(rolePrompt.contains("DILARANG memakai warna gradasi"))
+        assertFalse(rolePrompt.contains("<select>"))
+        assertFalse(rolePrompt.contains("checkbox/radio"))
+
+        // User gradient request detection
+        assertFalse(WorkspaceToolHelpers.isGradientRequestedByUser("Buatkan landing page modern warna solid"))
+        assertFalse(WorkspaceToolHelpers.isGradientRequestedByUser("Buatkan dashboard tanpa gradien dan jangan pakai gradasi"))
+        assertTrue(WorkspaceToolHelpers.isGradientRequestedByUser("Tolong pakai warna gradien di hero section"))
+        assertTrue(WorkspaceToolHelpers.isGradientRequestedByUser("Add a subtle gradient banner"))
+
+        // Generated SVG avoids gradients by default, allows them only when explicitly requested
+        val solidSvg = WebAssetGenerator.buildBespokeSvg(
+            kind = "hero",
+            prompt = "Modern fintech dashboard illustration",
+            title = "Hero",
+            allowGradients = false,
+        )
+        assertFalse(solidSvg.contains("linearGradient"))
+        assertFalse(solidSvg.contains("radialGradient"))
+        val gradientSvg = WebAssetGenerator.buildBespokeSvg(
+            kind = "hero",
+            prompt = "Modern fintech dashboard illustration with gradient",
+            title = "Hero",
+            allowGradients = true,
+        )
+        assertTrue(gradientSvg.contains("linearGradient"))
+
+        // Static verifier & self-review flag unrequested gradients unless allowGradients = true
+        val gradientWs = VirtualWorkspace(
+            files = mapOf(
+                "package.json" to WorkspaceFile("package.json", """{"name":"grad-app","dependencies":{"react":"^18.3.1"}}""", "json"),
+                "index.html" to WorkspaceFile("index.html", """<!doctype html><html><head><meta name="description" content="Demo"><title>Demo</title></head><body><div id="root"></div></body></html>""", "html"),
+                "src/index.css" to WorkspaceFile("src/index.css", "* { scrollbar-width: thin; }", "css"),
+                "src/App.tsx" to WorkspaceFile(
+                    "src/App.tsx",
+                    """export default function App(){ return <div className="bg-gradient-to-r from-emerald-500 to-teal-700">Hi</div>; }""",
+                    "tsx",
+                ),
+            ),
+        )
+        val (_, blockedMap) = WorkspaceToolHelpers.verifyWorkspaceProject(gradientWs.files, allowGradients = false)
+        @Suppress("UNCHECKED_CAST")
+        val blockedWarnings = blockedMap["warnings"] as List<String>
+        assertTrue(blockedWarnings.any { it.contains("gradasi", ignoreCase = true) })
+
+        val (_, allowedMap) = WorkspaceToolHelpers.verifyWorkspaceProject(gradientWs.files, allowGradients = true)
+        @Suppress("UNCHECKED_CAST")
+        val allowedWarnings = allowedMap["warnings"] as List<String>
+        assertFalse(allowedWarnings.any { it.contains("gradasi", ignoreCase = true) })
+
+        // Browser DOM audit tracker flags unrequested gradientCount > 0 unless allowGradients = true
+        val trackerNoGrad = BehavioralVerificationTracker(allowGradients = false)
+        val mutating = setOf("workspace_write_file")
+        val gradPayload = JSONObject()
+            .put("ok", true)
+            .put("phase", "check")
+            .put(
+                "captures",
+                JSONArray().put(
+                    JSONObject()
+                        .put("viewport", "desktop")
+                        .put("horizontalOverflowPx", 0)
+                        .put("rootTextLength", 240)
+                        .put("brokenImageCount", 0)
+                        .put("clsScore", 0.0)
+                        .put("rawHtmlControlCount", 0)
+                        .put("gradientCount", 2)
+                        .put("hasCustomScrollbar", true),
+                ),
+            )
+        trackerNoGrad.recordToolOutcome(
+            "sandbox_capture_screenshot",
+            JSONObject().put("phase", "check"),
+            AgentToolResult(true, gradPayload),
+            mutating,
+        )
+        assertTrue(trackerNoGrad.visualIssuesPendingInRun)
+        assertFalse(trackerNoGrad.browserQaPassedInRun)
+
+        val trackerGradAllowed = BehavioralVerificationTracker(allowGradients = true)
+        trackerGradAllowed.recordToolOutcome(
+            "sandbox_capture_screenshot",
+            JSONObject().put("phase", "check"),
+            AgentToolResult(true, gradPayload),
+            mutating,
+        )
+        assertFalse(trackerGradAllowed.visualIssuesPendingInRun)
+        assertTrue(trackerGradAllowed.browserQaPassedInRun)
     }
 }

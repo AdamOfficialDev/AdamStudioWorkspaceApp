@@ -952,6 +952,7 @@ internal fun BackgroundMetricBadge(
             fontWeight = FontWeight.Medium,
             color = accent,
             maxLines = 1,
+            softWrap = false,
             modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.5.dp),
         )
     }
