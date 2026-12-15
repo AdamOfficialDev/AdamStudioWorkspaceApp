@@ -360,12 +360,15 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
     )
     var roundsUsed = 0
     var lastError: String? = null
-    val desiredRoleThinking = when (normRole) {
-        "worker_implementer", "architect_planner" ->
-            if (settings.thinkingLevel == ThinkingLevel.OFF) ThinkingLevel.OFF else settings.thinkingLevel
-        "security_auditor" ->
-            if (settings.thinkingLevel == ThinkingLevel.OFF) ThinkingLevel.OFF else ThinkingLevel.MEDIUM
-        else -> ThinkingLevel.LOW
+    val userThinking = settings.thinkingLevel
+    val desiredRoleThinking = when {
+        userThinking == ThinkingLevel.OFF ||
+            userThinking == ThinkingLevel.MINIMAL ||
+            userThinking == ThinkingLevel.LOW -> userThinking
+        normRole in setOf("worker_implementer", "architect_planner", "security_auditor", "qa_reviewer") ->
+            userThinking
+        settings.enableTieredModelRouting -> ThinkingLevel.MEDIUM
+        else -> userThinking
     }
 
     val silentCallbacks = object : GeminiStreamCallbacks {

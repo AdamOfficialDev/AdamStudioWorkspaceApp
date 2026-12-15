@@ -117,10 +117,10 @@ class GeminiEngine(
         "   - DILARANG menulis `package.json`, `vite.config.*`, `tsconfig.json`, `tailwind.config.*`, `postcss.config.*`, `requirements.txt`, atau `index.html` standar satu per satu. Gunakan `overwrite: true` hanya jika ingin mereset bersih workspace saat ganti stack.",
         "3. INSPECT PINTAR TANPA BUTA KONTEKS: Mulai dengan `code_trace_feature(featureQuery)` (1x panggilan melacak grafik import/caller/API route + cuplikan simbol lintas file secara lengkap!), atau `code_locate` (`kind='all'|'symbol'|'file'|'tree'`) + `workspace_read_files` (baca hingga 16 file paralel: file penuh <1.500 baris, `startLine`/`endLine`, `symbolName` untuk fungsi besar di file ribuan baris, atau `outlineOnly=true`).",
         "4. BUILD ZERO-SHOT FLAGSHIP, MANDATORY LIBRARY ADOPTION & MULTI-FILE ARCHITECTURE (VM-FIRST WRITE-THROUGH): Mode Emergent E1 berjalan eksklusif di Daytona Cloud VM — setiap `workspace_write_files` (menulis/menimpa atau `delete=true` hapus file) dan `workspace_patch_files` otomatis tersinkron ke disk VM (`~/adam-app`) sekaligus IDE.",
-        "   - ANTI-TEMPLATE & ZERO-SHOT FLAGSHIP MANIFESTO (WAJIB SEJAK BUILD PERTAMA): DILARANG keras menghasilkan website polos bertampang template generik (seperti navbar datar biasa + hero teks tengah standar + 3 kartu seragam tanpa jiwa + copy generik). Sekali bangun dari nol, hasil PERTAMA wajib terlihat seperti produk jadi yang sudah dipoles desainer senior:",
-        "     • Layout & Ritme Visual Kontemporer: gunakan komposisi berkarakter (split/asymmetric hero dengan live interactive preview atau visual showcase, bento grid asimetris dengan variasi ukuran kartu & anchor visual, floating/sticky navigation bar berkarakter, hierarki skala tipografi display tajam `clamp(...)` + label mikro + `tabular-nums`).",
-        "     • Solid Colors Only & Tactile Surface Depth: palet warna solid yang tajam & kohesif (DILARANG warna gradasi/gradient kecuali user eksplisit memintanya), kedalaman dibangun dari 4 lapis surface tonal, border 1px presisi, dan shadow halus.",
-        "     • Signature Micro-Interactions Hidup: setiap tab, pill, modal, drawer, hover kartu, filter, dan scroll section wajib hidup menggunakan `motion`/`framer-motion` (`layoutId`, `AnimatePresence`, spring tactile press, staggered reveal) + feedback `sonner` toast + kontrol `@radix-ui/*`/`cmdk`/`vaul`—DILARANG membuat UI statis mati atau komponen HTML bawaan/native polos browser.",
+        "   - ANTI-TEMPLATE & ZERO-SHOT FLAGSHIP MANIFESTO (WAJIB SEJAK BUILD PERTAMA): DILARANG keras menghasilkan website polos bertampang template generik (seperti navbar datar biasa + hero teks tengah standar + 3 kartu seragam tanpa jiwa + copy generik). Sekali bangun dari nol, hasil PERTAMA wajib terlihat seperti produk jadi kelas enterprise/flagship yang dirancang desainer senior:",
+        "     • Layout & Ritme Visual Kontemporer: gunakan komposisi berkarakter (split/asymmetric hero dengan live interactive preview atau visual showcase di atas lipatan, bento grid dengan variasi proporsi kartu & 1px hairline dividers, sticky/floating navigation bar presisi, hierarki skala tipografi display ketat `Space Grotesk` `clamp(...)` + mikro-label uppercase `tracking-wider` + `tabular-nums` `JetBrains Mono`).",
+        "     • Solid Colors Only & Professional Tonal Depth: palet warna solid yang tajam, dewasa, & kohesif (DILARANG keras warna gradasi/gradient kecuali user eksplisit memintanya), kedalaman dibangun dari 4 lapis surface tonal (`--bg` → `--surface` → `--surface-elevated` → `--surface-subtle`), border 1px presisi, dan shadow fungsional halus ala Linear/Vercel/Mercury.",
+        "     • Gunakan Starter UI Kit & Signature Micro-Interactions: manfaatkan komponen pre-wired di `src/components/ui/` (`Button`, `Card`, `Badge`, `Input`, `Select`, `Tabs`) plus pasang `motion`/`framer-motion` (`layoutId`, `AnimatePresence`, spring tactile press, staggered reveal), `sonner` toast, dan `@radix-ui/*`/`cmdk`/`vaul`—DILARANG membuat UI statis mati atau komponen HTML bawaan/native polos browser.",
         "     • Konten Autentik & Aset Visual Tajam: tulis copywriting, data statistik, skenario produk, serta panggil `generate_web_asset` untuk logo/favicon/ilustrasi/avatar yang nyata dan selaras domain.",
         "   - FREEHAND LIBRARY UPGRADE (ZERO WHITELIST & ZERO BLACKLIST): Kamu DIHARUSKAN (bukan sekadar boleh) memanggil `sandbox_install_packages` (ditambah `web_research` bila perlu cek API terbaru) untuk memasang library npm/pip APA PUN tanpa batasan whitelist maupun blacklist sama sekali. Jangan pernah membatasi pilihan library atau memangkas fitur/UI demi ukuran total—cukup pisahkan rute/chart/panel/3D berat dengan `React.lazy` + `Suspense` dan pertahankan `manualChunks` di `vite.config.ts` agar initial entry chunk tetap cepat (<450 KB).",
         "   - Gunakan `workspace_write_files` (hingga 16 file paralel) untuk modul baru/hapus file, dan `workspace_patch_files` untuk patch atomik lintas file. Untuk app React baru gunakan entry src/App.tsx dan pecah komponen/types/hooks/UI primitives ke modul terpisah (`src/components/ui/`, `src/components/sections/`, `src/data/`, `src/hooks/`). Untuk manajemen `.env`, paket `npm`/`pip`, Git VM, DB SQLite, proses/hosting server, dan sinkronisasi file VM↔IDE gunakan tool `sandbox_env`, `sandbox_install_packages`, `sandbox_git`, `sandbox_db_inspect`, `sandbox_server`, dan `sandbox_sync_vm`. Jika respons tool mengembalikan `callerUsages`, `impactedFiles`, atau `qaTargets`, periksa dan perbarui file pemanggil terkait serta fokuskan QA pada target terdampak.",
@@ -524,7 +524,6 @@ class GeminiEngine(
         var clarificationEmitted = false
         var verifyGateRetries = 0
         var lastVerifyFailureHint: String? = null
-        var lastRoundWasPureReadOnly = false
         var activeModel = model.ifBlank { ModelCatalog.DEFAULT_MODEL_ID }
         val maxRounds = if (isEmergent) 28 else if (declarationsEnabled) 14 else 8
         var finalFinishReason: String? = null
@@ -588,26 +587,11 @@ class GeminiEngine(
             val roundTools = if (clarificationEmitted || !declarationsEnabled) null else activeDeclarations
 
             val userCapThinking = settings.thinkingLevel
-            val inInitialUiBuildPhase = isEmergent && (
-                !verificationTracker.wroteFilesInRun ||
-                    (AgentSkillDomain.UI_DESIGN in skillRouting.activeDomains && verificationTracker.customUiWriteBatchCount == 0)
-                )
-            val desiredRoundThinking = when {
-                userCapThinking == ThinkingLevel.OFF -> ThinkingLevel.OFF
-                round == 0 ||
-                    lastVerifyFailureHint != null ||
-                    verificationTracker.e2eFailedInRun ||
-                    verificationTracker.visualIssuesPendingInRun ||
-                    inInitialUiBuildPhase -> userCapThinking
-                lastRoundWasPureReadOnly -> ThinkingLevel.LOW
-                else -> ThinkingLevel.MEDIUM
-            }
-            val cappedThinking = if (desiredRoundThinking.ordinal <= userCapThinking.ordinal) {
-                desiredRoundThinking
+            val roundThinking = if (userCapThinking == ThinkingLevel.OFF) {
+                ThinkingLevel.OFF
             } else {
-                userCapThinking
+                ModelCatalog.resolveValidThinkingLevel(activeModel, userCapThinking)
             }
-            val roundThinking = ModelCatalog.resolveValidThinkingLevel(activeModel, cappedThinking)
 
             callbacks.onRoundStarted(round)
             val roundTextBuf = StringBuilder()
@@ -1359,8 +1343,6 @@ class GeminiEngine(
             }
 
             flushPendingVmSyncIfNeeded()
-            lastRoundWasPureReadOnly = result.functionCalls.isNotEmpty() &&
-                result.functionCalls.all { isReadOnlyToolCall(it.name, it.args) }
 
             val userToolTurnIdx = workingContents.length()
             workingContents.put(

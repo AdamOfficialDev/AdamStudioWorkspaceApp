@@ -42,6 +42,15 @@ object WorkspaceSelfReviewEngine {
     private val moduleFolderRegex = Regex("""^(?:(?:frontend|client|web|app|backend|server|api)/)?(?:src/|app/)?(components|hooks|pages|routes|controllers|services|middleware|utils|lib|context|store)/.+\.(tsx?|jsx?|ts|js|mjs|py)$""", RegexOption.IGNORE_CASE)
     private val frameworkEntryRegex = Regex("""(^|/)(layout|page|loading|error|not-found|route|middleware|__init__|main|server|app)\.(tsx?|jsx?|mjs|py)$""", RegexOption.IGNORE_CASE)
     private val testFileRegex = Regex("""(\.test\.|\.spec\.|/__tests__/|test_[^/]+\.py$|_test\.py$)""", RegexOption.IGNORE_CASE)
+    private val prewiredUiKitPaths = setOf(
+        "src/components/ui/Button.tsx",
+        "src/components/ui/Card.tsx",
+        "src/components/ui/Badge.tsx",
+        "src/components/ui/Input.tsx",
+        "src/components/ui/Select.tsx",
+        "src/components/ui/Tabs.tsx",
+        "src/components/ui/TextField.tsx",
+    )
     private val pythonThirdPartyHintRegex = Regex("""^\s*(?:from|import)\s+([A-Za-z_][A-Za-z0-9_]*)""")
     private val pythonStdlibAndLocalSkip = setOf(
         "os", "sys", "json", "re", "math", "time", "datetime", "pathlib", "typing", "collections",
@@ -260,6 +269,7 @@ object WorkspaceSelfReviewEngine {
         val unwiredModules = files.keys
             .filter { p ->
                 moduleFolderRegex.containsMatchIn(p) &&
+                    p !in prewiredUiKitPaths &&
                     !(isNextJs && (p.startsWith("src/pages/", ignoreCase = true) || p.startsWith("src/app/", ignoreCase = true) || p.startsWith("app/", ignoreCase = true))) &&
                     !(isNextJs && frameworkEntryRegex.containsMatchIn(p)) &&
                     !testFileRegex.containsMatchIn(p) &&

@@ -119,6 +119,8 @@ if (app) {
                 .put("react", "^19.0.0")
                 .put("react-dom", "^19.0.0")
                 .put("lucide-react", "^0.469.0")
+                .put("clsx", "^2.1.1")
+                .put("tailwind-merge", "^2.5.4")
             extraDependencies.forEach { raw ->
                 val (name, ver) = WorkspaceEngine.parseNpmPackageSpec(raw)
                 if (name.isNotBlank()) deps.put(name, ver)
@@ -254,6 +256,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   );
 }
 """
+            templateFiles["src/lib/cn.ts"] = modernCnHelperTs()
+            modernUiPrimitivesMap().forEach { (p, c) -> templateFiles[p] = c }
             templateFiles[".gitignore"] = DEFAULT_NODE_GITIGNORE + ".next/\nout/\n"
         }
 
@@ -414,6 +418,7 @@ app.listen(apiPort, '0.0.0.0', () => {
   console.log('API server listening on http://0.0.0.0:' + apiPort);
 });
 """
+            modernUiPrimitivesMap().forEach { (p, c) -> templateFiles[p] = c }
             templateFiles[".gitignore"] = DEFAULT_NODE_GITIGNORE
         }
 
@@ -525,30 +530,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
   </React.StrictMode>,
 );
 """
-            templateFiles["src/components/ui/Button.tsx"] = """import React from 'react';
-import { cn } from '@/lib/cn';
-
-interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
-  variant?: 'primary' | 'secondary';
-}
-
-export function Button({ variant = 'primary', className, children, ...props }: ButtonProps) {
-  return (
-    <button
-      {...props}
-      className={cn(
-        'adam-interactive inline-flex min-h-[42px] items-center justify-center rounded-xl px-4 py-2 text-sm font-semibold transition-colors focus-visible:outline-none',
-        variant === 'primary'
-          ? 'bg-[var(--accent)] text-white hover:opacity-90'
-          : 'border border-[var(--border)] bg-[var(--surface)] text-[var(--ink)] hover:bg-[var(--surface-elevated)]',
-        className,
-      )}
-    >
-      {children}
-    </button>
-  );
-}
-"""
+            modernUiPrimitivesMap().forEach { (p, c) -> templateFiles[p] = c }
             templateFiles["src/components/ui/TextField.tsx"] = """import React from 'react';
 import { cn } from '@/lib/cn';
 
@@ -909,6 +891,11 @@ export default function App() {
                 port = safePort,
             )
             baseScaffold.forEach { (p, c) -> templateFiles[p] = c }
+            modernUiPrimitivesMap().forEach { (p, c) ->
+                if (templateFiles.keys.none { it.equals(p, ignoreCase = true) }) {
+                    templateFiles[p] = c
+                }
+            }
             if (extraDependencies.isNotEmpty() && templateFiles.containsKey("package.json")) {
                 runCatching {
                     val pkgObj = org.json.JSONObject(templateFiles["package.json"]!!)
@@ -1258,3 +1245,321 @@ build/
 .env.local
 .DS_Store
 """
+
+internal fun modernUiPrimitivesMap(): Map<String, String> = linkedMapOf(
+    "src/components/ui/Button.tsx" to """'use client';
+
+import React from 'react';
+import { cn } from '@/lib/cn';
+
+export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
+  variant?: 'primary' | 'secondary' | 'outline' | 'ghost' | 'danger';
+  size?: 'sm' | 'md' | 'lg' | 'icon';
+}
+
+const variantStyles: Record<NonNullable<ButtonProps['variant']>, string> = {
+  primary: 'bg-[var(--accent)] text-white border border-transparent hover:opacity-90 shadow-soft',
+  secondary: 'bg-[var(--surface-elevated)] text-[var(--ink)] border border-[var(--border)] hover:bg-[var(--surface-subtle)]',
+  outline: 'bg-[var(--surface)] text-[var(--ink)] border border-[var(--border)] hover:bg-[var(--surface-elevated)]',
+  ghost: 'bg-transparent text-[var(--ink-muted)] border border-transparent hover:bg-[var(--surface-elevated)] hover:text-[var(--ink)]',
+  danger: 'bg-rose-600 text-white border border-transparent hover:bg-rose-700',
+};
+
+const sizeStyles: Record<NonNullable<ButtonProps['size']>, string> = {
+  sm: 'min-h-[38px] px-3 py-1.5 text-xs',
+  md: 'min-h-[42px] px-4 py-2 text-sm',
+  lg: 'min-h-[46px] px-5 py-2.5 text-sm',
+  icon: 'min-h-[42px] min-w-[42px] p-2',
+};
+
+export function Button({
+  variant = 'primary',
+  size = 'md',
+  className,
+  children,
+  ...props
+}: ButtonProps) {
+  return (
+    <button
+      {...props}
+      className={cn(
+        'adam-interactive inline-flex items-center justify-center gap-2 rounded-[var(--radius-control)] font-semibold tracking-tight transition-colors disabled:pointer-events-none disabled:opacity-50',
+        variantStyles[variant],
+        sizeStyles[size],
+        className,
+      )}
+    >
+      {children}
+    </button>
+  );
+}
+""",
+    "src/components/ui/Card.tsx" to """import React from 'react';
+import { cn } from '@/lib/cn';
+
+export interface CardProps extends React.HTMLAttributes<HTMLDivElement> {
+  elevated?: boolean;
+}
+
+export function Card({ elevated = false, className, ...props }: CardProps) {
+  return (
+    <div
+      {...props}
+      className={cn(
+        'rounded-[var(--radius-card)] border border-[var(--border)] p-5 shadow-soft',
+        elevated ? 'bg-[var(--surface-elevated)]' : 'bg-[var(--surface)]',
+        className,
+      )}
+    />
+  );
+}
+""",
+    "src/components/ui/Badge.tsx" to """import React from 'react';
+import { cn } from '@/lib/cn';
+
+export interface BadgeProps extends React.HTMLAttributes<HTMLSpanElement> {
+  tone?: 'neutral' | 'accent' | 'success' | 'warning' | 'danger';
+}
+
+const toneStyles: Record<NonNullable<BadgeProps['tone']>, string> = {
+  neutral: 'bg-[var(--surface-elevated)] text-[var(--ink-muted)] border-[var(--border)]',
+  accent: 'bg-[var(--accent-soft)] text-[var(--accent)] border-transparent',
+  success: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/20',
+  warning: 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/20',
+  danger: 'bg-rose-500/10 text-rose-700 dark:text-rose-400 border-rose-500/20',
+};
+
+export function Badge({ tone = 'neutral', className, ...props }: BadgeProps) {
+  return (
+    <span
+      {...props}
+      className={cn(
+        'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium tracking-tight',
+        toneStyles[tone],
+        className,
+      )}
+    />
+  );
+}
+""",
+    "src/components/ui/Input.tsx" to """'use client';
+
+import React from 'react';
+import { cn } from '@/lib/cn';
+
+export interface InputProps extends React.InputHTMLAttributes<HTMLInputElement> {
+  label?: string;
+  error?: string;
+}
+
+export function Input({ label, error, id, className, ...props }: InputProps) {
+  const inputId = id || React.useId();
+  return (
+    <div className="space-y-1.5 w-full">
+      {label ? (
+        <label htmlFor={inputId} className="block text-xs font-medium text-[var(--ink-muted)]">
+          {label}
+        </label>
+      ) : null}
+      <input
+        id={inputId}
+        {...props}
+        className={cn(
+          'w-full min-h-[42px] rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2 text-sm text-[var(--ink)] placeholder:text-[var(--ink-muted)] transition-colors focus:border-[var(--accent)] focus:outline-none',
+          error ? 'border-rose-500' : '',
+          className,
+        )}
+      />
+      {error ? <p className="text-xs text-rose-600 dark:text-rose-400">{error}</p> : null}
+    </div>
+  );
+}
+""",
+    "src/components/ui/Select.tsx" to """'use client';
+
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Check, ChevronDown, Search } from 'lucide-react';
+import { cn } from '@/lib/cn';
+
+export interface SelectOption {
+  value: string;
+  label: string;
+  description?: string;
+}
+
+export interface SelectProps {
+  value: string;
+  onChange: (value: string) => void;
+  options: SelectOption[];
+  placeholder?: string;
+  label?: string;
+  className?: string;
+}
+
+export function Select({
+  value,
+  onChange,
+  options,
+  placeholder = 'Pilih opsi',
+  label,
+  className,
+}: SelectProps) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [activeIndex, setActiveIndex] = useState(0);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const selected = options.find((o) => o.value === value);
+
+  const filtered = useMemo(() => {
+    const clean = query.trim().toLowerCase();
+    if (!clean) return options;
+    return options.filter((o) => o.label.toLowerCase().includes(clean));
+  }, [options, query]);
+
+  useEffect(() => {
+    function handleOutside(event: MouseEvent) {
+      if (rootRef.current && !rootRef.current.contains(event.target as Node)) {
+        setOpen(false);
+      }
+    }
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, []);
+
+  function handleKeyDown(e: React.KeyboardEvent<HTMLButtonElement>) {
+    if (e.key === 'Escape') {
+      setOpen(false);
+      return;
+    }
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (!open) setOpen(true);
+      else setActiveIndex((prev) => Math.min(filtered.length - 1, prev + 1));
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setActiveIndex((prev) => Math.max(0, prev - 1));
+    } else if (e.key === 'Enter' && open && filtered[activeIndex]) {
+      e.preventDefault();
+      onChange(filtered[activeIndex].value);
+      setOpen(false);
+    }
+  }
+
+  return (
+    <div ref={rootRef} className={cn('relative w-full space-y-1.5', className)}>
+      {label ? <span className="block text-xs font-medium text-[var(--ink-muted)]">{label}</span> : null}
+      <button
+        type="button"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        onKeyDown={handleKeyDown}
+        className="adam-interactive flex w-full min-h-[42px] items-center justify-between gap-2 rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2 text-left text-sm text-[var(--ink)] hover:bg-[var(--surface-elevated)]"
+      >
+        <span className={cn('truncate', !selected && 'text-[var(--ink-muted)]')}>
+          {selected ? selected.label : placeholder}
+        </span>
+        <ChevronDown className={cn('h-4 w-4 shrink-0 text-[var(--ink-muted)] transition-transform duration-150', open && 'rotate-180')} />
+      </button>
+
+      {open ? (
+        <div className="animate-pop absolute left-0 right-0 z-50 mt-1.5 overflow-hidden rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--surface)] p-1.5 shadow-soft">
+          {options.length > 6 ? (
+            <div className="relative mb-1.5">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]" />
+              <input
+                type="text"
+                value={query}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setActiveIndex(0);
+                }}
+                placeholder="Cari..."
+                className="w-full min-h-[36px] rounded-lg border border-[var(--border)] bg-[var(--surface-elevated)] pl-8 pr-2.5 text-xs text-[var(--ink)] focus:outline-none"
+              />
+            </div>
+          ) : null}
+          <ul role="listbox" className="max-h-56 overflow-y-auto space-y-0.5">
+            {filtered.map((opt, idx) => {
+              const isSelected = opt.value === value;
+              return (
+                <li
+                  key={opt.value}
+                  role="option"
+                  aria-selected={isSelected}
+                  onMouseEnter={() => setActiveIndex(idx)}
+                  onClick={() => {
+                    onChange(opt.value);
+                    setOpen(false);
+                  }}
+                  className={cn(
+                    'flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-sm transition-colors',
+                    idx === activeIndex || isSelected ? 'bg-[var(--surface-elevated)] text-[var(--ink)]' : 'text-[var(--ink-muted)]',
+                  )}
+                >
+                  <span className="truncate">{opt.label}</span>
+                  {isSelected ? <Check className="h-4 w-4 shrink-0 text-[var(--accent)]" /> : null}
+                </li>
+              );
+            })}
+            {filtered.length === 0 ? (
+              <li className="px-2.5 py-3 text-center text-xs text-[var(--ink-muted)]">Tidak ditemukan</li>
+            ) : null}
+          </ul>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+""",
+    "src/components/ui/Tabs.tsx" to """'use client';
+
+import React from 'react';
+import { cn } from '@/lib/cn';
+
+export interface TabItem {
+  value: string;
+  label: string;
+}
+
+export interface TabsProps {
+  value: string;
+  onChange: (value: string) => void;
+  items: TabItem[];
+  className?: string;
+}
+
+export function Tabs({ value, onChange, items, className }: TabsProps) {
+  return (
+    <div
+      role="tablist"
+      className={cn(
+        'inline-flex flex-wrap items-center gap-1 rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--surface-elevated)] p-1',
+        className,
+      )}
+    >
+      {items.map((item) => {
+        const active = item.value === value;
+        return (
+          <button
+            key={item.value}
+            type="button"
+            role="tab"
+            aria-selected={active}
+            onClick={() => onChange(item.value)}
+            className={cn(
+              'adam-interactive min-h-[36px] rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors',
+              active
+                ? 'bg-[var(--surface)] text-[var(--ink)] shadow-soft'
+                : 'text-[var(--ink-muted)] hover:text-[var(--ink)]',
+            )}
+          >
+            {item.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+""",
+)

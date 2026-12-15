@@ -99,6 +99,15 @@ class UiCraftsmanshipHarnessTest {
         assertTrue(tailwindCfg.contains("boxShadow"))
         assertTrue(tailwindCfg.contains("display:"))
         org.junit.Assert.assertEquals(24576, com.adamstudio.workspace.data.model.AppSettings().maxOutputTokens)
+        assertTrue(reactWs.files.containsKey("src/components/ui/Button.tsx"))
+        assertTrue(reactWs.files.containsKey("src/components/ui/Card.tsx"))
+        assertTrue(reactWs.files.containsKey("src/components/ui/Badge.tsx"))
+        assertTrue(reactWs.files.containsKey("src/components/ui/Input.tsx"))
+        assertTrue(reactWs.files.containsKey("src/components/ui/Select.tsx"))
+        assertTrue(reactWs.files.containsKey("src/components/ui/Tabs.tsx"))
+        assertTrue(reactWs.files["src/components/ui/Select.tsx"]!!.content.contains("role=\"listbox\""))
+        val reactReview = com.adamstudio.workspace.domain.WorkspaceSelfReviewEngine.analyze(reactWs)
+        assertTrue("Pre-wired UI kit files must not trigger unwiredModules warnings: ${reactReview.unwiredModules}", reactReview.unwiredModules.isEmpty())
 
         val (vanillaWs, _) = WorkspaceEngine.initProjectTemplate(
             WorkspaceEngine.createEmptyWorkspace(),

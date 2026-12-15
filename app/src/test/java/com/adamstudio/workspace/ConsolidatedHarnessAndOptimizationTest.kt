@@ -473,6 +473,12 @@ class ConsolidatedHarnessAndOptimizationTest {
         assertTrue("Expected blocked message for mutating calls in code_explorer: $secondReqBody", secondReqBody.contains("diblokir"))
         assertTrue("Expected allowed project_memory read result in code_explorer: $secondReqBody", secondReqBody.contains("Use 25-tool catalog"))
         assertTrue("Expected allowed workspace_verify_project(static) readinessScore in code_explorer: $secondReqBody", secondReqBody.contains("readinessScore"))
+        val explorerThinking = JSONObject(subRecordedReqs.first())
+            .optJSONObject("generationConfig")
+            ?.optJSONObject("thinkingConfig")
+            ?.optString("thinkingLevel")
+            .orEmpty()
+        assertEquals("code_explorer tiered fast tier should never drop to LOW when user uses HIGH", "MEDIUM", explorerThinking)
     }
 
     @Test
@@ -721,11 +727,11 @@ class ConsolidatedHarnessAndOptimizationTest {
         assertTrue(finalWs.files.containsKey("src/components/Header.tsx"))
         assertTrue(finalWs.files.containsKey("src/components/Footer.tsx"))
 
-        // 2. UI-aware adaptive thinking level: round 0 = HIGH, round 1 stays HIGH until custom UI files are written, round 2 after mutation = MEDIUM
+        // 2. Stagnant user-driven thinking level: stays strictly at user's HIGH choice across all coding rounds (0, 1, 2+)
         assertTrue(recordedThinkingLevels.size >= 3)
         assertEquals("HIGH", recordedThinkingLevels[0])
         assertEquals("HIGH", recordedThinkingLevels[1])
-        assertEquals("MEDIUM", recordedThinkingLevels[2])
+        assertEquals("HIGH", recordedThinkingLevels[2])
 
         // 3. Coalesced VM sync: Round 1 deferred BOTH writes (vmSyncDeferred=true) and flushed together before verify
         val round2Req = recordedParentReqs.getOrElse(2) { "" }
