@@ -296,6 +296,8 @@ class BackgroundRunAndInspectorTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("Bekerja di latar belakang • Percobaan 2").assertIsDisplayed()
         composeTestRule.onNodeWithText("Lihat Proses").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Verify").assertIsDisplayed()
+        composeTestRule.onNodeWithText("VERIFIKASI").assertIsDisplayed()
         composeTestRule.onNodeWithTag("background_run_card_msg-live").performClick()
         assertTrue(openedLive)
     }
@@ -526,7 +528,8 @@ class BackgroundRunAndInspectorTest {
         composeTestRule.onNodeWithTag("run_inspector_thinking_content").assertIsDisplayed()
         composeTestRule.onNodeWithText("Analisis reasoning internal lengkap.").assertIsDisplayed()
 
-        // Send live steering command
+        // Send live steering command (and verify quick preset chip is rendered)
+        composeTestRule.onNodeWithText("Fokus error terakhir").assertIsDisplayed()
         composeTestRule.onNodeWithTag("run_inspector_steering_input").performTextInput("Fokus perbaiki tombol checkout")
         composeTestRule.onNodeWithTag("run_inspector_steering_send_button").performClick()
         assertEquals("Fokus perbaiki tombol checkout", sentSteering)

@@ -63,7 +63,7 @@ class PrincipalAgentUpgradeTest {
         assertTrue(AgentSkillDomain.UI_DESIGN in uiRoute.activeDomains)
         assertTrue(AgentSkillDomain.FRONTEND_MODULAR in uiRoute.activeDomains)
         assertFalse(AgentSkillDomain.BACKEND_SECURITY in uiRoute.activeDomains)
-        assertTrue(uiRoute.systemSection.contains("Anti-AI-Slop"))
+        assertFalse(uiRoute.systemSection.contains("Anti-AI-Slop"))
         assertTrue(uiRoute.systemSection.contains("Kelengkapan 4 State UI"))
 
         // 2. Pure backend API task without UI files -> BACKEND_SECURITY, skips UI_DESIGN

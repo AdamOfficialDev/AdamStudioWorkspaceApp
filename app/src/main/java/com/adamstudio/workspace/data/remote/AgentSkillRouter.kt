@@ -140,7 +140,6 @@ internal object AgentSkillRouter {
         }
         return listOf(
             "## SKILL: UI & DESIGN CRAFTSMANSHIP (THE SMARTEST WEB BUILDER — FREEHAND PERFECTIONIST STANDARD)",
-            "- Anti-AI-Slop & Komposisi Flagship: Hindari gradien ungu-biru klise, hindari grid kartu identik yang terasa seperti template HTML polos, dan DILARANG memakai teks dummy ('Lorem ipsum', 'Card 1'), gambar pecah, atau link `href=\"#\"` mati. Gunakan ritme layout modern (asymmetric/split hero, bento grid bervariasi, surface hierarchy berlapis, subtle hairline border, dan `tabular-nums` untuk angka/harga/metrik).",
             "- Domain-Aware UX & Motion Archetypes: Sesuaikan kepadatan, ritme gerak, dan kontrol utama dengan domain website:",
             "  • SaaS / Fintech / Dashboard Analytics: kepadatan data tinggi yang rapi, `tabular-nums`, sticky filter toolbar, transisi cepat `120–160ms`, chart interaktif (`recharts`), tabel filterable (`@tanstack/react-table`), serta `cmdk` command palette bila cocok.",
             "  • Landing / UMKM / Editorial / Brand: pairing tipografi display+body ekspresif via Google Fonts `preconnect`, hero split/asimetris, foto/ilustrasi menggugah, scroll-reveal halus (`IntersectionObserver` / `motion`), serta CTA konversi jelas yang sticky atau mudah dijangkau.",
