@@ -959,10 +959,16 @@ internal class BehavioralVerificationTracker(
         private set
     var browserQaPassedInRun: Boolean = false
         private set
+    var screenshotCapturedInRun: Boolean = false
+        private set
     var visualIssuesPendingInRun: Boolean = false
+        private set
+    var customUiWriteBatchCount: Int = 0
         private set
 
     private var beforeVisualBaseline: VisualCaptureIssueSnapshot? = null
+    private var requiresMandatoryVisualScreenshot: Boolean = false
+    private val touchedUiPathsInRun = LinkedHashSet<String>()
 
     private val uiFileRegex = Regex("""\.(tsx|jsx|html|css|scss|vue|svelte)$""", RegexOption.IGNORE_CASE)
     private val interactiveContentRegex = Regex(
@@ -1040,40 +1046,62 @@ internal class BehavioralVerificationTracker(
         return false
     }
 
-    private fun touchesUiFiles(toolName: String, args: JSONObject, result: AgentToolResult): Boolean {
+    private fun extractTouchedUiPaths(toolName: String, args: JSONObject, result: AgentToolResult): List<String> {
         return when (toolName) {
             "workspace_init_project" -> {
                 val tpl = args.optString("template", "vite-react-ts")
-                !com.adamstudio.workspace.domain.WorkspaceEngine.isBackendOnlyTemplate(tpl)
+                if (!com.adamstudio.workspace.domain.WorkspaceEngine.isBackendOnlyTemplate(tpl)) {
+                    listOf("index.html")
+                } else {
+                    emptyList()
+                }
             }
-            "generate_web_asset" -> true
+            "generate_web_asset" -> listOf("public/web-asset")
             "workspace_write_file", "workspace_patch_file" -> {
-                uiFileRegex.containsMatchIn(args.optString("path"))
+                val p = args.optString("path").trim()
+                if (uiFileRegex.containsMatchIn(p)) listOf(p) else emptyList()
             }
             "workspace_write_files", "workspace_patch_files" -> {
-                val singleArgMatch = uiFileRegex.containsMatchIn(args.optString("path"))
+                val collected = linkedSetOf<String>()
+                val singleArg = args.optString("path").trim()
+                if (uiFileRegex.containsMatchIn(singleArg)) collected.add(singleArg)
                 val filesArr = args.optJSONArray("files")
-                val argsMatch = filesArr != null && (0 until filesArr.length()).any { idx ->
-                    uiFileRegex.containsMatchIn(filesArr.optJSONObject(idx)?.optString("path").orEmpty())
+                if (filesArr != null) {
+                    for (idx in 0 until filesArr.length()) {
+                        val p = filesArr.optJSONObject(idx)?.optString("path").orEmpty().trim()
+                        if (uiFileRegex.containsMatchIn(p)) collected.add(p)
+                    }
                 }
                 val writtenArr = result.json.optJSONArray("written") ?: result.json.optJSONArray("patched")
-                val resMatch = writtenArr != null && (0 until writtenArr.length()).any { idx ->
-                    uiFileRegex.containsMatchIn(writtenArr.optJSONObject(idx)?.optString("path").orEmpty())
+                if (writtenArr != null) {
+                    for (idx in 0 until writtenArr.length()) {
+                        val p = writtenArr.optJSONObject(idx)?.optString("path").orEmpty().trim()
+                        if (uiFileRegex.containsMatchIn(p)) collected.add(p)
+                    }
                 }
-                singleArgMatch || argsMatch || resMatch
+                collected.toList()
             }
             "workspace_rollback", "workspace_snapshot" -> {
                 if (!result.json.optBoolean("changed", false)) {
-                    false
+                    emptyList()
                 } else {
                     val restored = result.json.optJSONArray("restoredFiles")
-                    restored != null && (0 until restored.length()).any { idx ->
-                        uiFileRegex.containsMatchIn(restored.optString(idx))
+                    buildList {
+                        if (restored != null) {
+                            for (idx in 0 until restored.length()) {
+                                val p = restored.optString(idx).trim()
+                                if (uiFileRegex.containsMatchIn(p)) add(p)
+                            }
+                        }
                     }
                 }
             }
-            else -> false
+            else -> emptyList()
         }
+    }
+
+    private fun touchesUiFiles(toolName: String, args: JSONObject, result: AgentToolResult): Boolean {
+        return extractTouchedUiPaths(toolName, args, result).isNotEmpty()
     }
 
     private fun touchesInteractiveFlow(toolName: String, args: JSONObject): Boolean {
@@ -1128,14 +1156,36 @@ internal class BehavioralVerificationTracker(
         ) {
             wroteFilesInRun = true
         }
-        val touchedUi = (ok && touchesUiFiles(toolName, args, result)) || (
-            subAgentWroteFiles && stagedArr != null && (0 until stagedArr.length()).any { idx ->
-                uiFileRegex.containsMatchIn(stagedArr.optString(idx))
-            }
-            )
+        val directUiPaths = if (ok) extractTouchedUiPaths(toolName, args, result) else emptyList()
+        val subAgentUiPaths = if (subAgentWroteFiles && stagedArr != null) {
+            (0 until stagedArr.length())
+                .map { stagedArr.optString(it).trim() }
+                .filter { uiFileRegex.containsMatchIn(it) }
+        } else {
+            emptyList()
+        }
+        val allTouchedUiPaths = directUiPaths + subAgentUiPaths
+        val touchedUi = allTouchedUiPaths.isNotEmpty()
         if (touchedUi) {
             wroteUiFilesInRun = true
             browserQaPassedInRun = false
+            screenshotCapturedInRun = false
+            touchedUiPathsInRun.addAll(allTouchedUiPaths)
+            if (toolName != "workspace_init_project") {
+                customUiWriteBatchCount += 1
+            }
+            val touchedStyleOrHtml = allTouchedUiPaths.any { path ->
+                path.endsWith(".css", ignoreCase = true) ||
+                    path.endsWith(".scss", ignoreCase = true) ||
+                    path.endsWith(".html", ignoreCase = true)
+            }
+            if (toolName == "workspace_init_project" ||
+                toolName == "generate_web_asset" ||
+                touchedStyleOrHtml ||
+                touchedUiPathsInRun.size >= 2
+            ) {
+                requiresMandatoryVisualScreenshot = true
+            }
         }
         if (ok && touchesInteractiveFlow(toolName, args)) {
             wroteInteractiveCodeInRun = true
@@ -1263,6 +1313,7 @@ internal class BehavioralVerificationTracker(
                         }
                         visualIssuesPendingInRun = hasBlockingIssues
                         browserQaPassedInRun = !hasBlockingIssues
+                        screenshotCapturedInRun = !hasBlockingIssues
                     }
                 }
             }
@@ -1310,6 +1361,8 @@ internal class BehavioralVerificationTracker(
         }
         if (daytonaActive && wroteUiFilesInRun && !browserQaPassedInRun && !visualIssuesPendingInRun) {
             missing.add("Jalankan audit real-browser (`sandbox_capture_screenshot` atau `sandbox_e2e_verify`) untuk memverifikasi layout Desktop/Mobile, gambar, dan bebas error runtime")
+        } else if (daytonaActive && wroteUiFilesInRun && requiresMandatoryVisualScreenshot && !screenshotCapturedInRun && !visualIssuesPendingInRun) {
+            missing.add("Ambil inspeksi visual multimodal wajib menggunakan `sandbox_capture_screenshot` (Desktop & Mobile) sebelum finalisasi UI")
         }
         return missing
     }

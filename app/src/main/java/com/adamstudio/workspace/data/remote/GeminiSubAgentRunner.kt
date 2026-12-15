@@ -361,7 +361,10 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
     var roundsUsed = 0
     var lastError: String? = null
     val desiredRoleThinking = when (normRole) {
-        "security_auditor", "architect_planner", "worker_implementer" -> ThinkingLevel.MEDIUM
+        "worker_implementer", "architect_planner" ->
+            if (settings.thinkingLevel == ThinkingLevel.OFF) ThinkingLevel.OFF else settings.thinkingLevel
+        "security_auditor" ->
+            if (settings.thinkingLevel == ThinkingLevel.OFF) ThinkingLevel.OFF else ThinkingLevel.MEDIUM
         else -> ThinkingLevel.LOW
     }
 
@@ -427,7 +430,7 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
             apiKeys = apiKeys,
             contents = workingContents,
             systemInstruction = subSystemPrompt,
-            maxOutputTokens = minOf(settings.maxOutputTokens, 8192),
+            maxOutputTokens = minOf(settings.maxOutputTokens, 16384),
             includeThoughts = false,
             thinkingLevel = effectiveThinking,
             functionDeclarations = if (allowToolsThisRound) declarations else null,

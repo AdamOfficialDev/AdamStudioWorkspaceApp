@@ -588,9 +588,17 @@ class GeminiEngine(
             val roundTools = if (clarificationEmitted || !declarationsEnabled) null else activeDeclarations
 
             val userCapThinking = settings.thinkingLevel
+            val inInitialUiBuildPhase = isEmergent && (
+                !verificationTracker.wroteFilesInRun ||
+                    (AgentSkillDomain.UI_DESIGN in skillRouting.activeDomains && verificationTracker.customUiWriteBatchCount == 0)
+                )
             val desiredRoundThinking = when {
                 userCapThinking == ThinkingLevel.OFF -> ThinkingLevel.OFF
-                round == 0 || lastVerifyFailureHint != null || verificationTracker.e2eFailedInRun -> userCapThinking
+                round == 0 ||
+                    lastVerifyFailureHint != null ||
+                    verificationTracker.e2eFailedInRun ||
+                    verificationTracker.visualIssuesPendingInRun ||
+                    inInitialUiBuildPhase -> userCapThinking
                 lastRoundWasPureReadOnly -> ThinkingLevel.LOW
                 else -> ThinkingLevel.MEDIUM
             }

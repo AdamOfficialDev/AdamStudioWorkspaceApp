@@ -429,6 +429,45 @@ class SmartHarnessMaxUpgradeTest {
             ),
             mutatingTools = mutating,
         )
+        // Single-file E2E pass clears E2E gate
+        assertTrue(tracker.missingGateRequirements(daytonaActive = true, workspace = null).isEmpty())
+
+        // Substantial UI build (CSS / multi-file) must STILL require multimodal sandbox_capture_screenshot even after E2E passes
+        tracker.recordToolOutcome(
+            toolName = "workspace_write_file",
+            args = JSONObject().put("path", "src/index.css").put("content", ":root { --accent: #4f46e5; }"),
+            result = AgentToolResult(true, JSONObject().put("ok", true)),
+            mutatingTools = mutating,
+        )
+        tracker.recordToolOutcome("workspace_verify_project", JSONObject(), AgentToolResult(true, JSONObject().put("ok", true)), mutating)
+        tracker.recordToolOutcome(
+            toolName = "sandbox_e2e_verify",
+            args = JSONObject(),
+            result = AgentToolResult(
+                true,
+                JSONObject()
+                    .put("ok", true)
+                    .put("browserRan", true)
+                    .put("brokenImageCount", 0)
+                    .put("horizontalOverflowPx", 0)
+                    .put("clippedElementCount", 0)
+                    .put("wcagContrastIssueCount", 0)
+                    .put("placeholderTextCount", 0),
+            ),
+            mutatingTools = mutating,
+        )
+        val missingAfterE2e = tracker.missingGateRequirements(daytonaActive = true, workspace = null)
+        assertTrue(
+            "UI build with stylesheet/multi-file changes must still require multimodal screenshot audit even after E2E passes",
+            missingAfterE2e.any { it.contains("sandbox_capture_screenshot") },
+        )
+
+        tracker.recordToolOutcome(
+            toolName = "sandbox_capture_screenshot",
+            args = JSONObject().put("phase", "after"),
+            result = AgentToolResult(true, JSONObject().put("ok", true).put("hasVisualOrRuntimeIssues", false)),
+            mutatingTools = mutating,
+        )
         assertTrue(tracker.missingGateRequirements(daytonaActive = true, workspace = null).isEmpty())
     }
 

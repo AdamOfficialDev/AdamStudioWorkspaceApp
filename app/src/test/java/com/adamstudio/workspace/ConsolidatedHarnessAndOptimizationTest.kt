@@ -721,10 +721,10 @@ class ConsolidatedHarnessAndOptimizationTest {
         assertTrue(finalWs.files.containsKey("src/components/Header.tsx"))
         assertTrue(finalWs.files.containsKey("src/components/Footer.tsx"))
 
-        // 2. Adaptive thinking level: round 0 = HIGH, round 1 after pure read-only = LOW, round 2 after mutation = MEDIUM
+        // 2. UI-aware adaptive thinking level: round 0 = HIGH, round 1 stays HIGH until custom UI files are written, round 2 after mutation = MEDIUM
         assertTrue(recordedThinkingLevels.size >= 3)
         assertEquals("HIGH", recordedThinkingLevels[0])
-        assertEquals("LOW", recordedThinkingLevels[1])
+        assertEquals("HIGH", recordedThinkingLevels[1])
         assertEquals("MEDIUM", recordedThinkingLevels[2])
 
         // 3. Coalesced VM sync: Round 1 deferred BOTH writes (vmSyncDeferred=true) and flushed together before verify

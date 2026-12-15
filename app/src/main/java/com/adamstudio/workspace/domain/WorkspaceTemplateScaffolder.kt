@@ -93,7 +93,7 @@ export default defineConfig({
     <meta name="description" content="$title — pengalaman web modern yang cepat, responsif, dan terstruktur." />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
     <title>$title</title>
   </head>
   <body>
@@ -185,11 +185,17 @@ const config: Config = {
         bg: 'var(--bg)',
         surface: 'var(--surface)',
         'surface-elevated': 'var(--surface-elevated)',
+        'surface-subtle': 'var(--surface-subtle)',
         ink: 'var(--ink)',
         'ink-muted': 'var(--ink-muted)',
         accent: 'var(--accent)',
         'accent-soft': 'var(--accent-soft)',
         border: 'var(--border)',
+      },
+      fontFamily: {
+        sans: ['var(--font-sans)', 'Plus Jakarta Sans', 'Inter', 'system-ui', 'sans-serif'],
+        display: ['var(--font-display)', 'Space Grotesk', 'Plus Jakarta Sans', 'system-ui', 'sans-serif'],
+        mono: ['var(--font-mono)', 'JetBrains Mono', 'ui-monospace', 'monospace'],
       },
       boxShadow: {
         soft: 'var(--shadow-soft)',
@@ -220,10 +226,12 @@ export default config;
 """
             templateFiles["src/app/globals.css"] = modernBaseStylesCss(includeTailwindDirectives = true)
             templateFiles["src/app/layout.tsx"] = """import type { Metadata } from 'next';
-import { Plus_Jakarta_Sans } from 'next/font/google';
+import { JetBrains_Mono, Plus_Jakarta_Sans, Space_Grotesk } from 'next/font/google';
 import './globals.css';
 
-const plusJakarta = Plus_Jakarta_Sans({ subsets: ['latin'], display: 'swap' });
+const plusJakarta = Plus_Jakarta_Sans({ subsets: ['latin'], display: 'swap', variable: '--font-sans' });
+const spaceGrotesk = Space_Grotesk({ subsets: ['latin'], display: 'swap', variable: '--font-display' });
+const jetbrainsMono = JetBrains_Mono({ subsets: ['latin'], display: 'swap', variable: '--font-mono' });
 
 export const metadata: Metadata = {
   title: '$title',
@@ -232,7 +240,7 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="id">
+    <html lang="id" className={`${'$'}{plusJakarta.variable} ${'$'}{spaceGrotesk.variable} ${'$'}{jetbrainsMono.variable}`}>
       <body className={`${'$'}{plusJakarta.className} bg-[var(--bg)] text-[var(--ink)] antialiased`}>{children}</body>
     </html>
   );
@@ -332,7 +340,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <meta name="description" content="$title — aplikasi web full-stack modern dengan frontend React dan REST API Express." />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
     <title>$title</title>
   </head>
   <body class="antialiased">
@@ -496,7 +504,7 @@ app.listen(apiPort, '0.0.0.0', () => {
     <meta name="description" content="$title — full-stack React + Express + SQLite persisten siap produksi." />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
     <title>$title</title>
   </head>
   <body class="antialiased">
@@ -845,7 +853,7 @@ __pycache__/
     <meta name="description" content="$title — antarmuka web modern, cepat, dan responsif." />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
     <title>$title</title>
     <link rel="stylesheet" href="./styles.css" />
   </head>
@@ -1022,11 +1030,17 @@ export default {
         bg: 'var(--bg)',
         surface: 'var(--surface)',
         'surface-elevated': 'var(--surface-elevated)',
+        'surface-subtle': 'var(--surface-subtle)',
         ink: 'var(--ink)',
         'ink-muted': 'var(--ink-muted)',
         accent: 'var(--accent)',
         'accent-soft': 'var(--accent-soft)',
         border: 'var(--border)',
+      },
+      fontFamily: {
+        sans: ['Plus Jakarta Sans', 'Inter', 'system-ui', 'sans-serif'],
+        display: ['Space Grotesk', 'Plus Jakarta Sans', 'system-ui', 'sans-serif'],
+        mono: ['JetBrains Mono', 'ui-monospace', 'monospace'],
       },
       boxShadow: {
         soft: 'var(--shadow-soft)',
@@ -1057,36 +1071,41 @@ export default {
 """
 
 internal fun semanticCssRoot(): String = """:root {
-  --bg: #f8fafc;
+  --bg: #fafafa;
   --surface: #ffffff;
-  --surface-elevated: #f1f5f9;
-  --ink: #0f172a;
-  --ink-muted: #475569;
-  --accent: #0284c7;
-  --accent-soft: rgba(2, 132, 199, 0.12);
-  --border: rgba(15, 23, 42, 0.11);
-  --ring: rgba(2, 132, 199, 0.35);
-  --scrollbar-thumb: rgba(100, 116, 139, 0.34);
-  --scrollbar-thumb-hover: rgba(71, 85, 105, 0.56);
+  --surface-elevated: #f4f4f5;
+  --surface-subtle: #e4e4e7;
+  --ink: #09090b;
+  --ink-muted: #52525b;
+  --accent: #4f46e5;
+  --accent-soft: rgba(79, 70, 229, 0.10);
+  --border: rgba(9, 9, 11, 0.10);
+  --ring: rgba(79, 70, 229, 0.32);
+  --font-display: 'Space Grotesk', 'Plus Jakarta Sans', system-ui, sans-serif;
+  --font-sans: 'Plus Jakarta Sans', Inter, system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  --scrollbar-thumb: rgba(113, 113, 122, 0.34);
+  --scrollbar-thumb-hover: rgba(82, 82, 91, 0.56);
   --radius-control: 0.75rem;
   --radius-card: 1rem;
-  --shadow-soft: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px -12px rgba(15, 23, 42, 0.12);
+  --shadow-soft: 0 1px 2px rgba(9, 9, 11, 0.04), 0 10px 28px -14px rgba(9, 9, 11, 0.12);
   color-scheme: light dark;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #0b0d12;
-    --surface: #121621;
-    --surface-elevated: #1a2030;
-    --ink: #f4f6fb;
-    --ink-muted: #9aa4b8;
-    --accent: #38bdf8;
-    --accent-soft: rgba(56, 189, 248, 0.15);
-    --border: rgba(255, 255, 255, 0.11);
-    --ring: rgba(56, 189, 248, 0.4);
-    --scrollbar-thumb: rgba(148, 163, 184, 0.28);
-    --scrollbar-thumb-hover: rgba(148, 163, 184, 0.48);
-    --shadow-soft: 0 1px 2px rgba(0, 0, 0, 0.28), 0 12px 28px -12px rgba(0, 0, 0, 0.55);
+    --bg: #09090b;
+    --surface: #111114;
+    --surface-elevated: #18181d;
+    --surface-subtle: #27272a;
+    --ink: #fafafa;
+    --ink-muted: #a1a1aa;
+    --accent: #818cf8;
+    --accent-soft: rgba(129, 140, 248, 0.14);
+    --border: rgba(255, 255, 255, 0.10);
+    --ring: rgba(129, 140, 248, 0.38);
+    --scrollbar-thumb: rgba(161, 161, 170, 0.28);
+    --scrollbar-thumb-hover: rgba(161, 161, 170, 0.48);
+    --shadow-soft: 0 1px 2px rgba(0, 0, 0, 0.35), 0 14px 32px -14px rgba(0, 0, 0, 0.65);
   }
 }"""
 
@@ -1125,11 +1144,24 @@ html {
 body {
   margin: 0;
   overflow-x: clip;
-  font-family: 'Plus Jakarta Sans', Inter, system-ui, -apple-system, sans-serif;
+  font-family: var(--font-sans);
   background-color: var(--bg);
   color: var(--ink);
   -webkit-font-smoothing: antialiased;
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+h1, h2, h3, .font-display {
+  font-family: var(--font-display);
+  letter-spacing: -0.025em;
+}
+
+code, pre, .font-mono {
+  font-family: var(--font-mono);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
 }
 
 ::selection {

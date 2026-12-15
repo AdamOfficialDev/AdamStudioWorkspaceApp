@@ -89,10 +89,16 @@ class UiCraftsmanshipHarnessTest {
         assertTrue(indexCss.contains("scrollbar-width: thin"))
         assertTrue(indexCss.contains("::-webkit-scrollbar"))
         assertTrue(indexCss.contains("--scrollbar-thumb"))
+        assertTrue(indexCss.contains("--surface-subtle"))
+        assertTrue(indexCss.contains("#4f46e5"))
+        assertTrue(indexCss.contains("Space Grotesk"))
+        assertTrue(indexCss.contains("JetBrains Mono"))
         assertTrue(indexCss.contains("prefers-reduced-motion: reduce"))
         assertTrue(indexCss.contains("@keyframes adamEnter"))
         assertTrue(tailwindCfg.contains("enter: 'enter 200ms"))
         assertTrue(tailwindCfg.contains("boxShadow"))
+        assertTrue(tailwindCfg.contains("display:"))
+        org.junit.Assert.assertEquals(24576, com.adamstudio.workspace.data.model.AppSettings().maxOutputTokens)
 
         val (vanillaWs, _) = WorkspaceEngine.initProjectTemplate(
             WorkspaceEngine.createEmptyWorkspace(),

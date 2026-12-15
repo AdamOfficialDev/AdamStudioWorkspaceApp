@@ -377,7 +377,7 @@ data class AppSettings(
     val cloudflareTunnelUrl: String = "",
     val cloudflareTunnelFallback: Boolean = true,
     val systemInstruction: String = PersonaCatalog.PRESETS.first().systemInstruction,
-    val maxOutputTokens: Int = 8192,
+    val maxOutputTokens: Int = 24576,
     val includeThoughts: Boolean = true,
     val thinkingLevel: ThinkingLevel = PersonaCatalog.PRESETS.first().recommendedThinkingLevel,
     val enableGoogleSearch: Boolean = false,
