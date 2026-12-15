@@ -75,10 +75,18 @@ fun EmergentClarificationCard(
 
     val selectedOptions = remember(clarification.id) { mutableStateMapOf<String, Set<String>>() }
     val customInputs = remember(clarification.id) { mutableStateMapOf<String, String>() }
+    var localSubmitted by remember(clarification.id) { mutableStateOf(clarification.submitted) }
+    var localSubmittedSummary by remember(clarification.id) { mutableStateOf(clarification.submittedSummary) }
     var submittedExpanded by remember(clarification.id) { mutableStateOf(false) }
-    LaunchedEffect(clarification.submitted) {
+    val isSubmitted = clarification.submitted || localSubmitted
+    val effectiveSummary = clarification.submittedSummary?.takeIf { it.isNotBlank() } ?: localSubmittedSummary
+    LaunchedEffect(clarification.submitted, clarification.submittedSummary) {
         if (clarification.submitted) {
+            localSubmitted = true
             submittedExpanded = false
+        }
+        if (!clarification.submittedSummary.isNullOrBlank()) {
+            localSubmittedSummary = clarification.submittedSummary
         }
     }
 
@@ -91,7 +99,7 @@ fun EmergentClarificationCard(
     }
     val progressRatio by animateFloatAsState(
         targetValue = when {
-            clarification.submitted -> 1f
+            isSubmitted -> 1f
             totalQuestions > 0 -> (answeredCount.toFloat() / totalQuestions.toFloat()).coerceIn(0.04f, 1f)
             else -> 1f
         },
@@ -166,13 +174,13 @@ fun EmergentClarificationCard(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
-                                    imageVector = if (clarification.submitted) Icons.Filled.CheckCircle else Icons.Filled.AutoAwesome,
+                                    imageVector = if (isSubmitted) Icons.Filled.CheckCircle else Icons.Filled.AutoAwesome,
                                     contentDescription = null,
                                     tint = accent,
                                     modifier = Modifier.size(19.dp),
                                 )
                             }
-                            if (!clarification.submitted) {
+                            if (!isSubmitted) {
                                 Box(
                                     modifier = Modifier
                                         .align(Alignment.TopEnd)
@@ -210,12 +218,12 @@ fun EmergentClarificationCard(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
-                                        if (!clarification.submitted) {
+                                        if (!isSubmitted) {
                                             PulsingStatusDot(color = accent, active = true, size = 5.dp)
                                         }
                                         Text(
                                             text = when {
-                                                clarification.submitted -> "CONFIRMED"
+                                                isSubmitted -> "CONFIRMED"
                                                 totalQuestions > 0 -> "$answeredCount/$totalQuestions TERJAWAB"
                                                 else -> "SIAP"
                                             },
@@ -234,11 +242,11 @@ fun EmergentClarificationCard(
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = colors.foreground,
-                                maxLines = if (clarification.submitted && !submittedExpanded) 1 else Int.MAX_VALUE,
+                                maxLines = if (isSubmitted && !submittedExpanded) 1 else Int.MAX_VALUE,
                                 overflow = TextOverflow.Ellipsis,
                             )
 
-                            if (!clarification.submitted || submittedExpanded) {
+                            if (!isSubmitted || submittedExpanded) {
                                 clarification.subtitle?.takeIf { it.isNotBlank() }?.let { sub ->
                                     MarkdownInlineText(
                                         text = sub,
@@ -251,7 +259,7 @@ fun EmergentClarificationCard(
                     }
 
                     // 2. AI Architecture Recommendation Banner (when provided)
-                    if (!clarification.submitted && !clarification.recommendation.isNullOrBlank()) {
+                    if (!isSubmitted && !clarification.recommendation.isNullOrBlank()) {
                         Surface(
                             shape = RoundedCornerShape(13.dp),
                             color = colors.background.copy(alpha = 0.62f),
@@ -328,7 +336,7 @@ fun EmergentClarificationCard(
                     }
 
                     // 3. Completion Progress Bar (for multi-question specs)
-                    if (!clarification.submitted && totalQuestions > 1) {
+                    if (!isSubmitted && totalQuestions > 1) {
                         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             Box(
                                 modifier = Modifier
@@ -364,9 +372,9 @@ fun EmergentClarificationCard(
                     }
                 }
 
-                if (clarification.submitted) {
+                if (isSubmitted) {
                     HorizontalDivider(color = colors.border.copy(alpha = 0.6f))
-                    val rawSummary = clarification.submittedSummary.orEmpty().ifBlank { "Jawaban klarifikasi dikirim." }
+                    val rawSummary = effectiveSummary.orEmpty().ifBlank { "Jawaban klarifikasi dikirim." }
                     val parsedBullets = remember(rawSummary) {
                         rawSummary.lineSequence()
                             .map { it.trim() }
@@ -734,19 +742,23 @@ fun EmergentClarificationCard(
                             text = "Pakai AI",
                             icon = Icons.Filled.AutoAwesome,
                             onClick = {
+                                val summaryText = "Langsung bangun aplikasi dengan semua rekomendasi arsitektur AI terbaikmu."
+                                localSubmitted = true
+                                localSubmittedSummary = summaryText
                                 submittedExpanded = false
-                                onSubmit("Langsung bangun aplikasi dengan semua rekomendasi arsitektur AI terbaikmu.")
+                                onSubmit(summaryText)
                             },
                             tint = colors.foreground,
                             borderColor = colors.border,
-                            modifier = Modifier.weight(0.88f),
+                            modifier = Modifier
+                                .weight(0.88f)
+                                .testTag("submit_clarification_ai_button"),
                         )
                         StudioPrimaryButton(
                             text = "Bangun Sekarang",
                             icon = Icons.Filled.RocketLaunch,
                             accent = colors.emerald,
                             onClick = {
-                                submittedExpanded = false
                                 val summary = clarification.questions.joinToString("\n") { q ->
                                     val picked = selectedOptions[q.id].orEmpty().mapNotNull { id ->
                                         q.options.find { it.id == id }?.label
@@ -761,7 +773,11 @@ fun EmergentClarificationCard(
                                     }
                                     "- ${q.question}: ${combined.joinToString(", ")}"
                                 }
-                                onSubmit("Berikut spesifikasi yang saya pilih:\n$summary\n\nSilakan bangun aplikasinya sekarang.")
+                                val summaryText = "Berikut spesifikasi yang saya pilih:\n$summary\n\nSilakan bangun aplikasinya sekarang."
+                                localSubmitted = true
+                                localSubmittedSummary = summaryText
+                                submittedExpanded = false
+                                onSubmit(summaryText)
                             },
                             modifier = Modifier
                                 .weight(1.32f)

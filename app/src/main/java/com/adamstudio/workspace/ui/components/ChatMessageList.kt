@@ -328,6 +328,7 @@ fun ChatMessageList(
                     }
                     val effectiveClarification = when {
                         msg.clarification?.submitted == true -> msg.clarification
+                        hasLiveOverlay && scopedStream.clarification?.submitted == true -> scopedStream.clarification
                         hasLiveOverlay -> scopedStream.clarification ?: msg.clarification
                         else -> msg.clarification
                     }

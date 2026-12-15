@@ -240,4 +240,111 @@ class PlanAndActivityCardsRobolectricTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("Natural Language -> Pine Script").assertIsDisplayed()
     }
+
+    @Test
+    fun emergentClarificationCard_collapsesImmediatelyOnBuildButtonClick_evenBeforeParentUpdates() {
+        var submittedSummary: String? = null
+        val pendingClarification = EmergentClarification(
+            id = "clar-live-1",
+            title = "Konfigurasi PineScript AI Generator",
+            subtitle = "Mari tentukan fitur inti sebelum membangun.",
+            recommendation = "Gunakan tema Dark Trading Terminal.",
+            questions = listOf(
+                EmergentClarificationQuestion(
+                    id = "q1",
+                    question = "Fitur utama apa saja yang ingin disertakan?",
+                    type = "multiple",
+                    options = listOf(
+                        EmergentClarificationOption(id = "o1", label = "Generator Indikator", recommended = true),
+                        EmergentClarificationOption(id = "o2", label = "Galeri Preset"),
+                    ),
+                ),
+                EmergentClarificationQuestion(
+                    id = "q2",
+                    question = "Pilih gaya antarmuka utama?",
+                    type = "single",
+                    options = listOf(
+                        EmergentClarificationOption(id = "o3", label = "Dark Terminal", recommended = true),
+                        EmergentClarificationOption(id = "o4", label = "Clean Slate"),
+                    ),
+                ),
+            ),
+            submitted = false,
+            submittedSummary = null,
+        )
+
+        composeTestRule.setContent {
+            AdamStudioTheme {
+                // Intentionally keep submitted = false on parent prop to simulate slow/async Room emission
+                EmergentClarificationCard(
+                    clarification = pendingClarification,
+                    onSubmit = { submittedSummary = it },
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("0/2 TERJAWAB").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Fitur utama apa saja yang ingin disertakan?").assertIsDisplayed()
+
+        // Tap "Bangun Sekarang"
+        composeTestRule.onNodeWithTag("submit_clarification_button").performClick()
+        composeTestRule.waitForIdle()
+
+        val summary = submittedSummary.orEmpty()
+        assertTrue(summary.isNotBlank())
+        assertTrue(summary.contains("Generator Indikator"))
+        assertTrue(summary.contains("Dark Terminal"))
+        composeTestRule.onNodeWithText("CONFIRMED").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("clarification_submitted_toggle").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Spesifikasi Terpilih (2)").assertIsDisplayed()
+        // Question body & recommendation must collapse immediately
+        composeTestRule.onNodeWithText("Fitur utama apa saja yang ingin disertakan?").assertDoesNotExist()
+        composeTestRule.onNodeWithText("REKOMENDASI ARSITEKTUR AI").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("submit_clarification_button").assertDoesNotExist()
+    }
+
+    @Test
+    fun emergentClarificationCard_collapsesImmediatelyOnAiButtonClick_andRevealsSummary() {
+        var submittedSummary: String? = null
+        val pendingClarification = EmergentClarification(
+            id = "clar-live-2",
+            title = "Konfigurasi Dashboard SaaS",
+            questions = listOf(
+                EmergentClarificationQuestion(
+                    id = "q1",
+                    question = "Stack database yang dipilih?",
+                    type = "single",
+                    options = listOf(
+                        EmergentClarificationOption(id = "o1", label = "SQLite + Drizzle", recommended = true),
+                    ),
+                ),
+            ),
+            submitted = false,
+        )
+
+        composeTestRule.setContent {
+            AdamStudioTheme {
+                EmergentClarificationCard(
+                    clarification = pendingClarification,
+                    onSubmit = { submittedSummary = it },
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("submit_clarification_ai_button").performClick()
+        composeTestRule.waitForIdle()
+
+        assertTrue(!submittedSummary.isNullOrBlank())
+        composeTestRule.onNodeWithText("CONFIRMED").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("clarification_submitted_toggle").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Stack database yang dipilih?").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("submit_clarification_ai_button").assertDoesNotExist()
+
+        composeTestRule.onNodeWithTag("clarification_submitted_toggle").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Langsung bangun aplikasi dengan semua rekomendasi arsitektur AI terbaikmu.").assertIsDisplayed()
+    }
 }
+

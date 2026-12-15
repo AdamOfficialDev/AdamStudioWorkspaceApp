@@ -47,11 +47,14 @@ private fun isContinuationPromptText(raw: String): Boolean {
 internal fun StudioViewModel.sendMessageImpl(
     overrideText: String? = null,
     targetConversationId: String? = null,
+    overrideConversation: Conversation? = null,
 ) {
     val originSessionKey = targetConversationId ?: currentSessionKey()
-    val existingConv = targetConversationId?.let { tid ->
-        conversations.value.find { it.id == tid }
-    } ?: activeConversation.value?.takeIf { it.id == originSessionKey }
+    val existingConv = overrideConversation
+        ?: targetConversationId?.let { tid ->
+            conversations.value.find { it.id == tid }
+        }
+        ?: activeConversation.value?.takeIf { it.id == originSessionKey }
 
     val originComposer = sessionRegistry.getComposerState(originSessionKey)
     val text = (overrideText ?: originComposer.draft).trim()
@@ -159,15 +162,46 @@ internal fun StudioViewModel.submitEmergentClarificationImpl(
 ) {
     val targetId = targetConversationId ?: activeConversationId.value ?: return
     val conv = conversations.value.find { it.id == targetId } ?: return
+
+    // Immediately reflect submitted=true on any active stream snapshot & hook so UI stays collapsed
+    streamHandles[targetId]?.markClarificationSubmittedHook?.invoke(messageId, summaryText)
+    sessionRegistry.streamStatesByConv.value[targetId]?.let { active ->
+        if (active.messageId == messageId && active.clarification != null && !active.clarification.submitted) {
+            sessionRegistry.updateStreamState(
+                targetId,
+                active.copy(
+                    clarification = active.clarification.copy(
+                        submitted = true,
+                        submittedSummary = summaryText,
+                    ),
+                ),
+            )
+        }
+    }
+
     viewModelScope.launch {
-        updateConversationById(targetId, fallback = conv) { latest ->
+        // If Turn 1 (which emitted this brief) is still trailing its intro text, finalize it cleanly
+        // so the brief submission launches a fresh build turn instead of getting queued as steering.
+        val activeHandle = streamHandles[targetId]
+        if (activeHandle != null && activeHandle.activeMessageId == messageId) {
+            streamHandles.remove(targetId, activeHandle)
+            activeHandle.markClarificationSubmittedHook?.invoke(messageId, summaryText)
+            activeHandle.stopImmediateHook?.invoke()
+            activeHandle.job?.cancel()
+            runCatching { activeHandle.job?.join() }
+            sessionRegistry.clearStreamStateIfMatches(targetId, messageId)
+        }
+
+        val updatedConv = updateConversationById(targetId, fallback = conv) { latest ->
             val updatedMsgs = latest.messages.map { msg ->
                 if (msg.id == messageId && msg.clarification != null) {
                     msg.copy(
+                        isStreaming = false,
+                        stopped = false,
                         clarification = msg.clarification.copy(
                             submitted = true,
                             submittedSummary = summaryText,
-                        )
+                        ),
                     )
                 } else {
                     msg
@@ -175,20 +209,11 @@ internal fun StudioViewModel.submitEmergentClarificationImpl(
             }
             latest.copy(messages = updatedMsgs)
         }
-        sessionRegistry.streamStatesByConv.value[targetId]?.let { active ->
-            if (active.messageId == messageId && active.clarification != null) {
-                sessionRegistry.updateStreamState(
-                    targetId,
-                    active.copy(
-                        clarification = active.clarification.copy(
-                            submitted = true,
-                            submittedSummary = summaryText,
-                        ),
-                    ),
-                )
-            }
-        }
-        sendMessageImpl(overrideText = summaryText, targetConversationId = targetId)
+        sendMessageImpl(
+            overrideText = summaryText,
+            targetConversationId = targetId,
+            overrideConversation = updatedConv,
+        )
     }
 }
 
@@ -269,6 +294,7 @@ internal fun StudioViewModel.startAssistantGeneration(
 
     val currentCfg = settings.value
     val assistantMsgId = continueFromMsg?.id ?: StudioFormatUtils.generateId()
+    handle.activeMessageId = assistantMsgId
     val placeholderAssistant = continueFromMsg?.copy(isStreaming = true, stopped = false, error = null)
         ?: ChatMessage(
             id = assistantMsgId,
@@ -424,6 +450,13 @@ internal fun StudioViewModel.startAssistantGeneration(
                 backgroundDurationMs = if (isBackgroundRunMode) elapsed else null,
             )
             val liveMeta = conversations.value.find { it.id == workingConv.id }
+            val submittedClarByMsgId = liveMeta?.messages
+                ?.mapNotNull { m ->
+                    val clar = m.clarification
+                    if (clar != null && clar.submitted) m.id to clar else null
+                }
+                ?.toMap()
+                .orEmpty()
             val mergedWs = mergeStreamingWorkspaceSnapshot(latestWs, liveMeta?.workspace)
             return workingConv.copy(
                 title = liveMeta?.title ?: workingConv.title,
@@ -432,7 +465,15 @@ internal fun StudioViewModel.startAssistantGeneration(
                 contextConfig = liveMeta?.contextConfig ?: workingConv.contextConfig,
                 compactedContext = workingConv.compactedContext ?: liveMeta?.compactedContext,
                 workspace = mergedWs,
-                messages = workingConv.messages.map { if (it.id == assistantMsgId) snapshotMsg else it },
+                messages = workingConv.messages.map { m ->
+                    val base = if (m.id == assistantMsgId) snapshotMsg else m
+                    val persistedClar = submittedClarByMsgId[base.id]
+                    if (persistedClar != null && base.clarification?.submitted != true) {
+                        base.copy(clarification = persistedClar)
+                    } else {
+                        base
+                    }
+                },
                 updatedAt = nowMs,
             )
         }
@@ -550,6 +591,33 @@ internal fun StudioViewModel.startAssistantGeneration(
                     }
                 }
             }
+        }
+
+        handle.markClarificationSubmittedHook = { clarMsgId, summary ->
+            synchronized(streamLock) {
+                if (assistantMsgId == clarMsgId && latestClarification != null) {
+                    latestClarification = latestClarification!!.copy(
+                        submitted = true,
+                        submittedSummary = summary,
+                    )
+                }
+                workingConv = workingConv.copy(
+                    messages = workingConv.messages.map { m ->
+                        if (m.id == clarMsgId && m.clarification != null) {
+                            m.copy(
+                                clarification = m.clarification.copy(
+                                    submitted = true,
+                                    submittedSummary = summary,
+                                ),
+                            )
+                        } else {
+                            m
+                        }
+                    },
+                )
+                stateVersion += 1
+            }
+            requestSnapshotEmit(immediate = true)
         }
 
         fun flushActiveRoundIntoAttemptLogLocked(phase: String, errorText: String? = null) {
@@ -1121,6 +1189,7 @@ internal fun StudioViewModel.startAssistantGeneration(
             pendingCheckpointJob?.cancel()
             handle.checkpointFlusher = null
             handle.stopImmediateHook = null
+            handle.markClarificationSubmittedHook = null
             val removedThis = streamHandles.remove(targetConvId, handle)
             if (removedThis) {
                 sessionRegistry.clearStreamStateIfMatches(targetConvId, assistantMsgId)

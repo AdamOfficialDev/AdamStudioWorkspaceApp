@@ -444,9 +444,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     internal class StreamSessionHandle(
         val conversationId: String,
         val generation: Long,
+        @Volatile var activeMessageId: String? = null,
         @Volatile var job: Job? = null,
         @Volatile var stopImmediateHook: (() -> Unit)? = null,
         @Volatile var checkpointFlusher: (suspend () -> Unit)? = null,
+        @Volatile var markClarificationSubmittedHook: ((String, String) -> Unit)? = null,
         val pendingSteeringQueue: ConcurrentLinkedQueue<String> = ConcurrentLinkedQueue(),
     )
 
