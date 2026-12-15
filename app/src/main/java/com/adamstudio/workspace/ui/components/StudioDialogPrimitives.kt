@@ -364,163 +364,185 @@ fun StudioSegmentedTabBar(
         border = BorderStroke(1.dp, colors.border.copy(alpha = 0.9f)),
         modifier = modifier.fillMaxWidth(),
     ) {
-        val rowModifier = if (evenly) {
-            Modifier
-                .fillMaxWidth()
-                .padding(4.dp)
-        } else {
-            Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(4.dp)
-        }
-        Row(
-            modifier = rowModifier,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            tabs.forEach { tab ->
-                val selected = selectedIndex == tab.index
-                val interaction = remember { MutableInteractionSource() }
-                val pressed by interaction.collectIsPressedAsState()
-                val scale by animateFloatAsState(
-                    targetValue = if (pressed) 0.94f else 1f,
-                    animationSpec = spring(stiffness = Spring.StiffnessMedium),
-                    label = "seg_tab_scale",
-                )
-                val bg by animateColorAsState(
-                    targetValue = if (selected) accent.copy(alpha = 0.14f) else Color.Transparent,
-                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                    label = "seg_tab_bg",
-                )
-                val border by animateColorAsState(
-                    targetValue = if (selected) accent.copy(alpha = 0.52f) else Color.Transparent,
-                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                    label = "seg_tab_border",
-                )
-                val fg by animateColorAsState(
-                    targetValue = if (selected) colors.foreground else colors.mutedForeground,
-                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                    label = "seg_tab_fg",
-                )
-
-                val tabWeight = if (evenly) {
-                    1f + if (tab.label.length >= 8 && !tab.badge.isNullOrBlank()) 0.22f else 0f
+        val scrollState = rememberScrollState()
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val containerWidth = maxWidth
+            val rowModifier = if (evenly) {
+                Modifier
+                    .fillMaxWidth()
+                    .padding(4.dp)
+            } else {
+                Modifier
+                    .horizontalScroll(scrollState)
+                    .widthIn(min = containerWidth)
+                    .padding(4.dp)
+            }
+            Row(
+                modifier = rowModifier,
+                horizontalArrangement = if (evenly) {
+                    Arrangement.spacedBy(4.dp)
                 } else {
-                    1f
-                }
+                    Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)
+                },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                tabs.forEach { tab ->
+                    val selected = selectedIndex == tab.index
+                    val interaction = remember { MutableInteractionSource() }
+                    val pressed by interaction.collectIsPressedAsState()
+                    val scale by animateFloatAsState(
+                        targetValue = if (pressed) 0.94f else 1f,
+                        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                        label = "seg_tab_scale",
+                    )
+                    val bg by animateColorAsState(
+                        targetValue = if (selected) accent.copy(alpha = 0.16f) else Color.Transparent,
+                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                        label = "seg_tab_bg",
+                    )
+                    val border by animateColorAsState(
+                        targetValue = if (selected) accent.copy(alpha = 0.58f) else Color.Transparent,
+                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                        label = "seg_tab_border",
+                    )
+                    val fg by animateColorAsState(
+                        targetValue = if (selected) colors.foreground else colors.mutedForeground,
+                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                        label = "seg_tab_fg",
+                    )
+                    val iconTint by animateColorAsState(
+                        targetValue = if (selected) accent else colors.mutedForeground,
+                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                        label = "seg_tab_icon",
+                    )
 
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = bg,
-                    border = if (selected) BorderStroke(1.dp, border) else null,
-                    modifier = Modifier
-                        .let { if (evenly) it.weight(tabWeight) else it }
-                        .heightIn(min = 36.dp)
-                        .scale(scale)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable(
-                            interactionSource = interaction,
-                            indication = null,
-                        ) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onSelect(tab.index)
-                        }
-                        .let { m -> if (!tab.testTag.isNullOrBlank()) m.testTag(tab.testTag) else m },
-                ) {
-                    if (compactStacked) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 4.dp, vertical = 7.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(3.dp),
-                        ) {
-                            if (tab.icon != null) {
-                                Icon(
-                                    imageVector = tab.icon,
-                                    contentDescription = null,
-                                    tint = if (selected) accent else colors.mutedForeground,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            }
-                            Text(
-                                text = tab.label,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontSize = 10.5.sp,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                color = fg,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .width(if (selected) 16.dp else 0.dp)
-                                    .height(2.dp)
-                                    .background(
-                                        if (selected) accent else Color.Transparent,
-                                        CircleShape,
-                                    ),
-                            )
-                        }
+                    val tabWeight = if (evenly) {
+                        1f + if (tab.label.length >= 8 && !tab.badge.isNullOrBlank()) 0.22f else 0f
                     } else {
-                        Row(
-                            modifier = Modifier
-                                .let { if (evenly) it.fillMaxWidth() else it }
-                                .padding(horizontal = if (evenly) 6.dp else 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
-                        ) {
-                            if (tab.icon != null) {
-                                Icon(
-                                    imageVector = tab.icon,
-                                    contentDescription = null,
-                                    tint = if (selected) accent else colors.mutedForeground,
-                                    modifier = Modifier.size(14.dp),
+                        1f
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = bg,
+                        border = if (selected) BorderStroke(1.dp, border) else null,
+                        modifier = Modifier
+                            .let { if (evenly) it.weight(tabWeight) else it }
+                            .heightIn(min = 36.dp)
+                            .scale(scale)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(
+                                interactionSource = interaction,
+                                indication = null,
+                            ) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSelect(tab.index)
+                            }
+                            .let { m -> if (!tab.testTag.isNullOrBlank()) m.testTag(tab.testTag) else m },
+                    ) {
+                        if (compactStacked) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 4.dp, vertical = 7.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                if (tab.icon != null) {
+                                    Icon(
+                                        imageVector = tab.icon,
+                                        contentDescription = null,
+                                        tint = iconTint,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                                Text(
+                                    text = tab.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = fg,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .width(if (selected) 16.dp else 0.dp)
+                                        .height(2.dp)
+                                        .background(
+                                            if (selected) accent else Color.Transparent,
+                                            CircleShape,
+                                        ),
                                 )
                             }
-                            Text(
-                                text = tab.label,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                color = fg,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            if (!tab.badge.isNullOrBlank()) {
-                                val isLiveBadge = tab.badge.equals("Live", ignoreCase = true)
-                                Surface(
-                                    shape = RoundedCornerShape(50),
-                                    color = when {
-                                        isLiveBadge -> accent.copy(alpha = 0.16f)
-                                        selected -> accent.copy(alpha = 0.2f)
-                                        else -> colors.muted
-                                    },
-                                    border = if (isLiveBadge) BorderStroke(0.8.dp, accent.copy(alpha = 0.42f)) else null,
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        } else {
+                            Row(
+                                modifier = Modifier
+                                    .let { if (evenly) it.fillMaxWidth() else it }
+                                    .padding(horizontal = if (evenly) 6.dp else 7.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(
+                                    if (evenly) 4.dp else 3.5.dp,
+                                    Alignment.CenterHorizontally,
+                                ),
+                            ) {
+                                if (tab.icon != null) {
+                                    Icon(
+                                        imageVector = tab.icon,
+                                        contentDescription = null,
+                                        tint = iconTint,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
+                                Text(
+                                    text = tab.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = fg,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                    // Never attach Modifier.weight inside horizontalScroll (!evenly),
+                                    // otherwise unbounded maxWidth causes Compose to measure label width as 0px.
+                                    modifier = if (evenly) Modifier.weight(1f, fill = false) else Modifier,
+                                )
+                                if (!tab.badge.isNullOrBlank()) {
+                                    val isLiveBadge = tab.badge.equals("Live", ignoreCase = true)
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = when {
+                                            isLiveBadge -> accent.copy(alpha = 0.16f)
+                                            selected -> accent.copy(alpha = 0.22f)
+                                            else -> colors.muted
+                                        },
+                                        border = when {
+                                            isLiveBadge -> BorderStroke(0.8.dp, accent.copy(alpha = 0.42f))
+                                            selected -> BorderStroke(0.7.dp, accent.copy(alpha = 0.36f))
+                                            else -> null
+                                        },
                                     ) {
-                                        if (isLiveBadge) {
-                                            PulsingStatusDot(color = accent, active = true, size = 4.5.dp)
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                        ) {
+                                            if (isLiveBadge) {
+                                                PulsingStatusDot(color = accent, active = true, size = 4.5.dp)
+                                            }
+                                            Text(
+                                                text = tab.badge,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                fontSize = if (isLiveBadge) 9.sp else 9.5.sp,
+                                                lineHeight = 11.sp,
+                                                fontWeight = if (isLiveBadge) FontWeight.SemiBold else FontWeight.Medium,
+                                                color = if (selected || isLiveBadge) accent else colors.mutedForeground,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Clip,
+                                            )
                                         }
-                                        Text(
-                                            text = tab.badge,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontFamily = JetBrainsMonoFontFamily,
-                                            fontSize = if (isLiveBadge) 9.sp else 9.5.sp,
-                                            lineHeight = 11.sp,
-                                            fontWeight = if (isLiveBadge) FontWeight.SemiBold else FontWeight.Medium,
-                                            color = if (selected || isLiveBadge) accent else colors.mutedForeground,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            overflow = TextOverflow.Clip,
-                                        )
                                     }
                                 }
                             }

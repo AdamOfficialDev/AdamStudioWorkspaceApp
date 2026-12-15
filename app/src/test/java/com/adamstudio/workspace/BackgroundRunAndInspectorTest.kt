@@ -22,8 +22,15 @@ import com.adamstudio.workspace.data.remote.GeminiEngine
 import com.adamstudio.workspace.data.remote.GeminiStreamCallbacks
 import com.adamstudio.workspace.data.remote.GitHubClient
 import com.adamstudio.workspace.data.remote.KeyPoolCooldownManager
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Visibility
 import com.adamstudio.workspace.ui.components.AssistantMessageCard
 import com.adamstudio.workspace.ui.components.BackgroundRunCard
+import com.adamstudio.workspace.ui.components.StudioSegmentedTabBar
+import com.adamstudio.workspace.ui.components.StudioTabItem
 import com.adamstudio.workspace.ui.sheets.AgentRunInspectorSheet
 import com.adamstudio.workspace.ui.theme.AdamStudioTheme
 import kotlinx.coroutines.runBlocking
@@ -602,5 +609,36 @@ class BackgroundRunAndInspectorTest {
                 currentRound = 4,
             ),
         )
+    }
+
+    @Test
+    fun studioSegmentedTabBar_scrollableMode_rendersAllTabLabelsAndBadgesVisibly() {
+        var selectedIdx = 3
+        composeTestRule.setContent {
+            AdamStudioTheme {
+                StudioSegmentedTabBar(
+                    tabs = listOf(
+                        StudioTabItem(0, "Preview", Icons.Filled.Visibility, testTag = "workspace_tab_0"),
+                        StudioTabItem(1, "Files", Icons.Filled.Code, badge = "27", testTag = "workspace_tab_1"),
+                        StudioTabItem(2, "Terminal", Icons.Filled.Terminal, badge = "4", testTag = "workspace_tab_2"),
+                        StudioTabItem(3, "Cloud VM", Icons.Filled.Cloud, testTag = "workspace_tab_3"),
+                    ),
+                    selectedIndex = selectedIdx,
+                    onSelect = { selectedIdx = it },
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        listOf("Preview", "Files", "27", "Terminal", "4", "Cloud VM").forEach { label ->
+            val node = composeTestRule.onNodeWithText(label, useUnmergedTree = true)
+            node.assertIsDisplayed()
+            val size = node.fetchSemanticsNode().size
+            assertTrue("Expected positive dimensions for '$label', got ${size.width}x${size.height}", size.width > 0 && size.height > 0)
+        }
+        val previewBounds = composeTestRule.onNodeWithTag("workspace_tab_0").fetchSemanticsNode().boundsInRoot
+        assertTrue("Expected Preview tab not clipped on left edge, got left=${previewBounds.left}", previewBounds.left >= 0f)
+        composeTestRule.onNodeWithTag("workspace_tab_2").performClick()
+        assertEquals(2, selectedIdx)
     }
 }
