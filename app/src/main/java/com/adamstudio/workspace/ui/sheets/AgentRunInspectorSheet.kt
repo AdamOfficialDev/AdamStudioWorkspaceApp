@@ -476,7 +476,7 @@ fun AgentRunInspectorSheet(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 BackgroundMetricBadge(
-                                    text = "Putaran ${maxOf(currentRound, attemptLogs.size)}",
+                                    text = "Putaran ${maxOf(currentRound, attemptLogs.size, 1)}",
                                     accent = colors.primary,
                                 )
                                 if (toolEvents.isNotEmpty()) {
@@ -718,11 +718,13 @@ private fun InspectorAttemptsTab(
     val listState = rememberLazyListState()
     val expandedOverrides = remember(messageId) { mutableStateMapOf<String, Boolean>() }
 
-    LaunchedEffect(attemptLogs.size, liveRoundDraft.length, isStreaming) {
+    LaunchedEffect(attemptLogs.size, liveRoundDraft.length, isStreaming, errorMessage) {
         if (isStreaming) {
-            val totalItems = attemptLogs.size + 1
-            if (totalItems > 0 && !listState.isScrollInProgress) {
-                listState.scrollToItem(totalItems - 1)
+            val expectedLastIndex = (if (!errorMessage.isNullOrBlank()) 1 else 0) + attemptLogs.size
+            val isNearBottom = !listState.canScrollForward ||
+                (listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= (expectedLastIndex - 1).coerceAtLeast(0)
+            if (expectedLastIndex >= 0 && !listState.isScrollInProgress && isNearBottom) {
+                listState.scrollToItem(expectedLastIndex)
             }
         }
     }

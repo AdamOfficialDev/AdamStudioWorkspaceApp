@@ -89,10 +89,10 @@ internal fun resolveBackgroundRunStage(
     toolEvents: List<ToolTraceItem>,
     currentRound: Int,
 ): BackgroundRunStage {
-    if (!isStreaming && errorMessage.isNullOrBlank() && !isStopped && hasFinalContent) {
+    val runningTool = toolEvents.lastOrNull { it.status == "running" }
+    if (hasFinalContent && runningTool == null && errorMessage.isNullOrBlank() && !isStopped) {
         return BackgroundRunStage.FINAL
     }
-    val runningTool = toolEvents.lastOrNull { it.status == "running" }
     val runningName = runningTool?.name.orEmpty().lowercase()
     val statusLower = statusText.lowercase()
     val lastPhase = attemptLogs.lastOrNull()?.phase.orEmpty().lowercase()

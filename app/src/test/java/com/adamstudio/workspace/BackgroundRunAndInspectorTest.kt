@@ -538,4 +538,60 @@ class BackgroundRunAndInspectorTest {
         composeTestRule.onNodeWithTag("run_inspector_close_button").performClick()
         assertTrue(closed)
     }
+
+    @Test
+    fun resolveBackgroundRunStage_handlesPlanBuildVerifyAndStreamingFinalCleanly() {
+        assertEquals(
+            com.adamstudio.workspace.ui.components.BackgroundRunStage.PLAN,
+            com.adamstudio.workspace.ui.components.resolveBackgroundRunStage(
+                isStreaming = true,
+                hasFinalContent = false,
+                isStopped = false,
+                errorMessage = null,
+                statusText = "Menyiapkan rencana…",
+                attemptLogs = emptyList(),
+                toolEvents = emptyList(),
+                currentRound = 1,
+            ),
+        )
+        assertEquals(
+            com.adamstudio.workspace.ui.components.BackgroundRunStage.BUILD,
+            com.adamstudio.workspace.ui.components.resolveBackgroundRunStage(
+                isStreaming = true,
+                hasFinalContent = false,
+                isStopped = false,
+                errorMessage = null,
+                statusText = "Menulis komponen",
+                attemptLogs = emptyList(),
+                toolEvents = listOf(ToolTraceItem(id = "w1", name = "workspace_write_files", argsSummary = "App.tsx", status = "running")),
+                currentRound = 2,
+            ),
+        )
+        assertEquals(
+            com.adamstudio.workspace.ui.components.BackgroundRunStage.VERIFY,
+            com.adamstudio.workspace.ui.components.resolveBackgroundRunStage(
+                isStreaming = true,
+                hasFinalContent = false,
+                isStopped = false,
+                errorMessage = null,
+                statusText = "Menjalankan E2E",
+                attemptLogs = emptyList(),
+                toolEvents = listOf(ToolTraceItem(id = "v1", name = "sandbox_e2e_verify", argsSummary = "/", status = "running")),
+                currentRound = 3,
+            ),
+        )
+        assertEquals(
+            com.adamstudio.workspace.ui.components.BackgroundRunStage.FINAL,
+            com.adamstudio.workspace.ui.components.resolveBackgroundRunStage(
+                isStreaming = true,
+                hasFinalContent = true,
+                isStopped = false,
+                errorMessage = null,
+                statusText = "Menyusun jawaban",
+                attemptLogs = listOf(AgentAttemptLog(id = "b1", attempt = 1, round = 2, phase = "building")),
+                toolEvents = listOf(ToolTraceItem(id = "v1", name = "sandbox_e2e_verify", argsSummary = "/", status = "done")),
+                currentRound = 4,
+            ),
+        )
+    }
 }
