@@ -78,6 +78,7 @@ fun ChatMessageList(
     onSaveImageToWorkspace: (Attachment) -> Unit = {},
     onOpenArtifact: (ArtifactItem) -> Unit,
     onOpenWorkspace: () -> Unit,
+    onOpenRunInspector: (String) -> Unit = {},
     onSubmitClarification: (String, String) -> Unit,
     onContinueMessage: (String) -> Unit,
     onEditUserMessage: (String, String) -> Unit,
@@ -164,7 +165,11 @@ fun ChatMessageList(
     LaunchedEffect(scopedStream.isStreaming, scopedStream.messageId) {
         if (!scopedStream.isStreaming) return@LaunchedEffect
         snapshotFlow {
-            Triple(scopedStream.content.length, scopedStream.thought.length, scopedStream.toolEvents.size)
+            Triple(
+                scopedStream.content.length + scopedStream.liveRoundDraft.length,
+                scopedStream.thought.length,
+                scopedStream.toolEvents.size + scopedStream.attemptLogs.size,
+            )
         }.collect {
             delay(110)
             val totalItems = listState.layoutInfo.totalItemsCount
@@ -340,6 +345,13 @@ fun ChatMessageList(
                     val effectiveGrounding = if (hasLiveOverlay) scopedStream.grounding else msg.grounding
                     val effectiveUsage = if (hasLiveOverlay) scopedStream.usage else msg.usage
                     val effectiveMetrics = if (hasLiveOverlay) scopedStream.metrics else msg.metrics
+                    val effectiveIsBackgroundRun = if (hasLiveOverlay) scopedStream.isBackgroundRun else msg.isBackgroundRun
+                    val effectiveAttemptLogs = if (hasLiveOverlay) scopedStream.attemptLogs else msg.attemptLogs.orEmpty()
+                    val effectiveAttempt = if (hasLiveOverlay) scopedStream.currentAttempt else (effectiveAttemptLogs.maxOfOrNull { it.attempt } ?: 1)
+                    val effectiveRound = if (hasLiveOverlay) scopedStream.currentRound else (effectiveAttemptLogs.maxOfOrNull { it.round } ?: 1)
+                    val effectiveLiveDraft = if (hasLiveOverlay) scopedStream.liveRoundDraft else ""
+                    val effectiveStartedAt = if (hasLiveOverlay) scopedStream.startedAtMs else 0L
+                    val effectiveBgDuration = if (hasLiveOverlay) null else msg.backgroundDurationMs
 
                     AssistantMessageCard(
                         message = msg,
@@ -358,6 +370,14 @@ fun ChatMessageList(
                         metrics = effectiveMetrics,
                         isSpeaking = playingTtsMessageId == msg.id,
                         hasWorkspaceFiles = hasWorkspaceFiles,
+                        isBackgroundRun = effectiveIsBackgroundRun,
+                        currentAttempt = effectiveAttempt,
+                        currentRound = effectiveRound,
+                        liveRoundDraft = effectiveLiveDraft,
+                        attemptLogs = effectiveAttemptLogs,
+                        startedAtMs = effectiveStartedAt,
+                        backgroundDurationMs = effectiveBgDuration,
+                        onOpenRunInspector = { onOpenRunInspector(msg.id) },
                         onOpenArtifact = onOpenArtifact,
                         onOpenWorkspace = onOpenWorkspace,
                         onOpenDialog = onOpenDialog,

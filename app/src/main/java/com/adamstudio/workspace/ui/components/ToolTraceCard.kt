@@ -76,7 +76,10 @@ import com.adamstudio.workspace.ui.theme.LocalStudioDensity
 import kotlinx.coroutines.delay
 
 @Composable
-fun ToolTraceCard(events: List<ToolTraceItem>) {
+fun ToolTraceCard(
+    events: List<ToolTraceItem>,
+    isInspectorExpanded: Boolean = false,
+) {
     val colors = LocalStudioColors.current
     val density = LocalStudioDensity.current
     val haptic = LocalHapticFeedback.current
@@ -86,7 +89,7 @@ fun ToolTraceCard(events: List<ToolTraceItem>) {
     val cacheHits = remember(events) { events.count { it.cached } }
     val totalDurationMs = remember(events) { events.mapNotNull { it.durationMs }.sum() }
 
-    var expanded by remember(hasRunning) { mutableStateOf(hasRunning) }
+    var expanded by remember(hasRunning, isInspectorExpanded) { mutableStateOf(hasRunning || isInspectorExpanded) }
     var activeFilter by remember { mutableStateOf(ToolTraceFilter.ALL) }
     val expandedDiffIds = remember { mutableStateMapOf<String, Boolean>() }
     val expandedResultIds = remember { mutableStateMapOf<String, Boolean>() }
@@ -408,7 +411,13 @@ fun ToolTraceCard(events: List<ToolTraceItem>) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(max = 260.dp),
+                                .then(
+                                    if (isInspectorExpanded) {
+                                        Modifier.heightIn(max = 2000.dp)
+                                    } else {
+                                        Modifier.heightIn(max = 260.dp)
+                                    },
+                                ),
                         ) {
                             Column(
                                 modifier = Modifier

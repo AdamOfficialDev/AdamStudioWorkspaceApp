@@ -1,6 +1,5 @@
 package com.adamstudio.workspace.ui.dialogs
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -8,28 +7,23 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Source
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -48,22 +42,18 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.adamstudio.workspace.data.model.GitHubProjectContext
-import com.adamstudio.workspace.data.remote.GitHubDiffSummary
-import com.adamstudio.workspace.data.remote.GitHubPushResult
 import com.adamstudio.workspace.data.remote.GitHubRepoSummary
 import com.adamstudio.workspace.ui.components.PulsingStatusDot
 import com.adamstudio.workspace.ui.components.StudioAnimatedDialogShell
 import com.adamstudio.workspace.ui.components.StudioDialogHeader
 import com.adamstudio.workspace.ui.components.StudioInputField
 import com.adamstudio.workspace.ui.components.StudioInteractiveSurface
-import com.adamstudio.workspace.ui.components.StudioPremiumSwitchRow
 import com.adamstudio.workspace.ui.components.StudioPrimaryButton
 import com.adamstudio.workspace.ui.components.StudioSecondaryButton
 import com.adamstudio.workspace.ui.components.StudioSectionSurface
@@ -469,284 +459,5 @@ fun GitHubConnectorDialog(
                 }
             }
         }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-fun GitHubPushDialog(
-    hasToken: Boolean,
-    defaultRepoSlug: String,
-    defaultBranch: String,
-    onAnalyzeDiff: suspend (String, String, String, Boolean, Boolean) -> Result<GitHubDiffSummary>,
-    onGenerateCommit: suspend (GitHubDiffSummary, Boolean) -> Result<String>,
-    onExecutePush: suspend (String, String, String, String, Boolean, Boolean) -> GitHubPushResult,
-    onOpenSettingsKeys: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val colors = LocalStudioColors.current
-    val scope = rememberCoroutineScope()
-    val uriHandler = LocalUriHandler.current
-
-    var repoSlug by remember { mutableStateOf(defaultRepoSlug) }
-    var branch by remember { mutableStateOf(defaultBranch.ifBlank { "main" }) }
-    var includeWorkflows by remember { mutableStateOf(false) }
-    var createBranch by remember { mutableStateOf(false) }
-    var commitMessage by remember { mutableStateOf("feat: update workspace from Adam Studio Android") }
-
-    var busy by remember { mutableStateOf(false) }
-    var diffSummary by remember { mutableStateOf<GitHubDiffSummary?>(null) }
-    var showUnifiedDiffs by remember { mutableStateOf(false) }
-    var pushResult by remember { mutableStateOf<GitHubPushResult?>(null) }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
-
-    StudioAnimatedDialogShell(
-        onDismiss = onDismiss,
-        maxWidth = 560.dp,
-        maxHeight = 680.dp,
-        accentColor = colors.primary,
-    ) {
-        StudioDialogHeader(
-            icon = Icons.Filled.CloudUpload,
-            title = "Smart GitHub Push",
-            subtitle = "Analisis diff file IDE, buat pesan commit AI, dan push ke branch.",
-            badgeText = branch.ifBlank { "main" },
-            accent = colors.primary,
-            onDismiss = onDismiss,
-        )
-
-        HorizontalDivider(color = colors.border.copy(alpha = 0.7f))
-
-        Column(
-            modifier = Modifier
-                .weight(1f, fill = false)
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            if (!hasToken) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = colors.amber.copy(alpha = 0.14f),
-                    border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.45f)),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(11.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text(
-                            text = "GitHub PAT wajib diisi untuk Push.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.foreground,
-                            modifier = Modifier.weight(1f),
-                        )
-                        StudioInteractiveSurface(
-                            onClick = onOpenSettingsKeys,
-                            shape = RoundedCornerShape(9.dp),
-                            color = colors.amber.copy(alpha = 0.18f),
-                            borderColor = colors.amber.copy(alpha = 0.45f),
-                        ) {
-                            Text(
-                                text = "Settings",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.amber,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            )
-                        }
-                    }
-                }
-            }
-
-            StudioSectionSurface(accent = colors.primary) {
-                StudioInputField(
-                    value = repoSlug,
-                    onValueChange = { repoSlug = it },
-                    label = "Target Repo (owner/repo)",
-                    placeholder = "owner/repository",
-                    leadingIcon = Icons.Filled.Source,
-                    monospace = true,
-                    singleLine = true,
-                )
-                StudioInputField(
-                    value = branch,
-                    onValueChange = { branch = it },
-                    label = "Branch Target",
-                    placeholder = "main",
-                    leadingIcon = Icons.Filled.Code,
-                    monospace = true,
-                    singleLine = true,
-                )
-                HorizontalDivider(color = colors.border.copy(alpha = 0.55f))
-                StudioPremiumSwitchRow("Sertakan .github/workflows", includeWorkflows, { includeWorkflows = it })
-                StudioPremiumSwitchRow("Buat Branch Baru Jika Belum Ada", createBranch, { createBranch = it })
-            }
-
-            StudioSecondaryButton(
-                text = "Analisis Perubahan (Diff)",
-                icon = Icons.Filled.Search,
-                enabled = !busy && hasToken && repoSlug.isNotBlank(),
-                tint = colors.primary,
-                borderColor = colors.primary.copy(alpha = 0.42f),
-                onClick = {
-                    val parts = repoSlug.trim().trim('/').split('/')
-                    if (parts.size < 2) {
-                        errorMsg = "Isi owner/repo dengan benar"
-                        return@StudioSecondaryButton
-                    }
-                    scope.launch {
-                        busy = true
-                        errorMsg = null
-                        onAnalyzeDiff(parts[0], parts[1], branch.trim(), includeWorkflows, createBranch)
-                            .onSuccess { diffSummary = it }
-                            .onFailure { errorMsg = it.message }
-                        busy = false
-                    }
-                },
-                modifier = Modifier.testTag("github_analyze_diff_button"),
-            )
-
-            diffSummary?.let { diff ->
-                StudioSectionSurface(accent = colors.emerald) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        if (diff.isEmptyRepo) {
-                            DiffCountPill("Repo Kosong • Auto-Init", colors.primary)
-                        }
-                        DiffCountPill("+${diff.addedPaths.size} ditambah", colors.emerald)
-                        DiffCountPill("~${diff.modifiedPaths.size} diubah", colors.amber)
-                        DiffCountPill("-${diff.deletedPaths.size} dihapus", colors.destructive)
-                        DiffCountPill("${diff.unchangedCount} sama", colors.mutedForeground)
-                    }
-                    if (diff.missingWorkflowScope) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Icon(Icons.Filled.Warning, null, tint = colors.amber, modifier = Modifier.size(16.dp))
-                            Text("PAT tidak memiliki scope 'workflow'.", style = MaterialTheme.typography.bodySmall, color = colors.amber)
-                        }
-                    }
-                    if (diff.fileDiffs.isNotEmpty()) {
-                        StudioSecondaryButton(
-                            text = if (showUnifiedDiffs) "Sembunyikan Detail Diff (${diff.fileDiffs.size} file)" else "Inspeksi Detail Diff Baris (+/-)",
-                            icon = Icons.Filled.Code,
-                            tint = colors.emerald,
-                            borderColor = colors.emerald.copy(alpha = 0.4f),
-                            onClick = { showUnifiedDiffs = !showUnifiedDiffs },
-                        )
-                        AnimatedVisibility(visible = showUnifiedDiffs) {
-                            UnifiedFileDiffListCard(diffs = diff.fileDiffs)
-                        }
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        StudioSecondaryButton(
-                            text = "AI Commit Short",
-                            icon = Icons.Filled.AutoAwesome,
-                            enabled = !busy,
-                            onClick = {
-                                scope.launch {
-                                    busy = true
-                                    onGenerateCommit(diff, false).onSuccess { commitMessage = it }.onFailure { errorMsg = it.message }
-                                    busy = false
-                                }
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
-                        StudioSecondaryButton(
-                            text = "AI Commit Detail",
-                            icon = Icons.Filled.AutoAwesome,
-                            enabled = !busy,
-                            onClick = {
-                                scope.launch {
-                                    busy = true
-                                    onGenerateCommit(diff, true).onSuccess { commitMessage = it }.onFailure { errorMsg = it.message }
-                                    busy = false
-                                }
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
-            }
-
-            StudioSectionSurface(accent = colors.primary) {
-                StudioInputField(
-                    value = commitMessage,
-                    onValueChange = { commitMessage = it },
-                    label = "Commit Message",
-                    placeholder = "feat: ...",
-                    singleLine = false,
-                    minLines = 2,
-                    maxLines = 5,
-                    monospace = true,
-                )
-            }
-
-            errorMsg?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.destructive) }
-
-            pushResult?.let { res ->
-                Surface(
-                    shape = RoundedCornerShape(13.dp),
-                    color = if (res.ok) colors.emerald.copy(alpha = 0.14f) else colors.destructive.copy(alpha = 0.14f),
-                    border = BorderStroke(1.dp, if (res.ok) colors.emerald else colors.destructive),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(res.message, style = MaterialTheme.typography.bodySmall, color = colors.foreground)
-                        res.commitUrl?.let { url ->
-                            StudioSecondaryButton(
-                                text = "Buka Commit di GitHub",
-                                icon = Icons.Filled.Link,
-                                tint = colors.emerald,
-                                borderColor = colors.emerald.copy(alpha = 0.45f),
-                                onClick = { runCatching { uriHandler.openUri(url) } },
-                            )
-                        }
-                    }
-                }
-            }
-
-            StudioPrimaryButton(
-                text = "Push ke GitHub",
-                icon = Icons.Filled.CloudUpload,
-                loading = busy,
-                enabled = !busy && hasToken && repoSlug.isNotBlank() && commitMessage.isNotBlank(),
-                onClick = {
-                    val parts = repoSlug.trim().trim('/').split('/')
-                    if (parts.size < 2) {
-                        errorMsg = "Isi owner/repo dengan benar"
-                        return@StudioPrimaryButton
-                    }
-                    scope.launch {
-                        busy = true
-                        errorMsg = null
-                        pushResult = onExecutePush(parts[0], parts[1], branch.trim(), commitMessage.trim(), includeWorkflows, createBranch)
-                        busy = false
-                    }
-                },
-                modifier = Modifier.testTag("github_push_execute_button"),
-            )
-        }
-    }
-}
-
-@Composable
-private fun DiffCountPill(text: String, tint: Color) {
-    Surface(
-        shape = RoundedCornerShape(50),
-        color = tint.copy(alpha = 0.14f),
-        border = BorderStroke(1.dp, tint.copy(alpha = 0.3f)),
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            fontFamily = JetBrainsMonoFontFamily,
-            fontSize = 10.5.sp,
-            color = tint,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-        )
     }
 }

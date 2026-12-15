@@ -95,6 +95,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.adamstudio.workspace.data.model.AgentAttemptLog
 import com.adamstudio.workspace.data.model.ArtifactItem
 import com.adamstudio.workspace.data.model.Attachment
 import com.adamstudio.workspace.data.model.ChatMessage
@@ -131,6 +132,14 @@ internal fun AssistantMessageCard(
     metrics: StreamMetrics?,
     isSpeaking: Boolean,
     hasWorkspaceFiles: Boolean,
+    isBackgroundRun: Boolean = false,
+    currentAttempt: Int = 1,
+    currentRound: Int = 1,
+    liveRoundDraft: String = "",
+    attemptLogs: List<AgentAttemptLog> = emptyList(),
+    startedAtMs: Long = 0L,
+    backgroundDurationMs: Long? = null,
+    onOpenRunInspector: () -> Unit = {},
     onOpenArtifact: (ArtifactItem) -> Unit,
     onOpenWorkspace: () -> Unit,
     onOpenDialog: (StudioDialog) -> Unit = {},
@@ -248,6 +257,8 @@ internal fun AssistantMessageCard(
             }
         }
 
+        val useBackgroundRunPresentation = isBackgroundRun || attemptLogs.isNotEmpty()
+
         // Indented Process & Neat Response Bubble aligned cleanly under the header
         Column(
             modifier = Modifier
@@ -255,18 +266,38 @@ internal fun AssistantMessageCard(
                 .padding(start = 4.dp),
             verticalArrangement = Arrangement.spacedBy(density.compactPadding),
         ) {
-            if (thought.isNotBlank()) {
-                ThinkingCard(
-                    thought = thought,
-                    isStreaming = isStreaming && content.isBlank(),
-                    durationMs = metrics?.thinkingDurationMs,
+            if (useBackgroundRunPresentation) {
+                BackgroundRunCard(
                     messageId = message.id,
-                    onOpenArtifact = onOpenArtifact,
+                    isStreaming = isStreaming,
+                    hasFinalContent = content.isNotBlank(),
+                    isStopped = message.stopped,
+                    errorMessage = message.error,
+                    statusText = statusText,
+                    currentAttempt = currentAttempt,
+                    currentRound = currentRound,
+                    liveRoundDraft = liveRoundDraft,
+                    attemptLogs = attemptLogs,
+                    toolEvents = toolEvents,
+                    thought = thought,
+                    startedAtMs = startedAtMs,
+                    durationMs = backgroundDurationMs ?: metrics?.durationMs,
+                    onOpenInspector = onOpenRunInspector,
                 )
-            }
+            } else {
+                if (thought.isNotBlank()) {
+                    ThinkingCard(
+                        thought = thought,
+                        isStreaming = isStreaming && content.isBlank(),
+                        durationMs = metrics?.thinkingDurationMs,
+                        messageId = message.id,
+                        onOpenArtifact = onOpenArtifact,
+                    )
+                }
 
-            if (toolEvents.isNotEmpty()) {
-                ToolTraceCard(events = toolEvents)
+                if (toolEvents.isNotEmpty()) {
+                    ToolTraceCard(events = toolEvents)
+                }
             }
 
             if (clarification != null) {
@@ -312,7 +343,12 @@ internal fun AssistantMessageCard(
                 }
             }
 
-            val showTypingPlaceholder = content.isBlank() && attachments.isEmpty() && isStreaming && thought.isBlank() && toolEvents.isEmpty()
+            val showTypingPlaceholder = !useBackgroundRunPresentation &&
+                content.isBlank() &&
+                attachments.isEmpty() &&
+                isStreaming &&
+                thought.isBlank() &&
+                toolEvents.isEmpty()
             val showInterruptedNotice = !isStreaming && !planSupersededNotice && message.stopped && message.error.isNullOrBlank()
             val showResponseBubble = content.isNotBlank() ||
                 attachments.isNotEmpty() ||

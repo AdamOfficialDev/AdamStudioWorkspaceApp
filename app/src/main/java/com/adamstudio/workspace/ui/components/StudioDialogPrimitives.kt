@@ -9,6 +9,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -62,6 +63,7 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -118,73 +120,77 @@ fun StudioAnimatedDialogShell(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.62f * alpha))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onDismiss,
-                )
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .imePadding()
-                .padding(horizontal = 12.dp, vertical = 14.dp),
-            contentAlignment = contentAlignment,
-        ) {
-            Surface(
-                shape = shellShape,
-                color = colors.popover,
-                border = BorderStroke(
-                    width = 1.dp,
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            accentColor.copy(alpha = 0.28f),
-                            colors.border.copy(alpha = 0.9f),
-                            colors.border.copy(alpha = 0.55f),
-                        ),
-                    ),
-                ),
-                shadowElevation = 28.dp,
-                modifier = modifier
-                    .widthIn(max = maxWidth)
-                    .fillMaxWidth()
-                    .heightIn(max = maxHeight)
-                    .graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                        translationY = slideOffsetPx
-                        this.alpha = alpha
-                    }
+        Box(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.62f * alpha))
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
-                        onClick = {},
+                        onClick = onDismiss,
                     ),
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(horizontal = 12.dp, vertical = 14.dp),
+                contentAlignment = contentAlignment,
             ) {
-                Box(
-                    modifier = Modifier
+                Surface(
+                    shape = shellShape,
+                    color = colors.popover,
+                    border = BorderStroke(
+                        width = 1.dp,
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                accentColor.copy(alpha = 0.28f),
+                                colors.border.copy(alpha = 0.9f),
+                                colors.border.copy(alpha = 0.55f),
+                            ),
+                        ),
+                    ),
+                    shadowElevation = 28.dp,
+                    modifier = modifier
+                        .widthIn(max = maxWidth)
                         .fillMaxWidth()
-                        .drawBehind {
-                            drawCircle(
-                                brush = Brush.radialGradient(
-                                    colors = listOf(
-                                        accentColor.copy(alpha = 0.13f),
-                                        accentColor.copy(alpha = 0.04f),
-                                        Color.Transparent,
-                                    ),
-                                    center = Offset(size.width * 0.5f, 0f),
-                                    radius = size.width * 0.72f,
-                                ),
-                                radius = size.width * 0.72f,
-                                center = Offset(size.width * 0.5f, 0f),
-                            )
+                        .heightIn(max = maxHeight)
+                        .graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                            translationY = slideOffsetPx
+                            this.alpha = alpha
+                        }
+                        .pointerInput(Unit) {
+                            detectTapGestures { }
                         },
                 ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        StudioGradientHairline(accent = accentColor, alpha = 0.85f, height = 1.5.dp)
-                        content()
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .drawBehind {
+                                drawCircle(
+                                    brush = Brush.radialGradient(
+                                        colors = listOf(
+                                            accentColor.copy(alpha = 0.13f),
+                                            accentColor.copy(alpha = 0.04f),
+                                            Color.Transparent,
+                                        ),
+                                        center = Offset(size.width * 0.5f, 0f),
+                                        radius = size.width * 0.72f,
+                                    ),
+                                    radius = size.width * 0.72f,
+                                    center = Offset(size.width * 0.5f, 0f),
+                                )
+                            },
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            StudioGradientHairline(accent = accentColor, alpha = 0.85f, height = 1.5.dp)
+                            content()
+                        }
                     }
                 }
             }

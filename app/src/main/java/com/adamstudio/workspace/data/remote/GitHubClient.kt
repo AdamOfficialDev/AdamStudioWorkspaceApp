@@ -196,6 +196,83 @@ class GitHubClient(
         }
     }
 
+    suspend fun listBranches(
+        token: String,
+        owner: String,
+        repo: String,
+    ): Result<List<String>> = withContext(Dispatchers.IO) {
+        if (token.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("GitHub PAT wajib diisi terlebih dahulu."))
+        }
+        suspendRunCatching {
+            val req = buildRequest(
+                "https://api.github.com/repos/${enc(owner)}/${enc(repo)}/branches?per_page=100",
+                token,
+            ).get().build()
+            httpClient.newCall(req).executeCancellable(activeCalls) { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (resp.code == 404 || resp.code == 409) {
+                    return@executeCancellable emptyList()
+                }
+                if (!resp.isSuccessful) error("Gagal memuat branch ($owner/$repo): ${resp.code}")
+                val arr = json.parseToJsonElement(raw).jsonArray
+                arr.mapNotNull { el ->
+                    (el as? JsonObject)?.get("name")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                }
+            }
+        }
+    }
+
+    suspend fun createRepo(
+        token: String,
+        name: String,
+        isPrivate: Boolean,
+        description: String? = null,
+    ): Result<GitHubRepoSummary> = withContext(Dispatchers.IO) {
+        if (token.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("GitHub PAT wajib diisi untuk membuat repository."))
+        }
+        val cleanName = name.trim()
+        if (cleanName.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Nama repository tidak boleh kosong."))
+        }
+        suspendRunCatching {
+            val payload = JSONObject()
+                .put("name", cleanName)
+                .put("private", isPrivate)
+                .put("auto_init", false)
+            description?.trim()?.takeIf { it.isNotBlank() }?.let { payload.put("description", it) }
+
+            val req = buildRequest("https://api.github.com/user/repos", token)
+                .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                .build()
+            httpClient.newCall(req).executeCancellable(activeCalls) { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    val errMsg = runCatching {
+                        val obj = json.parseToJsonElement(raw).jsonObject
+                        val firstErr = (obj["errors"] as? JsonArray)?.firstOrNull() as? JsonObject
+                        firstErr?.get("message")?.jsonPrimitive?.contentOrNull
+                            ?: obj["message"]?.jsonPrimitive?.contentOrNull
+                    }.getOrNull()
+                    error(errMsg?.takeIf { it.isNotBlank() } ?: "Gagal membuat repository (${resp.code})")
+                }
+                val obj = json.parseToJsonElement(raw).jsonObject
+                val fullName = obj["full_name"]?.jsonPrimitive?.contentOrNull ?: cleanName
+                val ownerObj = obj["owner"] as? JsonObject
+                GitHubRepoSummary(
+                    fullName = fullName,
+                    owner = ownerObj?.get("login")?.jsonPrimitive?.contentOrNull ?: fullName.substringBefore('/'),
+                    repo = obj["name"]?.jsonPrimitive?.contentOrNull ?: cleanName,
+                    defaultBranch = obj["default_branch"]?.jsonPrimitive?.contentOrNull ?: "main",
+                    isPrivate = obj["private"]?.jsonPrimitive?.booleanOrNull == true,
+                    description = obj["description"]?.jsonPrimitive?.contentOrNull,
+                    updatedAt = obj["updated_at"]?.jsonPrimitive?.contentOrNull,
+                )
+            }
+        }
+    }
+
     private fun parseNextLinkUrl(linkHeader: String?): String? {
         if (linkHeader.isNullOrBlank()) return null
         val match = Regex("""<([^>]+)>\s*;\s*rel="next"""").find(linkHeader)

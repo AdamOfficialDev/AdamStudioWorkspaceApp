@@ -13,4 +13,9 @@
     <string name="action_open_ide">Open Emergent IDE</string>
     <string name="missing_keys_banner_title">Tambahkan Gemini API Key di Pengaturan</string>
     <string name="missing_keys_banner_desc">Aplikasi berjalan langsung di Android tanpa server. Masukkan 1 atau beberapa API Key untuk mulai streaming AI.</string>
+    <string name="background_run_title_running">Agen bekerja di latar belakang</string>
+    <string name="background_run_title_done">Proses latar belakang selesai</string>
+    <string name="background_run_title_stopped">Proses latar belakang terjeda</string>
+    <string name="background_run_inspect_cta">Lihat Proses</string>
+    <string name="run_inspector_title">Aktivitas Latar Belakang</string>
 </resources>

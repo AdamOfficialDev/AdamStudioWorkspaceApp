@@ -35,6 +35,7 @@ class StudioSessionRegistry {
     val contextCompactProgressByConv = ConcurrentHashMap<String, String>()
     val workspaceSheetOpenKeys: MutableSet<String> = ConcurrentHashMap.newKeySet()
     val activeArtifactByConv = ConcurrentHashMap<String, ArtifactItem>()
+    val activeRunInspectorMsgIdByConv = ConcurrentHashMap<String, String>()
 
     val streamStatesByConv = MutableStateFlow<Map<String, ActiveStreamState>>(emptyMap())
 
@@ -146,6 +147,17 @@ class StudioSessionRegistry {
         }
     }
 
+    fun getActiveRunInspectorMessageId(sessionKey: String): String? =
+        activeRunInspectorMsgIdByConv[sessionKey]
+
+    fun setActiveRunInspectorMessageId(sessionKey: String, messageId: String?) {
+        if (!messageId.isNullOrBlank()) {
+            activeRunInspectorMsgIdByConv[sessionKey] = messageId
+        } else {
+            activeRunInspectorMsgIdByConv.remove(sessionKey)
+        }
+    }
+
     fun migrateSession(fromKey: String, toKey: String) {
         if (fromKey == toKey || fromKey.isBlank() || toKey.isBlank()) return
         composerStates.remove(fromKey)?.let { composerStates.putIfAbsent(toKey, it) }
@@ -161,6 +173,7 @@ class StudioSessionRegistry {
         contextCompactProgressByConv.remove(fromKey)?.let { contextCompactProgressByConv.putIfAbsent(toKey, it) }
         if (workspaceSheetOpenKeys.remove(fromKey)) workspaceSheetOpenKeys.add(toKey)
         activeArtifactByConv.remove(fromKey)?.let { activeArtifactByConv.putIfAbsent(toKey, it) }
+        activeRunInspectorMsgIdByConv.remove(fromKey)?.let { activeRunInspectorMsgIdByConv.putIfAbsent(toKey, it) }
     }
 
     fun removeSession(sessionKey: String) {
@@ -177,6 +190,7 @@ class StudioSessionRegistry {
         contextCompactProgressByConv.remove(sessionKey)
         workspaceSheetOpenKeys.remove(sessionKey)
         activeArtifactByConv.remove(sessionKey)
+        activeRunInspectorMsgIdByConv.remove(sessionKey)
         streamStatesByConv.update { it - sessionKey }
     }
 
@@ -194,6 +208,7 @@ class StudioSessionRegistry {
         contextCompactProgressByConv.clear()
         workspaceSheetOpenKeys.clear()
         activeArtifactByConv.clear()
+        activeRunInspectorMsgIdByConv.clear()
         streamStatesByConv.value = emptyMap()
         startFreshNewSession()
     }

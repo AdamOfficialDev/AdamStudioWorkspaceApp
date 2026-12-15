@@ -142,6 +142,20 @@ data class ToolTraceItem(
 )
 
 @Serializable
+data class AgentAttemptLog(
+    val id: String,
+    val attempt: Int = 1,
+    val round: Int = 1,
+    val phase: String = "building", // planning | building | verifying | retrying | error | stopped | completed
+    val narrative: String = "",
+    val statusText: String = "",
+    val errorSummary: String? = null,
+    val toolCount: Int = 0,
+    val durationMs: Long? = null,
+    val timestamp: Long = System.currentTimeMillis(),
+)
+
+@Serializable
 data class GitHubProjectFile(
     val path: String,
     val content: String,
@@ -307,6 +321,9 @@ data class ChatMessage(
     val error: String? = null,
     val isDemo: Boolean = false,
     val starred: Boolean = false,
+    val isBackgroundRun: Boolean = false,
+    val attemptLogs: List<AgentAttemptLog>? = null,
+    val backgroundDurationMs: Long? = null,
 )
 
 @Serializable
@@ -441,6 +458,12 @@ data class ActiveStreamState(
     val usage: TokenUsage? = null,
     val metrics: StreamMetrics? = null,
     val workspace: VirtualWorkspace? = null,
+    val isBackgroundRun: Boolean = false,
+    val currentAttempt: Int = 1,
+    val currentRound: Int = 1,
+    val liveRoundDraft: String = "",
+    val attemptLogs: List<AgentAttemptLog> = emptyList(),
+    val startedAtMs: Long = 0L,
 )
 
 @Serializable

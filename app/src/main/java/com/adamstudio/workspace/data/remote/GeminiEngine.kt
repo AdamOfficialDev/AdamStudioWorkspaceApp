@@ -58,6 +58,13 @@ interface GeminiStreamCallbacks {
         qaMetricsSummary: String? = null,
     ) {}
     fun onIncomplete(reason: String, retryable: Boolean) {}
+    fun onRoundStarted(roundIndex: Int) {}
+    fun onRoundCommitted(
+        roundIndex: Int,
+        roundText: String,
+        isIntermediate: Boolean,
+        reason: String? = null,
+    ) {}
     fun onFinish(usedModel: String, finishReason: String?)
     fun onError(message: String, retryable: Boolean)
 }
@@ -588,6 +595,15 @@ class GeminiEngine(
             }
             val roundThinking = ModelCatalog.resolveValidThinkingLevel(activeModel, cappedThinking)
 
+            callbacks.onRoundStarted(round)
+            val roundTextBuf = StringBuilder()
+            val roundCallbacks = object : GeminiStreamCallbacks by callbacks {
+                override fun onDelta(text: String) {
+                    roundTextBuf.append(text)
+                    callbacks.onDelta(text)
+                }
+            }
+
             val result = streamSingleRound(
                 targetModel = activeModel,
                 apiKeys = apiKeys,
@@ -603,10 +619,18 @@ class GeminiEngine(
                 fallbackModel = settings.fallbackModel,
                 geminiBaseUrl = settings.geminiBaseUrl,
                 allowToolStrippingOn400 = !isEmergent,
-                callbacks = callbacks,
+                callbacks = roundCallbacks,
             )
 
             if (!result.ok) {
+                if (roundTextBuf.isNotEmpty()) {
+                    callbacks.onRoundCommitted(
+                        roundIndex = round,
+                        roundText = roundTextBuf.toString(),
+                        isIntermediate = true,
+                        reason = result.errorMessage ?: "error",
+                    )
+                }
                 callbacks.onError(result.errorMessage ?: "Stream Gemini gagal.", result.retryable)
                 return@withContext
             }
@@ -665,10 +689,29 @@ class GeminiEngine(
                     if (emittedVisibleText) {
                         callbacks.onDelta("\n\n")
                     }
+                    callbacks.onRoundCommitted(
+                        roundIndex = round,
+                        roundText = roundTextBuf.toString(),
+                        isIntermediate = true,
+                        reason = "verify_gate:$verifyGateRetries",
+                    )
                     continue
                 }
+                callbacks.onRoundCommitted(
+                    roundIndex = round,
+                    roundText = roundTextBuf.toString(),
+                    isIntermediate = false,
+                    reason = null,
+                )
                 break
             }
+
+            callbacks.onRoundCommitted(
+                roundIndex = round,
+                roundText = roundTextBuf.toString(),
+                isIntermediate = true,
+                reason = "tools:${result.functionCalls.size}",
+            )
 
             // Append model turn containing functionCall parts
             val modelTurnIdx = workingContents.length()

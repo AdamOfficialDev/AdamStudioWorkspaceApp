@@ -3,6 +3,7 @@ package com.adamstudio.workspace.ui.viewmodel
 import androidx.lifecycle.viewModelScope
 import com.adamstudio.workspace.audio.SoundChimePlayer
 import com.adamstudio.workspace.data.model.ActiveStreamState
+import com.adamstudio.workspace.data.model.AgentAttemptLog
 import com.adamstudio.workspace.data.model.BuilderMode
 import com.adamstudio.workspace.data.model.ChatMessage
 import com.adamstudio.workspace.data.model.CompactedContextState
@@ -279,7 +280,42 @@ internal fun StudioViewModel.startAssistantGeneration(
         var firstTokenAt: Long? = null
         val streamLock = Any()
         val checkpointMutex = Mutex()
-        val contentBuf = StringBuilder(continueFromMsg?.content.orEmpty())
+        val isBackgroundRunMode = baseConv.builderMode == BuilderMode.EMERGENT
+        val resumeHasPriorContent = continueFromMsg != null && continueFromMsg.content.isNotBlank()
+        val seededAttemptLogs = buildList {
+            addAll(continueFromMsg?.attemptLogs.orEmpty())
+            if (isBackgroundRunMode && continueFromMsg != null && !continueFromMsg.isBackgroundRun && resumeHasPriorContent) {
+                add(
+                    AgentAttemptLog(
+                        id = StudioFormatUtils.generateId(),
+                        attempt = 0,
+                        round = 0,
+                        phase = "stopped",
+                        narrative = continueFromMsg.content.trim(),
+                        statusText = continueFromMsg.statusText ?: "Sesi sebelumnya",
+                        toolCount = continueFromMsg.toolEvents?.size ?: 0,
+                        timestamp = continueFromMsg.createdAt,
+                    ),
+                )
+            }
+        }
+        val preserveResumedFinalContent = if (!isBackgroundRunMode) {
+            continueFromMsg?.content.orEmpty()
+        } else if (continueFromMsg != null && continueFromMsg.isBackgroundRun && !continueFromMsg.stopped && continueFromMsg.error.isNullOrBlank()) {
+            continueFromMsg.content
+        } else {
+            ""
+        }
+
+        val contentBuf = StringBuilder(preserveResumedFinalContent)
+        val liveRoundBuf = StringBuilder()
+        val attemptLogs = seededAttemptLogs.toMutableList()
+        val attemptOffset = attemptLogs.maxOfOrNull { it.attempt }?.coerceAtLeast(0) ?: 0
+        var currentAttemptNum = (attemptOffset + 1).coerceAtLeast(1)
+        var currentRoundNum = 1
+        var roundStartedAtMs = startMs
+        var roundToolStartIdx = continueFromMsg?.toolEvents?.size ?: 0
+        var lastRoundError: String? = null
         val thoughtBuf = StringBuilder(continueFromMsg?.thought.orEmpty())
         var toolEvents = continueFromMsg?.toolEvents.orEmpty()
         var generatedAttachments = continueFromMsg?.attachments.orEmpty()
@@ -327,6 +363,12 @@ internal fun StudioViewModel.startAssistantGeneration(
                 grounding = latestGrounding,
                 usage = latestUsage,
                 workspace = latestWs,
+                isBackgroundRun = isBackgroundRunMode,
+                currentAttempt = currentAttemptNum,
+                currentRound = currentRoundNum,
+                liveRoundDraft = "",
+                attemptLogs = attemptLogs.toList(),
+                startedAtMs = startMs,
             ),
         )
 
@@ -339,7 +381,8 @@ internal fun StudioViewModel.startAssistantGeneration(
             val elapsed = max(1L, nowMs - startMs)
             val finalContent = contentBuf.toString()
             val finalThought = thoughtBuf.toString().ifBlank { null }
-            val outTokens = (finalContent.length + (finalThought?.length ?: 0) + 3) / 4
+            val draftLen = liveRoundBuf.length + attemptLogs.sumOf { it.narrative.length }
+            val outTokens = (finalContent.length + draftLen + (finalThought?.length ?: 0) + 3) / 4
             val snapshotMsg = ChatMessage(
                 id = assistantMsgId,
                 role = "assistant",
@@ -363,6 +406,9 @@ internal fun StudioViewModel.startAssistantGeneration(
                 stopped = stoppedFlag,
                 error = errorMsg,
                 isDemo = currentCfg.demoMode,
+                isBackgroundRun = isBackgroundRunMode,
+                attemptLogs = attemptLogs.takeIf { it.isNotEmpty() }?.toList(),
+                backgroundDurationMs = if (isBackgroundRunMode) elapsed else null,
             )
             val liveMeta = conversations.value.find { it.id == workingConv.id }
             val mergedWs = mergeStreamingWorkspaceSnapshot(latestWs, liveMeta?.workspace)
@@ -433,7 +479,8 @@ internal fun StudioViewModel.startAssistantGeneration(
             if (stopRequested || !isStillCurrentHandle()) return
             val nowMs = System.currentTimeMillis()
             val elapsed = max(1L, nowMs - startMs)
-            val approxOutTokens = (contentBuf.length + thoughtBuf.length + 3) / 4
+            val draftLen = liveRoundBuf.length + attemptLogs.sumOf { it.narrative.length }
+            val approxOutTokens = (contentBuf.length + draftLen + thoughtBuf.length + 3) / 4
             val tps = (approxOutTokens * 1000.0) / elapsed
             lastEmitAtMs = nowMs
             sessionRegistry.updateStreamState(
@@ -457,6 +504,12 @@ internal fun StudioViewModel.startAssistantGeneration(
                         tokensPerSec = tps,
                     ),
                     workspace = latestWs,
+                    isBackgroundRun = isBackgroundRunMode,
+                    currentAttempt = currentAttemptNum,
+                    currentRound = currentRoundNum,
+                    liveRoundDraft = liveRoundBuf.toString(),
+                    attemptLogs = attemptLogs.toList(),
+                    startedAtMs = startMs,
                 ),
             )
         }
@@ -486,10 +539,44 @@ internal fun StudioViewModel.startAssistantGeneration(
             }
         }
 
+        fun flushActiveRoundIntoAttemptLogLocked(phase: String, errorText: String? = null) {
+            if (!isBackgroundRunMode) return
+            val cleanNarrative = liveRoundBuf.toString().trim()
+            val toolsUsed = (toolEvents.size - roundToolStartIdx).coerceAtLeast(0)
+            val effectiveErr = errorText?.takeIf { it.isNotBlank() } ?: lastRoundError
+            if (cleanNarrative.isBlank() && toolsUsed == 0 && effectiveErr.isNullOrBlank()) {
+                liveRoundBuf.clear()
+                return
+            }
+            val nowMs = System.currentTimeMillis()
+            attemptLogs.add(
+                AgentAttemptLog(
+                    id = StudioFormatUtils.generateId(),
+                    attempt = currentAttemptNum,
+                    round = currentRoundNum,
+                    phase = phase,
+                    narrative = cleanNarrative,
+                    statusText = latestStatusText,
+                    errorSummary = effectiveErr,
+                    toolCount = toolsUsed,
+                    durationMs = max(1L, nowMs - roundStartedAtMs),
+                    timestamp = nowMs,
+                ),
+            )
+            liveRoundBuf.clear()
+            lastRoundError = null
+            roundToolStartIdx = toolEvents.size
+            stateVersion += 1
+        }
+
         fun buildContinueContextLocked(currentAttempt: Int): String? {
             val hasPrevProgress = currentAttempt > 1 || continueFromMsg != null
             if (!hasPrevProgress) return null
-            val rawContent = contentBuf.toString()
+            val rawContent = contentBuf.toString().ifBlank {
+                liveRoundBuf.toString().ifBlank {
+                    attemptLogs.lastOrNull { it.narrative.isNotBlank() }?.narrative.orEmpty()
+                }
+            }
             val activePlan = latestPlan ?: latestWs?.plan
             if (toolEvents.isEmpty() && rawContent.isBlank() && activePlan == null) return null
 
@@ -605,6 +692,14 @@ internal fun StudioViewModel.startAssistantGeneration(
                 finishedWithError = null
                 incompleteReason = null
                 var retryRequested = false
+                synchronized(streamLock) {
+                    currentAttemptNum = attemptOffset + attempt
+                    liveRoundBuf.clear()
+                    lastRoundError = null
+                    roundStartedAtMs = System.currentTimeMillis()
+                    roundToolStartIdx = toolEvents.size
+                    stateVersion += 1
+                }
                 val continueTextSnapshot = synchronized(streamLock) {
                     buildContinueContextLocked(attempt)
                 }
@@ -619,16 +714,41 @@ internal fun StudioViewModel.startAssistantGeneration(
                     sessionSystemInstruction = workingConv.sessionSystemInstruction,
                     continueFrom = continueTextSnapshot,
                     callbacks = object : GeminiStreamCallbacks {
+                        override fun onRoundStarted(roundIndex: Int) {
+                            synchronized(streamLock) {
+                                currentRoundNum = roundIndex + 1
+                                roundStartedAtMs = System.currentTimeMillis()
+                                roundToolStartIdx = toolEvents.size
+                                liveRoundBuf.clear()
+                                lastRoundError = null
+                                stateVersion += 1
+                            }
+                            if (isBackgroundRunMode) {
+                                requestSnapshotEmit(immediate = false)
+                            }
+                        }
+
                         override fun onDelta(text: String) {
                             val chars = synchronized(streamLock) {
                                 if (firstTokenAt == null) firstTokenAt = System.currentTimeMillis()
-                                contentBuf.append(text)
-                                stateVersion += 1
-                                contentBuf.length
+                                if (isBackgroundRunMode) {
+                                    liveRoundBuf.append(text)
+                                    stateVersion += 1
+                                    liveRoundBuf.length
+                                } else {
+                                    contentBuf.append(text)
+                                    stateVersion += 1
+                                    contentBuf.length
+                                }
                             }
                             requestSnapshotEmit(immediate = false)
                             scheduleCheckpointSave(urgent = false)
-                            updateAgentNotification("Mengalirkan respons ($chars kar.) • Tersimpan lokal")
+                            val notifLabel = if (isBackgroundRunMode) {
+                                "Agen latar belakang • Putaran $currentRoundNum ($chars kar.)"
+                            } else {
+                                "Mengalirkan respons ($chars kar.) • Tersimpan lokal"
+                            }
+                            updateAgentNotification(notifLabel)
                         }
 
                         override fun onThought(text: String) {
@@ -652,6 +772,9 @@ internal fun StudioViewModel.startAssistantGeneration(
                                     toolEvents.toMutableList().apply { set(existingIdx, event) }
                                 } else {
                                     toolEvents + event
+                                }
+                                if (event.status == "error" && !event.resultSummary.isNullOrBlank()) {
+                                    lastRoundError = event.resultSummary
                                 }
                                 stateVersion += 1
                             }
@@ -756,9 +879,74 @@ internal fun StudioViewModel.startAssistantGeneration(
                             }
                         }
 
+                        override fun onRoundCommitted(
+                            roundIndex: Int,
+                            roundText: String,
+                            isIntermediate: Boolean,
+                            reason: String?,
+                        ) {
+                            if (!isBackgroundRunMode) return
+                            val cleanRound = roundText.trim()
+                            val nowMs = System.currentTimeMillis()
+                            synchronized(streamLock) {
+                                val roundToolsUsed = (toolEvents.size - roundToolStartIdx).coerceAtLeast(0)
+                                val phaseTag = when {
+                                    reason?.startsWith("verify_gate") == true -> "verifying"
+                                    !isIntermediate -> "completed"
+                                    latestPlan?.status?.equals("verifying", ignoreCase = true) == true -> "verifying"
+                                    latestPlan?.status?.equals("planning", ignoreCase = true) == true && roundIndex == 0 -> "planning"
+                                    else -> "building"
+                                }
+                                if (isIntermediate) {
+                                    val errHint = lastRoundError ?: reason?.takeIf { it.startsWith("verify_gate") }?.let {
+                                        "Belum lolos gerbang verifikasi otomatis"
+                                    }
+                                    if (cleanRound.isNotBlank() || roundToolsUsed > 0 || !errHint.isNullOrBlank()) {
+                                        attemptLogs.add(
+                                            AgentAttemptLog(
+                                                id = StudioFormatUtils.generateId(),
+                                                attempt = currentAttemptNum,
+                                                round = roundIndex + 1,
+                                                phase = phaseTag,
+                                                narrative = cleanRound,
+                                                statusText = latestStatusText,
+                                                errorSummary = errHint,
+                                                toolCount = roundToolsUsed,
+                                                durationMs = max(1L, nowMs - roundStartedAtMs),
+                                                timestamp = nowMs,
+                                            ),
+                                        )
+                                    }
+                                    liveRoundBuf.clear()
+                                    lastRoundError = null
+                                    roundToolStartIdx = toolEvents.size
+                                } else {
+                                    val finalText = cleanRound.ifBlank { liveRoundBuf.toString().trim() }
+                                    if (finalText.isNotBlank()) {
+                                        contentBuf.clear()
+                                        contentBuf.append(finalText)
+                                    }
+                                    liveRoundBuf.clear()
+                                    lastRoundError = null
+                                }
+                                stateVersion += 1
+                            }
+                            requestSnapshotEmit(immediate = true)
+                            scheduleCheckpointSave(urgent = true)
+                        }
+
                         override fun onFinish(usedModel: String, finishReason: String?) {
                             synchronized(streamLock) {
                                 resolvedModel = usedModel
+                                if (isBackgroundRunMode &&
+                                    contentBuf.isBlank() &&
+                                    liveRoundBuf.isNotBlank() &&
+                                    finishedWithError == null &&
+                                    incompleteReason == null
+                                ) {
+                                    contentBuf.append(liveRoundBuf.toString().trim())
+                                    liveRoundBuf.clear()
+                                }
                                 stateVersion += 1
                             }
                         }
@@ -767,6 +955,14 @@ internal fun StudioViewModel.startAssistantGeneration(
                             finishedWithError = message
                             if (retryable && attempt < maxAttemptRetries) {
                                 retryRequested = true
+                            }
+                            if (isBackgroundRunMode) {
+                                synchronized(streamLock) {
+                                    lastRoundError = message
+                                    if (retryRequested) {
+                                        flushActiveRoundIntoAttemptLogLocked(phase = "retrying", errorText = message)
+                                    }
+                                }
                             }
                         }
                     },
@@ -786,14 +982,20 @@ internal fun StudioViewModel.startAssistantGeneration(
                 delay(1200)
             }
 
+            val isInterruptedIncomplete = finishedWithError != null || incompleteReason != null
             synchronized(streamLock) {
                 pendingEmitJob?.cancel()
                 pendingEmitJob = null
                 pendingCheckpointJob?.cancel()
                 pendingCheckpointJob = null
+                if (isBackgroundRunMode && isInterruptedIncomplete && liveRoundBuf.isNotBlank()) {
+                    flushActiveRoundIntoAttemptLogLocked(
+                        phase = if (finishedWithError != null) "error" else "stopped",
+                        errorText = finishedWithError ?: incompleteReason,
+                    )
+                }
                 stateVersion += 1
             }
-            val isInterruptedIncomplete = finishedWithError != null || incompleteReason != null
             persistCheckpointNow(
                 isStreamingFlag = false,
                 stoppedFlag = isInterruptedIncomplete,
@@ -858,6 +1060,9 @@ internal fun StudioViewModel.startAssistantGeneration(
                     }
                 }
                 toolEvents = fixedTools
+                if (isBackgroundRunMode) {
+                    flushActiveRoundIntoAttemptLogLocked(phase = "stopped", errorText = "Dihentikan oleh pengguna")
+                }
                 stateVersion += 1
             }
             persistCheckpointNow(
@@ -880,6 +1085,12 @@ internal fun StudioViewModel.startAssistantGeneration(
                     }
                 }
                 toolEvents = fixedTools
+                if (isBackgroundRunMode) {
+                    flushActiveRoundIntoAttemptLogLocked(
+                        phase = "error",
+                        errorText = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName,
+                    )
+                }
                 stateVersion += 1
             }
             val errMsg = t.message?.takeIf { it.isNotBlank() }

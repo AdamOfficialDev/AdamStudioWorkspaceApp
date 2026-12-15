@@ -476,9 +476,10 @@ internal suspend fun StudioViewModel.executeGitHubPushImpl(
     includeWorkflows: Boolean,
     createBranch: Boolean,
 ): GitHubPushResult {
-    val ws = activeConversation.value?.workspace ?: return GitHubPushResult(false, "Workspace kosong")
+    val conv = activeConversation.value ?: return GitHubPushResult(false, "Belum ada sesi aktif")
+    val ws = conv.workspace ?: return GitHubPushResult(false, "Workspace kosong")
     val files = WorkspaceEngine.scaffoldRunnableProjectFiles(ws.files, ws.plan?.title)
-    return gitHubClient.pushWorkspace(
+    val result = gitHubClient.pushWorkspace(
         token = settings.value.githubToken,
         owner = owner,
         repo = repo,
@@ -489,6 +490,39 @@ internal suspend fun StudioViewModel.executeGitHubPushImpl(
         includeWorkflows = includeWorkflows,
         createBranch = createBranch,
     )
+    if (result.ok && !result.commitSha.isNullOrBlank()) {
+        val targetBranch = result.branch?.takeIf { it.isNotBlank() } ?: branch.ifBlank { "main" }
+        val now = System.currentTimeMillis()
+        updateConversationById(conv.id, fallback = conv) { latest ->
+            val existingGh = latest.githubProject
+            val sameRepo = existingGh != null &&
+                existingGh.owner.equals(owner, ignoreCase = true) &&
+                existingGh.repo.equals(repo, ignoreCase = true)
+            val nextGh = if (sameRepo) {
+                existingGh.copy(
+                    branch = targetBranch,
+                    commitSha = result.commitSha,
+                    lastSyncedAt = now,
+                )
+            } else {
+                GitHubProjectContext(
+                    owner = owner,
+                    repo = repo,
+                    branch = targetBranch,
+                    commitSha = result.commitSha,
+                    isPrivate = existingGh?.isPrivate == true,
+                    totalFiles = files.size,
+                    treePaths = files.map { it.first },
+                    pinnedFiles = emptyList(),
+                    agenticToolsEnabled = true,
+                    attachedAt = now,
+                    lastSyncedAt = now,
+                )
+            }
+            latest.copy(githubProject = nextGh, updatedAt = now)
+        }
+    }
+    return result
 }
 
 internal suspend fun StudioViewModel.commitLocalWorkspaceSnapshotImpl(message: String): Result<LocalGitCommitInfo> {

@@ -75,6 +75,7 @@ import com.adamstudio.workspace.ui.dialogs.ModelSelectorDialog
 import com.adamstudio.workspace.ui.dialogs.PdfPreviewDialog
 import com.adamstudio.workspace.ui.dialogs.SettingsDialog
 import com.adamstudio.workspace.ui.dialogs.ShortcutsDialog
+import com.adamstudio.workspace.ui.sheets.AgentRunInspectorSheet
 import com.adamstudio.workspace.ui.sheets.ArtifactPanelSheet
 import com.adamstudio.workspace.ui.sheets.WorkspacePanelSheet
 import com.adamstudio.workspace.ui.theme.AdamStudioTheme
@@ -278,6 +279,7 @@ private fun AdamStudioRootScreen(
     val activeDialog by viewModel.activeDialog.collectAsStateWithLifecycle()
     val activeArtifact by viewModel.activeArtifact.collectAsStateWithLifecycle()
     val workspaceSheetOpen by viewModel.workspaceSheetOpen.collectAsStateWithLifecycle()
+    val activeRunInspectorMessageId by viewModel.activeRunInspectorMessageId.collectAsStateWithLifecycle()
     val isRecordingAudio by viewModel.isRecordingAudio.collectAsStateWithLifecycle()
     val recordingSeconds by viewModel.recordingSeconds.collectAsStateWithLifecycle()
     val isTranscribing by viewModel.isTranscribing.collectAsStateWithLifecycle()
@@ -490,6 +492,7 @@ private fun AdamStudioRootScreen(
                                 onSaveImageToWorkspace = { att -> viewModel.saveImageAttachmentToWorkspaceAssets(att, convId) },
                                 onOpenArtifact = { art -> viewModel.openArtifact(art, convId) },
                                 onOpenWorkspace = { viewModel.setWorkspaceSheetOpen(true, convId) },
+                                onOpenRunInspector = { msgId -> viewModel.openRunInspector(msgId, convId) },
                                 onSubmitClarification = { msgId, summary -> viewModel.submitEmergentClarification(msgId, summary, convId) },
                                 onContinueMessage = { msgId -> viewModel.continueFromMessage(msgId, convId) },
                                 onEditUserMessage = { msgId, text -> viewModel.editAndResendMessage(msgId, text, convId) },
@@ -560,7 +563,7 @@ private fun AdamStudioRootScreen(
         } else {
             ModalNavigationDrawer(
                 drawerState = drawerState,
-                gesturesEnabled = !zenMode && activeArtifact == null && !workspaceSheetOpen,
+                gesturesEnabled = !zenMode && activeArtifact == null && !workspaceSheetOpen && activeRunInspectorMessageId == null,
                 drawerContent = {
                     ModalDrawerSheet(
                         drawerContainerColor = colors.card,
@@ -694,6 +697,75 @@ private fun AdamStudioRootScreen(
             }
         }
 
+        // Fullscreen Background Run Inspector Sheet
+        activeRunInspectorMessageId?.let { inspectorMsgId ->
+            val inspectorKey = activeSessionKey
+            val inspectorConvId = activeConversationId
+            val targetMessage = activeConversation?.messages?.find { it.id == inspectorMsgId }
+            val liveStream = streamState.takeIf {
+                it.conversationId == inspectorConvId &&
+                    it.messageId == inspectorMsgId &&
+                    it.isStreaming
+            }
+            if (targetMessage == null && liveStream == null) {
+                LaunchedEffect(inspectorKey, inspectorMsgId) {
+                    viewModel.closeRunInspector(inspectorKey)
+                }
+            } else {
+                val liveContent = liveStream?.content ?: targetMessage?.content.orEmpty()
+                val liveThought = liveStream?.thought ?: targetMessage?.thought.orEmpty()
+                val liveStatusText = liveStream?.statusText ?: targetMessage?.statusText.orEmpty()
+                val liveToolEvents = liveStream?.toolEvents ?: targetMessage?.toolEvents.orEmpty()
+                val liveAttemptLogs = liveStream?.attemptLogs ?: targetMessage?.attemptLogs.orEmpty()
+                val liveAttempt = liveStream?.currentAttempt
+                    ?: (liveAttemptLogs.maxOfOrNull { it.attempt } ?: 1)
+                val liveRound = liveStream?.currentRound
+                    ?: ((liveAttemptLogs.lastOrNull()?.round ?: 0) + 1)
+                val liveDraft = liveStream?.liveRoundDraft.orEmpty()
+                val liveStartedAt = liveStream?.startedAtMs ?: 0L
+                val isLiveStreaming = liveStream != null || (targetMessage?.isStreaming == true)
+                val activeWs = liveStream?.workspace ?: activeConversation?.workspace
+                val hasWsFiles = activeWs?.files?.isNotEmpty() == true
+                val modelLabel = targetMessage?.model?.takeIf { it.isNotBlank() } ?: effectiveModelId
+                val resolvedDurationMs = targetMessage?.backgroundDurationMs ?: targetMessage?.metrics?.durationMs
+
+                key(inspectorKey, inspectorMsgId) {
+                    AgentRunInspectorSheet(
+                        messageId = inspectorMsgId,
+                        modelLabel = modelLabel,
+                        isStreaming = isLiveStreaming,
+                        isStopped = targetMessage?.stopped == true,
+                        errorMessage = targetMessage?.error,
+                        statusText = liveStatusText,
+                        currentAttempt = liveAttempt,
+                        currentRound = liveRound,
+                        liveRoundDraft = liveDraft,
+                        attemptLogs = liveAttemptLogs,
+                        toolEvents = liveToolEvents,
+                        thought = liveThought,
+                        hasFinalContent = liveContent.isNotBlank(),
+                        hasWorkspaceFiles = hasWsFiles,
+                        startedAtMs = liveStartedAt,
+                        durationMs = resolvedDurationMs,
+                        onClose = { viewModel.closeRunInspector(inspectorKey) },
+                        onStop = { viewModel.stopStreaming(inspectorConvId) },
+                        onContinue = { viewModel.continueFromMessage(inspectorMsgId, inspectorConvId) },
+                        onOpenWorkspace = {
+                            viewModel.closeRunInspector(inspectorKey)
+                            viewModel.setWorkspaceSheetOpen(true, inspectorKey)
+                        },
+                        onOpenArtifact = { art ->
+                            viewModel.closeRunInspector(inspectorKey)
+                            viewModel.openArtifact(art, inspectorKey)
+                        },
+                        onSendSteering = { directive ->
+                            viewModel.steerActiveRun(directive, inspectorConvId)
+                        },
+                    )
+                }
+            }
+        }
+
         // Active Dialogs
         when (val dlg = activeDialog) {
             StudioDialog.ModelSelector -> ModelSelectorDialog(
@@ -751,13 +823,19 @@ private fun AdamStudioRootScreen(
 
             StudioDialog.GitHubPush -> {
                 val gh = activeConversation?.githubProject
+                val activeWs = streamState.workspace?.takeIf { streamState.conversationId == activeConversationId }
+                    ?: activeConversation?.workspace
                 GitHubPushDialog(
                     hasToken = settings.githubToken.isNotBlank(),
                     defaultRepoSlug = gh?.let { "${it.owner}/${it.repo}" }.orEmpty(),
                     defaultBranch = gh?.branch ?: "main",
+                    workspaceFileCount = activeWs?.files?.size ?: 0,
                     onAnalyzeDiff = viewModel::analyzeGitHubPushDiff,
                     onGenerateCommit = viewModel::generateAiCommitMessage,
                     onExecutePush = viewModel::executeGitHubPush,
+                    onListRepos = viewModel::listUserGitHubRepos,
+                    onListBranches = viewModel::listGitHubRepoBranches,
+                    onCreateRepo = viewModel::createUserGitHubRepo,
                     onOpenSettingsKeys = { viewModel.openDialog(StudioDialog.Settings(0)) },
                     onDismiss = { viewModel.openDialog(null) },
                 )

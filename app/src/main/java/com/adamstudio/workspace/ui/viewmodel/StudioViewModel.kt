@@ -358,6 +358,9 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     internal val _workspaceSheetOpen = MutableStateFlow(false)
     val workspaceSheetOpen: StateFlow<Boolean> = _workspaceSheetOpen.asStateFlow()
 
+    internal val _activeRunInspectorMessageId = MutableStateFlow<String?>(null)
+    val activeRunInspectorMessageId: StateFlow<String?> = _activeRunInspectorMessageId.asStateFlow()
+
     internal val _isRecordingAudio = MutableStateFlow(false)
     val isRecordingAudio: StateFlow<Boolean> = _isRecordingAudio.asStateFlow()
 
@@ -521,6 +524,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
         _activeArtifact.value = sessionRegistry.getActiveArtifact(key)
         _workspaceSheetOpen.value = sessionRegistry.isWorkspaceSheetOpen(key)
+        _activeRunInspectorMessageId.value = sessionRegistry.getActiveRunInspectorMessageId(key)
 
         val cwd = terminalCwdByConv[key] ?: "~/adam-app"
         _terminalCwd.value = cwd
@@ -579,6 +583,13 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         sessionRegistry.setWorkspaceSheetOpen(sessionKey, open)
         if (sessionKey == currentSessionKey()) {
             _workspaceSheetOpen.value = open
+        }
+    }
+
+    internal fun setActiveRunInspectorMessageIdFor(sessionKey: String, messageId: String?) {
+        sessionRegistry.setActiveRunInspectorMessageId(sessionKey, messageId)
+        if (sessionKey == currentSessionKey()) {
+            _activeRunInspectorMessageId.value = messageId
         }
     }
 
@@ -1065,6 +1076,14 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         setWorkspaceSheetOpenFor(targetSessionKey ?: currentSessionKey(), open)
     }
 
+    fun openRunInspector(messageId: String, targetSessionKey: String? = null) {
+        setActiveRunInspectorMessageIdFor(targetSessionKey ?: currentSessionKey(), messageId)
+    }
+
+    fun closeRunInspector(targetSessionKey: String? = null) {
+        setActiveRunInspectorMessageIdFor(targetSessionKey ?: currentSessionKey(), null)
+    }
+
     fun selectWorkspaceActiveFile(path: String) = selectWorkspaceActiveFileImpl(path)
     fun updateWorkspaceFileContent(path: String, content: String) =
         updateWorkspaceFileContentImpl(path, content)
@@ -1135,6 +1154,16 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     // GitHub Connector & Smart Diff Push
     suspend fun listUserGitHubRepos(): Result<List<GitHubRepoSummary>> =
         gitHubClient.listRepos(settings.value.githubToken)
+
+    suspend fun listGitHubRepoBranches(owner: String, repo: String): Result<List<String>> =
+        gitHubClient.listBranches(settings.value.githubToken, owner, repo)
+
+    suspend fun createUserGitHubRepo(
+        name: String,
+        isPrivate: Boolean,
+        description: String? = null,
+    ): Result<GitHubRepoSummary> =
+        gitHubClient.createRepo(settings.value.githubToken, name, isPrivate, description)
 
     suspend fun connectGitHubRepo(owner: String, repo: String, branch: String?): Result<GitHubProjectContext> =
         connectGitHubRepoImpl(owner, repo, branch)

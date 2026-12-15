@@ -728,7 +728,20 @@ body {
             append("- Ketuk **Buka IDE** di kartu proyek untuk melihat kode dan menguji **Live Preview** langsung.\n")
             append("- Matikan **Demo Mode** dan isi Gemini API Key di *Settings* bila siap menjalankan generasi AI sesungguhnya.")
         }
+        callbacks.onRoundCommitted(
+            roundIndex = 0,
+            roundText = "Membangun proyek demo $projectTitle dan menjalankan verifikasi lokal.",
+            isIntermediate = true,
+            reason = "demo_build",
+        )
+        callbacks.onRoundStarted(1)
         streamChunkedText(summaryMarkdown, isThought = false)
+        callbacks.onRoundCommitted(
+            roundIndex = 1,
+            roundText = summaryMarkdown,
+            isIntermediate = false,
+            reason = null,
+        )
         callbacks.onUsage(TokenUsage(promptTokenCount = 410, candidatesTokenCount = 620, thoughtsTokenCount = 140, totalTokenCount = 1170))
         callbacks.onFinish(activeModel, "STOP")
     } else {
