@@ -38,6 +38,11 @@ data class LineReadSlice(
     val outlineMap: List<String>,
 )
 
+data class TsConfigAliasConfig(
+    val baseUrl: String? = null,
+    val paths: Map<String, List<String>> = emptyMap(),
+)
+
 object WorkspaceToolHelpers {
     private val declSymbolPattern = Regex(
         """^(?:export\s+(?:default\s+)?)?(?:public\s+|private\s+|protected\s+|internal\s+|open\s+|override\s+|final\s+|abstract\s+|static\s+|suspend\s+|async\s+|pub\s+)*(?:(data\s+class|sealed\s+class|enum\s+class|class|interface|object|struct|trait|enum|type|fun|function|def|fn|const|let|var)\s+)([A-Za-z_][A-Za-z0-9_$]*)"""
@@ -648,6 +653,8 @@ object WorkspaceToolHelpers {
         val lineCountByPath = HashMap<String, Int>()
         val exportedNamesByPath = HashMap<String, Set<String>>()
 
+        val tsAliases = extractTsConfigPathAliasesFromContents(files)
+
         for ((path, content) in files) {
             lineCountByPath[path] = content.count { it == '\n' } + 1
             val spans = extractSymbolSpans(path, content)
@@ -666,8 +673,8 @@ object WorkspaceToolHelpers {
             if (Regex("""\.(tsx?|jsx?|mts|cts|mjs|cjs)$""", RegexOption.IGNORE_CASE).containsMatchIn(path)) {
                 importSpecifierRegex.findAll(commentFree).forEach { m ->
                     val spec = m.groupValues[1].ifBlank { m.groupValues[2] }.ifBlank { m.groupValues[3] }.trim()
-                    if (spec.startsWith(".") || spec.startsWith("@/")) {
-                        val resolved = resolveWorkspaceImportPath(path, spec, fileKeys)
+                    if (isLocalOrAliasedImportSpecifier(spec, tsAliases) || tsAliases.baseUrl != null) {
+                        val resolved = resolveWorkspaceImportPath(path, spec, fileKeys, tsAliases)
                         if (resolved != null && resolved != path) {
                             forwardImports.getOrPut(path) { linkedSetOf() }.add(resolved)
                             reverseDependents.getOrPut(resolved) { linkedSetOf() }.add(path)
@@ -1104,32 +1111,232 @@ object WorkspaceToolHelpers {
         """(?:^|\n)[^\S\n]*(?:import|export)[^\S\n]+(?:(?:type[^\S\n]+)?(?:\*(?:[^\S\n]+as[^\S\n]+[A-Za-z_${'$'}][A-Za-z0-9_${'$'}]*)?|[A-Za-z_${'$'}][A-Za-z0-9_${'$'}]*(?:[^\S\n]*,[^\S\n]*(?:\{[^'"{};()=]*\}|\*(?:[^\S\n]+as[^\S\n]+[A-Za-z_${'$'}][A-Za-z0-9_${'$'}]*)?))?|\{[^'"{};()=]*\})\s+from\s+)?['"]([^'"\n]+)['"]|import\(\s*['"]([^'"\n]+)['"]\s*\)|require\(\s*['"]([^'"\n]+)['"]\s*\)""",
     )
 
-    internal fun resolveWorkspaceImportPath(fromPath: String, specifier: String, fileKeys: Set<String>): String? {
-        val resolvedBases = if (specifier.startsWith("@/")) {
-            val aliasTail = specifier.removePrefix("@/")
-            buildList {
-                if (fromPath.contains("/src/")) {
-                    add(fromPath.substringBefore("/src/") + "/src/$aliasTail")
+    private fun stripJsonTrailingCommas(jsonText: String): String {
+        val out = StringBuilder(jsonText.length)
+        var inDouble = false
+        var esc = false
+        var i = 0
+        while (i < jsonText.length) {
+            val ch = jsonText[i]
+            if (inDouble) {
+                out.append(ch)
+                if (esc) {
+                    esc = false
+                } else if (ch == '\\') {
+                    esc = true
+                } else if (ch == '"') {
+                    inDouble = false
                 }
-                if ('/' in fromPath) {
-                    val topDir = fromPath.substringBefore('/')
-                    if (topDir.isNotBlank() && topDir != "src") {
-                        add("$topDir/src/$aliasTail")
-                    }
-                }
-                add("src/$aliasTail")
-            }.distinct()
-        } else {
-            val parts = fromPath.split('/').dropLast(1).toMutableList()
-            for (seg in specifier.split('/')) {
-                when {
-                    seg.isEmpty() || seg == "." -> Unit
-                    seg == ".." -> if (parts.isNotEmpty()) parts.removeAt(parts.lastIndex)
-                    else -> parts.add(seg)
+                i++
+                continue
+            }
+            if (ch == '"') {
+                inDouble = true
+                out.append(ch)
+                i++
+                continue
+            }
+            if (ch == ',') {
+                var j = i + 1
+                while (j < jsonText.length && jsonText[j].isWhitespace()) j++
+                if (j < jsonText.length && (jsonText[j] == '}' || jsonText[j] == ']')) {
+                    i++
+                    continue
                 }
             }
-            listOf(parts.joinToString("/"))
+            out.append(ch)
+            i++
         }
+        return out.toString()
+    }
+
+    internal fun extractTsConfigPathAliases(files: Map<String, WorkspaceFile>): TsConfigAliasConfig {
+        if (files.isEmpty()) return TsConfigAliasConfig()
+        val contents = HashMap<String, String>(files.size)
+        files.forEach { (k, wf) -> contents[k] = wf.content }
+        return extractTsConfigPathAliasesFromContents(contents)
+    }
+
+    internal fun extractTsConfigPathAliasesFromContents(files: Map<String, String>): TsConfigAliasConfig {
+        if (files.isEmpty()) return TsConfigAliasConfig()
+        val configCandidates = buildList {
+            listOf("tsconfig.app.json", "tsconfig.json", "jsconfig.json").forEach {
+                if (files.containsKey(it)) add(it)
+            }
+            files.keys
+                .filter { p ->
+                    val name = p.substringAfterLast('/')
+                    p.contains('/') && (name == "tsconfig.app.json" || name == "tsconfig.json" || name == "jsconfig.json")
+                }
+                .sorted()
+                .forEach { add(it) }
+        }
+        if (configCandidates.isEmpty()) return TsConfigAliasConfig()
+
+        var resolvedBaseUrl: String? = null
+        val mergedPaths = linkedMapOf<String, List<String>>()
+
+        for (cfgPath in configCandidates) {
+            val raw = files[cfgPath] ?: continue
+            val withoutComments = stripCodeCommentsPreservingLines(raw, isPython = false)
+            val cleanJson = stripJsonTrailingCommas(withoutComments)
+            val jsonObj = runCatching { org.json.JSONObject(cleanJson) }.getOrNull() ?: continue
+            val opts = jsonObj.optJSONObject("compilerOptions") ?: continue
+            val cfgDir = if ('/' in cfgPath) cfgPath.substringBeforeLast('/') else ""
+
+            val rawBaseUrl = opts.optString("baseUrl", "").trim()
+            val normBaseUrl = if (rawBaseUrl.isNotEmpty()) {
+                val stripped = rawBaseUrl.removePrefix("./").trim('/')
+                val combined = when {
+                    stripped == "." || stripped.isEmpty() -> cfgDir
+                    cfgDir.isEmpty() -> stripped
+                    else -> "$cfgDir/$stripped"
+                }
+                combined.trim('/')
+            } else {
+                cfgDir
+            }
+
+            if (rawBaseUrl.isNotEmpty() && resolvedBaseUrl == null) {
+                resolvedBaseUrl = normBaseUrl
+            }
+
+            val pathsObj = opts.optJSONObject("paths")
+            if (pathsObj != null) {
+                val keyIter = pathsObj.keys()
+                while (keyIter.hasNext()) {
+                    val pattern = keyIter.next().trim()
+                    if (pattern.isEmpty() || mergedPaths.containsKey(pattern)) continue
+                    val arr = pathsObj.optJSONArray(pattern) ?: continue
+                    val targets = buildList {
+                        for (idx in 0 until arr.length()) {
+                            val rawTarget = arr.optString(idx, "").trim()
+                            if (rawTarget.isEmpty()) continue
+                            val cleanTarget = rawTarget.removePrefix("./").trimStart('/')
+                            val resolvedTarget = if (normBaseUrl.isNotEmpty() && !cleanTarget.startsWith("$normBaseUrl/")) {
+                                "$normBaseUrl/$cleanTarget"
+                            } else {
+                                cleanTarget
+                            }
+                            add(resolvedTarget)
+                        }
+                    }.distinct()
+                    if (targets.isNotEmpty()) {
+                        mergedPaths[pattern] = targets
+                    }
+                }
+            }
+        }
+        return TsConfigAliasConfig(baseUrl = resolvedBaseUrl, paths = mergedPaths)
+    }
+
+    internal fun matchesTsConfigPathAlias(
+        specifier: String,
+        tsAliases: TsConfigAliasConfig,
+    ): Boolean {
+        if (specifier.isBlank() || tsAliases.paths.isEmpty()) return false
+        return tsAliases.paths.keys.any { pattern ->
+            if ('*' in pattern) {
+                val prefix = pattern.substringBefore('*')
+                val suffix = pattern.substringAfter('*')
+                specifier.startsWith(prefix) &&
+                    specifier.endsWith(suffix) &&
+                    specifier.length >= prefix.length + suffix.length
+            } else {
+                specifier == pattern
+            }
+        }
+    }
+
+    internal fun isLocalOrAliasedImportSpecifier(
+        specifier: String,
+        tsAliases: TsConfigAliasConfig = TsConfigAliasConfig(),
+    ): Boolean {
+        if (specifier.isBlank()) return false
+        return specifier.startsWith(".") ||
+            specifier.startsWith("@/") ||
+            specifier.startsWith("~/") ||
+            matchesTsConfigPathAlias(specifier, tsAliases)
+    }
+
+    internal fun resolveWorkspaceImportPath(
+        fromPath: String,
+        specifier: String,
+        fileKeys: Set<String>,
+        tsAliases: TsConfigAliasConfig = TsConfigAliasConfig(),
+    ): String? {
+        val topDir = if ('/' in fromPath) fromPath.substringBefore('/').takeIf { it.isNotBlank() && it != "src" } else null
+
+        val aliasMatchedBases = buildList {
+            for ((pattern, targets) in tsAliases.paths) {
+                if ('*' in pattern) {
+                    val prefix = pattern.substringBefore('*')
+                    val suffix = pattern.substringAfter('*')
+                    if (specifier.startsWith(prefix) && specifier.endsWith(suffix) && specifier.length >= prefix.length + suffix.length) {
+                        val captured = specifier.substring(prefix.length, specifier.length - suffix.length).trimStart('/')
+                        targets.forEach { target ->
+                            val expanded = target.replace("*", captured).replace("//", "/").trimStart('/')
+                            add(expanded)
+                            if (topDir != null && !expanded.startsWith("$topDir/")) {
+                                add("$topDir/$expanded")
+                            }
+                        }
+                    }
+                } else if (specifier == pattern) {
+                    targets.forEach { target ->
+                        val expanded = target.trimStart('/')
+                        add(expanded)
+                        if (topDir != null && !expanded.startsWith("$topDir/")) {
+                            add("$topDir/$expanded")
+                        }
+                    }
+                }
+            }
+        }.distinct()
+
+        val resolvedBases = when {
+            aliasMatchedBases.isNotEmpty() -> aliasMatchedBases
+            specifier.startsWith("@/") || specifier.startsWith("~/") -> {
+                val aliasTail = specifier.drop(2)
+                buildList {
+                    if (fromPath.contains("/src/")) {
+                        add(fromPath.substringBefore("/src/") + "/src/$aliasTail")
+                    }
+                    if (topDir != null) {
+                        add("$topDir/src/$aliasTail")
+                    }
+                    add("src/$aliasTail")
+                    if (specifier.startsWith("~/")) {
+                        add(aliasTail)
+                    }
+                }.distinct()
+            }
+            specifier.startsWith(".") -> {
+                val parts = fromPath.split('/').dropLast(1).toMutableList()
+                for (seg in specifier.split('/')) {
+                    when {
+                        seg.isEmpty() || seg == "." -> Unit
+                        seg == ".." -> if (parts.isNotEmpty()) parts.removeAt(parts.lastIndex)
+                        else -> parts.add(seg)
+                    }
+                }
+                listOf(parts.joinToString("/"))
+            }
+            tsAliases.baseUrl != null && !specifier.startsWith("http://") && !specifier.startsWith("https://") && !specifier.startsWith("node:") -> {
+                val cleanSpec = specifier.trimStart('/')
+                buildList {
+                    val base = tsAliases.baseUrl.trim('/')
+                    if (base.isNotEmpty()) add("$base/$cleanSpec")
+                    add(cleanSpec)
+                    if (topDir != null) {
+                        if (base.isNotEmpty() && !base.startsWith("$topDir/")) add("$topDir/$base/$cleanSpec")
+                        add("$topDir/$cleanSpec")
+                    }
+                }.distinct()
+            }
+            else -> emptyList()
+        }
+
         for (resolvedBase in resolvedBases) {
             val candidates = listOf(
                 resolvedBase,
@@ -1137,12 +1344,19 @@ object WorkspaceToolHelpers {
                 "$resolvedBase.ts",
                 "$resolvedBase.jsx",
                 "$resolvedBase.js",
+                "$resolvedBase.mts",
+                "$resolvedBase.cts",
+                "$resolvedBase.mjs",
+                "$resolvedBase.cjs",
                 "$resolvedBase.json",
                 "$resolvedBase.css",
+                "$resolvedBase.scss",
                 "$resolvedBase/index.tsx",
                 "$resolvedBase/index.ts",
                 "$resolvedBase/index.jsx",
                 "$resolvedBase/index.js",
+                "$resolvedBase/index.mts",
+                "$resolvedBase/index.mjs",
             )
             candidates.firstOrNull { it in fileKeys }?.let { return it }
         }
@@ -1449,6 +1663,7 @@ object WorkspaceToolHelpers {
         if (changedSet.isEmpty()) return emptyMap()
 
         val allKeys = files.keys
+        val tsAliases = extractTsConfigPathAliases(files)
         val reverseEdges = linkedMapOf<String, MutableList<String>>()
         for ((consumerPath, file) in files) {
             if (!Regex("""\.(tsx?|jsx?|mts|cts|mjs|cjs)$""", RegexOption.IGNORE_CASE).containsMatchIn(consumerPath)) {
@@ -1457,8 +1672,8 @@ object WorkspaceToolHelpers {
             val commentFree = stripCodeCommentsPreservingLines(file.content)
             importSpecifierRegex.findAll(commentFree).forEach { m ->
                 val spec = m.groupValues[1].ifBlank { m.groupValues[2] }.ifBlank { m.groupValues[3] }.trim()
-                if (spec.startsWith(".") || spec.startsWith("@/")) {
-                    val resolved = resolveWorkspaceImportPath(consumerPath, spec, allKeys)
+                if (isLocalOrAliasedImportSpecifier(spec, tsAliases) || tsAliases.baseUrl != null) {
+                    val resolved = resolveWorkspaceImportPath(consumerPath, spec, allKeys, tsAliases)
                     if (resolved != null && resolved in changedSet && resolved != consumerPath) {
                         reverseEdges.getOrPut(resolved) { mutableListOf() }.add(consumerPath)
                     }
@@ -1800,6 +2015,7 @@ object WorkspaceToolHelpers {
             .map { WorkspaceEngine.normalizeWorkspacePath(it) }
             .filter { it.isNotBlank() }
             .toSet()
+        val tsAliases = extractTsConfigPathAliases(files)
         val codeExtRegex = Regex("""\.(tsx?|jsx?|mts|cts|mjs|cjs)$""", RegexOption.IGNORE_CASE)
         val uiCodeCount = paths.count { Regex("""^src/.*\.(tsx|jsx)$""", RegexOption.IGNORE_CASE).containsMatchIn(it) }
         for ((path, file) in files) {
@@ -1817,8 +2033,14 @@ object WorkspaceToolHelpers {
                 issues.add("$path mengandung literal API key/token sensitif yang ter-hardcode. Pindahkan ke environment variable (`process.env`).")
             }
             if (path.endsWith(".json", ignoreCase = true) && path != "package.json") {
+                val isJsoncConfig = path.substringAfterLast('/') in setOf("tsconfig.json", "tsconfig.app.json", "tsconfig.node.json", "jsconfig.json")
                 runCatching {
-                    val elem = Json.parseToJsonElement(file.content)
+                    val parsedJsonText = if (isJsoncConfig) {
+                        stripJsonTrailingCommas(stripCodeCommentsPreservingLines(file.content, isPython = false))
+                    } else {
+                        file.content
+                    }
+                    val elem = Json.parseToJsonElement(parsedJsonText)
                     if (elem !is JsonObject && elem !is JsonArray) {
                         issues.add("$path memiliki struktur JSON tidak valid.")
                     }
@@ -1886,15 +2108,22 @@ object WorkspaceToolHelpers {
                 importSpecifierRegex.findAll(commentFreeCode).forEach { m ->
                     val spec = m.groupValues[1].ifBlank { m.groupValues[2] }.ifBlank { m.groupValues[3] }.trim()
                     if (spec.isBlank()) return@forEach
-                    if (spec.startsWith(".") || spec.startsWith("@/")) {
-                        val resolved = resolveWorkspaceImportPath(path, spec, fileKeys)
+                    if (isLocalOrAliasedImportSpecifier(spec, tsAliases)) {
+                        val resolved = resolveWorkspaceImportPath(path, spec, fileKeys, tsAliases)
                         if (resolved == null) {
                             issues.add("$path mengimpor modul lokal '$spec' yang tidak ada di workspace.")
                         }
                     } else if (!isToolingConfigFile && !spec.startsWith("http://") && !spec.startsWith("https://") && !spec.startsWith("node:")) {
-                        val pkg = extractPackageName(spec)
-                        if (pkg !in nodeBuiltinModules && declaredPkgDeps.isNotEmpty() && pkg !in declaredPkgDeps) {
-                            warnings.add("$path mengimpor '$pkg' yang belum tercantum di package.json — pastikan sudah di-install.")
+                        val baseUrlResolved = if (tsAliases.baseUrl != null) {
+                            resolveWorkspaceImportPath(path, spec, fileKeys, tsAliases)
+                        } else {
+                            null
+                        }
+                        if (baseUrlResolved == null) {
+                            val pkg = extractPackageName(spec)
+                            if (pkg !in nodeBuiltinModules && declaredPkgDeps.isNotEmpty() && pkg !in declaredPkgDeps) {
+                                warnings.add("$path mengimpor '$pkg' yang belum tercantum di package.json — pastikan sudah di-install.")
+                            }
                         }
                     }
                 }

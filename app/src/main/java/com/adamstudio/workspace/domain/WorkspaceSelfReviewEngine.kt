@@ -212,7 +212,7 @@ object WorkspaceSelfReviewEngine {
             expectedRoutes.forEach { route ->
                 val requiredTokens = routeTokensForLookup(route)
                 if (requiredTokens.isEmpty()) return@forEach
-                val directMatch = requiredTokens.all { tok -> codeCorpus.contains(tok, ignoreCase = true) }
+                val directMatch = requiredTokens.all { tok -> containsRouteTokenWithBoundary(codeCorpus, tok) }
                 val splitRouterMatch = if (!directMatch) {
                     val stemParts = requiredTokens.first().split('/').filter { it.isNotBlank() }
                     if (stemParts.size >= 2) {
@@ -220,9 +220,9 @@ object WorkspaceSelfReviewEngine {
                         val leaf = "/" + stemParts.last()
                         val rootPrefix = "/" + stemParts.first()
                         val tail = "/" + stemParts.drop(1).joinToString("/")
-                        val mountedMatch = (codeCorpus.contains(prefix, ignoreCase = true) && codeCorpus.contains(leaf, ignoreCase = true)) ||
-                            (codeCorpus.contains(rootPrefix, ignoreCase = true) && codeCorpus.contains(tail, ignoreCase = true))
-                        mountedMatch && requiredTokens.drop(1).all { tok -> codeCorpus.contains(tok, ignoreCase = true) }
+                        val mountedMatch = (containsRouteTokenWithBoundary(codeCorpus, prefix) && containsRouteTokenWithBoundary(codeCorpus, leaf)) ||
+                            (containsRouteTokenWithBoundary(codeCorpus, rootPrefix) && containsRouteTokenWithBoundary(codeCorpus, tail))
+                        mountedMatch && requiredTokens.drop(1).all { tok -> containsRouteTokenWithBoundary(codeCorpus, tok) }
                     } else {
                         false
                     }
@@ -285,6 +285,7 @@ object WorkspaceSelfReviewEngine {
         val missingDepsSet = linkedSetOf<String>()
         val incomingEdges = HashMap<String, Int>()
         val uiWithNetworkOrForm = mutableListOf<Pair<String, String>>()
+        val tsAliases = WorkspaceToolHelpers.extractTsConfigPathAliases(files)
 
         fun resolveNodeDepsForFile(filePath: String): Set<String>? {
             val topDir = if ('/' in filePath) filePath.substringBefore('/') else "."
@@ -338,15 +339,26 @@ object WorkspaceSelfReviewEngine {
             WorkspaceToolHelpers.importSpecifierRegex.findAll(commentFreeCode).forEach { m ->
                 val spec = m.groupValues[1].ifBlank { m.groupValues[2] }.ifBlank { m.groupValues[3] }.trim()
                 if (spec.isBlank()) return@forEach
-                if (spec.startsWith(".") || spec.startsWith("@/")) {
-                    val resolved = WorkspaceToolHelpers.resolveWorkspaceImportPath(path, spec, allKnownPaths)
+                if (WorkspaceToolHelpers.isLocalOrAliasedImportSpecifier(spec, tsAliases)) {
+                    val resolved = WorkspaceToolHelpers.resolveWorkspaceImportPath(path, spec, allKnownPaths, tsAliases)
                     if (resolved != null && resolved != path) {
                         incomingEdges[resolved] = (incomingEdges[resolved] ?: 0) + 1
                     }
-                } else if (hasAnyPkgJson && declaredForFile != null && !spec.startsWith("http://") && !spec.startsWith("https://") && !spec.startsWith("node:")) {
-                    val pkg = WorkspaceToolHelpers.extractPackageName(spec)
-                    if (pkg.isNotBlank() && pkg !in WorkspaceToolHelpers.nodeBuiltinModules && pkg !in declaredForFile) {
-                        if (!isTest) missingDepsSet.add(pkg)
+                } else if (!spec.startsWith("http://") && !spec.startsWith("https://") && !spec.startsWith("node:")) {
+                    val baseUrlResolved = if (tsAliases.baseUrl != null) {
+                        WorkspaceToolHelpers.resolveWorkspaceImportPath(path, spec, allKnownPaths, tsAliases)
+                    } else {
+                        null
+                    }
+                    if (baseUrlResolved != null) {
+                        if (baseUrlResolved != path) {
+                            incomingEdges[baseUrlResolved] = (incomingEdges[baseUrlResolved] ?: 0) + 1
+                        }
+                    } else if (hasAnyPkgJson && declaredForFile != null) {
+                        val pkg = WorkspaceToolHelpers.extractPackageName(spec)
+                        if (pkg.isNotBlank() && pkg !in WorkspaceToolHelpers.nodeBuiltinModules && pkg !in declaredForFile) {
+                            if (!isTest) missingDepsSet.add(pkg)
+                        }
                     }
                 }
             }
@@ -548,6 +560,21 @@ object WorkspaceSelfReviewEngine {
         val tailSegments = segments.drop(staticPrefix.size)
             .filter { seg -> !seg.startsWith(":") && !seg.startsWith("{") && !seg.startsWith("$") && seg.length >= 2 }
         return listOf(stem) + tailSegments
+    }
+
+    internal fun containsRouteTokenWithBoundary(corpus: String, token: String): Boolean {
+        if (corpus.isBlank() || token.isBlank()) return false
+        var startIdx = 0
+        while (startIdx <= corpus.length - token.length) {
+            val hitIdx = corpus.indexOf(token, startIndex = startIdx, ignoreCase = true)
+            if (hitIdx < 0) return false
+            val afterIdx = hitIdx + token.length
+            val nextChar = corpus.getOrNull(afterIdx)
+            val trailingBoundaryOk = nextChar == null || (!nextChar.isLetterOrDigit() && nextChar != '_' && nextChar != '-')
+            if (trailingBoundaryOk) return true
+            startIdx = hitIdx + 1
+        }
+        return false
     }
 
     internal fun stripCodeCommentsForContractScan(source: String, isPython: Boolean = false): String =

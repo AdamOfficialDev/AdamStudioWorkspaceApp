@@ -357,8 +357,12 @@ internal object GeminiContextCompactor {
         "github_read_file",
     )
 
-    fun estimateRequestTokens(systemInstruction: String, workingContents: JSONArray): Int {
-        var chars = systemInstruction.length
+    fun estimateRequestTokens(
+        systemInstruction: String,
+        workingContents: JSONArray,
+        toolsSchemaChars: Int = 0,
+    ): Int {
+        var chars = systemInstruction.length + toolsSchemaChars.coerceAtLeast(0)
         var imageCount = 0
         for (i in 0 until workingContents.length()) {
             val turn = workingContents.optJSONObject(i) ?: continue
@@ -387,8 +391,9 @@ internal object GeminiContextCompactor {
         keepRecentInlineDataRounds: Int = keepRecentToolRounds,
         keepRecentCodeReadRounds: Int = keepRecentToolRounds,
         maxContextTokensBudget: Int = 120_000,
+        toolsSchemaChars: Int = 0,
     ): TokenCompactionStats {
-        val beforeTokens = estimateRequestTokens(systemInstruction, workingContents)
+        val beforeTokens = estimateRequestTokens(systemInstruction, workingContents, toolsSchemaChars)
         val effectiveCodeReadRounds = maxOf(keepRecentToolRounds, keepRecentCodeReadRounds)
         var compactedParts = compactRoundWindow(
             workingContents = workingContents,
@@ -400,7 +405,7 @@ internal object GeminiContextCompactor {
             forceCompactCodeReads = false,
         )
 
-        var currentTokens = estimateRequestTokens(systemInstruction, workingContents)
+        var currentTokens = estimateRequestTokens(systemInstruction, workingContents, toolsSchemaChars)
         if (currentTokens > maxContextTokensBudget && toolTurnIndexPairs.size > 1) {
             // Escalate compaction: keep only the latest 1 round uncompacted and shrink older response strings
             compactedParts += compactRoundWindow(
@@ -412,7 +417,7 @@ internal object GeminiContextCompactor {
                 maxResponseStringChars = 280,
                 forceCompactCodeReads = true,
             )
-            currentTokens = estimateRequestTokens(systemInstruction, workingContents)
+            currentTokens = estimateRequestTokens(systemInstruction, workingContents, toolsSchemaChars)
         }
 
         // If still above budget due to a long multi-turn conversation history, summarize oldest non-tool messages safely
@@ -445,7 +450,7 @@ internal object GeminiContextCompactor {
                         }
                     }
                 }
-                currentTokens = estimateRequestTokens(systemInstruction, workingContents)
+                currentTokens = estimateRequestTokens(systemInstruction, workingContents, toolsSchemaChars)
             }
         }
 

@@ -1381,24 +1381,54 @@ internal suspend fun GeminiEngine.runSandboxCheckProject(
     }
     val customCmd = args.optString("command").trim()
     onStatus("Menjalankan check ($checkType${cleanSubdir?.let { " • $it" }.orEmpty()}) di Daytona VM…")
-    val sbId = daytonaClient.ensureSandbox(ws.daytonaSandboxId, ws.projectId.orEmpty(), settings.daytonaApiKey, settings.daytonaApiUrl).getOrThrow()
+    val sbId = daytonaClient.ensureSandbox(
+        sandboxId = ws.daytonaSandboxId,
+        projectId = ws.projectId.orEmpty(),
+        apiKey = settings.daytonaApiKey,
+        apiUrl = settings.daytonaApiUrl,
+    ).getOrElse { e ->
+        val msg = e.message ?: "Sandbox Daytona tidak tersedia"
+        return AgentToolResult(
+            false,
+            JSONObject()
+                .put("ok", false)
+                .put("checkType", checkType)
+                .put("error", msg)
+                .put("summary", msg.take(80)),
+        )
+    }
     val filesToSync = if (ws.files.isNotEmpty()) {
         WorkspaceEngine.scaffoldRunnableProjectFiles(ws.files, ws.plan?.title, port = ws.selectedPort)
     } else {
         emptyList()
     }
-    val tb = if (filesToSync.isNotEmpty() || ws.deletedPaths.isNotEmpty()) {
-        daytonaClient.syncFiles(
-            sandboxId = sbId,
-            files = filesToSync,
-            deletedPaths = ws.deletedPaths,
-            allowEmpty = ws.deletedPaths.isNotEmpty(),
-            projectId = ws.projectId.orEmpty(),
-            apiKey = settings.daytonaApiKey,
-            apiUrl = settings.daytonaApiUrl,
+    val tb = try {
+        if (filesToSync.isNotEmpty() || ws.deletedPaths.isNotEmpty()) {
+            daytonaClient.syncFiles(
+                sandboxId = sbId,
+                files = filesToSync,
+                deletedPaths = ws.deletedPaths,
+                allowEmpty = ws.deletedPaths.isNotEmpty(),
+                projectId = ws.projectId.orEmpty(),
+                apiKey = settings.daytonaApiKey,
+                apiUrl = settings.daytonaApiUrl,
+            )
+        } else {
+            daytonaClient.resolveToolboxBaseUrl(sbId, settings.daytonaApiKey, settings.daytonaApiUrl)
+        }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (t: Throwable) {
+        val msg = t.message ?: "Gagal menyinkronkan file sebelum check ($checkType)"
+        return AgentToolResult(
+            false,
+            JSONObject()
+                .put("ok", false)
+                .put("checkType", checkType)
+                .put("sandboxId", sbId)
+                .put("error", msg)
+                .put("summary", msg.take(80)),
         )
-    } else {
-        daytonaClient.resolveToolboxBaseUrl(sbId, settings.daytonaApiKey, settings.daytonaApiUrl)
     }
     val nodeRoots = WorkspaceEngine.detectAllNodeRootDirs(ws.files, ws.vmFileTree)
     val pythonRoots = WorkspaceEngine.detectAllPythonRootDirs(ws.files, ws.vmFileTree)
@@ -1410,15 +1440,30 @@ internal suspend fun GeminiEngine.runSandboxCheckProject(
         customCmd = customCmd,
         okMarker = "__ADAM_CHECK_OK__",
     )
-    val exec = daytonaClient.execCommandResilient(
-        sandboxId = sbId,
-        toolboxBaseUrl = tb,
-        command = checkCmd,
-        cwd = "\$HOME/adam-app",
-        timeoutSec = 180,
-        apiKey = settings.daytonaApiKey,
-        apiUrl = settings.daytonaApiUrl,
-    )
+    val exec = try {
+        daytonaClient.execCommandResilient(
+            sandboxId = sbId,
+            toolboxBaseUrl = tb,
+            command = checkCmd,
+            cwd = "\$HOME/adam-app",
+            timeoutSec = 180,
+            apiKey = settings.daytonaApiKey,
+            apiUrl = settings.daytonaApiUrl,
+        )
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (t: Throwable) {
+        val msg = t.message ?: "Gagal menjalankan check ($checkType) di Daytona VM"
+        return AgentToolResult(
+            false,
+            JSONObject()
+                .put("ok", false)
+                .put("checkType", checkType)
+                .put("sandboxId", sbId)
+                .put("error", msg)
+                .put("summary", msg.take(80)),
+        )
+    }
     val parsedDiagnostics = WorkspaceToolHelpers.parseProjectDiagnostics(exec.output)
     val bundleReport = WorkspaceToolHelpers.parseProductionBundleStats(exec.output)
     val passed = exec.exitCode == 0 && (customCmd.isNotBlank() || exec.output.contains("__ADAM_CHECK_OK__"))
