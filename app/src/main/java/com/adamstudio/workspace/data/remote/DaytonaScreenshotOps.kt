@@ -145,7 +145,7 @@ echo "__HOST_MODE__=${'$'}HOST_MODE"
         val runnerB64 = toB64(runnerJs)
         val cmd = buildPlaywrightExecCommand("/tmp/adam-ss-runner.cjs", runnerB64)
 
-        val execRes = execCommand(
+        val execRes = execCommandResilient(
             sandboxId = sbId,
             toolboxBaseUrl = tb,
             command = cmd,

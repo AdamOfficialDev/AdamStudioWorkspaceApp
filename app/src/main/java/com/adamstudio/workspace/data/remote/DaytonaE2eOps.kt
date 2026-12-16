@@ -941,7 +941,7 @@ node /tmp/adam-e2e-runner.cjs
 """.trimIndent()
         }
 
-        val execRes = execCommand(
+        val execRes = execCommandResilient(
             sandboxId = sbId,
             toolboxBaseUrl = tb,
             command = cmd,

@@ -396,7 +396,7 @@ echo "__ADAM_MANIFEST_END__"
 """.trimIndent()
     }
 
-    val exec = execCommand(sbId, null, installCmd, timeoutSec = 240, apiKey = apiKey, apiUrl = apiUrl)
+    val exec = execCommandResilient(sbId, null, installCmd, timeoutSec = 240, apiKey = apiKey, apiUrl = apiUrl)
     val startMarker = "__ADAM_MANIFEST_START__\n"
     val endMarker = "\n__ADAM_MANIFEST_END__"
     val manifestContent = if (exec.output.contains(startMarker) && exec.output.contains(endMarker)) {

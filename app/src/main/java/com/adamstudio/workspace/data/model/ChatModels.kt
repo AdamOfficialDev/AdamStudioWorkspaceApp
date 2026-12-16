@@ -191,6 +191,7 @@ data class PersistedAgentRunJournal(
     val scaffoldSummary: String? = null,
     val wroteFilesInRun: Boolean = false,
     val wroteUiFilesInRun: Boolean = false,
+    val minorNonLayoutUiOnlyInRun: Boolean = false,
     val wroteInteractiveCodeInRun: Boolean = false,
     val staticOrBuildVerified: Boolean = false,
     val vmBuildPassedInRun: Boolean = false,

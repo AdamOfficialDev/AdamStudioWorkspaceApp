@@ -1410,7 +1410,7 @@ internal suspend fun GeminiEngine.runSandboxCheckProject(
         customCmd = customCmd,
         okMarker = "__ADAM_CHECK_OK__",
     )
-    val exec = daytonaClient.execCommand(
+    val exec = daytonaClient.execCommandResilient(
         sandboxId = sbId,
         toolboxBaseUrl = tb,
         command = checkCmd,

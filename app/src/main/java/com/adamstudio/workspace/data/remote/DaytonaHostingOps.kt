@@ -420,7 +420,7 @@ else
   exit 1
 fi
 """.trimIndent()
-        val res = execCommand(sandboxId, tb, cmd, timeoutSec = 240, apiKey = apiKey, apiUrl = apiUrl)
+        val res = execCommandResilient(sandboxId, tb, cmd, timeoutSec = 240, apiKey = apiKey, apiUrl = apiUrl)
         tb = res.toolboxBaseUrl
         if (res.output.isNotBlank()) logs.appendLine(res.output)
         return res.exitCode == 0
@@ -449,7 +449,7 @@ else
   exit 1
 fi
 """.trimIndent()
-        val res = execCommand(sandboxId, tb, cmd, timeoutSec = 240, apiKey = apiKey, apiUrl = apiUrl)
+        val res = execCommandResilient(sandboxId, tb, cmd, timeoutSec = 240, apiKey = apiKey, apiUrl = apiUrl)
         tb = res.toolboxBaseUrl
         if (res.output.isNotBlank()) logs.appendLine(res.output)
         return res.exitCode == 0
@@ -880,7 +880,7 @@ $VM_PATH_BOOTSTRAP
 cd "$fePath" || exit 1
 $buildSnippet
 """.trimIndent()
-            val buildRes = execCommand(sbId, tb, buildCmd, timeoutSec = 240, apiKey = apiKey, apiUrl = apiUrl)
+            val buildRes = execCommandResilient(sbId, tb, buildCmd, timeoutSec = 240, apiKey = apiKey, apiUrl = apiUrl)
             tb = buildRes.toolboxBaseUrl
             buildOutput.appendLine(buildRes.output)
             if (buildRes.exitCode != 0) {
@@ -1803,7 +1803,7 @@ internal suspend fun DaytonaClient.startQuickTunnelDetailedImpl(
         customPublicUrl = customPublicUrl,
         allowFallbackTunnel = allowFallbackTunnel,
     )
-    val res = execCommand(activeId, null, cmd, timeoutSec = 135, apiKey = apiKey, apiUrl = apiUrl)
+    val res = execCommandResilient(activeId, null, cmd, timeoutSec = 135, apiKey = apiKey, apiUrl = apiUrl)
     val rawUrl = res.output.lineSequence()
         .firstOrNull { it.startsWith("__ADAM_TUNNEL_URL__=") }
         ?.removePrefix("__ADAM_TUNNEL_URL__=")

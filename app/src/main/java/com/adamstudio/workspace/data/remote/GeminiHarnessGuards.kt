@@ -1045,6 +1045,8 @@ internal class BehavioralVerificationTracker(
         private set
     var wroteUiFilesInRun: Boolean = false
         private set
+    var minorNonLayoutUiOnlyInRun: Boolean = false
+        private set
     var wroteInteractiveCodeInRun: Boolean = false
         private set
     var staticOrBuildVerified: Boolean = false
@@ -1081,6 +1083,7 @@ internal class BehavioralVerificationTracker(
     fun hydrateFromJournal(journal: PersistedAgentRunJournal) {
         wroteFilesInRun = journal.wroteFilesInRun
         wroteUiFilesInRun = journal.wroteUiFilesInRun
+        minorNonLayoutUiOnlyInRun = journal.minorNonLayoutUiOnlyInRun
         wroteInteractiveCodeInRun = journal.wroteInteractiveCodeInRun
         staticOrBuildVerified = journal.staticOrBuildVerified
         vmBuildPassedInRun = journal.vmBuildPassedInRun
@@ -1143,6 +1146,7 @@ internal class BehavioralVerificationTracker(
             scaffoldSummary = sp.scaffoldSummary,
             wroteFilesInRun = wroteFilesInRun,
             wroteUiFilesInRun = wroteUiFilesInRun,
+            minorNonLayoutUiOnlyInRun = minorNonLayoutUiOnlyInRun,
             wroteInteractiveCodeInRun = wroteInteractiveCodeInRun,
             staticOrBuildVerified = staticOrBuildVerified,
             vmBuildPassedInRun = vmBuildPassedInRun,
@@ -1183,10 +1187,71 @@ internal class BehavioralVerificationTracker(
     }
 
     private val uiFileRegex = Regex("""\.(tsx|jsx|html|css|scss|vue|svelte)$""", RegexOption.IGNORE_CASE)
+    private val structuralOrStyleUiPatchRegex = Regex(
+        """(<[A-Za-z][^>]*>|</[A-Za-z]|/>|\bclassName\s*=|\bclass\s*=|\bstyle\s*=|\bsrc\s*=|\bhref\s*=|\bbackgroundImage\b|\burl\s*\(|\b(?:flex|grid|display|position|width|height|min-width|max-width|min-height|max-height|margin|padding|gap|overflow|z-index|font-size|background|color)\s*:|\b(?:flex|grid|block|inline|hidden|relative|absolute|fixed|sticky|w-|h-|min-w-|max-w-|min-h-|max-h-|p-|px-|py-|pt-|pb-|pl-|pr-|m-|mx-|my-|mt-|mb-|ml-|mr-|gap-|col-|row-|text-\[|bg-\[))""",
+        RegexOption.IGNORE_CASE,
+    )
     private val interactiveContentRegex = Regex(
         """(<form\b|onSubmit=|handleSubmit\b|useActionState\b|useMutation\b|trpc\b|createTRPC|axios\.|fetch\(|/api/|express\(|FastAPI\(|sqlite|prisma|drizzle|auth/|router\.(?:get|post|put|patch|delete)\b|app\.(?:get|post|put|patch|delete)\b|@app\.(?:get|post|put|patch|delete)\b)""",
         RegexOption.IGNORE_CASE,
     )
+
+    private fun isMinorNonLayoutUiPatch(
+        toolName: String,
+        args: JSONObject,
+        touchedUiPaths: List<String>,
+    ): Boolean {
+        if (toolName != "workspace_patch_file" && toolName != "workspace_patch_files") return false
+        val distinctPaths = touchedUiPaths.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        if (distinctPaths.size != 1) return false
+        val targetPath = distinctPaths.first()
+        if (targetPath.endsWith(".css", ignoreCase = true) ||
+            targetPath.endsWith(".scss", ignoreCase = true) ||
+            targetPath.endsWith(".sass", ignoreCase = true) ||
+            targetPath.endsWith(".less", ignoreCase = true) ||
+            targetPath.endsWith(".html", ignoreCase = true) ||
+            targetPath.endsWith(".htm", ignoreCase = true)
+        ) {
+            return false
+        }
+
+        val hunks = mutableListOf<Pair<String, String>>()
+        fun collectPatchObject(obj: JSONObject) {
+            val arr = obj.optJSONArray("patches")
+            if (arr != null && arr.length() > 0) {
+                for (i in 0 until arr.length()) {
+                    val p = arr.optJSONObject(i) ?: continue
+                    hunks.add(p.optString("search") to p.optString("replace"))
+                }
+            } else if (obj.has("search") || obj.has("replace")) {
+                hunks.add(obj.optString("search") to obj.optString("replace"))
+            }
+        }
+
+        if (toolName == "workspace_patch_file") {
+            collectPatchObject(args)
+        } else {
+            val filesArr = args.optJSONArray("files")
+            if (filesArr != null && filesArr.length() > 1) return false
+            if (filesArr != null && filesArr.length() == 1) {
+                filesArr.optJSONObject(0)?.let(::collectPatchObject)
+            } else {
+                collectPatchObject(args)
+            }
+        }
+
+        if (hunks.isEmpty() || hunks.size > 2) return false
+        return hunks.all { (search, replace) ->
+            search.length <= 280 &&
+                replace.length <= 280 &&
+                search.lineSequence().count() <= 4 &&
+                replace.lineSequence().count() <= 4 &&
+                !structuralOrStyleUiPatchRegex.containsMatchIn(search) &&
+                !structuralOrStyleUiPatchRegex.containsMatchIn(replace) &&
+                !interactiveContentRegex.containsMatchIn(search) &&
+                !interactiveContentRegex.containsMatchIn(replace)
+        }
+    }
 
     private fun extractSoftIssueSnapshot(captures: JSONArray): VisualCaptureIssueSnapshot {
         var wcag = 0
@@ -1395,9 +1460,24 @@ internal class BehavioralVerificationTracker(
         val allTouchedUiPaths = directUiPaths + subAgentUiPaths
         val touchedUi = allTouchedUiPaths.isNotEmpty()
         if (touchedUi) {
+            val wasUiWrittenBefore = wroteUiFilesInRun
+            val singlePath = allTouchedUiPaths.distinct().singleOrNull()
+            val allSameSinglePath = singlePath != null &&
+                (touchedUiPathsInRun.isEmpty() || touchedUiPathsInRun.all { it == singlePath })
+            val isMinorUiPatch = !wroteInteractiveCodeInRun &&
+                !touchesInteractiveFlow(toolName, args) &&
+                isMinorNonLayoutUiPatch(toolName, args, allTouchedUiPaths)
+            val nextMinorOnly = if (!wasUiWrittenBefore) {
+                isMinorUiPatch
+            } else {
+                minorNonLayoutUiOnlyInRun && isMinorUiPatch && allSameSinglePath
+            }
+            minorNonLayoutUiOnlyInRun = nextMinorOnly
             wroteUiFilesInRun = true
-            browserQaPassedInRun = false
-            screenshotCapturedInRun = false
+            if (!nextMinorOnly) {
+                browserQaPassedInRun = false
+                screenshotCapturedInRun = false
+            }
             touchedUiPathsInRun.addAll(allTouchedUiPaths)
             if (toolName != "workspace_init_project") {
                 customUiWriteBatchCount += 1
@@ -1407,10 +1487,12 @@ internal class BehavioralVerificationTracker(
                     path.endsWith(".scss", ignoreCase = true) ||
                     path.endsWith(".html", ignoreCase = true)
             }
-            if (toolName == "workspace_init_project" ||
-                toolName == "generate_web_asset" ||
-                touchedStyleOrHtml ||
-                touchedUiPathsInRun.size >= 2
+            if (!nextMinorOnly && (
+                    toolName == "workspace_init_project" ||
+                        toolName == "generate_web_asset" ||
+                        touchedStyleOrHtml ||
+                        touchedUiPathsInRun.size >= 2
+                    )
             ) {
                 requiresMandatoryVisualScreenshot = true
             }
@@ -1610,9 +1692,15 @@ internal class BehavioralVerificationTracker(
             }
             missing.add("Perbaiki temuan visual/console/DOM pada screenshot terakhir$softHint, verifikasi build, lalu ambil ulang `sandbox_capture_screenshot(..., phase=\"after\")`")
         }
-        if (daytonaActive && wroteUiFilesInRun && !effectiveBrowserQaPassed && !effectiveVisualPending) {
+        val requiresBrowserQa = wroteUiFilesInRun && (
+            !minorNonLayoutUiOnlyInRun ||
+                wroteInteractiveCodeInRun ||
+                requiresMandatoryVisualScreenshot ||
+                touchedUiPathsInRun.size >= 2
+            )
+        if (daytonaActive && requiresBrowserQa && !effectiveBrowserQaPassed && !effectiveVisualPending) {
             missing.add("Jalankan audit real-browser (`sandbox_capture_screenshot` atau `sandbox_e2e_verify`) untuk memverifikasi layout Desktop/Mobile, gambar, dan bebas error runtime")
-        } else if (daytonaActive && wroteUiFilesInRun && requiresMandatoryVisualScreenshot && !screenshotCapturedInRun && !effectiveVisualPending) {
+        } else if (daytonaActive && requiresBrowserQa && requiresMandatoryVisualScreenshot && !screenshotCapturedInRun && !effectiveVisualPending) {
             missing.add("Ambil inspeksi visual multimodal wajib menggunakan `sandbox_capture_screenshot` (Desktop & Mobile) sebelum finalisasi UI")
         }
         return missing

@@ -771,7 +771,7 @@ if [ "${'$'}BUILD_EC" -eq 0 ]; then
   echo "__ADAM_VITE_PREVIEW__"
 fi
 """.trimIndent()
-            val buildRes = execCommand(sbId, tb, buildCmd, timeoutSec = 120, apiKey = apiKey, apiUrl = apiUrl)
+            val buildRes = execCommandResilient(sbId, tb, buildCmd, timeoutSec = 120, apiKey = apiKey, apiUrl = apiUrl)
             tb = buildRes.toolboxBaseUrl
             if (buildRes.output.contains("__ADAM_VITE_PREVIEW__")) {
                 usePreviewBundleServer = true
@@ -1619,7 +1619,7 @@ $finalizeStage
 """.trimIndent()
         }
 
-        val execRes = execCommand(sbId, tb, script, timeoutSec = 240, apiKey = apiKey, apiUrl = apiUrl)
+        val execRes = execCommandResilient(sbId, tb, script, timeoutSec = 240, apiKey = apiKey, apiUrl = apiUrl)
         tb = execRes.toolboxBaseUrl
         if (execRes.exitCode != 0) {
             val tail = execRes.output.lineSequence().map { it.trim() }.filter { it.isNotBlank() }.lastOrNull()?.take(180)
@@ -1734,7 +1734,7 @@ internal suspend fun DaytonaClient.cloneGitHubIntoSandboxImpl(
             "git clone --depth 1 --branch ${shellQuote(branch)} ${shellQuote(authUrl)} $appDir"
         }
         val cloneCmd = "rm -rf $appDir && mkdir -p $appDir && $cloneStep$scrubRemoteCmd$pidCmd"
-        val cloneRes = execCommand(sbId, tb, cloneCmd, timeoutSec = 120, apiKey = apiKey, apiUrl = apiUrl)
+        val cloneRes = execCommandResilient(sbId, tb, cloneCmd, timeoutSec = 120, apiKey = apiKey, apiUrl = apiUrl)
         tb = cloneRes.toolboxBaseUrl
         val safeOutput = sanitizeSecretInOutput(cloneRes.output, githubToken)
         if (cloneRes.exitCode != 0) {

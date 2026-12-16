@@ -1,5 +1,6 @@
 package com.adamstudio.workspace.data.remote
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -11,6 +12,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.json.JSONObject
 import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+import java.util.Base64
 
 internal const val CODE_INTEL_VERSION = "v2"
 internal const val TS_INTEL_VERSION = "ts-v2"
@@ -1420,6 +1423,314 @@ internal fun parseStreamingPollOutput(
         doneExitCode = doneExit,
         nextCwd = nextCwd,
     )
+}
+
+internal fun buildResilientBgLaunchCommand(
+    runId: String,
+    command: String,
+    cwd: String?,
+): String {
+    val scriptFile = "/tmp/adam-bg-$runId.sh"
+    val logFile = "/tmp/adam-bg-$runId.log"
+    val ecFile = "/tmp/adam-bg-$runId.ec"
+    val pidFile = "/tmp/adam-bg-$runId.pid"
+    val innerScript = buildString {
+        if (!cwd.isNullOrBlank()) {
+            appendLine("mkdir -p \"$cwd\" && cd \"$cwd\" || exit 1")
+        }
+        appendLine("{")
+        appendLine(command)
+        appendLine("} >\"$logFile\" 2>&1")
+        appendLine("__EC=${'$'}?")
+        appendLine("printf '%s' \"${'$'}__EC\" > \"$ecFile\"")
+    }.trimEnd()
+    val safeTag = runId.replace(Regex("[^A-Za-z0-9_]"), "_")
+    val eofMarker = "__ADAM_BG_EOF_${safeTag}__"
+    val writeScriptStep = if (innerScript.length < 115_000 && !innerScript.contains(eofMarker)) {
+        "cat <<'$eofMarker' > \"$scriptFile\"\n$innerScript\n$eofMarker"
+    } else {
+        val b64 = Base64.getEncoder().encodeToString(innerScript.toByteArray(StandardCharsets.UTF_8))
+        "echo '$b64' | base64 -d > \"$scriptFile\""
+    }
+    return """
+        rm -f "$logFile" "$ecFile" "$pidFile" "$scriptFile"
+        $writeScriptStep
+        nohup bash "$scriptFile" >/dev/null 2>&1 </dev/null &
+        __ADAM_BG_PID=${'$'}!
+        echo "${'$'}__ADAM_BG_PID" > "$pidFile"
+        echo "__ADAM_BG_LAUNCHED__=$runId:${'$'}__ADAM_BG_PID"
+    """.trimIndent()
+}
+
+internal fun buildResilientBgPollCommand(
+    ecFile: String,
+    logFile: String,
+    lastByteOffset: Long,
+): String {
+    val safeOffset = lastByteOffset.coerceAtLeast(0L)
+    val tailStartByte = safeOffset + 1L
+    return """
+        DONE_FLAG=0
+        if [ -f "$ecFile" ]; then
+          DONE_FLAG=1
+          echo "__ADAM_DONE__=${'$'}(cat "$ecFile" 2>/dev/null)"
+        else
+          echo "__ADAM_RUN__"
+        fi
+        if [ -f "$logFile" ]; then
+          CUR_SIZE=${'$'}(wc -c < "$logFile" 2>/dev/null | tr -d ' ' || echo 0)
+          echo "__ADAM_TOTAL__=${'$'}CUR_SIZE"
+          if [ "${'$'}CUR_SIZE" -gt "$safeOffset" ]; then
+            DELTA_BYTES=${'$'}((CUR_SIZE - $safeOffset))
+            if [ "${'$'}DELTA_BYTES" -gt 131072 ]; then
+              NEXT_OFF=${'$'}(($safeOffset + 131072))
+              echo "__ADAM_OFFSET__=${'$'}NEXT_OFF"
+              echo "__ADAM_LOG_DELTA__"
+              tail -c +$tailStartByte "$logFile" 2>/dev/null | head -c 131072
+            else
+              echo "__ADAM_OFFSET__=${'$'}CUR_SIZE"
+              echo "__ADAM_LOG_DELTA__"
+              tail -c +$tailStartByte "$logFile" 2>/dev/null
+            fi
+          elif [ "${'$'}CUR_SIZE" -lt "$safeOffset" ] && [ "${'$'}CUR_SIZE" -gt 0 ]; then
+            echo "__ADAM_OFFSET__=${'$'}CUR_SIZE"
+            echo "__ADAM_LOG_RESET__"
+            tail -c 131072 "$logFile" 2>/dev/null
+          else
+            echo "__ADAM_OFFSET__=${'$'}CUR_SIZE"
+            echo "__ADAM_NO_CHANGE__"
+          fi
+        else
+          echo "__ADAM_TOTAL__=0"
+          echo "__ADAM_OFFSET__=0"
+          echo "__ADAM_NO_CHANGE__"
+        fi
+    """.trimIndent()
+}
+
+internal data class ResilientBgPollUpdate(
+    val nextOffset: Long,
+    val totalBytes: Long,
+    val doneExitCode: Int?,
+    val deltaAdded: Boolean,
+)
+
+internal fun parseResilientBgPollOutput(
+    rawOut: String,
+    currentOffset: Long,
+    fullOutput: StringBuilder,
+    maxOutputChars: Int = 4_000_000,
+): ResilientBgPollUpdate {
+    val resetMarker = "__ADAM_LOG_RESET__\n"
+    val deltaMarker = "__ADAM_LOG_DELTA__\n"
+    val noChangeMarker = "__ADAM_NO_CHANGE__"
+
+    val header: String
+    val mode: String
+    val payload: String
+    when {
+        rawOut.contains(resetMarker) -> {
+            val idx = rawOut.indexOf(resetMarker)
+            header = rawOut.substring(0, idx)
+            mode = "reset"
+            payload = rawOut.substring(idx + resetMarker.length)
+        }
+        rawOut.contains(deltaMarker) -> {
+            val idx = rawOut.indexOf(deltaMarker)
+            header = rawOut.substring(0, idx)
+            mode = "delta"
+            payload = rawOut.substring(idx + deltaMarker.length)
+        }
+        rawOut.contains(noChangeMarker) -> {
+            val idx = rawOut.indexOf(noChangeMarker)
+            header = rawOut.substring(0, idx)
+            mode = "none"
+            payload = ""
+        }
+        else -> {
+            header = rawOut
+            mode = "none"
+            payload = ""
+        }
+    }
+
+    val nextOffset = header.lineSequence()
+        .firstOrNull { it.startsWith("__ADAM_OFFSET__=") }
+        ?.removePrefix("__ADAM_OFFSET__=")
+        ?.trim()
+        ?.toLongOrNull()
+        ?: currentOffset
+    val totalBytes = header.lineSequence()
+        .firstOrNull { it.startsWith("__ADAM_TOTAL__=") }
+        ?.removePrefix("__ADAM_TOTAL__=")
+        ?.trim()
+        ?.toLongOrNull()
+        ?: nextOffset
+
+    var deltaAdded = false
+    when (mode) {
+        "reset" -> {
+            fullOutput.clear()
+            fullOutput.append(payload.takeLast(maxOutputChars))
+            deltaAdded = payload.isNotEmpty()
+        }
+        "delta" -> {
+            if (payload.isNotEmpty()) {
+                fullOutput.append(payload)
+                if (fullOutput.length > maxOutputChars) {
+                    fullOutput.delete(0, fullOutput.length - maxOutputChars)
+                }
+                deltaAdded = true
+            }
+        }
+    }
+
+    val doneExit = header.lineSequence()
+        .firstOrNull { it.startsWith("__ADAM_DONE__=") }
+        ?.removePrefix("__ADAM_DONE__=")
+        ?.trim()
+        ?.toIntOrNull()
+
+    return ResilientBgPollUpdate(
+        nextOffset = nextOffset,
+        totalBytes = totalBytes,
+        doneExitCode = doneExit,
+        deltaAdded = deltaAdded,
+    )
+}
+
+internal suspend fun DaytonaClient.execCommandResilientImpl(
+    sandboxId: String,
+    toolboxBaseUrl: String? = null,
+    command: String,
+    cwd: String? = null,
+    timeoutSec: Int = 240,
+    apiKey: String,
+    apiUrl: String? = null,
+    onProgressOutput: ((String) -> Unit)? = null,
+): DaytonaExecResult {
+    val runId = "${System.currentTimeMillis()}_${(1000..9999).random()}"
+    val scriptFile = "/tmp/adam-bg-$runId.sh"
+    val logFile = "/tmp/adam-bg-$runId.log"
+    val ecFile = "/tmp/adam-bg-$runId.ec"
+    val pidFile = "/tmp/adam-bg-$runId.pid"
+
+    val launcherCmd = buildResilientBgLaunchCommand(
+        runId = runId,
+        command = command,
+        cwd = cwd,
+    )
+    val launchRes = execCommand(
+        sandboxId = sandboxId,
+        toolboxBaseUrl = toolboxBaseUrl,
+        command = launcherCmd,
+        cwd = null,
+        timeoutSec = 25,
+        apiKey = apiKey,
+        apiUrl = apiUrl,
+    )
+    // Preserve direct synchronous output (e.g. fast-fail or synchronous test mocks)
+    if (!launchRes.output.contains("__ADAM_BG_LAUNCHED__=")) {
+        return launchRes
+    }
+
+    var tb = launchRes.toolboxBaseUrl
+    val startedMs = System.currentTimeMillis()
+    val maxWaitMs = timeoutSec.coerceIn(30, 600) * 1000L
+    var lastByteOffset = 0L
+    val fullOutput = StringBuilder()
+    var doneExitCode: Int? = null
+    var pollIndex = 0
+    var consecutivePollErrors = 0
+    var drainRemaining = false
+
+    try {
+        while (System.currentTimeMillis() - startedMs < maxWaitMs) {
+            if (!drainRemaining) {
+                val pollDelayMs = when (pollIndex) {
+                    0 -> 350L
+                    1 -> 700L
+                    2 -> 1400L
+                    else -> 2400L
+                }
+                delay(pollDelayMs)
+            }
+            pollIndex += 1
+            val pollCmd = buildResilientBgPollCommand(
+                ecFile = ecFile,
+                logFile = logFile,
+                lastByteOffset = lastByteOffset,
+            )
+            val pollRes = try {
+                execCommand(
+                    sandboxId = sandboxId,
+                    toolboxBaseUrl = tb,
+                    command = pollCmd,
+                    cwd = null,
+                    timeoutSec = 25,
+                    apiKey = apiKey,
+                    apiUrl = apiUrl,
+                ).also { consecutivePollErrors = 0 }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                val msg = e.message.orEmpty().lowercase()
+                val isFatalAuthOrSandbox = msg.contains("401") || msg.contains("403") || msg.contains("404") || msg.contains("unauthorized")
+                consecutivePollErrors += 1
+                if (isFatalAuthOrSandbox || consecutivePollErrors > 4) {
+                    throw e
+                }
+                delay(1500L)
+                continue
+            }
+            tb = pollRes.toolboxBaseUrl
+            val update = parseResilientBgPollOutput(
+                rawOut = pollRes.output,
+                currentOffset = lastByteOffset,
+                fullOutput = fullOutput,
+            )
+            lastByteOffset = update.nextOffset
+            if (update.deltaAdded && onProgressOutput != null) {
+                onProgressOutput(fullOutput.toString())
+            }
+            if (update.doneExitCode != null) {
+                if (update.nextOffset < update.totalBytes && fullOutput.length < 4_000_000) {
+                    drainRemaining = true
+                    continue
+                }
+                doneExitCode = update.doneExitCode
+                return DaytonaExecResult(
+                    exitCode = update.doneExitCode,
+                    output = fullOutput.toString().trimEnd('\r', '\n'),
+                    toolboxBaseUrl = tb,
+                )
+            }
+        }
+        return DaytonaExecResult(
+            exitCode = 124,
+            output = (fullOutput.toString().trimEnd('\r', '\n') + "\n[Timeout setelah ${timeoutSec}s menunggu perintah selesai di VM]").trim(),
+            toolboxBaseUrl = tb,
+        )
+    } finally {
+        val killIfIncomplete = if (doneExitCode == null) {
+            "if [ -f \"$pidFile\" ]; then P=\$(cat \"$pidFile\" 2>/dev/null || true); if [ -n \"\$P\" ]; then pkill -TERM -P \"\$P\" >/dev/null 2>&1 || true; kill -TERM -\"\$P\" \"\$P\" >/dev/null 2>&1 || true; sleep 0.2; pkill -KILL -P \"\$P\" >/dev/null 2>&1 || true; kill -KILL -\"\$P\" \"\$P\" >/dev/null 2>&1 || true; fi; fi; "
+        } else {
+            ""
+        }
+        CoroutineScope(Dispatchers.IO).launch {
+            runCatching {
+                execCommand(
+                    sandboxId = sandboxId,
+                    toolboxBaseUrl = tb,
+                    command = "${killIfIncomplete}rm -f \"$logFile\" \"$ecFile\" \"$pidFile\" \"$scriptFile\"",
+                    cwd = null,
+                    timeoutSec = 15,
+                    apiKey = apiKey,
+                    apiUrl = apiUrl,
+                )
+            }
+        }
+    }
 }
 
 internal val DAYTONA_INTERNAL_PORTS = setOf(2280, 2281, 2222)

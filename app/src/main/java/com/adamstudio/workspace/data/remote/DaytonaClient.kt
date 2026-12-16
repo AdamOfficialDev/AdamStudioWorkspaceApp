@@ -463,6 +463,26 @@ class DaytonaClient(
         throw IllegalStateException(lastError)
     }
 
+    suspend fun execCommandResilient(
+        sandboxId: String,
+        toolboxBaseUrl: String? = null,
+        command: String,
+        cwd: String? = null,
+        timeoutSec: Int = 240,
+        apiKey: String,
+        apiUrl: String? = null,
+        onProgressOutput: ((String) -> Unit)? = null,
+    ): DaytonaExecResult = execCommandResilientImpl(
+        sandboxId = sandboxId,
+        toolboxBaseUrl = toolboxBaseUrl,
+        command = command,
+        cwd = cwd,
+        timeoutSec = timeoutSec,
+        apiKey = apiKey,
+        apiUrl = apiUrl,
+        onProgressOutput = onProgressOutput,
+    )
+
     suspend fun syncFiles(
         sandboxId: String,
         toolboxBaseUrl: String? = null,

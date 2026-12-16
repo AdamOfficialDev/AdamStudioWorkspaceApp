@@ -5,14 +5,27 @@ import com.adamstudio.workspace.data.model.EmergentPlan
 import com.adamstudio.workspace.data.model.GitHubProjectContext
 import com.adamstudio.workspace.data.model.VirtualWorkspace
 import com.adamstudio.workspace.data.model.WorkspaceFile
+import com.adamstudio.workspace.data.remote.AgentToolResult
+import com.adamstudio.workspace.data.remote.BehavioralVerificationTracker
+import com.adamstudio.workspace.data.remote.DAYTONA_PATH_BOOTSTRAP
 import com.adamstudio.workspace.data.remote.DaytonaClient
 import com.adamstudio.workspace.data.remote.GeminiEngine
 import com.adamstudio.workspace.data.remote.GeminiSubAgentRunner
 import com.adamstudio.workspace.data.remote.GitHubClient
 import com.adamstudio.workspace.data.remote.KeyPoolCooldownManager
+import com.adamstudio.workspace.data.remote.VM_PATH_BOOTSTRAP
 import com.adamstudio.workspace.data.remote.buildCodeIntelDeclarations
 import com.adamstudio.workspace.data.remote.buildDaytonaDeclarations
+import com.adamstudio.workspace.data.remote.buildLocalHttpProbe
+import com.adamstudio.workspace.data.remote.buildPlaywrightExecCommand
 import com.adamstudio.workspace.data.remote.buildPolyglotVmCheckCommand
+import com.adamstudio.workspace.data.remote.buildResilientBgLaunchCommand
+import com.adamstudio.workspace.data.remote.buildResilientBgPollCommand
+import com.adamstudio.workspace.data.remote.buildSafeEnvLoaderSnippet
+import com.adamstudio.workspace.data.remote.buildStartQuickTunnelShellScript
+import com.adamstudio.workspace.data.remote.buildStreamingPollCommand
+import com.adamstudio.workspace.data.remote.buildVmNpmSyncSnippet
+import com.adamstudio.workspace.data.remote.buildVmTreeFindCommand
 import com.adamstudio.workspace.data.remote.buildWorkspaceDeclarations
 import com.adamstudio.workspace.data.remote.executeAgentTool
 import com.adamstudio.workspace.data.remote.gunzipFromBase64
@@ -1317,5 +1330,144 @@ class EmergentVmFirstAuditToolsTest {
             val out = proc.inputStream.bufferedReader().readText()
             assertEquals("buildPolyglotVmCheckCommand must pass bash -n: $out\n$cmdAll", 0, proc.waitFor())
         }
+    }
+
+    @Test
+    fun allShellScriptGenerators_passBashSyntaxValidation() {
+        if (System.getProperty("os.name")?.lowercase()?.contains("win") == true) return
+        val scripts = linkedMapOf(
+            "DAYTONA_PATH_BOOTSTRAP" to DAYTONA_PATH_BOOTSTRAP,
+            "VM_PATH_BOOTSTRAP" to VM_PATH_BOOTSTRAP,
+            "buildVmNpmSyncSnippet" to buildVmNpmSyncSnippet(),
+            "buildVmTreeFindCommand" to buildVmTreeFindCommand("\$HOME/adam-app", "\$HOME/adam-app"),
+            "buildSafeEnvLoaderSnippet" to buildSafeEnvLoaderSnippet("backend"),
+            "buildLocalHttpProbe" to buildLocalHttpProbe(5173),
+            "buildStartQuickTunnelShellScript" to buildStartQuickTunnelShellScript(port = 5173),
+            "buildPlaywrightExecCommand" to buildPlaywrightExecCommand("/tmp/adam-runner.cjs", "Y29uc29sZS5sb2coMSk="),
+            "buildStreamingPollCommand" to buildStreamingPollCommand("/tmp/a.ec", "/tmp/a.pwd", "/tmp/a.log", 0L),
+            "buildResilientBgLaunchCommand_small" to buildResilientBgLaunchCommand("r1", "echo 'hi' && npm run build", "\$HOME/adam-app"),
+            "buildResilientBgLaunchCommand_large" to buildResilientBgLaunchCommand("r2", "x".repeat(120_000), "\$HOME/adam-app"),
+            "buildResilientBgPollCommand" to buildResilientBgPollCommand("/tmp/a.ec", "/tmp/a.log", 128L),
+        )
+        scripts.forEach { (name, script) ->
+            assertFalse("$name must not emit literal {'$'}", script.contains("{'$'}"))
+            val proc = ProcessBuilder("bash", "-n").redirectErrorStream(true).start()
+            proc.outputStream.bufferedWriter().use { it.write(script) }
+            val errOut = proc.inputStream.bufferedReader().readText()
+            assertEquals("$name failed bash -n: $errOut\n$script", 0, proc.waitFor())
+        }
+    }
+
+    @Test
+    fun execCommandResilient_handlesChunkedDrainAndTransientPollErrors_andPreservesSyncMock() = runBlocking {
+        val hugeChunk1 = "A".repeat(131_072)
+        val hugeChunk2 = "B".repeat(5_000) + "\n__ADAM_VERIFY_BUILD_OK__"
+        var pollCall = 0
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                val body = when {
+                    path.endsWith("/toolbox-proxy-url") -> """{"url":"https://proxy.daytona.local/toolbox"}"""
+                    path.endsWith("/process/execute") -> {
+                        val buf = Buffer()
+                        req.body?.writeTo(buf)
+                        val cmd = JSONObject(buf.readUtf8()).optString("command")
+                        when {
+                            cmd.contains("__ADAM_BG_LAUNCHED__=") -> {
+                                JSONObject().put("exitCode", 0).put("result", "__ADAM_BG_LAUNCHED__=1_1234:999").toString()
+                            }
+                            cmd.contains("__ADAM_LOG_DELTA__") -> {
+                                pollCall += 1
+                                when (pollCall) {
+                                    1 -> throw java.io.IOException("Transient gateway blip")
+                                    2 -> JSONObject().put("exitCode", 0).put(
+                                        "result",
+                                        "__ADAM_RUN__\n__ADAM_TOTAL__=131072\n__ADAM_OFFSET__=131072\n__ADAM_LOG_DELTA__\n$hugeChunk1",
+                                    ).toString()
+                                    else -> JSONObject().put("exitCode", 0).put(
+                                        "result",
+                                        "__ADAM_DONE__=0\n__ADAM_TOTAL__=${131_072 + hugeChunk2.length}\n__ADAM_OFFSET__=${131_072 + hugeChunk2.length}\n__ADAM_LOG_DELTA__\n$hugeChunk2",
+                                    ).toString()
+                                }
+                            }
+                            cmd.contains("rm -f") -> JSONObject().put("exitCode", 0).put("result", "").toString()
+                            else -> JSONObject().put("exitCode", 0).put("result", "__SYNC_MOCK_OK__").toString()
+                        }
+                    }
+                    else -> """{"ok":true}"""
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val client = DaytonaClient(mockHttp)
+        val progressSnapshots = mutableListOf<Int>()
+        val res = client.execCommandResilient(
+            sandboxId = "sb-resilient",
+            command = "npm run build",
+            cwd = "\$HOME/adam-app",
+            timeoutSec = 60,
+            apiKey = "dt-key",
+            onProgressOutput = { progressSnapshots.add(it.length) },
+        )
+        assertEquals(0, res.exitCode)
+        assertTrue("Full output must preserve both huge chunks without truncation", res.output.startsWith("AAAA"))
+        assertTrue(res.output.endsWith("__ADAM_VERIFY_BUILD_OK__"))
+        assertEquals(hugeChunk1.length + hugeChunk2.length, res.output.length)
+        assertTrue(progressSnapshots.isNotEmpty())
+    }
+
+    @Test
+    fun behavioralVerificationTracker_tieredGateSkipsScreenshotForMinorTextPatchOnly() {
+        val tracker = BehavioralVerificationTracker()
+        val mutating = setOf("workspace_write_file", "workspace_patch_file", "workspace_patch_files")
+
+        // Pure copy/text patch on 1 TSX file (no JSX tags, className, style, CSS, HTML, or interactive flow)
+        tracker.recordToolOutcome(
+            "workspace_patch_file",
+            JSONObject()
+                .put("path", "src/App.tsx")
+                .put("search", "const CTA_LABEL = 'Get Started';")
+                .put("replace", "const CTA_LABEL = 'Mulai Sekarang';"),
+            AgentToolResult(true, JSONObject().put("ok", true)),
+            mutating,
+        )
+        assertTrue(tracker.wroteUiFilesInRun)
+        assertTrue(tracker.minorNonLayoutUiOnlyInRun)
+
+        // Build/verify still strictly required, but no Playwright screenshot gate for pure copy patch
+        val beforeVerify = tracker.missingGateRequirements(daytonaActive = true, workspace = null)
+        assertTrue(beforeVerify.any { it.contains("workspace_verify_project") })
+        assertFalse(beforeVerify.any { it.contains("sandbox_capture_screenshot") })
+
+        tracker.recordToolOutcome(
+            "workspace_verify_project",
+            JSONObject(),
+            AgentToolResult(true, JSONObject().put("ok", true).put("vmBuildRan", true)),
+            mutating,
+        )
+        assertTrue(tracker.missingGateRequirements(daytonaActive = true, workspace = null).isEmpty())
+
+        // As soon as a layout/className/CSS/structural patch arrives, full browser QA gate arms again
+        tracker.recordToolOutcome(
+            "workspace_patch_file",
+            JSONObject()
+                .put("path", "src/App.tsx")
+                .put("search", "className=\"p-4\"")
+                .put("replace", "className=\"p-8 grid gap-4\""),
+            AgentToolResult(true, JSONObject().put("ok", true)),
+            mutating,
+        )
+        assertFalse(tracker.minorNonLayoutUiOnlyInRun)
+        val afterStylePatch = tracker.missingGateRequirements(daytonaActive = true, workspace = null)
+        assertTrue(afterStylePatch.any { it.contains("workspace_verify_project") })
+        assertTrue(afterStylePatch.any { it.contains("sandbox_capture_screenshot") })
     }
 }

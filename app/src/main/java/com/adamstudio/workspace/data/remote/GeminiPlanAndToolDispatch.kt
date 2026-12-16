@@ -1446,7 +1446,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
                         checkType = "all",
                         okMarker = "__ADAM_VERIFY_BUILD_OK__",
                     )
-                    val exec = daytonaClient.execCommand(
+                    val exec = daytonaClient.execCommandResilient(
                         sandboxId = sbId,
                         toolboxBaseUrl = tb,
                         command = verifyCmd,
