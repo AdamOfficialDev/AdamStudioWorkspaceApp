@@ -14,6 +14,7 @@ import com.adamstudio.workspace.data.model.EmergentClarification
 import com.adamstudio.workspace.data.model.EmergentPlan
 import com.adamstudio.workspace.data.model.GroundingMetadataInfo
 import com.adamstudio.workspace.data.model.ModelCatalog
+import com.adamstudio.workspace.data.model.PersistedAgentRunJournal
 import com.adamstudio.workspace.data.model.TokenUsage
 import com.adamstudio.workspace.data.model.ToolTraceItem
 import com.adamstudio.workspace.data.model.VirtualWorkspace
@@ -381,6 +382,7 @@ internal fun StudioViewModel.startAssistantGeneration(
         var stateVersion = 1L
         var savedVersion = 0L
         var stopRequested = false
+        var latestRunJournal: PersistedAgentRunJournal? = continueFromMsg?.runJournal
         var workingConv = initialConv
 
         handle.stopImmediateHook = {
@@ -454,6 +456,7 @@ internal fun StudioViewModel.startAssistantGeneration(
                 isBackgroundRun = isBackgroundRunMode,
                 attemptLogs = attemptLogs.takeIf { it.isNotEmpty() }?.toList(),
                 backgroundDurationMs = if (isBackgroundRunMode) elapsed else null,
+                runJournal = if (isStreamingFlag || stoppedFlag || !errorMsg.isNullOrBlank()) latestRunJournal else null,
             )
             val liveMeta = conversations.value.find { it.id == workingConv.id }
             val submittedClarByMsgId = liveMeta?.messages
@@ -665,9 +668,27 @@ internal fun StudioViewModel.startAssistantGeneration(
                 }
             }
             val activePlan = latestPlan ?: latestWs?.plan
-            if (toolEvents.isEmpty() && rawContent.isBlank() && activePlan == null) return null
+            val journal = latestRunJournal
+            if (toolEvents.isEmpty() && rawContent.isBlank() && activePlan == null && journal == null) return null
 
             return buildString {
+                if (journal != null) {
+                    appendLine("[RESUMED RUN JOURNAL — PUTARAN TERAKHIR ${journal.lastCompletedRound + 1}]")
+                    appendLine(
+                        "Status verifikasi sesi: wroteFiles=${journal.wroteFilesInRun}, buildOrStaticOk=${journal.staticOrBuildVerified}, " +
+                            "vmBuildOk=${journal.vmBuildPassedInRun}, e2eOk=${journal.e2ePassedInRun}, browserQaOk=${journal.browserQaPassedInRun}, screenshotOk=${journal.screenshotCapturedInRun}",
+                    )
+                    if (journal.inspectedFiles.isNotEmpty()) {
+                        appendLine("File sudah diinspeksi (${journal.inspectedFiles.size}): ${journal.inspectedFiles.keys.take(15).joinToString(", ")}")
+                    }
+                    if (journal.touchedFiles.isNotEmpty()) {
+                        appendLine("File sudah dimodifikasi (${journal.touchedFiles.size}): ${journal.touchedFiles.keys.take(15).joinToString(", ")}")
+                    }
+                    journal.lastVerifyFailureHint?.takeIf { it.isNotBlank() }?.let { err ->
+                        appendLine("Catatan kegagalan verifikasi terakhir: $err")
+                    }
+                    appendLine()
+                }
                 if (activePlan != null) {
                     val doneCnt = activePlan.tasks.count { it.status == "completed" }
                     appendLine("[EMERGENT BUILD PLAN AKTIF: ${activePlan.title} ($doneCnt/${activePlan.tasks.size} selesai, status=${activePlan.status})]")
@@ -790,8 +811,8 @@ internal fun StudioViewModel.startAssistantGeneration(
                     roundToolStartIdx = toolEvents.size
                     stateVersion += 1
                 }
-                val continueTextSnapshot = synchronized(streamLock) {
-                    buildContinueContextLocked(attempt)
+                val (continueTextSnapshot, initialJournalSnapshot) = synchronized(streamLock) {
+                    buildContinueContextLocked(attempt) to latestRunJournal
                 }
 
                 geminiEngine.runChatStream(
@@ -1041,6 +1062,13 @@ internal fun StudioViewModel.startAssistantGeneration(
                             }
                         }
 
+                        override fun onRunJournalUpdated(journal: PersistedAgentRunJournal) {
+                            synchronized(streamLock) {
+                                latestRunJournal = journal
+                                stateVersion += 1
+                            }
+                        }
+
                         override fun onError(message: String, retryable: Boolean) {
                             finishedWithError = message
                             if (retryable && attempt < maxAttemptRetries) {
@@ -1064,6 +1092,7 @@ internal fun StudioViewModel.startAssistantGeneration(
                             }
                         }
                     },
+                    initialRunJournal = initialJournalSnapshot,
                 )
 
                 if (!retryRequested) break

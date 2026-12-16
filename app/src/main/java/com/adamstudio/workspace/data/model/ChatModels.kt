@@ -156,6 +156,62 @@ data class AgentAttemptLog(
 )
 
 @Serializable
+data class PersistedVisualBaseline(
+    val wcagContrastIssueCount: Int = 0,
+    val clippedElementCount: Int = 0,
+    val placeholderTextCount: Int = 0,
+    val unloadedFontCount: Int = 0,
+    val deadControlCount: Int = 0,
+    val emptySvgCount: Int = 0,
+    val rawHtmlControlCount: Int = 0,
+    val missingCustomScrollbarCount: Int = 0,
+    val distortedImageCount: Int = 0,
+    val smallTapTargetCount: Int = 0,
+    val overlapIssueCount: Int = 0,
+    val gradientCount: Int = 0,
+    val garishGradientCount: Int = 0,
+    val stuckHiddenCount: Int = 0,
+    val captureCount: Int = 1,
+)
+
+@Serializable
+data class PersistedAgentRunJournal(
+    val lastCompletedRound: Int = 0,
+    val verifyGateRetries: Int = 0,
+    val lastVerifyFailureHint: String? = null,
+    val touchedFiles: Map<String, String> = emptyMap(),
+    val inspectedFiles: Map<String, String> = emptyMap(),
+    val affectedQaTargets: List<String> = emptyList(),
+    val verificationNotes: List<String> = emptyList(),
+    val steeringDirectives: List<String> = emptyList(),
+    val lastSelfReviewScore: Int? = null,
+    val latestVerificationError: String? = null,
+    val latestBundleStats: String? = null,
+    val latestBrowserQaSummary: String? = null,
+    val scaffoldSummary: String? = null,
+    val wroteFilesInRun: Boolean = false,
+    val wroteUiFilesInRun: Boolean = false,
+    val wroteInteractiveCodeInRun: Boolean = false,
+    val staticOrBuildVerified: Boolean = false,
+    val vmBuildPassedInRun: Boolean = false,
+    val selfReviewRunInRun: Boolean = false,
+    val hasSelfReviewBlockers: Boolean = false,
+    val testPassedInRun: Boolean = false,
+    val e2eFailedInRun: Boolean = false,
+    val e2ePassedInRun: Boolean = false,
+    val browserQaPassedInRun: Boolean = false,
+    val screenshotCapturedInRun: Boolean = false,
+    val visualIssuesPendingInRun: Boolean = false,
+    val hasCriticalVisualBlockerInRun: Boolean = false,
+    val customUiWriteBatchCount: Int = 0,
+    val requiresMandatoryVisualScreenshot: Boolean = false,
+    val touchedUiPathsInRun: List<String> = emptyList(),
+    val softVisualPolishNotesInRun: List<String> = emptyList(),
+    val beforeVisualBaseline: PersistedVisualBaseline? = null,
+    val updatedAt: Long = System.currentTimeMillis(),
+)
+
+@Serializable
 data class GitHubProjectFile(
     val path: String,
     val content: String,
@@ -324,6 +380,7 @@ data class ChatMessage(
     val isBackgroundRun: Boolean = false,
     val attemptLogs: List<AgentAttemptLog>? = null,
     val backgroundDurationMs: Long? = null,
+    val runJournal: PersistedAgentRunJournal? = null,
 )
 
 @Serializable

@@ -65,12 +65,70 @@ object WorkspaceToolHelpers {
             !content.regionMatches(idx, "data:image/svg+xml", 0, 18, ignoreCase = true)
     }
 
+    internal fun stripCodeCommentsPreservingLines(source: String, isPython: Boolean = false): String {
+        val out = StringBuilder(source.length)
+        var i = 0
+        var inSingle = false
+        var inDouble = false
+        var inBacktick = false
+        var inBlockComment = false
+        while (i < source.length) {
+            val c = source[i]
+            val next = if (i + 1 < source.length) source[i + 1] else '\u0000'
+            if (inBlockComment) {
+                if (c == '*' && next == '/') {
+                    inBlockComment = false
+                    i += 2
+                } else {
+                    if (c == '\n') out.append('\n')
+                    i += 1
+                }
+                continue
+            }
+            if (inSingle || inDouble || inBacktick) {
+                out.append(c)
+                if (c == '\\' && next != '\u0000') {
+                    out.append(next)
+                    i += 2
+                    continue
+                }
+                if (inSingle && c == '\'') inSingle = false
+                else if (inDouble && c == '"') inDouble = false
+                else if (inBacktick && c == '`') inBacktick = false
+                i += 1
+                continue
+            }
+            if (!isPython && c == '/' && next == '*') {
+                inBlockComment = true
+                i += 2
+                continue
+            }
+            if (!isPython && c == '/' && next == '/') {
+                while (i < source.length && source[i] != '\n') i += 1
+                continue
+            }
+            if (isPython && c == '#') {
+                while (i < source.length && source[i] != '\n') i += 1
+                continue
+            }
+            when (c) {
+                '\'' -> inSingle = true
+                '"' -> inDouble = true
+                '`' -> inBacktick = true
+            }
+            out.append(c)
+            i += 1
+        }
+        return out.toString()
+    }
+
     fun extractSymbolSpans(path: String, content: String): List<CodeSymbolSpan> {
         if (content.isBlank() || isBinaryDataUriAsset(path, content)) return emptyList()
         val lines = content.split('\n')
         val ext = path.substringAfterLast('.', "").lowercase()
         val isPython = ext == "py"
         val isMarkdown = ext == "md" || ext == "mdx"
+        val commentFreeLines = if (isMarkdown) lines else stripCodeCommentsPreservingLines(content, isPython = isPython).split('\n')
         val spans = mutableListOf<CodeSymbolSpan>()
 
         fun leadingIndent(s: String): Int = s.indexOfFirst { !it.isWhitespace() }.let { if (it < 0) s.length else it }
@@ -78,15 +136,26 @@ object WorkspaceToolHelpers {
         fun findBraceBlockEnd(startIdx: Int): Int {
             var depth = 0
             var seenOpen = false
+            var inStr: Char? = null
+            var inBlockComment = false
             val limit = minOf(lines.size - 1, startIdx + 20_000)
             for (j in startIdx..limit) {
                 val ln = lines[j]
-                var inStr: Char? = null
+                if (inStr != '`') inStr = null
                 var esc = false
                 var k = 0
                 while (k < ln.length) {
                     val ch = ln[k]
                     val next = if (k + 1 < ln.length) ln[k + 1] else '\u0000'
+                    if (inBlockComment) {
+                        if (ch == '*' && next == '/') {
+                            inBlockComment = false
+                            k += 2
+                        } else {
+                            k += 1
+                        }
+                        continue
+                    }
                     if (esc) {
                         esc = false
                         k += 1
@@ -100,6 +169,11 @@ object WorkspaceToolHelpers {
                     if (inStr != null) {
                         if (ch == inStr) inStr = null
                         k += 1
+                        continue
+                    }
+                    if (ch == '/' && next == '*') {
+                        inBlockComment = true
+                        k += 2
                         continue
                     }
                     if (ch == '/' && next == '/') {
@@ -121,7 +195,7 @@ object WorkspaceToolHelpers {
                     }
                     k += 1
                 }
-                if (!seenOpen && j > startIdx + 3) break
+                if (!seenOpen && !inBlockComment && inStr == null && j > startIdx + 3) break
             }
             return startIdx + 1
         }
@@ -140,9 +214,33 @@ object WorkspaceToolHelpers {
         }
 
         var prevLineAnnotation = ""
+        var outerInBacktick = false
         lines.forEachIndexed { idx, raw ->
-            val trimmed = raw.trim()
+            val codeRaw = commentFreeLines.getOrElse(idx) { raw }
+            val startedInBacktick = outerInBacktick
+            if (!isMarkdown && !isPython) {
+                var inQ: Char? = if (outerInBacktick) '`' else null
+                var esc = false
+                for (ch in codeRaw) {
+                    if (esc) {
+                        esc = false
+                        continue
+                    }
+                    if (ch == '\\' && inQ != null) {
+                        esc = true
+                        continue
+                    }
+                    if (inQ != null) {
+                        if (ch == inQ) inQ = null
+                    } else if (ch == '"' || ch == '\'' || ch == '`') {
+                        inQ = ch
+                    }
+                }
+                outerInBacktick = (inQ == '`')
+            }
+            val trimmed = codeRaw.trim()
             if (
+                startedInBacktick ||
                 trimmed.isEmpty() ||
                 trimmed.startsWith("//") ||
                 trimmed.startsWith("/*") ||
@@ -556,14 +654,17 @@ object WorkspaceToolHelpers {
             spansByPath[path] = spans
             exportedNamesByPath[path] = spans.map { it.name }.filter { it.length >= 3 }.toSet()
 
+            val isPyFile = path.endsWith(".py", ignoreCase = true)
+            val commentFree = stripCodeCommentsPreservingLines(content, isPython = isPyFile)
+
             val routes = linkedSetOf<String>()
-            traceApiRouteRegex.findAll(content).forEach { m ->
+            traceApiRouteRegex.findAll(commentFree).forEach { m ->
                 routes.add(m.groupValues[1])
             }
             if (routes.isNotEmpty()) apisByPath[path] = routes.toList()
 
             if (Regex("""\.(tsx?|jsx?|mts|cts|mjs|cjs)$""", RegexOption.IGNORE_CASE).containsMatchIn(path)) {
-                importSpecifierRegex.findAll(content).forEach { m ->
+                importSpecifierRegex.findAll(commentFree).forEach { m ->
                     val spec = m.groupValues[1].ifBlank { m.groupValues[2] }.ifBlank { m.groupValues[3] }.trim()
                     if (spec.startsWith(".") || spec.startsWith("@/")) {
                         val resolved = resolveWorkspaceImportPath(path, spec, fileKeys)
@@ -573,11 +674,11 @@ object WorkspaceToolHelpers {
                         }
                     }
                 }
-            } else if (path.endsWith(".py", ignoreCase = true)) {
+            } else if (isPyFile) {
                 for (otherPath in fileKeys) {
                     if (otherPath == path || !otherPath.endsWith(".py", ignoreCase = true)) continue
                     val stem = otherPath.substringAfterLast('/').removeSuffix(".py")
-                    if (stem.length >= 3 && (content.contains("import $stem") || content.contains("from $stem"))) {
+                    if (stem.length >= 3 && (commentFree.contains("import $stem") || commentFree.contains("from $stem"))) {
                         forwardImports.getOrPut(path) { linkedSetOf() }.add(otherPath)
                         reverseDependents.getOrPut(otherPath) { linkedSetOf() }.add(path)
                     }
@@ -1353,7 +1454,8 @@ object WorkspaceToolHelpers {
             if (!Regex("""\.(tsx?|jsx?|mts|cts|mjs|cjs)$""", RegexOption.IGNORE_CASE).containsMatchIn(consumerPath)) {
                 continue
             }
-            importSpecifierRegex.findAll(file.content).forEach { m ->
+            val commentFree = stripCodeCommentsPreservingLines(file.content)
+            importSpecifierRegex.findAll(commentFree).forEach { m ->
                 val spec = m.groupValues[1].ifBlank { m.groupValues[2] }.ifBlank { m.groupValues[3] }.trim()
                 if (spec.startsWith(".") || spec.startsWith("@/")) {
                     val resolved = resolveWorkspaceImportPath(consumerPath, spec, allKeys)
@@ -1705,6 +1807,7 @@ object WorkspaceToolHelpers {
                 }
             }
             if (codeExtRegex.containsMatchIn(path)) {
+                val commentFreeCode = stripCodeCommentsPreservingLines(file.content)
                 if (hasUnbalancedBraces(file.content)) {
                     issues.add("$path kemungkinan memiliki kurung kurawal `{ }` tidak seimbang / kode terpotong.")
                 }
@@ -1714,18 +1817,18 @@ object WorkspaceToolHelpers {
                     if (lineCount > 550 && uiCodeCount <= 2) {
                         warnings.add("$path terlalu panjang ($lineCount baris) dan menumpuk dalam sedikit file — pertimbangkan memecahnya ke `src/components/` & `src/hooks/`.")
                     }
-                    val emptyClickCount = emptyOnClickRegex.findAll(file.content).count()
+                    val emptyClickCount = emptyOnClickRegex.findAll(commentFreeCode).count()
                     if (emptyClickCount >= 2) {
                         warnings.add("$path memiliki $emptyClickCount handler `onClick={() => {}}` kosong — pastikan semua tombol interaktif berfungsi nyata.")
                     }
-                    val deadHrefCount = deadHrefRegex.findAll(file.content).count()
+                    val deadHrefCount = deadHrefRegex.findAll(commentFreeCode).count()
                     if (deadHrefCount >= 2) {
                         warnings.add("$path memiliki $deadHrefCount tautan placeholder `href=\"#\"` — arahkan ke route/section nyata atau aksi state.")
                     }
                     val isTestUiFile = Regex("""(\.test\.|\.spec\.|/__tests__/)""", RegexOption.IGNORE_CASE).containsMatchIn(path)
                     if (!isTestUiFile) {
-                        val rawSelectCount = Regex("""<select\b""", RegexOption.IGNORE_CASE).findAll(file.content).count()
-                        val hasCustomListbox = Regex("""role\s*=\s*["']listbox["']|aria-haspopup\s*=\s*["']listbox["']""", RegexOption.IGNORE_CASE).containsMatchIn(file.content)
+                        val rawSelectCount = Regex("""<select\b""", RegexOption.IGNORE_CASE).findAll(commentFreeCode).count()
+                        val hasCustomListbox = Regex("""role\s*=\s*["']listbox["']|aria-haspopup\s*=\s*["']listbox["']""", RegexOption.IGNORE_CASE).containsMatchIn(commentFreeCode)
                         if (rawSelectCount > 0 && !hasCustomListbox) {
                             warnings.add("$path memakai tag `<select>` HTML native ($rawSelectCount×) — ganti ke komponen popover/listbox kustom (`role=\"listbox\"`, keyboard Arrow/Escape) agar UI modern dan tidak kaku.")
                         }
@@ -1736,7 +1839,7 @@ object WorkspaceToolHelpers {
                     """^(?:vite|vitest|tailwind|postcss|next|eslint)\.config\.(?:ts|js|mts|cts|mjs|cjs)$""",
                     RegexOption.IGNORE_CASE,
                 ).containsMatchIn(path)
-                importSpecifierRegex.findAll(file.content).forEach { m ->
+                importSpecifierRegex.findAll(commentFreeCode).forEach { m ->
                     val spec = m.groupValues[1].ifBlank { m.groupValues[2] }.ifBlank { m.groupValues[3] }.trim()
                     if (spec.isBlank()) return@forEach
                     if (spec.startsWith(".") || spec.startsWith("@/")) {

@@ -123,11 +123,30 @@ function extractAstInfo(ts, relPath, text) {
     });
   }
 
+  const API_ROUTE_RX = /(\/(?:api|v[1-9]\d*|auth|graphql)(?:\/[A-Za-z0-9_:${'$'}{}.,-]+)*)/g;
+  const apiSet = new Set();
+  function collectApiFromAstText(rawStr) {
+    if (!rawStr || apiSet.size >= 24) return;
+    let rm;
+    API_ROUTE_RX.lastIndex = 0;
+    while ((rm = API_ROUTE_RX.exec(rawStr)) !== null) {
+      if (rm[1]) apiSet.add(rm[1]);
+      if (apiSet.size >= 24) break;
+    }
+  }
+
   function visit(node, depth) {
     if (ts.isImportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
       imports.push(node.moduleSpecifier.text);
     } else if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
       imports.push(node.moduleSpecifier.text);
+    } else if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+      collectApiFromAstText(node.text);
+    } else if (ts.isTemplateExpression(node)) {
+      try {
+        const rawTpl = node.getText(sf);
+        if (rawTpl && rawTpl.length >= 2) collectApiFromAstText(rawTpl.slice(1, -1));
+      } catch {}
     } else if (ts.isFunctionDeclaration(node) && node.name) {
       const nm = node.name.text;
       const symKind = nm.startsWith('use') && nm.length > 3 ? 'hook' : (/^[A-Z]/.test(nm) ? 'component' : 'function');
@@ -159,13 +178,6 @@ function extractAstInfo(ts, relPath, text) {
     ts.forEachChild(node, (ch) => visit(ch, depth + 1));
   }
   visit(sf, 0);
-  const API_ROUTE_RX = /['"`](\/(?:api|v[1-9]\d*|auth|graphql)(?:\/[A-Za-z0-9_:${'$'}{}.,-]+)*)['"`]/g;
-  const apiSet = new Set();
-  let rm;
-  while ((rm = API_ROUTE_RX.exec(text)) !== null) {
-    if (rm[1]) apiSet.add(rm[1]);
-    if (apiSet.size >= 24) break;
-  }
   symbols.sort((a, b) => a.startLine - b.startLine);
   return { symbols: symbols.slice(0, 4000), imports, apiEndpoints: Array.from(apiSet), totalLines: lines.length, lines };
 }
@@ -454,27 +466,97 @@ def ensure_db():
     return conn
 
 
+def strip_comments_preserving_lines(source, is_py=False):
+    out = []
+    i = 0
+    n = len(source)
+    in_str = None
+    in_block = False
+    while i < n:
+        c = source[i]
+        nxt = source[i + 1] if i + 1 < n else ""
+        if in_block:
+            if c == "*" and nxt == "/":
+                in_block = False
+                i += 2
+            else:
+                if c == "\n":
+                    out.append("\n")
+                i += 1
+            continue
+        if in_str is not None:
+            out.append(c)
+            if c == "\\" and nxt:
+                out.append(nxt)
+                i += 2
+                continue
+            if c == in_str:
+                in_str = None
+            i += 1
+            continue
+        if not is_py and c == "/" and nxt == "*":
+            in_block = True
+            i += 2
+            continue
+        if not is_py and c == "/" and nxt == "/":
+            while i < n and source[i] != "\n":
+                i += 1
+            continue
+        if is_py and c == "#":
+            while i < n and source[i] != "\n":
+                i += 1
+            continue
+        if c in ("'", '"', "`"):
+            in_str = c
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
 def find_brace_end(lines, start_idx):
     depth = 0
     seen = False
+    in_str = None
+    in_block = False
     limit = min(len(lines) - 1, start_idx + 20000)
     for j in range(start_idx, limit + 1):
         ln = lines[j]
-        in_str = None
+        if in_str != "`":
+            in_str = None
         esc = False
-        for ch in ln:
+        k = 0
+        while k < len(ln):
+            ch = ln[k]
+            nxt = ln[k + 1] if k + 1 < len(ln) else ""
+            if in_block:
+                if ch == "*" and nxt == "/":
+                    in_block = False
+                    k += 2
+                else:
+                    k += 1
+                continue
             if esc:
                 esc = False
+                k += 1
                 continue
             if ch == "\\" and in_str is not None:
                 esc = True
+                k += 1
                 continue
             if in_str is not None:
                 if ch == in_str:
                     in_str = None
+                k += 1
                 continue
+            if ch == "/" and nxt == "*":
+                in_block = True
+                k += 2
+                continue
+            if ch == "/" and nxt == "/":
+                break
             if ch in ("'", '"', "`"):
                 in_str = ch
+                k += 1
                 continue
             if ch == "{":
                 depth += 1
@@ -483,7 +565,8 @@ def find_brace_end(lines, start_idx):
                 depth -= 1
                 if seen and depth <= 0:
                     return j + 1
-        if not seen and j > start_idx + 2:
+            k += 1
+        if not seen and not in_block and in_str is None and j > start_idx + 2:
             break
     return start_idx + 1
 
@@ -508,10 +591,30 @@ def extract_symbols(rel_path, text):
             pass
 
     is_md = ext in (".md", ".mdx")
+    cf_lines = lines if is_md else strip_comments_preserving_lines(text, is_py=(ext == ".py")).splitlines()
     prev_ann = ""
+    outer_in_bt = False
     for idx, raw in enumerate(lines):
-        trimmed = raw.strip()
-        if not trimmed or trimmed.startswith("//") or trimmed.startswith("/*") or trimmed.startswith("*"):
+        code_raw = cf_lines[idx] if idx < len(cf_lines) else raw
+        started_in_bt = outer_in_bt
+        if not is_md and ext != ".py":
+            in_q = "`" if outer_in_bt else None
+            esc = False
+            for ch in code_raw:
+                if esc:
+                    esc = False
+                    continue
+                if ch == "\\" and in_q is not None:
+                    esc = True
+                    continue
+                if in_q is not None:
+                    if ch == in_q:
+                        in_q = None
+                elif ch in ("'", '"', "`"):
+                    in_q = ch
+            outer_in_bt = (in_q == "`")
+        trimmed = code_raw.strip()
+        if started_in_bt or not trimmed or trimmed.startswith("//") or trimmed.startswith("/*") or trimmed.startswith("*"):
             continue
         if trimmed.startswith("@"):
             prev_ann = trimmed
@@ -520,15 +623,15 @@ def extract_symbols(rel_path, text):
         name = None
         kind = "symbol"
         if is_md:
-            m = HEADING_RE.match(raw)
+            m = HEADING_RE.match(code_raw)
             if m:
                 kind = "heading"
                 name = m.group(2).strip()
         else:
-            am = ARROW_RE.match(raw)
-            dm = None if am else DECL_RE.match(raw)
-            gm = GO_RE.match(raw) if (not am and not dm and ext == ".go") else None
-            mm = METHOD_RE.match(raw) if (not am and not dm and not gm and ext != ".py") else None
+            am = ARROW_RE.match(code_raw)
+            dm = None if am else DECL_RE.match(code_raw)
+            gm = GO_RE.match(code_raw) if (not am and not dm and ext == ".go") else None
+            mm = METHOD_RE.match(code_raw) if (not am and not dm and not gm and ext != ".py") else None
             if am:
                 kind = "function"
                 name = am.group(1)
@@ -625,11 +728,26 @@ def sync_index(conn):
                 syms,
             )
         conn.execute("DELETE FROM routes WHERE path = ?", (rel,))
-        rts = list(dict.fromkeys(m.group(1) for m in API_ROUTE_RE.finditer(text)))
+        is_py_src = rel.lower().endswith(".py")
+        clean_text = strip_comments_preserving_lines(text, is_py=is_py_src)
+        rts = []
+        if is_py_src:
+            try:
+                py_tree = ast.parse(text)
+                py_rts = []
+                for node in ast.walk(py_tree):
+                    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                        for rm in re.finditer(r'(/(?:api|v[1-9]\d*|auth|graphql)(?:/[A-Za-z0-9_:${'$'}{}.,-]+)*)', node.value):
+                            py_rts.append(rm.group(1))
+                rts = list(dict.fromkeys(py_rts))
+            except Exception:
+                rts = list(dict.fromkeys(m.group(1) for m in API_ROUTE_RE.finditer(clean_text)))
+        else:
+            rts = list(dict.fromkeys(m.group(1) for m in API_ROUTE_RE.finditer(clean_text)))
         if rts:
             conn.executemany("INSERT INTO routes(path, route) VALUES (?, ?)", [(rel, r) for r in rts[:30]])
         specs = []
-        for m in IMPORT_RE.finditer(text):
+        for m in IMPORT_RE.finditer(clean_text):
             sp = (m.group(1) or m.group(2) or m.group(3) or "").strip()
             if sp.startswith(".") or sp.startswith("@/"):
                 specs.append(sp)

@@ -6,6 +6,7 @@ import com.adamstudio.workspace.data.model.ChatMessage
 import com.adamstudio.workspace.data.model.EmergentClarification
 import com.adamstudio.workspace.data.model.EmergentPlan
 import com.adamstudio.workspace.data.model.GroundingMetadataInfo
+import com.adamstudio.workspace.data.model.PersistedAgentRunJournal
 import com.adamstudio.workspace.data.model.ThinkingLevel
 import com.adamstudio.workspace.data.model.TokenUsage
 import com.adamstudio.workspace.data.model.ToolTraceItem
@@ -15,6 +16,7 @@ import com.adamstudio.workspace.data.remote.AgentDoomLoopTracker
 import com.adamstudio.workspace.data.remote.AgentSkillDomain
 import com.adamstudio.workspace.data.remote.AgentSkillRouter
 import com.adamstudio.workspace.data.remote.AgentToolResult
+import com.adamstudio.workspace.data.remote.AgentWorkingScratchpad
 import com.adamstudio.workspace.data.remote.BehavioralVerificationTracker
 import com.adamstudio.workspace.data.remote.DaytonaClient
 import com.adamstudio.workspace.data.remote.DoomLoopAction
@@ -22,11 +24,17 @@ import com.adamstudio.workspace.data.remote.GeminiEngine
 import com.adamstudio.workspace.data.remote.GeminiStreamCallbacks
 import com.adamstudio.workspace.data.remote.GitHubClient
 import com.adamstudio.workspace.data.remote.KeyPoolCooldownManager
+import com.adamstudio.workspace.data.remote.adamTsIntelJs
+import com.adamstudio.workspace.data.remote.outlineFileUnified
 import com.adamstudio.workspace.data.remote.streamSingleRound
+import com.adamstudio.workspace.data.remote.traceFeatureUnified
 import com.adamstudio.workspace.domain.WorkspaceSelfReviewEngine
+import com.adamstudio.workspace.domain.WorkspaceToolHelpers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -313,5 +321,328 @@ class HarnessFixesAndResilienceTest {
         assertTrue(AgentSkillDomain.BACKEND_SECURITY in route.activeDomains)
         assertFalse(AgentSkillDomain.UI_DESIGN in route.activeDomains)
         assertFalse(AgentSkillDomain.FRONTEND_MODULAR in route.activeDomains)
+    }
+
+    @Test
+    fun runJournal_roundTripAndEngineResume_preservesVerificationStateAndScratchpad() = runBlocking {
+        val scratchpad = AgentWorkingScratchpad()
+        val tracker = BehavioralVerificationTracker()
+        val mutating = setOf("workspace_write_file")
+
+        scratchpad.recordToolOutcome(
+            "workspace_read_file",
+            JSONObject().put("path", "src/Server.ts"),
+            AgentToolResult(true, JSONObject().put("path", "src/Server.ts").put("startLine", 1).put("endLine", 80).put("totalLines", 80)),
+            null,
+        )
+        val ws = VirtualWorkspace(
+            files = mapOf(
+                "package.json" to WorkspaceFile("package.json", """{"name":"api"}""", "json"),
+                "src/Server.ts" to WorkspaceFile("src/Server.ts", "export const ok = true;\n", "ts"),
+            ),
+        )
+        scratchpad.recordToolOutcome(
+            "workspace_write_file",
+            JSONObject().put("path", "src/Server.ts"),
+            AgentToolResult(true, JSONObject().put("ok", true)),
+            ws,
+        )
+        tracker.recordToolOutcome(
+            "workspace_write_file",
+            JSONObject().put("path", "src/Server.ts").put("content", "export const ok = true;"),
+            AgentToolResult(true, JSONObject().put("ok", true)),
+            mutating,
+        )
+        tracker.recordToolOutcome(
+            "workspace_verify_project",
+            JSONObject().put("checkType", "all"),
+            AgentToolResult(true, JSONObject().put("ok", true).put("vmBuildRan", true)),
+            mutating,
+        )
+
+        val exported = tracker.buildJournalSnapshot(
+            lastCompletedRound = 3,
+            verifyGateRetries = 1,
+            lastVerifyFailureHint = null,
+            scratchpad = scratchpad,
+        )
+        val msg = ChatMessage(
+            id = "msg-1",
+            role = "assistant",
+            content = "Partial output",
+            stopped = true,
+            runJournal = exported,
+        )
+        val codec = Json { ignoreUnknownKeys = true; encodeDefaults = true; isLenient = true }
+        val decodedMsg = codec.decodeFromString<ChatMessage>(codec.encodeToString(msg))
+        val restoredJournal = decodedMsg.runJournal!!
+        assertTrue(restoredJournal.wroteFilesInRun)
+        assertTrue(restoredJournal.staticOrBuildVerified)
+        assertTrue(restoredJournal.vmBuildPassedInRun)
+        assertEquals("written (2L)", restoredJournal.touchedFiles["src/Server.ts"])
+
+        // Resume run via GeminiEngine with initialRunJournal: request body must receive hydrated scratchpad facts
+        // and final text turn must NOT re-trigger verify gate since staticOrBuildVerified + vmBuildPassedInRun survived!
+        var capturedRequestBody = ""
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val buf = okio.Buffer()
+                req.body?.writeTo(buf)
+                capturedRequestBody = buf.readUtf8()
+                val sse = """data: {"candidates":[{"content":{"parts":[{"text":"Resumed and verified cleanly."}]},"finishReason":"STOP"}]}""" + "\n\n"
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(sse.toResponseBody("text/event-stream".toMediaType()))
+                    .build()
+            }
+            .build()
+        val engine = GeminiEngine(
+            keyPoolManager = KeyPoolCooldownManager({ null }, {}, mockHttp),
+            gitHubClient = GitHubClient(mockHttp),
+            daytonaClient = DaytonaClient(mockHttp),
+            streamClient = mockHttp,
+            quickClient = mockHttp,
+        )
+        val emittedJournals = mutableListOf<PersistedAgentRunJournal>()
+        var incompleteMsg: String? = null
+        engine.runChatStream(
+            model = "gemini-2.5-flash",
+            messages = listOf(ChatMessage(id = "u1", role = "user", content = "Lanjutkan backend API")),
+            settings = AppSettings(apiKey = "AIzaResumeTestKey123", daytonaApiKey = "dt-key"),
+            builderMode = BuilderMode.EMERGENT,
+            workspaceInitial = ws,
+            githubProject = null,
+            sessionSystemInstruction = null,
+            continueFrom = "[RESUMED RUN JOURNAL]",
+            initialRunJournal = restoredJournal,
+            callbacks = object : GeminiStreamCallbacks {
+                override fun onDelta(text: String) {}
+                override fun onThought(text: String) {}
+                override fun onStatus(message: String) {}
+                override fun onToolEvent(event: ToolTraceItem) {}
+                override fun onClarification(clarification: EmergentClarification) {}
+                override fun onPlan(plan: EmergentPlan) {}
+                override fun onWorkspaceChanged(workspace: VirtualWorkspace) {}
+                override fun onGrounding(grounding: GroundingMetadataInfo) {}
+                override fun onUsage(usage: TokenUsage) {}
+                override fun onIncomplete(reason: String, retryable: Boolean) { incompleteMsg = reason }
+                override fun onRunJournalUpdated(journal: PersistedAgentRunJournal) { emittedJournals.add(journal) }
+                override fun onFinish(usedModel: String, finishReason: String?) {}
+                override fun onError(message: String, retryable: Boolean) { incompleteMsg = message }
+            },
+        )
+        assertTrue("Resumed request must inject restored scratchpad touched file", capturedRequestBody.contains("src/Server.ts"))
+        assertEquals("Already-verified resumed run must complete cleanly without failing verification gate", null, incompleteMsg)
+        assertTrue(emittedJournals.isNotEmpty())
+        assertTrue(emittedJournals.last().staticOrBuildVerified)
+    }
+
+    @Test
+    fun workspaceToolHelpers_extractSymbolSpans_ignoresBlockCommentsAndMultilineBacktickBraces() {
+        val tsCode = """
+            /*
+             * Old legacy code commented out:
+             * export function FakeCommentedFunction() {
+             *   return 42;
+             * }
+             */
+            export function buildPrompt(name: string): string {
+              const tpl = `
+                Header { unbalancedBrace: }
+                ${'$'}{name}
+              `;
+              /* inline block { with } braces */
+              return tpl;
+            }
+
+            export function helperAfter(): number {
+              return 1;
+            }
+        """.trimIndent()
+
+        val spans = WorkspaceToolHelpers.extractSymbolSpans("src/prompt.ts", tsCode)
+        val names = spans.map { it.name }
+        assertFalse("Must skip symbol inside /* ... */ block comment", "FakeCommentedFunction" in names)
+        assertTrue(names.containsAll(listOf("buildPrompt", "helperAfter")))
+
+        val bp = spans.first { it.name == "buildPrompt" }
+        val ha = spans.first { it.name == "helperAfter" }
+        assertTrue("buildPrompt endLine (${bp.endLine}) must cover full function before helperAfter (${ha.startLine})", bp.endLine < ha.startLine && bp.endLine >= 14)
+    }
+
+    @Test
+    fun workspaceToolHelpers_traceFeatureGraph_ignoresCommentedImportsAndEndpoints() {
+        val files = mapOf(
+            "src/Real.ts" to """
+                // import { dead } from "./CommentedDep";
+                /* import { ghost } from "./CommentedDep";
+                   fetch("/api/commented-route");
+                */
+                import { helper } from "./Helper";
+                export function loadReal() {
+                  return fetch("/api/real-orders");
+                }
+            """.trimIndent(),
+            "src/Helper.ts" to "export const helper = 1;\n",
+            "src/CommentedDep.ts" to "export const dead = 0;\n",
+        )
+
+        val trace = WorkspaceToolHelpers.traceFeatureGraph(
+            query = "real-orders",
+            files = files,
+            entryPath = "src/Real.ts",
+            depth = 2,
+            includeCode = false,
+        )
+        val realNode = trace.nodes.first { it.path == "src/Real.ts" }
+        assertTrue(realNode.imports.contains("src/Helper.ts"))
+        assertFalse("Must ignore commented-out import", realNode.imports.contains("src/CommentedDep.ts"))
+        assertTrue(realNode.apiEndpoints.contains("/api/real-orders"))
+        assertFalse("Must ignore commented-out API endpoint", realNode.apiEndpoints.contains("/api/commented-route"))
+        assertTrue(trace.apiLinks.any { it.contains("/api/real-orders") })
+        assertFalse("Must ignore commented-out API endpoint", trace.apiLinks.any { it.contains("/api/commented-route") })
+    }
+
+    @Test
+    fun selfReview_ignoresCommentedOutImportsAndRawSelect() {
+        val ws = VirtualWorkspace(
+            files = mapOf(
+                "package.json" to WorkspaceFile("package.json", """{"name":"app","dependencies":{"react":"^18.3.0"}}""", "json"),
+                "requirements.txt" to WorkspaceFile("requirements.txt", "fastapi\n", "text"),
+                "src/App.tsx" to WorkspaceFile(
+                    "src/App.tsx",
+                    """
+                        import React from "react";
+                        // import FakePkg from "nonexistent-npm-pkg";
+                        /* <select><option>Legacy</option></select> */
+                        export default function App() {
+                          return <div>Clean UI</div>;
+                        }
+                    """.trimIndent(),
+                    "tsx",
+                ),
+                "server/main.py" to WorkspaceFile(
+                    "server/main.py",
+                    """
+                        # import nonexistent_py_pkg
+                        from fastapi import FastAPI
+                        app = FastAPI()
+                    """.trimIndent(),
+                    "py",
+                ),
+            ),
+        )
+        val report = WorkspaceSelfReviewEngine.analyze(ws)
+        assertTrue("Commented imports must not be flagged as missing: ${report.missingPackageDeps}", report.missingPackageDeps.isEmpty())
+        assertTrue("Must have no blockers: ${report.blockers}", report.blockers.isEmpty())
+        assertFalse(
+            "Commented <select> must not trigger raw select warning",
+            report.suggestions.any { it.contains("<select>") },
+        )
+    }
+
+    @Test
+    fun daytonaCodeIntel_tsAstExtractsApiRoutesFromAstStringNodesOnly() {
+        assertTrue(
+            "adamTsIntelJs must inspect AST string/template literal nodes",
+            adamTsIntelJs.contains("ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)") &&
+                adamTsIntelJs.contains("ts.isTemplateExpression(node)"),
+        )
+        assertFalse(
+            "adamTsIntelJs must no longer run API_ROUTE_RX.exec(text) over raw uncommented source",
+            adamTsIntelJs.contains("API_ROUTE_RX.exec(text)"),
+        )
+    }
+
+    @Test
+    fun codeIntelUnified_prefersVmTypeScriptAstWhenVmBackedEvenWithLocalCopy() = runBlocking {
+        val localApp = "export function LocalOnlyRegexCopy() {\n  return 1;\n}"
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                val body = okio.Buffer().apply { req.body?.writeTo(this) }.readUtf8()
+                val jsonOut = when {
+                    url.contains("/execute") && body.contains("outline") -> JSONObject()
+                        .put("exitCode", 0)
+                        .put(
+                            "result",
+                            JSONObject()
+                                .put("ok", true)
+                                .put("engine", "typescript-ast")
+                                .put("path", "src/App.tsx")
+                                .put("totalLines", 3)
+                                .put("symbols", JSONArray().put("L1-L3: [function:export] export function AstVerifiedSymbol()"))
+                                .toString(),
+                        )
+                        .toString()
+                    url.contains("/execute") && body.contains("trace") -> JSONObject()
+                        .put("exitCode", 0)
+                        .put(
+                            "result",
+                            JSONObject()
+                                .put("ok", true)
+                                .put("engine", "typescript-ast")
+                                .put("entryFiles", JSONArray().put("src/App.tsx"))
+                                .put("apiLinks", JSONArray().put("/api/ast-endpoint"))
+                                .put(
+                                    "nodes",
+                                    JSONArray().put(
+                                        JSONObject()
+                                            .put("path", "src/App.tsx")
+                                            .put("role", "primary")
+                                            .put("hop", 0)
+                                            .put("totalLines", 3)
+                                            .put("symbols", JSONArray().put(JSONObject().put("name", "AstVerifiedSymbol").put("kind", "function").put("startLine", 1).put("endLine", 3)))
+                                            .put("imports", JSONArray())
+                                            .put("importedBy", JSONArray())
+                                            .put("apiEndpoints", JSONArray().put("/api/ast-endpoint")),
+                                    ),
+                                )
+                                .toString(),
+                        )
+                        .toString()
+                    url.contains("/execute") -> """{"exitCode":0,"result":"READY"}"""
+                    url.contains("/sandbox/") -> """{"id":"sb-ast","state":"started","toolboxProxyUrl":"https://tb.mock.local"}"""
+                    else -> "{}"
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(jsonOut.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+        val engine = GeminiEngine(
+            keyPoolManager = KeyPoolCooldownManager({ null }, {}, mockHttp),
+            gitHubClient = GitHubClient(mockHttp),
+            daytonaClient = DaytonaClient(mockHttp),
+            streamClient = mockHttp,
+            quickClient = mockHttp,
+        )
+        val ws = VirtualWorkspace(
+            daytonaSandboxId = "sb-ast",
+            vmBacked = true,
+            vmFileTree = listOf("src/App.tsx"),
+            files = mapOf("src/App.tsx" to WorkspaceFile("src/App.tsx", localApp, "tsx")),
+        )
+        val settings = AppSettings(daytonaApiKey = "dt-key", daytonaApiUrl = "https://mock.daytona.local/api")
+
+        val (outOk, outJson) = engine.outlineFileUnified("src/App.tsx", "", ws, emptyMap(), null, settings)
+        assertTrue(outOk)
+        assertEquals("typescript-ast", outJson.optString("engine"))
+        assertTrue(outJson.optJSONArray("symbols")?.toString()?.contains("AstVerifiedSymbol") == true)
+
+        val (trOk, trJson) = engine.traceFeatureUnified("LocalOnlyRegexCopy", "src/App.tsx", 2, false, ws, emptyMap(), null, settings)
+        assertTrue(trOk)
+        assertEquals("typescript-ast", trJson.optString("engine"))
+        assertTrue(trJson.optJSONArray("apiLinks")?.toString()?.contains("/api/ast-endpoint") == true)
+        assertTrue(trJson.optJSONArray("nodes")?.optJSONObject(0)?.optBoolean("astBacked") == true)
     }
 }

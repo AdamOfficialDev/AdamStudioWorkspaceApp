@@ -9,6 +9,7 @@ import com.adamstudio.workspace.data.model.EmergentPlan
 import com.adamstudio.workspace.data.model.GitHubProjectContext
 import com.adamstudio.workspace.data.model.GroundingMetadataInfo
 import com.adamstudio.workspace.data.model.ModelCatalog
+import com.adamstudio.workspace.data.model.PersistedAgentRunJournal
 import com.adamstudio.workspace.data.model.ThinkingLevel
 import com.adamstudio.workspace.data.model.TokenUsage
 import com.adamstudio.workspace.data.model.ToolTraceItem
@@ -65,6 +66,7 @@ interface GeminiStreamCallbacks {
         isIntermediate: Boolean,
         reason: String? = null,
     ) {}
+    fun onRunJournalUpdated(journal: PersistedAgentRunJournal) {}
     fun onFinish(usedModel: String, finishReason: String?)
     fun onError(message: String, retryable: Boolean)
 }
@@ -142,6 +144,7 @@ class GeminiEngine(
         continueFrom: String?,
         callbacks: GeminiStreamCallbacks,
         steeringMessageDrain: (() -> List<String>)? = null,
+        initialRunJournal: PersistedAgentRunJournal? = null,
     ) = withContext(Dispatchers.IO) {
         if (settings.demoMode) {
             runDemoSseStream(
@@ -554,6 +557,25 @@ class GeminiEngine(
         val runTag = (System.currentTimeMillis() % 100_000L).toString()
         val toolTurnIndexPairs = mutableListOf<Pair<Int, Int>>() // (modelTurnIdx, userToolRespTurnIdx)
         val seenSteeringHints = StringBuilder()
+        if (initialRunJournal != null) {
+            scratchpad.hydrateFromJournal(initialRunJournal)
+            verificationTracker.hydrateFromJournal(initialRunJournal)
+            lastVerifyFailureHint = initialRunJournal.lastVerifyFailureHint
+            initialRunJournal.steeringDirectives.forEach { dir ->
+                if (seenSteeringHints.isNotEmpty()) seenSteeringHints.append('\n')
+                seenSteeringHints.append(dir)
+            }
+        }
+        fun emitRunJournal(roundIdx: Int) {
+            callbacks.onRunJournalUpdated(
+                verificationTracker.buildJournalSnapshot(
+                    lastCompletedRound = roundIdx,
+                    verifyGateRetries = verifyGateRetries,
+                    lastVerifyFailureHint = lastVerifyFailureHint,
+                    scratchpad = scratchpad,
+                ),
+            )
+        }
         val usageLock = Any()
         var committedUsage: TokenUsage? = null
         var activeRoundUsage: TokenUsage? = null
@@ -690,6 +712,7 @@ class GeminiEngine(
             }
 
             if (!result.ok) {
+                emitRunJournal(round)
                 if (roundTextBuf.isNotEmpty()) {
                     callbacks.onRoundCommitted(
                         roundIndex = round,
@@ -755,6 +778,7 @@ class GeminiEngine(
                     if (emittedVisibleText) {
                         callbacks.onDelta("\n\n")
                     }
+                    emitRunJournal(round)
                     callbacks.onRoundCommitted(
                         roundIndex = round,
                         roundText = roundTextBuf.toString(),
@@ -771,6 +795,7 @@ class GeminiEngine(
                     if (emittedVisibleText) {
                         callbacks.onDelta("\n\n")
                     }
+                    emitRunJournal(round)
                     callbacks.onRoundCommitted(
                         roundIndex = round,
                         roundText = roundTextBuf.toString(),
@@ -779,6 +804,7 @@ class GeminiEngine(
                     )
                     continue
                 }
+                emitRunJournal(round)
                 callbacks.onRoundCommitted(
                     roundIndex = round,
                     roundText = roundTextBuf.toString(),
@@ -1009,6 +1035,7 @@ class GeminiEngine(
                         }
                         scratchpad.recordToolOutcome(fc.name, fc.args, execOutput, currentWorkspace)
                         verificationTracker.recordToolOutcome(fc.name, fc.args, execOutput, mutatingTools)
+                        emitRunJournal(round)
 
                         val duration = System.currentTimeMillis() - item.startedAt
                         val summaryText = execOutput.json.optString("summary")
@@ -1167,6 +1194,7 @@ class GeminiEngine(
 
                         scratchpad.recordToolOutcome(fc.name, fc.args, execOutput, mergedWs)
                         verificationTracker.recordToolOutcome(fc.name, fc.args, execOutput, mutatingTools)
+                        emitRunJournal(round)
 
                         val duration = System.currentTimeMillis() - item.startedAt
                         val summaryText = execOutput.json.optString("summary")
@@ -1401,6 +1429,7 @@ class GeminiEngine(
 
                     scratchpad.recordToolOutcome(fc.name, fc.args, execOutput, currentWorkspace)
                     verificationTracker.recordToolOutcome(fc.name, fc.args, execOutput, mutatingTools)
+                    emitRunJournal(round)
 
                     if (fc.name in setOf("workspace_verify_project", "sandbox_check_project", "sandbox_e2e_verify")) {
                         val ct = fc.args.optString("checkType", "all").trim().lowercase()
@@ -1531,6 +1560,7 @@ class GeminiEngine(
             )
             toolTurnIndexPairs.add(modelTurnIdx to userToolTurnIdx)
 
+            emitRunJournal(round)
             callbacks.onRoundCommitted(
                 roundIndex = round,
                 roundText = roundTextBuf.toString(),

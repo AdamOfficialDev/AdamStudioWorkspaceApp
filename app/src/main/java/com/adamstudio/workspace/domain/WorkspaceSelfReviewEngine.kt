@@ -299,6 +299,7 @@ object WorkspaceSelfReviewEngine {
             if (WorkspaceToolHelpers.isBinaryDataUriAsset(path, wf.content)) continue
             val isTest = testFileRegex.containsMatchIn(path)
             if (path.endsWith(".py", true)) {
+                val pyCommentFree = stripCodeCommentsForContractScan(wf.content, isPython = true)
                 val pyTopDir = if ('/' in path) path.substringBefore('/') else null
                 val pyBaseDirs = allKnownPaths.filter { it.endsWith(".py", true) }
                     .flatMap { p ->
@@ -309,7 +310,7 @@ object WorkspaceSelfReviewEngine {
                         )
                     }.toSet()
                 val declaredPyForFile = resolvePyDepsForFile(path)
-                wf.content.lineSequence().forEach { ln ->
+                pyCommentFree.lineSequence().forEach { ln ->
                     val pm = pythonThirdPartyHintRegex.find(ln) ?: return@forEach
                     val mod = pm.groupValues[1].trim()
                     val modNorm = mod.lowercase()
@@ -327,12 +328,13 @@ object WorkspaceSelfReviewEngine {
                 continue
             }
             if (!codeFileRegex.containsMatchIn(path)) continue
+            val commentFreeCode = stripCodeCommentsForContractScan(wf.content, isPython = false)
             if (path.endsWith(".tsx", true) || path.endsWith(".jsx", true)) {
-                uiWithNetworkOrForm.add(path to wf.content)
+                uiWithNetworkOrForm.add(path to commentFreeCode)
             }
 
             val declaredForFile = resolveNodeDepsForFile(path)
-            WorkspaceToolHelpers.importSpecifierRegex.findAll(wf.content).forEach { m ->
+            WorkspaceToolHelpers.importSpecifierRegex.findAll(commentFreeCode).forEach { m ->
                 val spec = m.groupValues[1].ifBlank { m.groupValues[2] }.ifBlank { m.groupValues[3] }.trim()
                 if (spec.isBlank()) return@forEach
                 if (spec.startsWith(".") || spec.startsWith("@/")) {
@@ -549,60 +551,6 @@ object WorkspaceSelfReviewEngine {
         return listOf(stem) + tailSegments
     }
 
-    internal fun stripCodeCommentsForContractScan(source: String, isPython: Boolean = false): String {
-        val out = StringBuilder(source.length)
-        var i = 0
-        var inSingle = false
-        var inDouble = false
-        var inBacktick = false
-        var inBlockComment = false
-        while (i < source.length) {
-            val c = source[i]
-            val next = if (i + 1 < source.length) source[i + 1] else '\u0000'
-            if (inBlockComment) {
-                if (c == '*' && next == '/') {
-                    inBlockComment = false
-                    i += 2
-                } else {
-                    if (c == '\n') out.append('\n')
-                    i += 1
-                }
-                continue
-            }
-            if (inSingle || inDouble || inBacktick) {
-                out.append(c)
-                if (c == '\\' && next != '\u0000') {
-                    out.append(next)
-                    i += 2
-                    continue
-                }
-                if (inSingle && c == '\'') inSingle = false
-                else if (inDouble && c == '"') inDouble = false
-                else if (inBacktick && c == '`') inBacktick = false
-                i += 1
-                continue
-            }
-            if (!isPython && c == '/' && next == '*') {
-                inBlockComment = true
-                i += 2
-                continue
-            }
-            if (!isPython && c == '/' && next == '/') {
-                while (i < source.length && source[i] != '\n') i += 1
-                continue
-            }
-            if (isPython && c == '#') {
-                while (i < source.length && source[i] != '\n') i += 1
-                continue
-            }
-            when (c) {
-                '\'' -> inSingle = true
-                '"' -> inDouble = true
-                '`' -> inBacktick = true
-            }
-            out.append(c)
-            i += 1
-        }
-        return out.toString()
-    }
+    internal fun stripCodeCommentsForContractScan(source: String, isPython: Boolean = false): String =
+        WorkspaceToolHelpers.stripCodeCommentsPreservingLines(source, isPython = isPython)
 }

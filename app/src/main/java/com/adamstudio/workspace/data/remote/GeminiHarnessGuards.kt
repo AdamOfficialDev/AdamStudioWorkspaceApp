@@ -1,5 +1,7 @@
 package com.adamstudio.workspace.data.remote
 
+import com.adamstudio.workspace.data.model.PersistedAgentRunJournal
+import com.adamstudio.workspace.data.model.PersistedVisualBaseline
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.ceil
@@ -685,6 +687,52 @@ internal class AgentWorkingScratchpad {
         }
     }
 
+    internal data class ScratchpadSnapshot(
+        val touchedFiles: Map<String, String>,
+        val inspectedFiles: Map<String, String>,
+        val affectedQaTargets: List<String>,
+        val verificationNotes: List<String>,
+        val steeringDirectives: List<String>,
+        val lastSelfReviewScore: Int?,
+        val latestVerificationError: String?,
+        val latestBundleStats: String?,
+        val latestBrowserQaSummary: String?,
+        val scaffoldSummary: String?,
+    )
+
+    @Synchronized
+    fun exportSnapshot(): ScratchpadSnapshot = ScratchpadSnapshot(
+        touchedFiles = touchedFiles.entries.toList().takeLast(80).associate { it.key to it.value },
+        inspectedFiles = inspectedFiles.entries.toList().takeLast(80).associate { it.key to it.value },
+        affectedQaTargets = affectedQaTargets.toList().take(16),
+        verificationNotes = verificationNotes.toList().takeLast(6),
+        steeringDirectives = steeringDirectives.toList().takeLast(6),
+        lastSelfReviewScore = lastSelfReviewScore,
+        latestVerificationError = latestVerificationError,
+        latestBundleStats = latestBundleStats,
+        latestBrowserQaSummary = latestBrowserQaSummary,
+        scaffoldSummary = scaffoldSummary,
+    )
+
+    @Synchronized
+    fun hydrateFromJournal(journal: PersistedAgentRunJournal) {
+        touchedFiles.clear()
+        journal.touchedFiles.entries.toList().takeLast(80).forEach { (k, v) -> touchedFiles[k] = v }
+        inspectedFiles.clear()
+        journal.inspectedFiles.entries.toList().takeLast(80).forEach { (k, v) -> inspectedFiles[k] = v }
+        affectedQaTargets.clear()
+        journal.affectedQaTargets.take(16).forEach { affectedQaTargets.add(it) }
+        verificationNotes.clear()
+        journal.verificationNotes.takeLast(6).forEach { verificationNotes.addLast(it) }
+        steeringDirectives.clear()
+        journal.steeringDirectives.takeLast(6).forEach { steeringDirectives.add(it) }
+        lastSelfReviewScore = journal.lastSelfReviewScore
+        latestVerificationError = journal.latestVerificationError
+        latestBundleStats = journal.latestBundleStats
+        latestBrowserQaSummary = journal.latestBrowserQaSummary
+        scaffoldSummary = journal.scaffoldSummary
+    }
+
     @Synchronized
     fun recordToolOutcome(
         toolName: String,
@@ -1029,6 +1077,110 @@ internal class BehavioralVerificationTracker(
     private val touchedUiPathsInRun = LinkedHashSet<String>()
     private val _softVisualPolishNotesInRun = mutableListOf<String>()
     val softVisualPolishNotesInRun: List<String> get() = _softVisualPolishNotesInRun.toList()
+
+    fun hydrateFromJournal(journal: PersistedAgentRunJournal) {
+        wroteFilesInRun = journal.wroteFilesInRun
+        wroteUiFilesInRun = journal.wroteUiFilesInRun
+        wroteInteractiveCodeInRun = journal.wroteInteractiveCodeInRun
+        staticOrBuildVerified = journal.staticOrBuildVerified
+        vmBuildPassedInRun = journal.vmBuildPassedInRun
+        selfReviewRunInRun = journal.selfReviewRunInRun
+        hasSelfReviewBlockers = journal.hasSelfReviewBlockers
+        testPassedInRun = journal.testPassedInRun
+        e2eFailedInRun = journal.e2eFailedInRun
+        e2ePassedInRun = journal.e2ePassedInRun
+        browserQaPassedInRun = journal.browserQaPassedInRun
+        screenshotCapturedInRun = journal.screenshotCapturedInRun
+        visualIssuesPendingInRun = journal.visualIssuesPendingInRun
+        hasCriticalVisualBlockerInRun = journal.hasCriticalVisualBlockerInRun
+        customUiWriteBatchCount = journal.customUiWriteBatchCount
+        requiresMandatoryVisualScreenshot = journal.requiresMandatoryVisualScreenshot
+        touchedUiPathsInRun.clear()
+        touchedUiPathsInRun.addAll(journal.touchedUiPathsInRun.take(64))
+        _softVisualPolishNotesInRun.clear()
+        _softVisualPolishNotesInRun.addAll(journal.softVisualPolishNotesInRun.take(24))
+        beforeVisualBaseline = journal.beforeVisualBaseline?.let { b ->
+            VisualCaptureIssueSnapshot(
+                wcagContrastIssueCount = b.wcagContrastIssueCount,
+                clippedElementCount = b.clippedElementCount,
+                placeholderTextCount = b.placeholderTextCount,
+                unloadedFontCount = b.unloadedFontCount,
+                deadControlCount = b.deadControlCount,
+                emptySvgCount = b.emptySvgCount,
+                rawHtmlControlCount = b.rawHtmlControlCount,
+                missingCustomScrollbarCount = b.missingCustomScrollbarCount,
+                distortedImageCount = b.distortedImageCount,
+                smallTapTargetCount = b.smallTapTargetCount,
+                overlapIssueCount = b.overlapIssueCount,
+                gradientCount = b.gradientCount,
+                garishGradientCount = b.garishGradientCount,
+                stuckHiddenCount = b.stuckHiddenCount,
+                captureCount = b.captureCount,
+            )
+        }
+    }
+
+    fun buildJournalSnapshot(
+        lastCompletedRound: Int,
+        verifyGateRetries: Int,
+        lastVerifyFailureHint: String?,
+        scratchpad: AgentWorkingScratchpad,
+    ): PersistedAgentRunJournal {
+        val sp = scratchpad.exportSnapshot()
+        return PersistedAgentRunJournal(
+            lastCompletedRound = lastCompletedRound,
+            verifyGateRetries = verifyGateRetries,
+            lastVerifyFailureHint = lastVerifyFailureHint,
+            touchedFiles = sp.touchedFiles,
+            inspectedFiles = sp.inspectedFiles,
+            affectedQaTargets = sp.affectedQaTargets,
+            verificationNotes = sp.verificationNotes,
+            steeringDirectives = sp.steeringDirectives,
+            lastSelfReviewScore = sp.lastSelfReviewScore,
+            latestVerificationError = sp.latestVerificationError,
+            latestBundleStats = sp.latestBundleStats,
+            latestBrowserQaSummary = sp.latestBrowserQaSummary,
+            scaffoldSummary = sp.scaffoldSummary,
+            wroteFilesInRun = wroteFilesInRun,
+            wroteUiFilesInRun = wroteUiFilesInRun,
+            wroteInteractiveCodeInRun = wroteInteractiveCodeInRun,
+            staticOrBuildVerified = staticOrBuildVerified,
+            vmBuildPassedInRun = vmBuildPassedInRun,
+            selfReviewRunInRun = selfReviewRunInRun,
+            hasSelfReviewBlockers = hasSelfReviewBlockers,
+            testPassedInRun = testPassedInRun,
+            e2eFailedInRun = e2eFailedInRun,
+            e2ePassedInRun = e2ePassedInRun,
+            browserQaPassedInRun = browserQaPassedInRun,
+            screenshotCapturedInRun = screenshotCapturedInRun,
+            visualIssuesPendingInRun = visualIssuesPendingInRun,
+            hasCriticalVisualBlockerInRun = hasCriticalVisualBlockerInRun,
+            customUiWriteBatchCount = customUiWriteBatchCount,
+            requiresMandatoryVisualScreenshot = requiresMandatoryVisualScreenshot,
+            touchedUiPathsInRun = touchedUiPathsInRun.toList().take(64),
+            softVisualPolishNotesInRun = _softVisualPolishNotesInRun.toList().take(24),
+            beforeVisualBaseline = beforeVisualBaseline?.let { b ->
+                PersistedVisualBaseline(
+                    wcagContrastIssueCount = b.wcagContrastIssueCount,
+                    clippedElementCount = b.clippedElementCount,
+                    placeholderTextCount = b.placeholderTextCount,
+                    unloadedFontCount = b.unloadedFontCount,
+                    deadControlCount = b.deadControlCount,
+                    emptySvgCount = b.emptySvgCount,
+                    rawHtmlControlCount = b.rawHtmlControlCount,
+                    missingCustomScrollbarCount = b.missingCustomScrollbarCount,
+                    distortedImageCount = b.distortedImageCount,
+                    smallTapTargetCount = b.smallTapTargetCount,
+                    overlapIssueCount = b.overlapIssueCount,
+                    gradientCount = b.gradientCount,
+                    garishGradientCount = b.garishGradientCount,
+                    stuckHiddenCount = b.stuckHiddenCount,
+                    captureCount = b.captureCount,
+                )
+            },
+            updatedAt = System.currentTimeMillis(),
+        )
+    }
 
     private val uiFileRegex = Regex("""\.(tsx|jsx|html|css|scss|vue|svelte)$""", RegexOption.IGNORE_CASE)
     private val interactiveContentRegex = Regex(

@@ -312,6 +312,8 @@ internal suspend fun GeminiEngine.locateCodeUnified(
     return true to out
 }
 
+private val astEligibleFileRegex = Regex("""\.(tsx?|jsx?|mts|cts|mjs|cjs|py)$""", RegexOption.IGNORE_CASE)
+
 internal suspend fun GeminiEngine.outlineFileUnified(
     rawPath: String,
     query: String,
@@ -321,12 +323,43 @@ internal suspend fun GeminiEngine.outlineFileUnified(
     settings: AppSettings,
 ): Pair<Boolean, JSONObject> {
     val p = WorkspaceEngine.normalizeWorkspacePath(rawPath)
+    val isAttachment = rawPath.trim() in attachmentFiles || p in attachmentFiles
     val localText = ws.files[p]?.content
         ?: attachmentFiles[rawPath.trim()]
         ?: attachmentFiles[p]
+    val localLineCount = localText?.let { it.count { ch -> ch == '\n' } + 1 }
+    val sbId = ws.daytonaSandboxId
+
+    if (!isAttachment && ws.vmBacked && !sbId.isNullOrBlank() && settings.daytonaApiKey.isNotBlank() && astEligibleFileRegex.containsMatchIn(p)) {
+        val vmAstRes = daytonaClient.outlineFileInSandbox(
+            sandboxId = sbId,
+            filePath = p,
+            query = query,
+            apiKey = settings.daytonaApiKey,
+            apiUrl = settings.daytonaApiUrl,
+        )
+        vmAstRes.getOrNull()?.let { rawJson ->
+            runCatching {
+                val obj = JSONObject(rawJson)
+                val eng = obj.optString("engine")
+                val totalLines = obj.optInt("totalLines", 0)
+                val lineMatch = localLineCount == null || totalLines == localLineCount
+                if (obj.optBoolean("ok", false) && (eng == "typescript-ast" || eng == "python-ast") && lineMatch) {
+                    val syms = obj.optJSONArray("symbols") ?: JSONArray()
+                    return true to JSONObject()
+                        .put("path", p)
+                        .put("engine", eng)
+                        .put("totalLines", totalLines)
+                        .put("symbols", syms)
+                        .put("summary", "${syms.length()} simbol AST ($totalLines baris)")
+                }
+            }
+        }
+    }
+
     if (localText != null) {
         val symbols = WorkspaceToolHelpers.extractFileOutline(localText, query)
-        val totalLines = localText.count { it == '\n' } + 1
+        val totalLines = localLineCount ?: (localText.count { it == '\n' } + 1)
         return true to JSONObject()
             .put("path", p.ifBlank { rawPath })
             .put("totalLines", totalLines)
@@ -334,7 +367,6 @@ internal suspend fun GeminiEngine.outlineFileUnified(
             .put("summary", "${symbols.size} simbol ($totalLines baris)")
     }
 
-    val sbId = ws.daytonaSandboxId
     if (!sbId.isNullOrBlank() && settings.daytonaApiKey.isNotBlank()) {
         val vmRes = daytonaClient.outlineFileInSandbox(
             sandboxId = sbId,
@@ -503,9 +535,35 @@ internal suspend fun GeminiEngine.readSymbolUnified(
         return false to JSONObject().put("error", "Parameter 'path' dan 'symbolName' wajib diisi.")
     }
 
+    val isAttachment = rawPath.trim() in attachmentFiles || p in attachmentFiles
     val localText = ws.files[p]?.content
         ?: attachmentFiles[rawPath.trim()]
         ?: attachmentFiles[p]
+    val localLineCount = localText?.let { it.count { ch -> ch == '\n' } + 1 }
+    val sbId = ws.daytonaSandboxId
+
+    if (!isAttachment && ws.vmBacked && !sbId.isNullOrBlank() && settings.daytonaApiKey.isNotBlank() && astEligibleFileRegex.containsMatchIn(p)) {
+        val vmAstRes = daytonaClient.readSymbolInSandbox(
+            sandboxId = sbId,
+            filePath = p,
+            symbolName = q,
+            contextLines = contextLines,
+            apiKey = settings.daytonaApiKey,
+            apiUrl = settings.daytonaApiUrl,
+        )
+        vmAstRes.getOrNull()?.let { rawJson ->
+            runCatching {
+                val obj = JSONObject(rawJson)
+                val eng = obj.optString("engine")
+                val totalLines = obj.optInt("totalLines", 0)
+                val lineMatch = localLineCount == null || totalLines == localLineCount
+                if (obj.optBoolean("ok", false) && (eng == "typescript-ast" || eng == "python-ast") && lineMatch) {
+                    obj.put("summary", "${obj.optString("symbol")} di $p (L${obj.optInt("symbolStartLine")}-L${obj.optInt("symbolEndLine")}/$totalLines)")
+                    return true to obj
+                }
+            }
+        }
+    }
 
     if (localText != null) {
         val symRes = WorkspaceToolHelpers.readSymbolSlice(p, localText, q, contextLines)
@@ -532,8 +590,6 @@ internal suspend fun GeminiEngine.readSymbolUnified(
         if (symRes.importsHeader.isNotBlank()) out.put("importsHeader", symRes.importsHeader)
         return true to out
     }
-
-    val sbId = ws.daytonaSandboxId
     if (!sbId.isNullOrBlank() && settings.daytonaApiKey.isNotBlank()) {
         val vmRes = daytonaClient.readSymbolInSandbox(
             sandboxId = sbId,
@@ -697,10 +753,11 @@ internal suspend fun GeminiEngine.traceFeatureUnified(
     }
 
     var vmExtraNodes = 0
+    var vmAstEngine: String? = null
     val vmNodePathsForBundle = mutableListOf<String>()
     val sbId = ws.daytonaSandboxId
     if (!sbId.isNullOrBlank() && settings.daytonaApiKey.isNotBlank() &&
-        (ws.vmFileTree.size > ws.files.size || localTrace.nodes.isEmpty())
+        (ws.vmBacked || ws.vmFileTree.size > ws.files.size || localTrace.nodes.isEmpty())
     ) {
         daytonaClient.traceFeatureInSandbox(
             sandboxId = sbId,
@@ -712,6 +769,9 @@ internal suspend fun GeminiEngine.traceFeatureUnified(
         ).onSuccess { raw ->
             runCatching {
                 val vmObj = JSONObject(raw)
+                val eng = vmObj.optString("engine")
+                val isAstEngine = eng == "typescript-ast" || eng == "python-ast"
+                if (isAstEngine) vmAstEngine = eng
                 vmObj.optJSONArray("entryFiles")?.let { efArr ->
                     for (i in 0 until efArr.length()) {
                         efArr.optString(i).trim().takeIf { it.isNotBlank() }?.let { entryFilesSet.add(it) }
@@ -722,7 +782,11 @@ internal suspend fun GeminiEngine.traceFeatureUnified(
                         alArr.optString(i).trim().takeIf { it.isNotBlank() }?.let { mergedApiLinks.add(it) }
                     }
                 }
-                val existingPaths = (0 until nodesArr.length()).mapNotNull { nodesArr.optJSONObject(it)?.optString("path") }.toMutableSet()
+                val pathToIdx = HashMap<String, Int>()
+                for (i in 0 until nodesArr.length()) {
+                    val np = WorkspaceEngine.normalizeWorkspacePath(nodesArr.optJSONObject(i)?.optString("path").orEmpty())
+                    if (np.isNotBlank()) pathToIdx[np] = i
+                }
                 val vmNodes = vmObj.optJSONArray("nodes") ?: JSONArray()
                 for (i in 0 until vmNodes.length()) {
                     val vn = vmNodes.optJSONObject(i) ?: continue
@@ -734,7 +798,18 @@ internal suspend fun GeminiEngine.traceFeatureUnified(
                     }
                     if (vp.isNotBlank()) {
                         vmNodePathsForBundle.add(vp)
-                        if (existingPaths.add(vp) && nodesArr.length() < 24) {
+                        val existingIdx = pathToIdx[vp]
+                        if (existingIdx != null && isAstEngine) {
+                            val curNode = nodesArr.optJSONObject(existingIdx)
+                            if (curNode != null) {
+                                vn.optJSONArray("symbols")?.takeIf { it.length() > 0 }?.let { curNode.put("symbols", it) }
+                                vn.optJSONArray("imports")?.let { curNode.put("imports", it) }
+                                vn.optJSONArray("importedBy")?.let { curNode.put("importedBy", it) }
+                                vn.optJSONArray("apiEndpoints")?.let { curNode.put("apiEndpoints", it) }
+                                curNode.put("astBacked", true)
+                            }
+                        } else if (existingIdx == null && nodesArr.length() < 24) {
+                            pathToIdx[vp] = nodesArr.length()
                             nodesArr.put(vn)
                             vmExtraNodes += 1
                         }
@@ -784,7 +859,9 @@ internal suspend fun GeminiEngine.traceFeatureUnified(
         .put(
             "summary",
             "Traced ${nodesArr.length()} file terkait (${bundledArr.length()} dibundle kontennya" +
-                (if (vmExtraNodes > 0) ", +$vmExtraNodes dari VM" else "") + ")",
+                (if (vmExtraNodes > 0) ", +$vmExtraNodes dari VM" else "") +
+                (if (vmAstEngine != null) ", $vmAstEngine" else "") + ")",
         )
+    if (vmAstEngine != null) out.put("engine", vmAstEngine)
     return true to out
 }
