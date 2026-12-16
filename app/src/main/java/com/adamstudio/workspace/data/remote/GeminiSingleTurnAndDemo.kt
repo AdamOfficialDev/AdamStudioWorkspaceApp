@@ -309,7 +309,16 @@ internal suspend fun GeminiEngine.generateRasterImageImpl(
     for (m in imageModels) {
         val candidates = keyPoolManager.buildOrderedCandidates(keys, targetModel = m)
         val endpoint = "$baseUrl/v1beta/models/${URLEncoder.encode(m, "UTF-8")}:generateContent"
+        val isLegacy20Image = m.contains("2.0-flash", ignoreCase = true)
         for (cand in candidates.take(2)) {
+            val genCfg = JSONObject()
+            if (isLegacy20Image) {
+                genCfg.put("responseModalities", JSONArray().put("TEXT").put("IMAGE"))
+            } else {
+                genCfg
+                    .put("responseModalities", JSONArray().put("IMAGE"))
+                    .put("imageConfig", JSONObject().put("aspectRatio", aspectRatio.ifBlank { "16:9" }))
+            }
             val payload = JSONObject()
                 .put(
                     "contents",
@@ -319,12 +328,7 @@ internal suspend fun GeminiEngine.generateRasterImageImpl(
                             .put("parts", JSONArray().put(JSONObject().put("text", prompt))),
                     ),
                 )
-                .put(
-                    "generationConfig",
-                    JSONObject()
-                        .put("responseModalities", JSONArray().put("IMAGE"))
-                        .put("imageConfig", JSONObject().put("aspectRatio", aspectRatio.ifBlank { "16:9" })),
-                )
+                .put("generationConfig", genCfg)
                 .toString()
             val req = Request.Builder()
                 .url(endpoint)

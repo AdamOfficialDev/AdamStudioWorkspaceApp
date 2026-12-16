@@ -10,7 +10,7 @@
 
 ---
 
-**Adam Studio Workspace** adalah aplikasi Android native berarsitektur **MVVM + Clean Modular Domain** untuk pengembangan perangkat lunak berbasis AI secara end-to-end langsung dari perangkat Android. Aplikasi ini menggabungkan **Direct Gemini SSE Streaming Engine** dengan rotasi multi-API key, **Emergent E1 Autonomous App Builder**, **Sora Multi-File Code Editor** dengan **Offline React/HTML Live Compiler**, **Daytona Cloud Sandbox VM Proxy**, **GitHub Repository Connector &amp; Smart Push**, serta **Interactive Artifact Studio Canvas** lengkap dengan *Visual Element Targeter*.
+**Adam Studio Workspace** adalah aplikasi Android native berarsitektur **MVVM + Clean Modular Domain** untuk pengembangan perangkat lunak berbasis AI secara end-to-end langsung dari perangkat Android. Aplikasi ini menggabungkan **Direct Gemini SSE Streaming Engine** dengan rotasi multi-API key, **Emergent E1 Autonomous App Builder**, **Sora Multi-File Code Editor** dengan **Static HTML/CSS/JS Offline Preview**, **Daytona Cloud Sandbox VM Proxy** (live compiler &amp; hosting untuk React/Vite/Next.js/full-stack), **GitHub Repository Connector &amp; Smart Push**, serta **Interactive Artifact Studio Canvas** lengkap dengan *Visual Element Targeter*.
 
 > **Zero `.env` Setup:** Seluruh kredensial API, endpoint override, preferensi model, memori konteks, dan konfigurasi tema dikelola langsung dari **in-app Settings UI** dan disimpan terenkripsi menggunakan **Google Tink AES-256-GCM (Android Keystore)** tanpa membutuhkan file `.env` atau konfigurasi build-time eksternal.
 
@@ -45,7 +45,7 @@
   - **Live Plan Tracker**: Kartu `EmergentPlanCard` memantau status setiap task (`pending`, `in_progress`, `completed`, `failed`) dan status build (`planning`, `building`, `verifying`, `ready`, `error`).
   - **Code Intelligence &amp; Diff Tracing**: Tool agent mencakup `code_locate`, `code_outline`, `code_read_lines`, `workspace_init_project`, `workspace_list_files`, `workspace_search`, `workspace_read_file`, `workspace_read_files`, `workspace_file_outline`, `workspace_write_file`, `workspace_patch_file`, `workspace_delete_file`, dan `workspace_verify_project`.
 - **Sora Code Editor + TextMate Grammars**: Editor kode native berbasis **Rosemoe Sora Editor** lengkap dengan pewarnaan sintaks TextMate (`adam_obsidian.json`) untuk Kotlin, TypeScript/TSX, Python, HTML, CSS, JSON, Markdown, dan Shell.
-- **Offline HTML/React Live Compiler (`WorkspaceHtmlCompiler`)**: Mengompilasi workspace multi-file React/TSX/Tailwind/HTML/CSS menjadi bundel HTML siap eksekusi di dalam Android `WebView` sandbox tanpa server eksternal.
+- **Cloud Live Preview &amp; Static Offline Preview (`WorkspacePreviewTab`)**: Menjalankan proyek React/Vite/Next.js/full-stack secara penuh melalui **Daytona Cloud VM**, dilengkapi fallback preview offline di Android `WebView` untuk proyek statis HTML/CSS/JS/SVG/gambar lokal tanpa server eksternal.
 - **Ekspor &amp; Manajemen File**: Jelajah tree file, buat/rename/hapus file, lihat unified diff, ekspor proyek menjadi arsip `.zip`, dan jalankan **Auto-Fix AI** bila ada error build atau runtime.
 
 ### 3. Daytona Cloud VM Sandbox &amp; Fleet Control
@@ -113,7 +113,7 @@ Aplikasi menerapkan arsitektur **MVVM** dengan pemisahan layer **UI (Compose)**,
 +---------------------------------------+   +---------------------------------------+
 |          DOMAIN ENGINES               |   |            DATA LAYER                 |
 |  - WorkspaceEngine & TemplateScaffolder|  |  Local:                               |
-|  - WorkspaceHtmlCompiler (WebView)    |   |   - StudioDatabase (Room + External   |
+|  - WebAssetGenerator & SelfReview     |   |   - StudioDatabase (Room + External   |
 |  - WorkspaceGitEngine (JGit + Diff)   |   |     Payload Offloading >= 180KB)      |
 |  - ContextAndImporterEngine           |   |   - SettingsStore (DataStore Prefs)   |
 |  - ArtifactEngine & TokenAndFormat    |   |   - SecretVault (Tink AES-256-GCM)    |
@@ -223,7 +223,7 @@ Seluruh versi library dikelola melalui Version Catalog (`gradle/libs.versions.to
 │       │       │   ├── TokenAndFormatUtils.kt    # Estimator token, URL normalizer, Myers diff & filter helpers
 │       │       │   ├── WorkspaceEngine.kt        # Operasi CRUD VirtualWorkspace & sinkronisasi path
 │       │       │   ├── WorkspaceTemplateScaffolder.kt # Generator template React/Vite/Tailwind runnable
-│       │       │   ├── WorkspaceHtmlCompiler.kt  # Compiler multi-file offline ke HTML WebView bundle
+│       │       │   ├── WebAssetGenerator.kt      # Generator aset SVG adaptif & visual fallback
 │       │       │   ├── WorkspaceToolHelpers.kt   # Verifier proyek & helper pencarian workspace
 │       │       │   └── WorkspaceGitEngine.kt     # Local JGit snapshot commit, history & unified diff
 │       │       ├── service/

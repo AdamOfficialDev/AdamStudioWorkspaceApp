@@ -254,6 +254,25 @@ object WebAssetGenerator {
         }
     }
 
+    private fun isLightHex(hex: String): Boolean {
+        val clean = hex.trim().removePrefix("#")
+        val (r, g, b) = when (clean.length) {
+            3 -> Triple(
+                clean.substring(0, 1).repeat(2).toIntOrNull(16) ?: return false,
+                clean.substring(1, 2).repeat(2).toIntOrNull(16) ?: return false,
+                clean.substring(2, 3).repeat(2).toIntOrNull(16) ?: return false,
+            )
+            6, 8 -> Triple(
+                clean.substring(0, 2).toIntOrNull(16) ?: return false,
+                clean.substring(2, 4).toIntOrNull(16) ?: return false,
+                clean.substring(4, 6).toIntOrNull(16) ?: return false,
+            )
+            else -> return false
+        }
+        val lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0
+        return lum > 0.52
+    }
+
     private fun buildHeroOrIllustrationSvg(
         w: Int,
         h: Int,
@@ -267,9 +286,17 @@ object WebAssetGenerator {
         allowGradients: Boolean,
     ): String {
         val motif = pickHeroMotif(prompt, seed)
+        val isLight = isLightHex(bg)
+        val cardBg = if (isLight) "#FFFFFF" else "#0F172A"
+        val cardBgAlt = if (isLight) "#F1F5F9" else "#1E293B"
+        val inkStrong = if (isLight) "#0F172A" else "#F8FAFC"
+        val inkSoft = if (isLight) "#334155" else "#E2E8F0"
+        val inkMuted = if (isLight) "#64748B" else "#94A3B8"
+        val frameStroke = if (isLight) "#0F172A" else "#FFFFFF"
+        val frameStrokeOp = if (isLight) "0.10" else "0.14"
         val defs = buildString {
             appendLine("""    <pattern id="${uid}_dots" width="28" height="28" patternUnits="userSpaceOnUse">""")
-            appendLine("""      <circle cx="2" cy="2" r="1.2" fill="#94A3B8" fill-opacity="0.18" />""")
+            appendLine("""      <circle cx="2" cy="2" r="1.2" fill="$inkMuted" fill-opacity="${if (isLight) "0.22" else "0.18"}" />""")
             appendLine("""    </pattern>""")
             if (allowGradients) {
                 appendLine("""    <linearGradient id="${uid}_accent" x1="0%" y1="0%" x2="100%" y2="100%">""")
@@ -277,7 +304,7 @@ object WebAssetGenerator {
                 appendLine("""      <stop offset="100%" stop-color="$c2" />""")
                 appendLine("""    </linearGradient>""")
                 appendLine("""    <radialGradient id="${uid}_orb" cx="50%" cy="50%" r="50%">""")
-                appendLine("""      <stop offset="0%" stop-color="$c1" stop-opacity="0.28" />""")
+                appendLine("""      <stop offset="0%" stop-color="$c1" stop-opacity="${if (isLight) "0.18" else "0.28"}" />""")
                 appendLine("""      <stop offset="100%" stop-color="$c1" stop-opacity="0" />""")
                 appendLine("""    </radialGradient>""")
             }
@@ -290,19 +317,19 @@ object WebAssetGenerator {
   <circle cx="${(w * 0.78).toInt()}" cy="${(h * 0.28).toInt()}" r="${(h * 0.34).toInt()}" fill="$orbFill" fill-opacity="$orbOpacity" />
   <circle cx="${(w * 0.22).toInt()}" cy="${(h * 0.76).toInt()}" r="${(h * 0.24).toInt()}" fill="$c2" fill-opacity="0.12" />
   <g transform="translate(${(w * 0.08).toInt()}, ${(h * 0.14).toInt()})">
-    <rect x="0" y="0" width="${(w * 0.52).toInt()}" height="${(h * 0.72).toInt()}" rx="22" fill="#0F172A" fill-opacity="0.90" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.5" />
-    <rect x="28" y="28" width="96" height="12" rx="6" fill="#94A3B8" fill-opacity="0.38" />
+    <rect x="0" y="0" width="${(w * 0.52).toInt()}" height="${(h * 0.72).toInt()}" rx="22" fill="$cardBg" fill-opacity="0.94" stroke="$frameStroke" stroke-opacity="$frameStrokeOp" stroke-width="1.5" />
+    <rect x="28" y="28" width="96" height="12" rx="6" fill="$inkMuted" fill-opacity="0.38" />
     <rect x="28" y="54" width="${(w * 0.24).toInt()}" height="26" rx="10" fill="$accentFill" />
     <path d="M 28 ${(h * 0.52).toInt()} L ${(w * 0.12).toInt()} ${(h * 0.44).toInt()} L ${(w * 0.22).toInt()} ${(h * 0.48).toInt()} L ${(w * 0.34).toInt()} ${(h * 0.30).toInt()} L ${(w * 0.46).toInt()} ${(h * 0.35).toInt()}" fill="none" stroke="$accentFill" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" />
     <circle cx="${(w * 0.34).toInt()}" cy="${(h * 0.30).toInt()}" r="6" fill="$c2" />
-    <rect x="${(w * 0.55).toInt()}" y="0" width="${(w * 0.29).toInt()}" height="${(h * 0.34).toInt()}" rx="20" fill="#1E293B" stroke="$c1" stroke-opacity="0.45" stroke-width="1.5" />
+    <rect x="${(w * 0.55).toInt()}" y="0" width="${(w * 0.29).toInt()}" height="${(h * 0.34).toInt()}" rx="20" fill="$cardBgAlt" stroke="$c1" stroke-opacity="0.45" stroke-width="1.5" />
     <rect x="${(w * 0.58).toInt()}" y="28" width="44" height="28" rx="8" fill="$c1" fill-opacity="0.85" />
-    <rect x="${(w * 0.58).toInt()}" y="74" width="${(w * 0.18).toInt()}" height="10" rx="5" fill="#F8FAFC" fill-opacity="0.72" />
-    <rect x="${(w * 0.55).toInt()}" y="${(h * 0.38).toInt()}" width="${(w * 0.29).toInt()}" height="${(h * 0.34).toInt()}" rx="20" fill="#0F172A" fill-opacity="0.9" stroke="$c2" stroke-opacity="0.4" stroke-width="1.5" />
+    <rect x="${(w * 0.58).toInt()}" y="74" width="${(w * 0.18).toInt()}" height="10" rx="5" fill="$inkStrong" fill-opacity="0.72" />
+    <rect x="${(w * 0.55).toInt()}" y="${(h * 0.38).toInt()}" width="${(w * 0.29).toInt()}" height="${(h * 0.34).toInt()}" rx="20" fill="$cardBg" fill-opacity="0.94" stroke="$c2" stroke-opacity="0.4" stroke-width="1.5" />
     <circle cx="${(w * 0.62).toInt()}" cy="${(h * 0.55).toInt()}" r="22" fill="$c2" fill-opacity="0.22" stroke="$c2" stroke-width="2" />
     <path d="M ${(w * 0.61).toInt()} ${(h * 0.55).toInt()} l 6 6 l 12 -14" fill="none" stroke="$c2" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
-    <rect x="${(w * 0.68).toInt()}" y="${(h * 0.49).toInt()}" width="${(w * 0.12).toInt()}" height="10" rx="5" fill="#F8FAFC" fill-opacity="0.82" />
-    <rect x="${(w * 0.68).toInt()}" y="${(h * 0.56).toInt()}" width="${(w * 0.09).toInt()}" height="8" rx="4" fill="#94A3B8" fill-opacity="0.45" />
+    <rect x="${(w * 0.68).toInt()}" y="${(h * 0.49).toInt()}" width="${(w * 0.12).toInt()}" height="10" rx="5" fill="$inkStrong" fill-opacity="0.82" />
+    <rect x="${(w * 0.68).toInt()}" y="${(h * 0.56).toInt()}" width="${(w * 0.09).toInt()}" height="8" rx="4" fill="$inkMuted" fill-opacity="0.45" />
   </g>
 """.trimIndent()
             "saas_workflow" -> """
@@ -312,53 +339,53 @@ object WebAssetGenerator {
     <path d="M ${(w * 0.26).toInt()} ${(h * 0.68).toInt()} C ${(w * 0.38).toInt()} ${(h * 0.68).toInt()}, ${(w * 0.38).toInt()} ${(h * 0.50).toInt()}, ${(w * 0.48).toInt()} ${(h * 0.50).toInt()}" />
     <path d="M ${(w * 0.62).toInt()} ${(h * 0.50).toInt()} L ${(w * 0.74).toInt()} ${(h * 0.50).toInt()}" stroke="$c2" />
   </g>
-  <rect x="${(w * 0.08).toInt()}" y="${(h * 0.20).toInt()}" width="${(w * 0.20).toInt()}" height="${(h * 0.24).toInt()}" rx="16" fill="#0F172A" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="1.5" />
+  <rect x="${(w * 0.08).toInt()}" y="${(h * 0.20).toInt()}" width="${(w * 0.20).toInt()}" height="${(h * 0.24).toInt()}" rx="16" fill="$cardBg" stroke="$frameStroke" stroke-opacity="$frameStrokeOp" stroke-width="1.5" />
   <rect x="${(w * 0.11).toInt()}" y="${(h * 0.26).toInt()}" width="36" height="10" rx="5" fill="$c1" />
-  <rect x="${(w * 0.11).toInt()}" y="${(h * 0.33).toInt()}" width="${(w * 0.12).toInt()}" height="8" rx="4" fill="#94A3B8" fill-opacity="0.5" />
-  <rect x="${(w * 0.08).toInt()}" y="${(h * 0.56).toInt()}" width="${(w * 0.20).toInt()}" height="${(h * 0.24).toInt()}" rx="16" fill="#0F172A" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="1.5" />
+  <rect x="${(w * 0.11).toInt()}" y="${(h * 0.33).toInt()}" width="${(w * 0.12).toInt()}" height="8" rx="4" fill="$inkMuted" fill-opacity="0.5" />
+  <rect x="${(w * 0.08).toInt()}" y="${(h * 0.56).toInt()}" width="${(w * 0.20).toInt()}" height="${(h * 0.24).toInt()}" rx="16" fill="$cardBg" stroke="$frameStroke" stroke-opacity="$frameStrokeOp" stroke-width="1.5" />
   <rect x="${(w * 0.11).toInt()}" y="${(h * 0.62).toInt()}" width="36" height="10" rx="5" fill="$c2" />
-  <rect x="${(w * 0.11).toInt()}" y="${(h * 0.69).toInt()}" width="${(w * 0.12).toInt()}" height="8" rx="4" fill="#94A3B8" fill-opacity="0.5" />
-  <rect x="${(w * 0.46).toInt()}" y="${(h * 0.34).toInt()}" width="${(w * 0.18).toInt()}" height="${(h * 0.32).toInt()}" rx="20" fill="#1E293B" stroke="$c1" stroke-width="2" />
+  <rect x="${(w * 0.11).toInt()}" y="${(h * 0.69).toInt()}" width="${(w * 0.12).toInt()}" height="8" rx="4" fill="$inkMuted" fill-opacity="0.5" />
+  <rect x="${(w * 0.46).toInt()}" y="${(h * 0.34).toInt()}" width="${(w * 0.18).toInt()}" height="${(h * 0.32).toInt()}" rx="20" fill="$cardBgAlt" stroke="$c1" stroke-width="2" />
   <circle cx="${(w * 0.55).toInt()}" cy="${(h * 0.47).toInt()}" r="22" fill="$accentFill" />
-  <rect x="${(w * 0.49).toInt()}" y="${(h * 0.58).toInt()}" width="${(w * 0.12).toInt()}" height="9" rx="4.5" fill="#F8FAFC" fill-opacity="0.86" />
-  <rect x="${(w * 0.72).toInt()}" y="${(h * 0.26).toInt()}" width="${(w * 0.20).toInt()}" height="${(h * 0.48).toInt()}" rx="18" fill="#0F172A" stroke="$c2" stroke-opacity="0.5" stroke-width="1.5" />
+  <rect x="${(w * 0.49).toInt()}" y="${(h * 0.58).toInt()}" width="${(w * 0.12).toInt()}" height="9" rx="4.5" fill="$inkStrong" fill-opacity="0.86" />
+  <rect x="${(w * 0.72).toInt()}" y="${(h * 0.26).toInt()}" width="${(w * 0.20).toInt()}" height="${(h * 0.48).toInt()}" rx="18" fill="$cardBg" stroke="$c2" stroke-opacity="0.5" stroke-width="1.5" />
   <rect x="${(w * 0.75).toInt()}" y="${(h * 0.34).toInt()}" width="${(w * 0.12).toInt()}" height="12" rx="6" fill="$c2" />
-  <rect x="${(w * 0.75).toInt()}" y="${(h * 0.44).toInt()}" width="${(w * 0.14).toInt()}" height="10" rx="5" fill="#E2E8F0" fill-opacity="0.7" />
-  <rect x="${(w * 0.75).toInt()}" y="${(h * 0.52).toInt()}" width="${(w * 0.10).toInt()}" height="10" rx="5" fill="#94A3B8" fill-opacity="0.45" />
+  <rect x="${(w * 0.75).toInt()}" y="${(h * 0.44).toInt()}" width="${(w * 0.14).toInt()}" height="10" rx="5" fill="$inkSoft" fill-opacity="0.7" />
+  <rect x="${(w * 0.75).toInt()}" y="${(h * 0.52).toInt()}" width="${(w * 0.10).toInt()}" height="10" rx="5" fill="$inkMuted" fill-opacity="0.45" />
 """.trimIndent()
             "commerce" -> """
   <circle cx="${(w * 0.74).toInt()}" cy="${(h * 0.38).toInt()}" r="${(h * 0.35).toInt()}" fill="$orbFill" fill-opacity="$orbOpacity" />
   <g transform="translate(${(w * 0.10).toInt()}, ${(h * 0.14).toInt()})">
-    <rect x="0" y="0" width="${(w * 0.46).toInt()}" height="${(h * 0.72).toInt()}" rx="24" fill="#0F172A" fill-opacity="0.92" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.5" />
-    <rect x="24" y="24" width="${(w * 0.40).toInt()}" height="${(h * 0.38).toInt()}" rx="18" fill="#1E293B" />
+    <rect x="0" y="0" width="${(w * 0.46).toInt()}" height="${(h * 0.72).toInt()}" rx="24" fill="$cardBg" fill-opacity="0.94" stroke="$frameStroke" stroke-opacity="$frameStrokeOp" stroke-width="1.5" />
+    <rect x="24" y="24" width="${(w * 0.40).toInt()}" height="${(h * 0.38).toInt()}" rx="18" fill="$cardBgAlt" />
     <circle cx="${(w * 0.23).toInt()}" cy="${(h * 0.24).toInt()}" r="${(h * 0.14).toInt()}" fill="$accentFill" fill-opacity="0.92" />
-    <rect x="24" y="${(h * 0.47).toInt()}" width="${(w * 0.26).toInt()}" height="14" rx="7" fill="#F8FAFC" fill-opacity="0.9" />
-    <rect x="24" y="${(h * 0.55).toInt()}" width="${(w * 0.16).toInt()}" height="10" rx="5" fill="#94A3B8" fill-opacity="0.5" />
+    <rect x="24" y="${(h * 0.47).toInt()}" width="${(w * 0.26).toInt()}" height="14" rx="7" fill="$inkStrong" fill-opacity="0.9" />
+    <rect x="24" y="${(h * 0.55).toInt()}" width="${(w * 0.16).toInt()}" height="10" rx="5" fill="$inkMuted" fill-opacity="0.5" />
     <rect x="${(w * 0.28).toInt()}" y="${(h * 0.53).toInt()}" width="${(w * 0.12).toInt()}" height="28" rx="14" fill="$c2" />
-    <rect x="${(w * 0.50).toInt()}" y="28" width="${(w * 0.30).toInt()}" height="${(h * 0.26).toInt()}" rx="18" fill="#0F172A" fill-opacity="0.88" stroke="$c1" stroke-opacity="0.45" stroke-width="1.5" />
+    <rect x="${(w * 0.50).toInt()}" y="28" width="${(w * 0.30).toInt()}" height="${(h * 0.26).toInt()}" rx="18" fill="$cardBg" fill-opacity="0.94" stroke="$c1" stroke-opacity="0.45" stroke-width="1.5" />
     <rect x="${(w * 0.53).toInt()}" y="52" width="64" height="12" rx="6" fill="$c1" />
-    <rect x="${(w * 0.53).toInt()}" y="76" width="${(w * 0.20).toInt()}" height="10" rx="5" fill="#E2E8F0" fill-opacity="0.68" />
-    <rect x="${(w * 0.50).toInt()}" y="${(h * 0.38).toInt()}" width="${(w * 0.30).toInt()}" height="${(h * 0.30).toInt()}" rx="18" fill="#0F172A" fill-opacity="0.88" stroke="$c2" stroke-opacity="0.4" stroke-width="1.5" />
+    <rect x="${(w * 0.53).toInt()}" y="76" width="${(w * 0.20).toInt()}" height="10" rx="5" fill="$inkSoft" fill-opacity="0.68" />
+    <rect x="${(w * 0.50).toInt()}" y="${(h * 0.38).toInt()}" width="${(w * 0.30).toInt()}" height="${(h * 0.30).toInt()}" rx="18" fill="$cardBg" fill-opacity="0.94" stroke="$c2" stroke-opacity="0.4" stroke-width="1.5" />
     <circle cx="${(w * 0.56).toInt()}" cy="${(h * 0.53).toInt()}" r="18" fill="$c2" fill-opacity="0.86" />
-    <rect x="${(w * 0.62).toInt()}" y="${(h * 0.48).toInt()}" width="${(w * 0.13).toInt()}" height="10" rx="5" fill="#F8FAFC" fill-opacity="0.78" />
-    <rect x="${(w * 0.62).toInt()}" y="${(h * 0.55).toInt()}" width="${(w * 0.09).toInt()}" height="8" rx="4" fill="#94A3B8" fill-opacity="0.48" />
+    <rect x="${(w * 0.62).toInt()}" y="${(h * 0.48).toInt()}" width="${(w * 0.13).toInt()}" height="10" rx="5" fill="$inkStrong" fill-opacity="0.78" />
+    <rect x="${(w * 0.62).toInt()}" y="${(h * 0.55).toInt()}" width="${(w * 0.09).toInt()}" height="8" rx="4" fill="$inkMuted" fill-opacity="0.48" />
   </g>
 """.trimIndent()
             "editorial" -> """
   <circle cx="${(w * 0.72).toInt()}" cy="${(h * 0.42).toInt()}" r="${(h * 0.34).toInt()}" fill="${if (allowGradients) "url(#${uid}_orb)" else c1}" fill-opacity="${if (allowGradients) "1" else "0.14"}" />
-  <g stroke="#94A3B8" stroke-opacity="0.22" stroke-width="1.2" fill="none">
+  <g stroke="$inkMuted" stroke-opacity="0.24" stroke-width="1.2" fill="none">
     <line x1="${(w * 0.08).toInt()}" y1="${(h * 0.18).toInt()}" x2="${(w * 0.92).toInt()}" y2="${(h * 0.18).toInt()}" />
     <line x1="${(w * 0.08).toInt()}" y1="${(h * 0.82).toInt()}" x2="${(w * 0.92).toInt()}" y2="${(h * 0.82).toInt()}" />
     <line x1="${(w * 0.48).toInt()}" y1="${(h * 0.12).toInt()}" x2="${(w * 0.48).toInt()}" y2="${(h * 0.88).toInt()}" />
   </g>
   <rect x="${(w * 0.10).toInt()}" y="${(h * 0.25).toInt()}" width="${(w * 0.32).toInt()}" height="${(h * 0.50).toInt()}" rx="140" fill="none" stroke="$c1" stroke-width="2.5" stroke-opacity="0.72" />
   <rect x="${(w * 0.16).toInt()}" y="${(h * 0.33).toInt()}" width="${(w * 0.20).toInt()}" height="${(h * 0.34).toInt()}" rx="90" fill="$accentFill" fill-opacity="0.86" />
-  <rect x="${(w * 0.54).toInt()}" y="${(h * 0.27).toInt()}" width="${(w * 0.34).toInt()}" height="18" rx="9" fill="#F8FAFC" fill-opacity="0.88" />
-  <rect x="${(w * 0.54).toInt()}" y="${(h * 0.35).toInt()}" width="${(w * 0.24).toInt()}" height="12" rx="6" fill="#94A3B8" fill-opacity="0.45" />
-  <rect x="${(w * 0.54).toInt()}" y="${(h * 0.48).toInt()}" width="${(w * 0.34).toInt()}" height="${(h * 0.26).toInt()}" rx="16" fill="#0F172A" fill-opacity="0.75" stroke="$c2" stroke-opacity="0.45" stroke-width="1.5" />
+  <rect x="${(w * 0.54).toInt()}" y="${(h * 0.27).toInt()}" width="${(w * 0.34).toInt()}" height="18" rx="9" fill="$inkStrong" fill-opacity="0.88" />
+  <rect x="${(w * 0.54).toInt()}" y="${(h * 0.35).toInt()}" width="${(w * 0.24).toInt()}" height="12" rx="6" fill="$inkMuted" fill-opacity="0.45" />
+  <rect x="${(w * 0.54).toInt()}" y="${(h * 0.48).toInt()}" width="${(w * 0.34).toInt()}" height="${(h * 0.26).toInt()}" rx="16" fill="$cardBg" fill-opacity="0.90" stroke="$c2" stroke-opacity="0.45" stroke-width="1.5" />
   <circle cx="${(w * 0.62).toInt()}" cy="${(h * 0.61).toInt()}" r="24" fill="$c2" fill-opacity="0.85" />
-  <rect x="${(w * 0.69).toInt()}" y="${(h * 0.56).toInt()}" width="${(w * 0.15).toInt()}" height="10" rx="5" fill="#E2E8F0" fill-opacity="0.7" />
-  <rect x="${(w * 0.69).toInt()}" y="${(h * 0.63).toInt()}" width="${(w * 0.10).toInt()}" height="8" rx="4" fill="#94A3B8" fill-opacity="0.45" />
+  <rect x="${(w * 0.69).toInt()}" y="${(h * 0.56).toInt()}" width="${(w * 0.15).toInt()}" height="10" rx="5" fill="$inkSoft" fill-opacity="0.7" />
+  <rect x="${(w * 0.69).toInt()}" y="${(h * 0.63).toInt()}" width="${(w * 0.10).toInt()}" height="8" rx="4" fill="$inkMuted" fill-opacity="0.45" />
 """.trimIndent()
             "organic" -> """
   <circle cx="${(w * 0.24).toInt()}" cy="${(h * 0.30).toInt()}" r="${(h * 0.30).toInt()}" fill="$c1" fill-opacity="0.16" />
@@ -366,11 +393,11 @@ object WebAssetGenerator {
   <path d="M 0 ${(h * 0.72).toInt()} C ${(w * 0.28).toInt()} ${(h * 0.48).toInt()}, ${(w * 0.60).toInt()} ${(h * 0.88).toInt()}, $w ${(h * 0.54).toInt()} L $w $h L 0 $h Z" fill="$accentFill" fill-opacity="0.24" />
   <path d="M 0 ${(h * 0.80).toInt()} C ${(w * 0.34).toInt()} ${(h * 0.94).toInt()}, ${(w * 0.68).toInt()} ${(h * 0.58).toInt()}, $w ${(h * 0.76).toInt()}" fill="none" stroke="$c2" stroke-width="3" stroke-opacity="0.7" />
   <g transform="translate(${(w * 0.18).toInt()}, ${(h * 0.20).toInt()})">
-    <rect width="${(w * 0.64).toInt()}" height="${(h * 0.58).toInt()}" rx="28" fill="#0F172A" fill-opacity="0.78" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.5" />
+    <rect width="${(w * 0.64).toInt()}" height="${(h * 0.58).toInt()}" rx="28" fill="$cardBg" fill-opacity="0.90" stroke="$frameStroke" stroke-opacity="$frameStrokeOp" stroke-width="1.5" />
     <circle cx="${(w * 0.20).toInt()}" cy="${(h * 0.29).toInt()}" r="${(h * 0.16).toInt()}" fill="$accentFill" fill-opacity="0.9" />
-    <circle cx="${(w * 0.26).toInt()}" cy="${(h * 0.26).toInt()}" r="${(h * 0.10).toInt()}" fill="#FFFFFF" fill-opacity="0.18" />
-    <rect x="${(w * 0.34).toInt()}" y="${(h * 0.18).toInt()}" width="${(w * 0.22).toInt()}" height="14" rx="7" fill="#F8FAFC" fill-opacity="0.86" />
-    <rect x="${(w * 0.34).toInt()}" y="${(h * 0.26).toInt()}" width="${(w * 0.17).toInt()}" height="10" rx="5" fill="#94A3B8" fill-opacity="0.45" />
+    <circle cx="${(w * 0.26).toInt()}" cy="${(h * 0.26).toInt()}" r="${(h * 0.10).toInt()}" fill="$frameStroke" fill-opacity="${if (isLight) "0.08" else "0.18"}" />
+    <rect x="${(w * 0.34).toInt()}" y="${(h * 0.18).toInt()}" width="${(w * 0.22).toInt()}" height="14" rx="7" fill="$inkStrong" fill-opacity="0.86" />
+    <rect x="${(w * 0.34).toInt()}" y="${(h * 0.26).toInt()}" width="${(w * 0.17).toInt()}" height="10" rx="5" fill="$inkMuted" fill-opacity="0.45" />
     <rect x="${(w * 0.34).toInt()}" y="${(h * 0.36).toInt()}" width="${(w * 0.12).toInt()}" height="26" rx="13" fill="$c2" fill-opacity="0.88" />
   </g>
 """.trimIndent()
@@ -378,16 +405,16 @@ object WebAssetGenerator {
   <circle cx="${(w * 0.18).toInt()}" cy="${(h * 0.22).toInt()}" r="${(h * 0.28).toInt()}" fill="$c1" fill-opacity="0.13" />
   <circle cx="${(w * 0.84).toInt()}" cy="${(h * 0.76).toInt()}" r="${(h * 0.26).toInt()}" fill="$c2" fill-opacity="0.13" />
   <g transform="translate(${(w * 0.10).toInt()}, ${(h * 0.14).toInt()})">
-    <rect x="0" y="0" width="${(w * 0.44).toInt()}" height="${(h * 0.72).toInt()}" rx="20" fill="#0F172A" fill-opacity="0.85" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.5" />
+    <rect x="0" y="0" width="${(w * 0.44).toInt()}" height="${(h * 0.72).toInt()}" rx="20" fill="$cardBg" fill-opacity="0.92" stroke="$frameStroke" stroke-opacity="$frameStrokeOp" stroke-width="1.5" />
     <rect x="24" y="24" width="${(w * 0.16).toInt()}" height="24" rx="12" fill="$accentFill" />
-    <rect x="24" y="68" width="${(w * 0.32).toInt()}" height="14" rx="7" fill="#F8FAFC" fill-opacity="0.88" />
-    <rect x="24" y="94" width="${(w * 0.24).toInt()}" height="10" rx="5" fill="#94A3B8" fill-opacity="0.42" />
-    <rect x="24" y="${(h * 0.34).toInt()}" width="${(w * 0.38).toInt()}" height="${(h * 0.28).toInt()}" rx="14" fill="#1E293B" stroke="$c1" stroke-opacity="0.4" />
+    <rect x="24" y="68" width="${(w * 0.32).toInt()}" height="14" rx="7" fill="$inkStrong" fill-opacity="0.88" />
+    <rect x="24" y="94" width="${(w * 0.24).toInt()}" height="10" rx="5" fill="$inkMuted" fill-opacity="0.42" />
+    <rect x="24" y="${(h * 0.34).toInt()}" width="${(w * 0.38).toInt()}" height="${(h * 0.28).toInt()}" rx="14" fill="$cardBgAlt" stroke="$c1" stroke-opacity="0.4" />
     <circle cx="${(w * 0.11).toInt()}" cy="${(h * 0.48).toInt()}" r="28" fill="$c2" fill-opacity="0.85" />
-    <rect x="${(w * 0.47).toInt()}" y="0" width="${(w * 0.33).toInt()}" height="${(h * 0.34).toInt()}" rx="20" fill="#0F172A" fill-opacity="0.85" stroke="$c2" stroke-opacity="0.35" stroke-width="1.5" />
+    <rect x="${(w * 0.47).toInt()}" y="0" width="${(w * 0.33).toInt()}" height="${(h * 0.34).toInt()}" rx="20" fill="$cardBg" fill-opacity="0.92" stroke="$c2" stroke-opacity="0.35" stroke-width="1.5" />
     <rect x="${(w * 0.50).toInt()}" y="26" width="${(w * 0.18).toInt()}" height="12" rx="6" fill="$c2" />
-    <rect x="${(w * 0.50).toInt()}" y="52" width="${(w * 0.25).toInt()}" height="10" rx="5" fill="#94A3B8" fill-opacity="0.45" />
-    <rect x="${(w * 0.47).toInt()}" y="${(h * 0.38).toInt()}" width="${(w * 0.33).toInt()}" height="${(h * 0.34).toInt()}" rx="20" fill="#0F172A" fill-opacity="0.85" stroke="$c1" stroke-opacity="0.35" stroke-width="1.5" />
+    <rect x="${(w * 0.50).toInt()}" y="52" width="${(w * 0.25).toInt()}" height="10" rx="5" fill="$inkMuted" fill-opacity="0.45" />
+    <rect x="${(w * 0.47).toInt()}" y="${(h * 0.38).toInt()}" width="${(w * 0.33).toInt()}" height="${(h * 0.34).toInt()}" rx="20" fill="$cardBg" fill-opacity="0.92" stroke="$c1" stroke-opacity="0.35" stroke-width="1.5" />
     <path d="M ${(w * 0.51).toInt()} ${(h * 0.62).toInt()} Q ${(w * 0.59).toInt()} ${(h * 0.48).toInt()}, ${(w * 0.66).toInt()} ${(h * 0.56).toInt()} T ${(w * 0.76).toInt()} ${(h * 0.46).toInt()}" fill="none" stroke="$accentFill" stroke-width="4" stroke-linecap="round" />
   </g>
 """.trimIndent()
@@ -399,13 +426,13 @@ object WebAssetGenerator {
   <circle cx="${(w * 0.20).toInt()}" cy="${(h * 0.24).toInt()}" r="${(h * 0.28).toInt()}" fill="${if (allowGradients) "url(#${uid}_orb)" else c1}" fill-opacity="${if (allowGradients) "1" else "0.10"}" />
   <circle cx="${(w * 0.82).toInt()}" cy="${(h * 0.74).toInt()}" r="${(h * 0.25).toInt()}" fill="$c2" fill-opacity="0.10" />
   <g transform="translate(${(w * 0.12).toInt()}, ${(h * 0.16).toInt()})">
-    <rect width="${(w * 0.76).toInt()}" height="${(h * 0.68).toInt()}" rx="20" fill="#0F172A" fill-opacity="0.86" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.5" />
+    <rect width="${(w * 0.76).toInt()}" height="${(h * 0.68).toInt()}" rx="20" fill="$cardBg" fill-opacity="0.92" stroke="$frameStroke" stroke-opacity="$frameStrokeOp" stroke-width="1.5" />
     <rect x="28" y="30" width="52" height="10" rx="5" fill="$c1" fill-opacity="0.7" />
     <rect x="28" y="54" width="${(w * 0.28).toInt()}" height="14" rx="7" fill="$accentFill" />
-    <rect x="28" y="80" width="${(w * 0.42).toInt()}" height="10" rx="5" fill="#94A3B8" fill-opacity="0.32" />
-    <rect x="28" y="${(h * 0.28).toInt()}" width="${(w * 0.30).toInt()}" height="${(h * 0.30).toInt()}" rx="14" fill="#1E293B" stroke="$c1" stroke-opacity="0.4" />
+    <rect x="28" y="80" width="${(w * 0.42).toInt()}" height="10" rx="5" fill="$inkMuted" fill-opacity="0.32" />
+    <rect x="28" y="${(h * 0.28).toInt()}" width="${(w * 0.30).toInt()}" height="${(h * 0.30).toInt()}" rx="14" fill="$cardBgAlt" stroke="$c1" stroke-opacity="0.4" />
     <path d="M ${(w * 0.05).toInt()} ${(h * 0.52).toInt()} Q ${(w * 0.13).toInt()} ${(h * 0.36).toInt()}, ${(w * 0.20).toInt()} ${(h * 0.44).toInt()} T ${(w * 0.31).toInt()} ${(h * 0.33).toInt()}" fill="none" stroke="$accentFill" stroke-width="4" stroke-linecap="round" />
-    <rect x="${(w * 0.36).toInt()}" y="${(h * 0.28).toInt()}" width="${(w * 0.35).toInt()}" height="${(h * 0.30).toInt()}" rx="14" fill="#1E293B" stroke="#FFFFFF" stroke-opacity="0.1" />
+    <rect x="${(w * 0.36).toInt()}" y="${(h * 0.28).toInt()}" width="${(w * 0.35).toInt()}" height="${(h * 0.30).toInt()}" rx="14" fill="$cardBgAlt" stroke="$frameStroke" stroke-opacity="${if (isLight) "0.08" else "0.1"}" />
     <rect x="${(w * 0.39).toInt()}" y="${(h * 0.34).toInt()}" width="${(w * 0.27 * bar1 / 100.0).toInt()}" height="10" rx="5" fill="$c1" />
     <rect x="${(w * 0.39).toInt()}" y="${(h * 0.41).toInt()}" width="${(w * 0.27 * bar2 / 100.0).toInt()}" height="10" rx="5" fill="$c2" />
     <rect x="${(w * 0.39).toInt()}" y="${(h * 0.48).toInt()}" width="${(w * 0.27 * bar3 / 100.0).toInt()}" height="10" rx="5" fill="$c1" fill-opacity="0.65" />

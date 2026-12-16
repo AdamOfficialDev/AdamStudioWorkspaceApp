@@ -56,8 +56,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,6 +81,8 @@ import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.ui.components.PulsingStatusDot
 import com.adamstudio.workspace.ui.components.StudioGradientHairline
 import com.adamstudio.workspace.ui.components.StudioInteractiveSurface
+import com.adamstudio.workspace.ui.sheets.workspace.IdeViewport
+import com.adamstudio.workspace.ui.sheets.workspace.buildViewportScaleJs
 import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
 
@@ -418,9 +424,19 @@ internal fun ArtifactPreviewPane(
                 .padding(if (viewport == PreviewViewport.FULL) 0.dp else 12.dp),
             contentAlignment = Alignment.TopCenter,
         ) {
+            val containerWidthDp = maxWidth.value
+            val latestViewport by rememberUpdatedState(viewport)
+            val latestContainerWidthDp by rememberUpdatedState(containerWidthDp)
+            val latestInspectorEnabled by rememberUpdatedState(inspectorEnabled)
+            var localWebView by remember { mutableStateOf<WebView?>(null) }
+            LaunchedEffect(viewport, containerWidthDp, localWebView) {
+                val wv = localWebView ?: return@LaunchedEffect
+                val ideVp = if (viewport == PreviewViewport.TABLET) IdeViewport.TABLET else IdeViewport.FULL
+                wv.evaluateJavascript(buildViewportScaleJs(ideVp, containerWidthDp), null)
+            }
             val targetWidth = when (viewport) {
                 PreviewViewport.FULL -> maxWidth
-                PreviewViewport.TABLET -> minOf(maxWidth, 560.dp)
+                PreviewViewport.TABLET -> minOf(maxWidth, 768.dp)
                 PreviewViewport.MOBILE -> minOf(maxWidth, 360.dp)
             }
             val animatedWidth by animateDpAsState(
@@ -514,6 +530,18 @@ internal fun ArtifactPreviewPane(
                                         return !(scheme == "https" && host == "adamstudio.local")
                                     }
 
+                                    override fun onPageFinished(view: WebView?, url: String?) {
+                                        mainHandler.post {
+                                            val ideVp = if (latestViewport == PreviewViewport.TABLET) IdeViewport.TABLET else IdeViewport.FULL
+                                            val vpJs = buildViewportScaleJs(ideVp, latestContainerWidthDp)
+                                            val flag = if (latestInspectorEnabled) "true" else "false"
+                                            view?.evaluateJavascript(
+                                                "window.__setAdamInspector && window.__setAdamInspector($flag);\n$vpJs",
+                                                null,
+                                            )
+                                        }
+                                    }
+
                                     override fun onRenderProcessGone(
                                         view: WebView?,
                                         detail: RenderProcessGoneDetail?,
@@ -563,10 +591,12 @@ internal fun ArtifactPreviewPane(
                                 }
                                 tag = previewHtml
                                 loadDataWithBaseURL("https://adamstudio.local/", previewHtml, "text/html", "UTF-8", null)
+                                localWebView = this
                                 onWebViewReady(this)
                             }
                         },
                         update = { wv ->
+                            if (localWebView !== wv) localWebView = wv
                             onWebViewReady(wv)
                             if (wv.tag != previewHtml) {
                                 wv.tag = previewHtml

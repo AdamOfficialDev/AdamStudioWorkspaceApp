@@ -251,10 +251,12 @@ catch(e) { document.getElementById('md').textContent = $escaped; }
             else -> {
                 val content = artifact.content
                 if (Regex("<html[\\s>]|<!doctype", RegexOption.IGNORE_CASE).containsMatchIn(content)) {
-                    if (Regex("<head[^>]*>", RegexOption.IGNORE_CASE).containsMatchIn(content)) {
-                        content.replaceFirst(Regex("<head([^>]*)>", RegexOption.IGNORE_CASE), "<head$1>\n$bridgeScript")
+                    val themeScript = "<script>(function(){try{var d=document.documentElement,dark=$isDarkBg;d.classList.toggle('dark',dark);d.classList.toggle('light',!dark);d.setAttribute('data-theme',dark?'dark':'light');d.style.colorScheme=dark?'dark':'light';}catch(_){}})();</script>"
+                    val headMatch = Regex("<head[^>]*>", RegexOption.IGNORE_CASE).find(content)
+                    if (headMatch != null) {
+                        content.replaceRange(headMatch.range, "${headMatch.value}\n$themeScript\n$bridgeScript")
                     } else {
-                        "$bridgeScript\n$content"
+                        "$themeScript\n$bridgeScript\n$content"
                     }
                 } else {
                     """<!doctype html><html><head><meta charset="utf-8" />

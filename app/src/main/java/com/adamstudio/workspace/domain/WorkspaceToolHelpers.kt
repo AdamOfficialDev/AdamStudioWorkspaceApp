@@ -1504,8 +1504,51 @@ object WorkspaceToolHelpers {
         return userGradientRequestRegex.containsMatchIn(stripped)
     }
 
+    private fun isAchromaticCssStop(stopRaw: String): Boolean {
+        val s = stopRaw.trim().lowercase()
+        if (s.startsWith("transparent") || s.startsWith("black") || s.startsWith("white")) return true
+        val rgbMatch = Regex("""^rgba?\(\s*(\d+(?:\.\d+)?)\s*[,\s]\s*(\d+(?:\.\d+)?)\s*[,\s]\s*(\d+(?:\.\d+)?)""").find(s)
+        if (rgbMatch != null) {
+            val r = rgbMatch.groupValues[1].toDoubleOrNull() ?: return false
+            val g = rgbMatch.groupValues[2].toDoubleOrNull() ?: return false
+            val b = rgbMatch.groupValues[3].toDoubleOrNull() ?: return false
+            return (maxOf(r, g, b) - minOf(r, g, b)) <= 18.0
+        }
+        val hexMatch = Regex("""^#([0-9a-f]{3,8})\b""").find(s)
+        if (hexMatch != null) {
+            val h = hexMatch.groupValues[1]
+            val (r, g, b) = when (h.length) {
+                3, 4 -> Triple(
+                    h.substring(0, 1).repeat(2).toInt(16),
+                    h.substring(1, 2).repeat(2).toInt(16),
+                    h.substring(2, 3).repeat(2).toInt(16),
+                )
+                6, 8 -> Triple(
+                    h.substring(0, 2).toInt(16),
+                    h.substring(2, 4).toInt(16),
+                    h.substring(4, 6).toInt(16),
+                )
+                else -> return false
+            }
+            return (maxOf(r, g, b) - minOf(r, g, b)) <= 18
+        }
+        return false
+    }
+
+    private fun isNeutralTailwindViaScrim(snippet: String): Boolean {
+        val viaMatch = Regex("""\bvia-(transparent|black|white|(?:slate|gray|zinc|neutral|stone)-\d+)(/\d+)?\b""", RegexOption.IGNORE_CASE).find(snippet)
+            ?: return false
+        val token = viaMatch.groupValues[1].lowercase()
+        if (token in setOf("transparent", "black", "white")) return true
+        return viaMatch.groupValues[2].isNotEmpty() || snippet.contains("transparent", ignoreCase = true)
+    }
+
     internal fun countGarishMultiStopGradients(content: String): Int {
-        var count = tailwindViaGradientRegex.findAll(content).count()
+        var count = tailwindViaGradientRegex.findAll(content).count { match ->
+            val end = minOf(content.length, match.range.last + 40)
+            val window = content.substring(match.range.first, end)
+            !isNeutralTailwindViaScrim(window)
+        }
         cssGradientCallRegex.findAll(content).forEach { match ->
             val rawCall = match.value
             val inner = rawCall.substringAfter('(').substringBeforeLast(')')
@@ -1527,6 +1570,7 @@ object WorkspaceToolHelpers {
             if (cur.isNotBlank()) args.add(cur.toString().trim())
             val firstLower = args.firstOrNull()?.lowercase().orEmpty()
             val hasDirectionArg = firstLower.startsWith("to ") ||
+                firstLower.startsWith("in ") ||
                 firstLower.endsWith("deg") ||
                 firstLower.endsWith("rad") ||
                 firstLower.endsWith("turn") ||
@@ -1534,8 +1578,8 @@ object WorkspaceToolHelpers {
                 firstLower.startsWith("circle") ||
                 firstLower.startsWith("ellipse") ||
                 firstLower.startsWith("from ")
-            val colorStopCount = if (hasDirectionArg) (args.size - 1).coerceAtLeast(0) else args.size
-            if (colorStopCount >= 3) count += 1
+            val stops = if (hasDirectionArg) args.drop(1) else args
+            if (stops.size >= 3 && !stops.all { isAchromaticCssStop(it) }) count += 1
         }
         svgGradientBlockRegex.findAll(content).forEach { m ->
             val stopCount = Regex("""<stop\b""", RegexOption.IGNORE_CASE).findAll(m.value).count()

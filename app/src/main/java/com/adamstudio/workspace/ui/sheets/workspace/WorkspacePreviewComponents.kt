@@ -308,7 +308,7 @@ internal fun WorkspacePreviewControlsBar(
             }
         }
 
-        if (vmLive) {
+        if (vmLive || localPreviewActive) {
             val inspectBg by animateColorAsState(
                 targetValue = if (inspectorEnabled) colors.primary else colors.secondary,
                 animationSpec = spring(stiffness = Spring.StiffnessMediumLow),

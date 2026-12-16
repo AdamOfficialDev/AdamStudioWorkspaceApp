@@ -656,10 +656,11 @@ class DaytonaClient(
         installDeps: Boolean = true,
         overwrite: Boolean = false,
         designArchetype: String = "neutral",
+        htmlLang: String = "id",
         apiKey: String,
         apiUrl: String? = null,
     ): DaytonaCloneResult = initTemplateInSandboxImpl(
-        sandboxId, projectId, template, projectTitle, port, extraDependencies, installDeps, overwrite, designArchetype, apiKey, apiUrl,
+        sandboxId, projectId, template, projectTitle, port, extraDependencies, installDeps, overwrite, designArchetype, htmlLang, apiKey, apiUrl,
     )
 
     suspend fun cloneGitHubIntoSandbox(

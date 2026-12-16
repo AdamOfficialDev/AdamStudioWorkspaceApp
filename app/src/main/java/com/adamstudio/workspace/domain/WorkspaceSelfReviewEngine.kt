@@ -47,9 +47,14 @@ object WorkspaceSelfReviewEngine {
         "src/components/ui/Card.tsx",
         "src/components/ui/Badge.tsx",
         "src/components/ui/Input.tsx",
+        "src/components/ui/Textarea.tsx",
         "src/components/ui/Select.tsx",
+        "src/components/ui/Switch.tsx",
+        "src/components/ui/Skeleton.tsx",
+        "src/components/ui/Dialog.tsx",
         "src/components/ui/Tabs.tsx",
         "src/components/ui/TextField.tsx",
+        "src/hooks/useTheme.ts",
     )
     private val pythonThirdPartyHintRegex = Regex("""^\s*(?:from|import)\s+([A-Za-z_][A-Za-z0-9_]*)""")
     private val pythonStdlibAndLocalSkip = setOf(

@@ -428,7 +428,7 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                 }
 
                 val targetDesc = cap.matchedTarget?.let { " | target=$it" }.orEmpty()
-                val caption = "[Screenshot $phaseBadge • $vpLabel ($finalMime, ${finalSize / 1024} KB) | route=$route | mode=${cap.captureMode}$targetDesc | scrollY=${cap.scrollY}/${cap.documentHeight} | overflowPx=${cap.horizontalOverflowPx} | brokenImg=${cap.brokenImageCount} | distortedImg=${cap.distortedImageCount} | overlap=${cap.overlapIssueCount} | smallTap=${cap.smallTapTargetCount} | clipped=${cap.clippedElementCount} | wcagLow=${cap.wcagContrastIssueCount} | cls=${cap.clsScore} | lcpMs=${cap.lcpMs} | longTasks=${cap.longTaskCount}(max=${cap.maxLongTaskMs}ms) | loadMs=${cap.loadTimeMs} | consoleErrors=${cap.consoleErrors.size} | pageErrors=${cap.pageErrors.size} | httpErrors=${cap.httpErrors.size}]"
+                val caption = "[Screenshot $phaseBadge • $vpLabel ($finalMime, ${finalSize / 1024} KB) | route=$route | mode=${cap.captureMode}$targetDesc | scrollY=${cap.scrollY}/${cap.documentHeight} | overflowPx=${cap.horizontalOverflowPx} | brokenImg=${cap.brokenImageCount} | distortedImg=${cap.distortedImageCount} | overlap=${cap.overlapIssueCount} | smallTap=${cap.smallTapTargetCount} | clipped=${cap.clippedElementCount} | wcagLow=${cap.wcagContrastIssueCount} | stuckHidden=${cap.stuckHiddenCount} | cls=${cap.clsScore} | lcpMs=${cap.lcpMs} | longTasks=${cap.longTaskCount}(max=${cap.maxLongTaskMs}ms) | loadMs=${cap.loadTimeMs} | consoleErrors=${cap.consoleErrors.size} | pageErrors=${cap.pageErrors.size} | httpErrors=${cap.httpErrors.size}]"
                 multimodalList.add(
                     AgentMultimodalImage(
                         mimeType = finalMime,
@@ -544,7 +544,10 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                         put("perfectionistVisualDirective", critiqueDirective)
                     }
                 }
-                .put("summary", "$phaseBadge ${res.captures.size} viewport WebP (${totalBytes / 1024} KB) • $qaAuditHeadline${matchedSummary?.let { " • $it" }.orEmpty()}")
+                .put(
+                    "summary",
+                    "$phaseBadge ${res.captures.size} viewport ${if (multimodalList.any { it.mimeType.contains("webp", true) }) "WebP" else "JPEG"} (${totalBytes / 1024} KB) • $qaAuditHeadline${matchedSummary?.let { " • $it" }.orEmpty()}",
+                )
             AgentToolResult(true, resultJson, multimodalList)
         }
 

@@ -505,9 +505,12 @@ class BandwidthOptimizationTest {
             actionsJson = "[]",
         )
 
-        assertTrue(js.contains("mobile: { width: 390, height: 844, isMobile: true, hasTouch: true, deviceScaleFactor: 1 }"))
-        assertTrue(js.contains("quality: 74"))
-        assertTrue(js.contains("quality: 76"))
+        assertTrue(js.contains("desktop: { width: 1440, height: 900, isMobile: false, hasTouch: false, deviceScaleFactor: 1.25 }"))
+        assertTrue(js.contains("tablet: { width: 768, height: 1024, isMobile: true, hasTouch: true, deviceScaleFactor: 1.5 }"))
+        assertTrue(js.contains("mobile: { width: 390, height: 844, isMobile: true, hasTouch: true, deviceScaleFactor: 2 }"))
+        assertTrue(js.contains("quality: 80"))
+        assertTrue(js.contains("quality: 82"))
+        assertTrue(js.contains("quality: 84"))
         assertFalse(js.contains("quality: 88"))
         assertFalse(js.contains("quality: 90"))
     }

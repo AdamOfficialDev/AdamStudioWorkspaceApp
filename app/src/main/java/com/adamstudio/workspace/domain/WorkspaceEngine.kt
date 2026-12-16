@@ -274,6 +274,7 @@ object WorkspaceEngine {
         projectTitle: String?,
         port: Int = 5173,
         designArchetype: String = "neutral",
+        htmlLang: String = "id",
     ): List<Pair<String, String>> {
         val safePort = port.coerceIn(1024, 65535)
         val resultMap = LinkedHashMap<String, String>()
@@ -329,7 +330,9 @@ object WorkspaceEngine {
     "next": "^15.1.7",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "lucide-react": "^0.475.0"
+    "lucide-react": "^0.475.0",
+    "clsx": "^2.1.1",
+    "tailwind-merge": "^3.0.1"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.1.0",
@@ -361,7 +364,7 @@ object WorkspaceEngine {
     "react-dom": "^19.0.0",
     "lucide-react": "^0.475.0",
     "clsx": "^2.1.1",
-    "tailwind-merge": "^2.6.0"
+    "tailwind-merge": "^3.0.1"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.0",
@@ -443,6 +446,7 @@ object WorkspaceEngine {
                     mountId = "root",
                     entryScriptTag = """<script type="module" src="/src/main.tsx"></script>""",
                     designArchetype = designArchetype,
+                    htmlLang = htmlLang,
                 )
             }
             val hasAnyEntry = listOf(
@@ -522,8 +526,9 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
         extraDependencies: List<String> = emptyList(),
         overwrite: Boolean = false,
         designArchetype: String = "neutral",
+        htmlLang: String = "id",
     ): Pair<VirtualWorkspace, List<String>> =
-        initProjectTemplateImpl(ws, template, projectTitle, port, extraDependencies, overwrite, designArchetype)
+        initProjectTemplateImpl(ws, template, projectTitle, port, extraDependencies, overwrite, designArchetype, htmlLang)
 
     internal fun normalizeTemplateId(raw: String): String = when (raw.trim().lowercase()) {
         "vite-vanilla-ts", "vite-ts", "vanilla-ts" -> "vite-vanilla-ts"

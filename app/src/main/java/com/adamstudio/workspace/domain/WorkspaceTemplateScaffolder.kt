@@ -285,6 +285,23 @@ internal fun defaultFaviconSvg(title: String, designArchetype: String = "neutral
 """
 }
 
+internal const val ANTI_FOUC_THEME_SCRIPT: String =
+    "(function(){try{var t=localStorage.getItem('theme');var d=t==='dark'||(t!=='light'&&window.matchMedia('(prefers-color-scheme: dark)').matches);var r=document.documentElement;r.classList.toggle('dark',d);r.classList.toggle('light',!d);r.setAttribute('data-theme',d?'dark':'light');}catch(_){}})();"
+
+internal fun resolveHtmlLang(rawLang: String?, fallbackPrompt: String = ""): String {
+    val clean = rawLang?.trim().orEmpty()
+    if (clean.matches(Regex("^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,4})?$"))) {
+        return clean.lowercase()
+    }
+    val low = fallbackPrompt.lowercase()
+    if (low.isNotBlank()) {
+        val hasIndonesian = Regex("""\b(buat|buatin|buatkan|bikin|tolong|saya|gua|gue|aku|untuk|yang|dengan|dan|toko|kopi|halaman|pakai|aplikasi|daftar|website|situs|beranda|tentang|kontak|produk|layanan)\b""").containsMatchIn(low)
+        val englishHits = Regex("""\b(build|create|make|design|landing|page|for|with|the|app|dashboard|modern|store|shop|portfolio|agency|pricing|features|about|contact|dark|light)\b""").findAll(low).count()
+        if (!hasIndonesian && englishHits >= 2) return "en"
+    }
+    return "id"
+}
+
 internal fun modernIndexHtml(
     title: String,
     description: String,
@@ -295,8 +312,10 @@ internal fun modernIndexHtml(
     bodyClass: String = "antialiased",
     bodyContent: String? = null,
     designArchetype: String = "neutral",
+    htmlLang: String = "id",
 ): String {
     val preset = resolveDesignArchetypePreset(designArchetype)
+    val safeLang = resolveHtmlLang(htmlLang)
     val escTitle = title.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     val attrTitle = escTitle.replace("\"", "&quot;")
     val attrDesc = description.replace("&", "&amp;").replace("<", "&lt;").replace("\"", "&quot;")
@@ -305,10 +324,11 @@ internal fun modernIndexHtml(
     $entryScriptTag"""
     val extraHead = if (extraHeadTag.isNotBlank()) "\n    $extraHeadTag" else ""
     return """<!doctype html>
-<html lang="id">
+<html lang="$safeLang">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <script>$ANTI_FOUC_THEME_SCRIPT</script>
     <meta name="description" content="$attrDesc" />
     <meta property="og:type" content="website" />
     <meta property="og:title" content="$attrTitle" />
@@ -335,7 +355,9 @@ internal fun initProjectTemplateImpl(
     extraDependencies: List<String> = emptyList(),
     overwrite: Boolean = false,
     designArchetype: String = "neutral",
+    htmlLang: String = "id",
 ): Pair<VirtualWorkspace, List<String>> {
+    val safeLang = resolveHtmlLang(htmlLang)
     val safePort = port.coerceIn(1024, 65535)
     val normTemplate = WorkspaceEngine.normalizeTemplateId(template)
     val preset = resolveDesignArchetypePreset(designArchetype)
@@ -418,6 +440,7 @@ export default defineConfig({
                 entryScriptTag = """<script type="module" src="/src/main.ts"></script>""",
                 bodyClass = "",
                 designArchetype = preset.id,
+                htmlLang = safeLang,
             )
             templateFiles["public/favicon.svg"] = defaultFaviconSvg(title, preset.id)
             templateFiles["src/style.css"] = modernBaseStylesCss(includeTailwindDirectives = false, designArchetype = preset.id)
@@ -438,7 +461,7 @@ if (app) {
                 .put("react-dom", "^19.0.0")
                 .put("lucide-react", "^0.469.0")
                 .put("clsx", "^2.1.1")
-                .put("tailwind-merge", "^2.5.4")
+                .put("tailwind-merge", "^3.0.1")
             extraDependencies.forEach { raw ->
                 val (name, ver) = WorkspaceEngine.parseNpmPackageSpec(raw)
                 if (name.isNotBlank()) deps.put(name, ver)
@@ -494,13 +517,14 @@ export default nextConfig;
   "exclude": ["node_modules"]
 }
 """
-            templateFiles["postcss.config.js"] = """export default {
+            templateFiles["postcss.config.mjs"] = """export default {
   plugins: { '@tailwindcss/postcss': {} },
 };
 """
             templateFiles["src/app/globals.css"] = modernBaseStylesCss(includeTailwindDirectives = true, designArchetype = preset.id)
             templateFiles["public/favicon.svg"] = defaultFaviconSvg(title, preset.id)
             val safeNextTitle = title.replace("'", "\\'")
+            val quotedThemeScript = org.json.JSONObject.quote(ANTI_FOUC_THEME_SCRIPT)
             templateFiles["src/app/layout.tsx"] = """import type { Metadata } from 'next';
 import { ${preset.nextSansImport}, ${preset.nextDisplayImport}, JetBrains_Mono } from 'next/font/google';
 import './globals.css';
@@ -529,7 +553,10 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="id" className={`${'$'}{bodyFont.variable} ${'$'}{displayFont.variable} ${'$'}{jetbrainsMono.variable}`}>
+    <html lang="$safeLang" suppressHydrationWarning className={`${'$'}{bodyFont.variable} ${'$'}{displayFont.variable} ${'$'}{jetbrainsMono.variable}`}>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: $quotedThemeScript }} />
+      </head>
       <body className={`${'$'}{bodyFont.className} bg-[var(--bg)] text-[var(--ink)] antialiased`}>{children}</body>
     </html>
   );
@@ -544,6 +571,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
 }
 """
             templateFiles["src/lib/cn.ts"] = modernCnHelperTs()
+            templateFiles["src/hooks/useTheme.ts"] = modernThemeHookTs()
             modernUiPrimitivesMap().forEach { (p, c) -> templateFiles[p] = c }
             templateFiles[".gitignore"] = DEFAULT_NODE_GITIGNORE + ".next/\nout/\n"
         }
@@ -554,7 +582,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
                 .put("react-dom", "^19.0.0")
                 .put("lucide-react", "^0.475.0")
                 .put("clsx", "^2.1.1")
-                .put("tailwind-merge", "^2.6.0")
+                .put("tailwind-merge", "^3.0.1")
                 .put("express", "^4.21.1")
                 .put("cors", "^2.8.5")
             extraDependencies.forEach { raw ->
@@ -581,7 +609,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
                     org.json.JSONObject()
                         .put("@tailwindcss/vite", "^4.1.0")
                         .put("@types/cors", "^2.8.17")
-                        .put("@types/express", "^5.0.0")
+                        .put("@types/express", "^4.17.21")
                         .put("@types/node", "^22.10.0")
                         .put("@types/react", "^19.0.0")
                         .put("@types/react-dom", "^19.0.0")
@@ -623,6 +651,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
                 mountId = "root",
                 entryScriptTag = """<script type="module" src="/src/main.tsx"></script>""",
                 designArchetype = preset.id,
+                htmlLang = safeLang,
             )
             templateFiles["public/favicon.svg"] = defaultFaviconSvg(title, preset.id)
             templateFiles["src/index.css"] = modernBaseStylesCss(includeTailwindDirectives = true, designArchetype = preset.id)
@@ -690,6 +719,7 @@ app.listen(apiPort, '0.0.0.0', () => {
   console.log('API server listening on http://0.0.0.0:' + apiPort);
 });
 """
+            templateFiles["src/hooks/useTheme.ts"] = modernThemeHookTs()
             modernUiPrimitivesMap().forEach { (p, c) -> templateFiles[p] = c }
             templateFiles[".gitignore"] = DEFAULT_NODE_GITIGNORE
         }
@@ -700,7 +730,7 @@ app.listen(apiPort, '0.0.0.0', () => {
                 .put("react-dom", "^19.0.0")
                 .put("lucide-react", "^0.475.0")
                 .put("clsx", "^2.1.1")
-                .put("tailwind-merge", "^2.6.0")
+                .put("tailwind-merge", "^3.0.1")
                 .put("express", "^4.21.1")
                 .put("cors", "^2.8.5")
                 .put("better-sqlite3", "^11.7.0")
@@ -730,7 +760,7 @@ app.listen(apiPort, '0.0.0.0', () => {
                         .put("@tailwindcss/vite", "^4.1.0")
                         .put("@types/better-sqlite3", "^7.6.12")
                         .put("@types/cors", "^2.8.17")
-                        .put("@types/express", "^5.0.0")
+                        .put("@types/express", "^4.17.21")
                         .put("@types/node", "^22.10.0")
                         .put("@types/react", "^19.0.0")
                         .put("@types/react-dom", "^19.0.0")
@@ -773,6 +803,7 @@ app.listen(apiPort, '0.0.0.0', () => {
                 mountId = "root",
                 entryScriptTag = """<script type="module" src="/src/main.tsx"></script>""",
                 designArchetype = preset.id,
+                htmlLang = safeLang,
             )
             templateFiles["public/favicon.svg"] = defaultFaviconSvg(title, preset.id)
             templateFiles["src/index.css"] = modernBaseStylesCss(includeTailwindDirectives = true, designArchetype = preset.id)
@@ -787,6 +818,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
   </React.StrictMode>,
 );
 """
+            templateFiles["src/hooks/useTheme.ts"] = modernThemeHookTs()
             modernUiPrimitivesMap().forEach { (p, c) -> templateFiles[p] = c }
             templateFiles["src/components/ui/TextField.tsx"] = """import React from 'react';
 import { cn } from '@/lib/cn';
@@ -798,7 +830,7 @@ export function TextField({ className, ...props }: TextFieldProps) {
     <input
       {...props}
       className={cn(
-        'w-full min-h-[42px] rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2 text-sm text-[var(--ink)] placeholder:text-[var(--ink-muted)] transition-colors focus:border-[var(--accent)] focus:outline-none',
+        'w-full min-h-[44px] rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2 text-sm text-[var(--ink)] placeholder:text-[var(--ink-muted)] transition-colors focus:border-[var(--accent)] focus:outline-none',
         className,
       )}
     />
@@ -1003,7 +1035,7 @@ describe('SQLite ItemStore', () => {
                     "devDependencies",
                     org.json.JSONObject()
                         .put("@types/cors", "^2.8.17")
-                        .put("@types/express", "^5.0.0")
+                        .put("@types/express", "^4.17.21")
                         .put("@types/node", "^22.9.0")
                         .put("tsx", "^4.19.2")
                         .put("typescript", "^5.6.3"),
@@ -1095,6 +1127,7 @@ __pycache__/
     </main>
     <script src="./app.js"></script>""",
                 designArchetype = preset.id,
+                htmlLang = safeLang,
             )
             templateFiles["favicon.svg"] = defaultFaviconSvg(title, preset.id)
             templateFiles["styles.css"] = modernBaseStylesCss(includeTailwindDirectives = false, designArchetype = preset.id)
@@ -1112,7 +1145,7 @@ __pycache__/
                 .put("react-dom", "^19.0.0")
                 .put("lucide-react", "^0.475.0")
                 .put("clsx", "^2.1.1")
-                .put("tailwind-merge", "^2.6.0")
+                .put("tailwind-merge", "^3.0.1")
             extraDependencies.forEach { raw ->
                 val (name, ver) = WorkspaceEngine.parseNpmPackageSpec(raw)
                 if (name.isNotBlank()) deps.put(name, ver)
@@ -1140,8 +1173,12 @@ export default function App() {
                 projectTitle = title,
                 port = safePort,
                 designArchetype = preset.id,
+                htmlLang = safeLang,
             )
             baseScaffold.forEach { (p, c) -> templateFiles[p] = c }
+            if (templateFiles.keys.none { it.equals("src/hooks/useTheme.ts", ignoreCase = true) }) {
+                templateFiles["src/hooks/useTheme.ts"] = modernThemeHookTs()
+            }
             modernUiPrimitivesMap().forEach { (p, c) ->
                 if (templateFiles.keys.none { it.equals(p, ignoreCase = true) }) {
                     templateFiles[p] = c
@@ -1230,6 +1267,7 @@ export default defineConfig({
           if (
             id.includes('/node_modules/@radix-ui/') ||
             id.includes('/node_modules/@base-ui/') ||
+            id.includes('/node_modules/@base-ui-components/') ||
             id.includes('/node_modules/react-aria') ||
             id.includes('/node_modules/@ark-ui/') ||
             id.includes('/node_modules/@floating-ui/') ||
@@ -1397,7 +1435,20 @@ internal fun modernBaseStylesCss(
             """@import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *));
 
-@theme {
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-elevated: var(--surface-elevated);
+  --color-surface-subtle: var(--surface-subtle);
+  --color-ink: var(--ink);
+  --color-ink-muted: var(--ink-muted);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent-soft: var(--accent-soft);
+  --color-border: var(--border);
+  --color-ring: var(--ring);
+  --radius-control: var(--radius-control);
+  --radius-card: var(--radius-card);
   --font-sans: var(--font-sans);
   --font-display: var(--font-display);
   --font-mono: var(--font-mono);
@@ -1578,10 +1629,10 @@ const variantStyles: Record<NonNullable<ButtonProps['variant']>, string> = {
 };
 
 const sizeStyles: Record<NonNullable<ButtonProps['size']>, string> = {
-  sm: 'min-h-[38px] px-3 py-1.5 text-xs',
-  md: 'min-h-[42px] px-4 py-2 text-sm',
+  sm: 'min-h-[44px] sm:min-h-[38px] px-3 py-1.5 text-xs',
+  md: 'min-h-[44px] px-4 py-2 text-sm',
   lg: 'min-h-[46px] px-5 py-2.5 text-sm',
-  icon: 'min-h-[42px] min-w-[42px] p-2',
+  icon: 'min-h-[44px] min-w-[44px] p-2',
 };
 
 export function Button({
@@ -1595,7 +1646,7 @@ export function Button({
     <button
       {...props}
       className={cn(
-        'adam-interactive inline-flex items-center justify-center gap-2 rounded-[var(--radius-control)] font-semibold tracking-tight transition-colors disabled:pointer-events-none disabled:opacity-50',
+        'adam-interactive inline-flex items-center justify-center gap-2 rounded-[var(--radius-control)] font-semibold tracking-tight disabled:pointer-events-none disabled:opacity-50',
         variantStyles[variant],
         sizeStyles[size],
         className,
@@ -1677,7 +1728,7 @@ export function Input({ label, error, id, className, ...props }: InputProps) {
         id={inputId}
         {...props}
         className={cn(
-          'w-full min-h-[42px] rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2 text-sm text-[var(--ink)] placeholder:text-[var(--ink-muted)] transition-colors focus:border-[var(--accent)] focus:outline-none',
+          'w-full min-h-[44px] rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2 text-sm text-[var(--ink)] placeholder:text-[var(--ink-muted)] transition-colors focus:border-[var(--accent)] focus:outline-none',
           error ? 'border-rose-500' : '',
           className,
         )}
@@ -1747,10 +1798,12 @@ export function Select({
       const rect = btn.getBoundingClientRect();
       const spaceBelow = window.innerHeight - rect.bottom;
       const placeAbove = spaceBelow < 240 && rect.top > 240;
+      const width = Math.min(rect.width, Math.max(160, window.innerWidth - 16));
+      const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
       setCoords({
         top: placeAbove ? rect.top - 6 : rect.bottom + 6,
-        left: rect.left,
-        width: rect.width,
+        left,
+        width,
         placeAbove,
       });
     }
@@ -1764,7 +1817,11 @@ export function Select({
   }, [open]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setQuery('');
+      setActiveIndex(0);
+      return;
+    }
     function handleOutside(event: MouseEvent) {
       const target = event.target as Node;
       if (rootRef.current?.contains(target) || menuRef.current?.contains(target)) return;
@@ -1774,9 +1831,10 @@ export function Select({
     return () => document.removeEventListener('mousedown', handleOutside);
   }, [open]);
 
-  function handleKeyDown(e: React.KeyboardEvent<HTMLButtonElement>) {
+  function handleKeyDown(e: React.KeyboardEvent<HTMLElement>) {
     if (e.key === 'Escape') {
       setOpen(false);
+      triggerRef.current?.focus();
       return;
     }
     if (e.key === 'ArrowDown') {
@@ -1790,6 +1848,7 @@ export function Select({
       e.preventDefault();
       onChange(filtered[activeIndex].value);
       setOpen(false);
+      triggerRef.current?.focus();
     }
   }
 
@@ -1804,50 +1863,53 @@ export function Select({
         transform: coords.placeAbove ? 'translateY(-100%)' : undefined,
         zIndex: 9999,
       }}
-      className="animate-pop overflow-hidden rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--surface)] p-1.5 shadow-soft"
     >
-      {options.length > 6 ? (
-        <div className="relative mb-1.5">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]" />
-          <input
-            type="text"
-            value={query}
-            onChange={(e) => {
-              setQuery(e.target.value);
-              setActiveIndex(0);
-            }}
-            placeholder="Cari..."
-            className="w-full min-h-[36px] rounded-lg border border-[var(--border)] bg-[var(--surface-elevated)] pl-8 pr-2.5 text-xs text-[var(--ink)] focus:outline-none"
-          />
-        </div>
-      ) : null}
-      <ul role="listbox" className="max-h-56 overflow-y-auto space-y-0.5">
-        {filtered.map((opt, idx) => {
-          const isSelected = opt.value === value;
-          return (
-            <li
-              key={opt.value}
-              role="option"
-              aria-selected={isSelected}
-              onMouseEnter={() => setActiveIndex(idx)}
-              onClick={() => {
-                onChange(opt.value);
-                setOpen(false);
+      <div className="animate-pop overflow-hidden rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--surface)] p-1.5 shadow-soft">
+        {options.length > 6 ? (
+          <div className="relative mb-1.5">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]" />
+            <input
+              type="text"
+              aria-label="Cari opsi"
+              value={query}
+              onKeyDown={handleKeyDown}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setActiveIndex(0);
               }}
-              className={cn(
-                'flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-sm transition-colors',
-                idx === activeIndex || isSelected ? 'bg-[var(--surface-elevated)] text-[var(--ink)]' : 'text-[var(--ink-muted)]',
-              )}
-            >
-              <span className="truncate">{opt.label}</span>
-              {isSelected ? <Check className="h-4 w-4 shrink-0 text-[var(--accent)]" /> : null}
-            </li>
-          );
-        })}
-        {filtered.length === 0 ? (
-          <li className="px-2.5 py-3 text-center text-xs text-[var(--ink-muted)]">Tidak ditemukan</li>
+              placeholder="Cari..."
+              className="w-full min-h-[44px] sm:min-h-[36px] rounded-lg border border-[var(--border)] bg-[var(--surface-elevated)] pl-8 pr-2.5 text-xs text-[var(--ink)] focus:outline-none"
+            />
+          </div>
         ) : null}
-      </ul>
+        <ul role="listbox" className="max-h-56 overflow-y-auto space-y-0.5">
+          {filtered.map((opt, idx) => {
+            const isSelected = opt.value === value;
+            return (
+              <li
+                key={opt.value}
+                role="option"
+                aria-selected={isSelected}
+                onMouseEnter={() => setActiveIndex(idx)}
+                onClick={() => {
+                  onChange(opt.value);
+                  setOpen(false);
+                }}
+                className={cn(
+                  'flex min-h-[40px] cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-sm transition-colors',
+                  idx === activeIndex || isSelected ? 'bg-[var(--surface-elevated)] text-[var(--ink)]' : 'text-[var(--ink-muted)]',
+                )}
+              >
+                <span className="truncate">{opt.label}</span>
+                {isSelected ? <Check className="h-4 w-4 shrink-0 text-[var(--accent)]" /> : null}
+              </li>
+            );
+          })}
+          {filtered.length === 0 ? (
+            <li className="px-2.5 py-3 text-center text-xs text-[var(--ink-muted)]">Tidak ditemukan</li>
+          ) : null}
+        </ul>
+      </div>
     </div>
   ) : null;
 
@@ -1861,7 +1923,7 @@ export function Select({
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
         onKeyDown={handleKeyDown}
-        className="adam-interactive flex w-full min-h-[42px] items-center justify-between gap-2 rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2 text-left text-sm text-[var(--ink)] hover:bg-[var(--surface-elevated)]"
+        className="adam-interactive flex w-full min-h-[44px] items-center justify-between gap-2 rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2 text-left text-sm text-[var(--ink)] hover:bg-[var(--surface-elevated)]"
       >
         <span className={cn('truncate', !selected && 'text-[var(--ink-muted)]')}>
           {selected ? selected.label : placeholder}
@@ -1910,7 +1972,7 @@ export function Tabs({ value, onChange, items, className }: TabsProps) {
             aria-selected={active}
             onClick={() => onChange(item.value)}
             className={cn(
-              'adam-interactive min-h-[36px] rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors',
+              'adam-interactive min-h-[44px] sm:min-h-[36px] rounded-lg px-3 py-1.5 text-xs font-semibold',
               active
                 ? 'bg-[var(--surface)] text-[var(--ink)] shadow-soft'
                 : 'text-[var(--ink-muted)] hover:text-[var(--ink)]',
@@ -1924,4 +1986,237 @@ export function Tabs({ value, onChange, items, className }: TabsProps) {
   );
 }
 """,
+    "src/components/ui/Textarea.tsx" to """'use client';
+
+import React from 'react';
+import { cn } from '@/lib/cn';
+
+export interface TextareaProps extends React.TextareaHTMLAttributes<HTMLTextAreaElement> {
+  label?: string;
+  error?: string;
+}
+
+export function Textarea({ label, error, id, className, rows = 4, ...props }: TextareaProps) {
+  const inputId = id || React.useId();
+  return (
+    <div className="space-y-1.5 w-full">
+      {label ? (
+        <label htmlFor={inputId} className="block text-xs font-medium text-[var(--ink-muted)]">
+          {label}
+        </label>
+      ) : null}
+      <textarea
+        id={inputId}
+        rows={rows}
+        {...props}
+        className={cn(
+          'w-full min-h-[96px] rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2.5 text-sm text-[var(--ink)] placeholder:text-[var(--ink-muted)] transition-colors focus:border-[var(--accent)] focus:outline-none',
+          error ? 'border-rose-500' : '',
+          className,
+        )}
+      />
+      {error ? <p className="text-xs text-rose-600 dark:text-rose-400">{error}</p> : null}
+    </div>
+  );
+}
+""",
+    "src/components/ui/Switch.tsx" to """'use client';
+
+import React from 'react';
+import { cn } from '@/lib/cn';
+
+export interface SwitchProps {
+  checked: boolean;
+  onCheckedChange: (checked: boolean) => void;
+  label?: string;
+  disabled?: boolean;
+  className?: string;
+}
+
+export function Switch({ checked, onCheckedChange, label, disabled = false, className }: SwitchProps) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label || 'Toggle'}
+      disabled={disabled}
+      onClick={() => onCheckedChange(!checked)}
+      className={cn(
+        'adam-interactive inline-flex min-h-[44px] items-center gap-2.5 disabled:pointer-events-none disabled:opacity-50',
+        className,
+      )}
+    >
+      <span
+        className={cn(
+          'relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors',
+          checked
+            ? 'border-transparent bg-[var(--accent)]'
+            : 'border-[var(--border)] bg-[var(--surface-elevated)]',
+        )}
+      >
+        <span
+          className={cn(
+            'inline-block h-4.5 w-4.5 rounded-full bg-white shadow-sm transition-transform duration-150',
+            checked ? 'translate-x-5' : 'translate-x-0.5',
+          )}
+        />
+      </span>
+      {label ? <span className="text-sm text-[var(--ink)]">{label}</span> : null}
+    </button>
+  );
+}
+""",
+    "src/components/ui/Skeleton.tsx" to """import React from 'react';
+import { cn } from '@/lib/cn';
+
+export function Skeleton({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
+  return (
+    <div
+      aria-hidden="true"
+      className={cn('animate-shimmer rounded-[var(--radius-control)] bg-[var(--surface-subtle)]', className)}
+      {...props}
+    />
+  );
+}
+""",
+    "src/components/ui/Dialog.tsx" to """'use client';
+
+import React, { useEffect } from 'react';
+import { createPortal } from 'react-dom';
+import { X } from 'lucide-react';
+import { cn } from '@/lib/cn';
+
+export interface DialogProps {
+  open: boolean;
+  onClose: () => void;
+  title?: string;
+  description?: string;
+  children: React.ReactNode;
+  className?: string;
+}
+
+export function Dialog({ open, onClose, title, description, children, className }: DialogProps) {
+  useEffect(() => {
+    if (!open) return;
+    function onKey(e: KeyboardEvent) {
+      if (e.key === 'Escape') onClose();
+    }
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open, onClose]);
+
+  if (!open || typeof document === 'undefined') return null;
+
+  return createPortal(
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={title || 'Dialog'}
+        className={cn(
+          'animate-pop relative w-full max-w-lg rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--surface)] p-6 text-[var(--ink)] shadow-soft',
+          className,
+        )}
+      >
+        <div className="mb-4 flex items-start justify-between gap-4">
+          <div className="space-y-1">
+            {title ? <h2 className="text-lg font-semibold tracking-tight">{title}</h2> : null}
+            {description ? <p className="text-sm text-[var(--ink-muted)]">{description}</p> : null}
+          </div>
+          <button
+            type="button"
+            aria-label="Tutup dialog"
+            onClick={onClose}
+            className="adam-interactive inline-flex min-h-[44px] min-w-[44px] -mr-2 -mt-2 items-center justify-center rounded-lg text-[var(--ink-muted)] hover:bg-[var(--surface-elevated)] hover:text-[var(--ink)]"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+        {children}
+      </div>
+    </div>,
+    document.body,
+  );
+}
+""",
 )
+
+internal fun modernThemeHookTs(): String = """'use client';
+
+import { useCallback, useEffect, useState } from 'react';
+
+export type ThemePreference = 'light' | 'dark' | 'system';
+
+function getSystemDark(): boolean {
+  if (typeof window === 'undefined') return false;
+  return window.matchMedia('(prefers-color-scheme: dark)').matches;
+}
+
+function applyThemeToDom(pref: ThemePreference): 'light' | 'dark' {
+  const resolved: 'light' | 'dark' = pref === 'system' ? (getSystemDark() ? 'dark' : 'light') : pref;
+  if (typeof document !== 'undefined') {
+    const root = document.documentElement;
+    root.classList.toggle('dark', resolved === 'dark');
+    root.classList.toggle('light', resolved === 'light');
+    root.setAttribute('data-theme', resolved);
+  }
+  return resolved;
+}
+
+export function useTheme() {
+  const [theme, setThemeState] = useState<ThemePreference>(() => {
+    if (typeof window === 'undefined') return 'system';
+    try {
+      const saved = localStorage.getItem('theme');
+      if (saved === 'light' || saved === 'dark' || saved === 'system') return saved;
+    } catch {}
+    return 'system';
+  });
+  const [resolvedTheme, setResolvedTheme] = useState<'light' | 'dark'>(() => {
+    if (typeof document !== 'undefined') {
+      return document.documentElement.classList.contains('dark') ? 'dark' : 'light';
+    }
+    return 'light';
+  });
+
+  useEffect(() => {
+    setResolvedTheme(applyThemeToDom(theme));
+    try {
+      localStorage.setItem('theme', theme);
+    } catch {}
+  }, [theme]);
+
+  useEffect(() => {
+    if (theme !== 'system' || typeof window === 'undefined') return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = () => setResolvedTheme(applyThemeToDom('system'));
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, [theme]);
+
+  const setTheme = useCallback((next: ThemePreference) => setThemeState(next), []);
+
+  const toggleTheme = useCallback(() => {
+    const next: ThemePreference = resolvedTheme === 'dark' ? 'light' : 'dark';
+    const doc = typeof document !== 'undefined' ? (document as Document & { startViewTransition?: (cb: () => void) => void }) : null;
+    if (doc?.startViewTransition) {
+      doc.startViewTransition(() => setThemeState(next));
+    } else {
+      setThemeState(next);
+    }
+  }, [resolvedTheme]);
+
+  return { theme, resolvedTheme, setTheme, toggleTheme };
+}
+"""

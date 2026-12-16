@@ -355,6 +355,38 @@ function auditWcagAndPlaceholders() {
     }
   }
 
+  function splitGradientCalls(bgImg) {
+    const calls = [];
+    const str = String(bgImg || '');
+    const re = /(?:repeating-)?(?:linear|radial|conic)-gradient\s*\(/gi;
+    let m;
+    while ((m = re.exec(str)) !== null) {
+      let depth = 0;
+      let i = m.index + m[0].length - 1;
+      for (; i < str.length; i++) {
+        if (str[i] === '(') depth++;
+        else if (str[i] === ')') {
+          depth--;
+          if (depth === 0) {
+            calls.push(str.slice(m.index, i + 1));
+            re.lastIndex = i + 1;
+            break;
+          }
+        }
+      }
+    }
+    return calls;
+  }
+
+  function isAchromaticScrim(gradCall) {
+    const rawStops = extractGradientColorStops(gradCall);
+    const parsed = rawStops.map(parseColor).filter(Boolean);
+    if (parsed.length === 0) return false;
+    const visible = parsed.filter((c) => c.a > 0.03);
+    if (visible.length === 0) return true;
+    return visible.every((c) => Math.max(c.r, c.g, c.b) - Math.min(c.r, c.g, c.b) <= 18);
+  }
+
   function countCssGradientStops(gradCall) {
     const openIdx = gradCall.indexOf('(');
     const closeIdx = gradCall.lastIndexOf(')');
@@ -376,7 +408,7 @@ function auditWcagAndPlaceholders() {
     }
     if (cur.trim()) args.push(cur.trim());
     const first = (args[0] || '').toLowerCase();
-    const hasDir = first.startsWith('to ') || first.endsWith('deg') || first.endsWith('rad') || first.endsWith('turn') || first.startsWith('at ') || first.startsWith('circle') || first.startsWith('ellipse') || first.startsWith('from ');
+    const hasDir = first.startsWith('to ') || first.startsWith('in ') || first.endsWith('deg') || first.endsWith('rad') || first.endsWith('turn') || first.startsWith('at ') || first.startsWith('circle') || first.startsWith('ellipse') || first.startsWith('from ');
     return Math.max(0, args.length - (hasDir ? 1 : 0));
   }
 
@@ -386,11 +418,12 @@ function auditWcagAndPlaceholders() {
     const st = window.getComputedStyle(gEl);
     if (st.display === 'none' || st.visibility === 'hidden') continue;
     const bgImg = String(st.backgroundImage || '');
-    if (/(?:repeating-)?(?:linear|radial|conic)-gradient\s*\(/i.test(bgImg)) {
+    const calls = splitGradientCalls(bgImg);
+    if (calls.length > 0) {
       const r = gEl.getBoundingClientRect();
       if (r.width > 0 && r.height > 0) {
         gradientCount += 1;
-        if (countCssGradientStops(bgImg) >= 3) {
+        if (calls.some((call) => countCssGradientStops(call) >= 3 && !isAchromaticScrim(call))) {
           garishGradientCount += 1;
         }
       }

@@ -734,7 +734,7 @@ class SyncAndPackageJsonRegressionTest {
         assertTrue("Must unset production/omit npm env vars", cmd.contains("unset NPM_CONFIG_PRODUCTION npm_config_production NPM_CONFIG_OMIT npm_config_omit"))
         assertTrue("Must force --include=dev", cmd.contains("--include=dev"))
         assertTrue("Must verify node_modules/vite/bin/vite.js integrity", cmd.contains("node_modules/vite/bin/vite.js"))
-        assertTrue("Must ensure pinned vite@^5.4.14 fallback if missing", cmd.contains("vite@^5.4.14"))
+        assertTrue("Must ensure pinned vite@^6.2.0 fallback if missing", cmd.contains("vite@^6.2.0"))
     }
 
     @Test
@@ -813,7 +813,7 @@ class SyncAndPackageJsonRegressionTest {
         val buildExec = unquoteShell(executed.first { it.contains("OLD_DIST_HASH") })
         assertTrue(buildExec.contains("./node_modules/.bin/vite build"))
         assertTrue(buildExec.contains("node ./node_modules/vite/bin/vite.js build"))
-        assertTrue(buildExec.contains("vite@^5.4.14"))
+        assertTrue(buildExec.contains("vite@^6.2.0"))
 
         val startExec = unquoteShell(executed.last { it.contains("/tmp/adam-dev.log") })
         if (System.getProperty("os.name")?.lowercase()?.contains("win") != true) {
@@ -1042,7 +1042,7 @@ class SyncAndPackageJsonRegressionTest {
         val buildExec = unquoteShell(executed.first { it.contains("OLD_DIST_HASH") })
         val pkgGuardIdx = buildExec.indexOf("if [ ! -f package.json ]")
         val htmlGuardIdx = buildExec.indexOf("if [ ! -f index.html ]")
-        val viteInstallIdx = buildExec.indexOf("vite@^5.4.14")
+        val viteInstallIdx = buildExec.indexOf("vite@^6.2.0")
         assertTrue("buildCmd must guard package.json before installing vite", pkgGuardIdx in 0 until viteInstallIdx)
         assertTrue("buildCmd must guard index.html before installing vite", htmlGuardIdx in 0 until viteInstallIdx)
         if (System.getProperty("os.name")?.lowercase()?.contains("win") != true) {

@@ -387,7 +387,7 @@ internal suspend fun DaytonaClient.installDependenciesForTopology(
   if [ ! -f node_modules/vite/bin/vite.js ] && [ ! -f ../node_modules/vite/bin/vite.js ]; then
     NODE_ENV=development npm install --include=dev --no-audit --no-fund --legacy-peer-deps 2>&1 || true
     if [ ! -f node_modules/vite/bin/vite.js ] && [ ! -f ../node_modules/vite/bin/vite.js ]; then
-      NODE_ENV=development npm install --no-save --include=dev --no-audit --no-fund --legacy-peer-deps vite@^5.4.14 2>&1 || true
+      NODE_ENV=development npm install --no-save --include=dev --no-audit --no-fund --legacy-peer-deps vite@^6.2.0 2>&1 || true
     fi
   fi
 """.trimEnd()
@@ -672,7 +672,10 @@ function serveStatic(req, res) {
   }
   const ext = path.extname(target).toLowerCase();
   const ctype = mimeTypes[ext] || 'application/octet-stream';
-  const cacheCtl = ext === '.html' ? 'no-cache, no-store, must-revalidate' : 'public, max-age=31536000, immutable';
+  const isHashed = /[.-][a-f0-9]{8,}\.[a-z0-9]+$/i.test(path.basename(target)) || /\/_next\/static\//.test(urlPath);
+  const cacheCtl = ext === '.html'
+    ? 'no-cache, no-store, must-revalidate'
+    : (isHashed ? 'public, max-age=31536000, immutable' : 'public, max-age=60, must-revalidate');
   res.writeHead(200, { 'Content-Type': ctype, 'Cache-Control': cacheCtl });
   const stream = fs.createReadStream(target);
   stream.on('error', (err) => {
@@ -870,7 +873,7 @@ internal suspend fun DaytonaClient.deployProductionHostImpl(
                         "elif [ -f ./node_modules/vite/bin/vite.js ]; then node ./node_modules/vite/bin/vite.js build 2>&1; " +
                         "elif [ -x ../node_modules/.bin/vite ]; then ../node_modules/.bin/vite build 2>&1; " +
                         "elif [ -f ../node_modules/vite/bin/vite.js ]; then node ../node_modules/vite/bin/vite.js build 2>&1; " +
-                        "else npm_config_update_notifier=false npx --yes vite@^5.4.14 build 2>&1; fi"
+                        "else npm_config_update_notifier=false npx --yes vite@^6.2.0 build 2>&1; fi"
             }
             val buildCmd = """
 $VM_PATH_BOOTSTRAP

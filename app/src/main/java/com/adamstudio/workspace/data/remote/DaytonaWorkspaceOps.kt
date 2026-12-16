@@ -98,7 +98,7 @@ for rel in candidates:
     if not os.path.isfile(full):
         continue
     try:
-        if os.path.getsize(full) > 500000:
+        if os.path.getsize(full) > 2000000:
             continue
         with open(full, 'rb') as f:
             hashes[rel] = hashlib.sha256(f.read()).hexdigest()
@@ -379,33 +379,64 @@ for it in items:
         for (chunkArr in bundleChunks) {
             coroutineContext.ensureActive()
             val gzB64 = gzipCompressToBase64(chunkArr.toString().toByteArray(StandardCharsets.UTF_8))
-            val uploadCmd = if (gzB64.length <= 22_000) {
-                "export ADAM_APP_DIR=\"$appDir\"; command -v python3 >/dev/null 2>&1 || exit 127; printf '%s' '$pyApplyB64' | base64 -d > /tmp/adam-apply.py && printf '%s' '$gzB64' | python3 /tmp/adam-apply.py && rm -f /tmp/adam-apply.py"
+            if (gzB64.length <= 22_000) {
+                val uploadCmd = "export ADAM_APP_DIR=\"$appDir\"; command -v python3 >/dev/null 2>&1 || exit 127; printf '%s' '$pyApplyB64' | base64 -d > /tmp/adam-apply.py && printf '%s' '$gzB64' | python3 /tmp/adam-apply.py && rm -f /tmp/adam-apply.py"
+                val res = execCommand(sandboxId, lastTb, uploadCmd, apiKey = apiKey, apiUrl = apiUrl)
+                lastTb = res.toolboxBaseUrl
+                if (res.exitCode == 127) {
+                    compressedSucceeded = false
+                    break
+                }
+                if (res.exitCode != 0) {
+                    throw IllegalStateException("Gagal sync ke Daytona: ${res.output}")
+                }
             } else {
                 val tmpGz = "/tmp/adam-up-${(10000..99999).random()}.gz.b64"
-                val parts = mutableListOf<String>()
-                parts.add("export ADAM_APP_DIR=\"$appDir\"")
-                parts.add("command -v python3 >/dev/null 2>&1 || exit 127")
-                parts.add("rm -f $tmpGz")
+                val initRes = execCommand(
+                    sandboxId,
+                    lastTb,
+                    "command -v python3 >/dev/null 2>&1 || exit 127; rm -f $tmpGz && : > $tmpGz",
+                    apiKey = apiKey,
+                    apiUrl = apiUrl,
+                )
+                lastTb = initRes.toolboxBaseUrl
+                if (initRes.exitCode == 127) {
+                    compressedSucceeded = false
+                    break
+                }
+                if (initRes.exitCode != 0) {
+                    throw IllegalStateException("Gagal sync ke Daytona: ${initRes.output}")
+                }
                 var off = 0
                 while (off < gzB64.length) {
+                    coroutineContext.ensureActive()
                     val piece = gzB64.substring(off, minOf(gzB64.length, off + 18_000))
-                    parts.add("printf '%s' '$piece' >> $tmpGz")
+                    val appendRes = execCommand(
+                        sandboxId,
+                        lastTb,
+                        "printf '%s' '$piece' >> $tmpGz",
+                        apiKey = apiKey,
+                        apiUrl = apiUrl,
+                    )
+                    lastTb = appendRes.toolboxBaseUrl
+                    if (appendRes.exitCode != 0) {
+                        runCatching { execCommand(sandboxId, lastTb, "rm -f $tmpGz", apiKey = apiKey, apiUrl = apiUrl) }
+                        throw IllegalStateException("Gagal sync chunk ke Daytona: ${appendRes.output}")
+                    }
                     off += 18_000
                 }
-                parts.add("printf '%s' '$pyApplyB64' | base64 -d > /tmp/adam-apply.py")
-                parts.add("python3 /tmp/adam-apply.py < $tmpGz")
-                parts.add("rm -f $tmpGz /tmp/adam-apply.py")
-                parts.joinToString(" && ")
-            }
-            val res = execCommand(sandboxId, lastTb, uploadCmd, apiKey = apiKey, apiUrl = apiUrl)
-            lastTb = res.toolboxBaseUrl
-            if (res.exitCode == 127) {
-                compressedSucceeded = false
-                break
-            }
-            if (res.exitCode != 0) {
-                throw IllegalStateException("Gagal sync ke Daytona: ${res.output}")
+                val applyRes = execCommand(
+                    sandboxId,
+                    lastTb,
+                    "export ADAM_APP_DIR=\"$appDir\"; printf '%s' '$pyApplyB64' | base64 -d > /tmp/adam-apply.py && python3 /tmp/adam-apply.py < $tmpGz && rm -f $tmpGz /tmp/adam-apply.py",
+                    apiKey = apiKey,
+                    apiUrl = apiUrl,
+                )
+                lastTb = applyRes.toolboxBaseUrl
+                if (applyRes.exitCode != 0) {
+                    runCatching { execCommand(sandboxId, lastTb, "rm -f $tmpGz /tmp/adam-apply.py", apiKey = apiKey, apiUrl = apiUrl) }
+                    throw IllegalStateException("Gagal menerapkan sync ke Daytona: ${applyRes.output}")
+                }
             }
         }
     }
@@ -670,7 +701,7 @@ internal suspend fun DaytonaClient.deployAndPreviewImpl(
             } else {
                 """
 if [ ! -f ./node_modules/vite/bin/vite.js ] && [ ! -f ../node_modules/vite/bin/vite.js ]; then
-  NODE_ENV=development npm install --no-save --include=dev --no-audit --no-fund --legacy-peer-deps vite@^5.4.14 2>&1 || true
+  NODE_ENV=development npm install --no-save --include=dev --no-audit --no-fund --legacy-peer-deps vite@^6.2.0 2>&1 || true
 fi
 if [ -x ./node_modules/.bin/vite ]; then
   ./node_modules/.bin/vite build --logLevel warn 2>&1
@@ -681,7 +712,7 @@ elif [ -x ../node_modules/.bin/vite ]; then
 elif [ -f ../node_modules/vite/bin/vite.js ]; then
   node ../node_modules/vite/bin/vite.js build --logLevel warn 2>&1
 else
-  npx --yes vite@^5.4.14 build --logLevel warn 2>&1
+  npx --yes vite@^6.2.0 build --logLevel warn 2>&1
 fi
 """.trimIndent()
             }
@@ -809,7 +840,7 @@ fi
             "elif [ -f ./node_modules/vite/bin/vite.js ]; then exec node ./node_modules/vite/bin/vite.js --host 0.0.0.0 --port $port --strictPort; " +
             "elif [ -x ../node_modules/.bin/vite ]; then exec ../node_modules/.bin/vite --host 0.0.0.0 --port $port --strictPort; " +
             "elif [ -f ../node_modules/vite/bin/vite.js ]; then exec node ../node_modules/vite/bin/vite.js --host 0.0.0.0 --port $port --strictPort; " +
-            "else exec npx --yes vite@^5.4.14 --host 0.0.0.0 --port $port; fi"
+            "else exec npx --yes vite@^6.2.0 --host 0.0.0.0 --port $port; fi"
 
         val rawRunExpr = when (spec.topology) {
             WorkspaceRuntimeTopology.PYTHON_FASTAPI -> {
@@ -827,7 +858,7 @@ fi
                     "elif [ -d dist ] && command -v python3 >/dev/null 2>&1; then exec python3 -m http.server $port -d dist --bind 0.0.0.0; " +
                     "elif [ -x ../node_modules/.bin/vite ]; then exec ../node_modules/.bin/vite preview --host 0.0.0.0 --port $port --strictPort; " +
                     "elif [ -f ../node_modules/vite/bin/vite.js ]; then exec node ../node_modules/vite/bin/vite.js preview --host 0.0.0.0 --port $port --strictPort; " +
-                    "else exec npx --yes vite@^5.4.14 preview --host 0.0.0.0 --port $port --strictPort; fi"
+                    "else exec npx --yes vite@^6.2.0 preview --host 0.0.0.0 --port $port --strictPort; fi"
             } else {
                 "cd $feDirExpr && export npm_config_update_notifier=false && " +
                     "if [ -f ./node_modules/vite/dist/node/index.js ] || [ -f ../node_modules/vite/dist/node/index.js ]; then exec node --input-type=module -e ${shellQuote(viteDevNodeRunner)}; " +
@@ -835,7 +866,7 @@ fi
                     "elif [ -f ./node_modules/vite/bin/vite.js ]; then exec node ./node_modules/vite/bin/vite.js --host 0.0.0.0 --port $port --strictPort; " +
                     "elif [ -x ../node_modules/.bin/vite ]; then exec ../node_modules/.bin/vite --host 0.0.0.0 --port $port --strictPort; " +
                     "elif [ -f ../node_modules/vite/bin/vite.js ]; then exec node ../node_modules/vite/bin/vite.js --host 0.0.0.0 --port $port --strictPort; " +
-                    "else exec npx --yes vite@^5.4.14 --host 0.0.0.0 --port $port; fi"
+                    "else exec npx --yes vite@^6.2.0 --host 0.0.0.0 --port $port; fi"
             }
             WorkspaceRuntimeTopology.NEXTJS ->
                 "if [ -x ./node_modules/.bin/next ]; then exec ./node_modules/.bin/next dev -H 0.0.0.0 -p $port; else exec npx --yes next dev -H 0.0.0.0 -p $port; fi"
@@ -1130,9 +1161,11 @@ internal suspend fun DaytonaClient.initTemplateInSandboxImpl(
     installDeps: Boolean = true,
     overwrite: Boolean = false,
     designArchetype: String = "neutral",
+    htmlLang: String = "id",
     apiKey: String,
     apiUrl: String? = null,
 ): DaytonaCloneResult {
+    val safeLang = com.adamstudio.workspace.domain.resolveHtmlLang(htmlLang)
     var ensuredSbId: String? = sandboxId
     return suspendRunCatching {
         val sbId = ensureSandbox(sandboxId, projectId, apiKey, apiUrl).getOrThrow().also { ensuredSbId = it }
@@ -1194,6 +1227,7 @@ for (const f of ['tsconfig.app.json','tsconfig.json']) {
                 mountId = if (normTemplate == "vite-vanilla-ts") "app" else "root",
                 entryScriptTag = """<script type="module" src="/src/${if (normTemplate == "vite-vanilla-ts") "main.ts" else "main.tsx"}"></script>""",
                 designArchetype = preset.id,
+                htmlLang = safeLang,
             )
         )
         val faviconSvgB64 = toB64(
@@ -1221,12 +1255,13 @@ for (const f of ['tsconfig.app.json','tsconfig.json']) {
         )
         val uiKitB64Entries = buildList {
             add("src/lib/cn.ts" to toB64(com.adamstudio.workspace.domain.modernCnHelperTs()))
+            add("src/hooks/useTheme.ts" to toB64(com.adamstudio.workspace.domain.modernThemeHookTs()))
             com.adamstudio.workspace.domain.modernUiPrimitivesMap().forEach { (p, c) ->
                 add(p to toB64(c))
             }
         }
         val writeUiKitSnippet = buildString {
-            appendLine("mkdir -p src/lib src/components/ui public")
+            appendLine("mkdir -p src/lib src/components/ui src/hooks public")
             appendLine("printf '%s' '$faviconSvgB64' | base64 -d > public/favicon.svg")
             uiKitB64Entries.forEach { (relPath, b64) ->
                 appendLine("printf '%s' '$b64' | base64 -d > \"$relPath\"")
@@ -1315,14 +1350,15 @@ $commonHeader
 npx --yes create-next-app@15.1.7 "${'$'}STAGE_NAME" --ts --tailwind --eslint --app --src-dir --import-alias "@/*" --use-npm --no-git --yes $skipInstFlag </dev/null
 if [ ! -d "${'$'}STAGE_DIR" ]; then echo "create-next-app gagal membuat ${'$'}STAGE_DIR"; exit 1; fi
 cd "${'$'}STAGE_DIR"
+node --input-type=commonjs -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));const tw=String((pkg.devDependencies||{}).tailwindcss||(pkg.dependencies||{}).tailwindcss||'');const twm=/(^|[^0-9])4\./.test(tw)?'^3.0.1':'^2.6.0';pkg.dependencies=Object.assign({},pkg.dependencies||{},{'lucide-react':'^0.475.0',clsx:'^2.1.1','tailwind-merge':twm});fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
 printf '%s' '$patchPkgB64' | base64 -d | node --input-type=commonjs -
-node --input-type=commonjs -e "const fs=require('fs');const title=Buffer.from('$titleB64','base64').toString('utf8');const p='src/app/layout.tsx';if(fs.existsSync(p)){let s=fs.readFileSync(p,'utf8');s=s.replace(/title:\s*['\"][^'\"]*['\"]/,'title: '+JSON.stringify(title)).replace(/lang=['\"]en['\"]/,'lang=\"id\"');fs.writeFileSync(p,s);}"
+node --input-type=commonjs -e "const fs=require('fs');const title=Buffer.from('$titleB64','base64').toString('utf8');const p='src/app/layout.tsx';if(fs.existsSync(p)){let s=fs.readFileSync(p,'utf8');s=s.replace(/title:\s*['\"][^'\"]*['\"]/,'title: '+JSON.stringify(title)).replace(/lang=['\"][^'\"]*['\"]/,'lang=\"$safeLang\"');if(!s.includes('suppressHydrationWarning')){s=s.replace(/<html\b/,'<html suppressHydrationWarning');}fs.writeFileSync(p,s);}"
 printf '%s' '$gitignoreB64' | base64 -d > .gitignore
 $writeUiKitSnippet
 if [ "$installFlag" = "1" ] && [ -s package.json ]; then
   unset NPM_CONFIG_PRODUCTION npm_config_production NPM_CONFIG_OMIT npm_config_omit
   export npm_config_update_notifier=false
-  if [ ! -d node_modules ] || [ ! -d node_modules/.bin ] || [ "$(printf '%s' '$extraDepsMapB64' | base64 -d)" != "{}" ]; then
+  if [ ! -d node_modules ] || [ ! -d node_modules/.bin ] || [ ! -d node_modules/lucide-react ] || [ ! -d node_modules/clsx ] || [ ! -d node_modules/tailwind-merge ] || [ "$(printf '%s' '$extraDepsMapB64' | base64 -d)" != "{}" ]; then
     (NODE_ENV=development npm install --include=dev --no-audit --no-fund --prefer-offline 2>&1 || NODE_ENV=development npm install --include=dev --no-audit --no-fund --legacy-peer-deps 2>&1) || exit 1
   fi
 fi
@@ -1335,7 +1371,7 @@ $commonHeader
 npx --yes create-vite@6 "${'$'}STAGE_NAME" --template react-ts </dev/null
 if [ ! -d "${'$'}STAGE_DIR" ]; then echo "create-vite gagal membuat ${'$'}STAGE_DIR"; exit 1; fi
 cd "${'$'}STAGE_DIR"
-node --input-type=commonjs -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));pkg.scripts=Object.assign({},pkg.scripts,{dev:'concurrently -k -n api,web \"npm:dev:api\" \"npm:dev:web\"','dev:web':'vite --host 0.0.0.0 --port $safePort','dev:api':'tsx watch server/index.ts',build:'tsc -p tsconfig.app.json --noEmit && vite build',start:'node --import tsx server/index.ts'});pkg.dependencies=Object.assign({},pkg.dependencies||{},{'lucide-react':'^0.475.0',clsx:'^2.1.1','tailwind-merge':'^2.6.0',express:'^4.21.1',cors:'^2.8.5'});pkg.devDependencies=Object.assign({},pkg.devDependencies||{},{'@tailwindcss/vite':'^4.1.0','@types/node':'^22.10.0','@types/express':'^5.0.0','@types/cors':'^2.8.17',concurrently:'^9.1.0',tsx:'^4.19.2',tailwindcss:'^4.1.0'});fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
+node --input-type=commonjs -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));pkg.scripts=Object.assign({},pkg.scripts,{dev:'concurrently -k -n api,web \"npm:dev:api\" \"npm:dev:web\"','dev:web':'vite --host 0.0.0.0 --port $safePort','dev:api':'tsx watch server/index.ts',build:'tsc -p tsconfig.app.json --noEmit && vite build',start:'node --import tsx server/index.ts'});pkg.dependencies=Object.assign({},pkg.dependencies||{},{'lucide-react':'^0.475.0',clsx:'^2.1.1','tailwind-merge':'^3.0.1',express:'^4.21.1',cors:'^2.8.5'});pkg.devDependencies=Object.assign({},pkg.devDependencies||{},{'@tailwindcss/vite':'^4.1.0','@types/node':'^22.10.0','@types/express':'^4.17.21','@types/cors':'^2.8.17',concurrently:'^9.1.0',tsx:'^4.19.2',tailwindcss:'^4.1.0'});fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
 printf '%s' '$patchPkgB64' | base64 -d | node --input-type=commonjs -
 printf '%s' '$patchTsAliasB64' | base64 -d | node --input-type=commonjs -
 printf '%s' '$viteConfigProxyB64' | base64 -d > vite.config.ts
@@ -1350,7 +1386,7 @@ const app = express();
 const apiPort = Number(process.env.API_PORT || $safeApiPort);
 app.use(cors());
 app.use(express.json({ limit: '2mb' }));
-app.get('/api/health', (_req, res) => res.json({ ok: true, service: '$slug', port: apiPort }));
+app.get('/api/health', (_req, res) => { res.json({ ok: true, service: '$slug', port: apiPort }); });
 app.listen(apiPort, '0.0.0.0', () => console.log('API listening on :' + apiPort));
 EOF
 printf '%s' '$patchViteHtmlB64' | base64 -d > index.html
@@ -1364,7 +1400,7 @@ $commonHeader
 npx --yes create-vite@6 "${'$'}STAGE_NAME" --template react-ts </dev/null
 if [ ! -d "${'$'}STAGE_DIR" ]; then echo "create-vite gagal membuat ${'$'}STAGE_DIR"; exit 1; fi
 cd "${'$'}STAGE_DIR"
-node --input-type=commonjs -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));pkg.scripts=Object.assign({},pkg.scripts,{dev:'concurrently -k -n api,web \"npm:dev:api\" \"npm:dev:web\"','dev:web':'vite --host 0.0.0.0 --port $safePort','dev:api':'tsx watch server/index.ts',test:'vitest run',build:'tsc -p tsconfig.app.json --noEmit && vite build',start:'node --import tsx server/index.ts'});pkg.dependencies=Object.assign({},pkg.dependencies||{},{'lucide-react':'^0.475.0',clsx:'^2.1.1','tailwind-merge':'^2.6.0',express:'^4.21.1',cors:'^2.8.5','better-sqlite3':'^11.7.0'});pkg.devDependencies=Object.assign({},pkg.devDependencies||{},{'@tailwindcss/vite':'^4.1.0','@types/node':'^22.10.0','@types/express':'^5.0.0','@types/cors':'^2.8.17','@types/better-sqlite3':'^7.6.12',concurrently:'^9.1.0',tsx:'^4.19.2',vitest:'^2.1.8',tailwindcss:'^4.1.0'});fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
+node --input-type=commonjs -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));pkg.scripts=Object.assign({},pkg.scripts,{dev:'concurrently -k -n api,web \"npm:dev:api\" \"npm:dev:web\"','dev:web':'vite --host 0.0.0.0 --port $safePort','dev:api':'tsx watch server/index.ts',test:'vitest run',build:'tsc -p tsconfig.app.json --noEmit && vite build',start:'node --import tsx server/index.ts'});pkg.dependencies=Object.assign({},pkg.dependencies||{},{'lucide-react':'^0.475.0',clsx:'^2.1.1','tailwind-merge':'^3.0.1',express:'^4.21.1',cors:'^2.8.5','better-sqlite3':'^11.7.0'});pkg.devDependencies=Object.assign({},pkg.devDependencies||{},{'@tailwindcss/vite':'^4.1.0','@types/node':'^22.10.0','@types/express':'^4.17.21','@types/cors':'^2.8.17','@types/better-sqlite3':'^7.6.12',concurrently:'^9.1.0',tsx:'^4.19.2',vitest:'^2.1.8',tailwindcss:'^4.1.0'});fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
 printf '%s' '$patchPkgB64' | base64 -d | node --input-type=commonjs -
 printf '%s' '$patchTsAliasB64' | base64 -d | node --input-type=commonjs -
 printf '%s' '$viteConfigProxyB64' | base64 -d > vite.config.ts
@@ -1407,21 +1443,21 @@ export function buildApp(dbPath?: string) {
   app.use(cors());
   app.use(express.json({ limit: '2mb' }));
 
-  app.get('/api/health', (_req, res) => res.json({ ok: true, service: '$slug', db: 'sqlite' }));
+  app.get('/api/health', (_req, res) => { res.json({ ok: true, service: '$slug', db: 'sqlite' }); });
   app.get('/api/items', (_req, res) => {
     const items = db.prepare('SELECT id, title, done, created_at FROM items ORDER BY id DESC').all() as ItemRow[];
     res.json({ items });
   });
   app.post('/api/items', (req, res) => {
     const title = String(req.body?.title || '').trim();
-    if (!title) return res.status(400).json({ error: 'Title wajib diisi' });
+    if (!title) { res.status(400).json({ error: 'Title wajib diisi' }); return; }
     const info = db.prepare('INSERT INTO items (title) VALUES (?)').run(title);
     const created = db.prepare('SELECT id, title, done, created_at FROM items WHERE id = ?').get(info.lastInsertRowid) as ItemRow;
     res.status(201).json({ item: created });
   });
   app.delete('/api/items/:id', (req, res) => {
     const id = Number(req.params.id);
-    if (!Number.isFinite(id)) return res.status(400).json({ error: 'ID tidak valid' });
+    if (!Number.isFinite(id)) { res.status(400).json({ error: 'ID tidak valid' }); return; }
     db.prepare('DELETE FROM items WHERE id = ?').run(id);
     res.json({ ok: true, id });
   });
@@ -1461,7 +1497,7 @@ $commonHeader
 mkdir -p "${'$'}STAGE_DIR/src"
 cd "${'$'}STAGE_DIR"
 npm init -y >/dev/null 2>&1
-node --input-type=commonjs -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));pkg.type='module';pkg.scripts={dev:'tsx watch src/server.ts',build:'tsc',start:'node dist/server.js'};pkg.dependencies={express:'^4.21.1',cors:'^2.8.5'};pkg.devDependencies={'@types/cors':'^2.8.17','@types/express':'^5.0.0','@types/node':'^22.9.0',tsx:'^4.19.2',typescript:'^5.6.3'};fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
+node --input-type=commonjs -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));pkg.type='module';pkg.scripts={dev:'tsx watch src/server.ts',build:'tsc',start:'node dist/server.js'};pkg.dependencies={express:'^4.21.1',cors:'^2.8.5'};pkg.devDependencies={'@types/cors':'^2.8.17','@types/express':'^4.17.21','@types/node':'^22.9.0',tsx:'^4.19.2',typescript:'^5.6.3'};fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
 printf '%s' '$patchPkgB64' | base64 -d | node --input-type=commonjs -
 cat > tsconfig.json <<'EOF'
 {
@@ -1487,7 +1523,7 @@ const port = Number(process.env.PORT || $safePort);
 
 app.use(cors());
 app.use(express.json({ limit: '2mb' }));
-app.get('/health', (_req, res) => res.json({ ok: true, service: '$slug' }));
+app.get('/health', (_req, res) => { res.json({ ok: true, service: '$slug' }); });
 app.listen(port, '0.0.0.0', () => console.log('Listening on ' + port));
 EOF
 printf '%s' '$gitignoreB64' | base64 -d > .gitignore
@@ -1544,7 +1580,7 @@ $commonHeader
 npx --yes create-vite@6 "${'$'}STAGE_NAME" --template react-ts </dev/null
 if [ ! -d "${'$'}STAGE_DIR" ]; then echo "create-vite gagal membuat ${'$'}STAGE_DIR"; exit 1; fi
 cd "${'$'}STAGE_DIR"
-node --input-type=commonjs -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));pkg.scripts=Object.assign({},pkg.scripts,{dev:'vite --host 0.0.0.0 --port $safePort',build:'tsc -p tsconfig.app.json --noEmit && vite build',preview:'vite preview --host 0.0.0.0 --port $safePort'});pkg.dependencies=Object.assign({},pkg.dependencies||{},{'lucide-react':'^0.475.0',clsx:'^2.1.1','tailwind-merge':'^2.6.0'});pkg.devDependencies=Object.assign({},pkg.devDependencies||{},{'@tailwindcss/vite':'^4.1.0','@types/node':'^22.10.0',tailwindcss:'^4.1.0'});fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
+node --input-type=commonjs -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));pkg.scripts=Object.assign({},pkg.scripts,{dev:'vite --host 0.0.0.0 --port $safePort',build:'tsc -p tsconfig.app.json --noEmit && vite build',preview:'vite preview --host 0.0.0.0 --port $safePort'});pkg.dependencies=Object.assign({},pkg.dependencies||{},{'lucide-react':'^0.475.0',clsx:'^2.1.1','tailwind-merge':'^3.0.1'});pkg.devDependencies=Object.assign({},pkg.devDependencies||{},{'@tailwindcss/vite':'^4.1.0','@types/node':'^22.10.0',tailwindcss:'^4.1.0'});fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
 printf '%s' '$patchPkgB64' | base64 -d | node --input-type=commonjs -
 printf '%s' '$patchTsAliasB64' | base64 -d | node --input-type=commonjs -
 printf '%s' '$viteConfigReactB64' | base64 -d > vite.config.ts

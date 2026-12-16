@@ -229,8 +229,14 @@ internal suspend fun GeminiEngine.executeWave2HarnessTool(
             val kind = args.optString("kind", "illustration").trim().lowercase().ifBlank { "illustration" }
             val prompt = args.optString("prompt", "").trim().ifBlank { latestUserPrompt.take(120) }
             val title = args.optString("title", ws.plan?.title.orEmpty()).trim()
-            val format = args.optString("format", "svg").trim().lowercase().ifBlank { "svg" }
             val rawTarget = args.optString("targetPath", "").trim()
+            val rawFormat = args.optString("format", "").trim().lowercase()
+            val targetExt = rawTarget.substringAfterLast('.', "").lowercase()
+            val format = when {
+                rawFormat.isNotBlank() -> rawFormat
+                targetExt in setOf("png", "webp", "jpg", "jpeg") -> "raster"
+                else -> "svg"
+            }
             val primaryColor = args.optString("primaryColor", "").trim().takeIf { it.isNotBlank() }
             val secondaryColor = args.optString("secondaryColor", "").trim().takeIf { it.isNotBlank() }
             val bgColor = args.optString("bgColor", "").trim().takeIf { it.isNotBlank() }
@@ -239,6 +245,7 @@ internal suspend fun GeminiEngine.executeWave2HarnessTool(
             var resolvedFormat = "svg"
             var finalContent: String
             var rasterFallbackNote: String? = null
+            var fallbackUsed = false
 
             if (format == "raster" && !settings.demoMode && settings.apiKey.isNotBlank()) {
                 onStatus("Menghasilkan aset gambar raster ($kind)…")
@@ -250,10 +257,25 @@ internal suspend fun GeminiEngine.executeWave2HarnessTool(
                     preferredImageModel = ModelCatalog.DEFAULT_IMAGE_MODEL_ID,
                 )
                 if (rasterRes.isSuccess) {
-                    val (mime, b64) = rasterRes.getOrThrow()
-                    resolvedFormat = if (mime.contains("webp", ignoreCase = true)) "webp" else "png"
-                    finalContent = "data:$mime;base64,$b64"
+                    val (rawMime, rawB64) = rasterRes.getOrThrow()
+                    val compressed = runCatching {
+                        com.adamstudio.workspace.domain.StudioImageCompressor.compressBase64ImageToWebp(
+                            base64Data = rawB64,
+                            sourceMime = rawMime,
+                            maxLongestSidePx = 1600,
+                            maxTargetBytes = 420_000,
+                        )
+                    }.getOrNull()
+                    val finalMime = compressed?.mimeType ?: rawMime
+                    val finalB64 = compressed?.base64 ?: rawB64
+                    resolvedFormat = when {
+                        finalMime.contains("webp", ignoreCase = true) -> "webp"
+                        finalMime.contains("jpeg", ignoreCase = true) || finalMime.contains("jpg", ignoreCase = true) -> "jpg"
+                        else -> "png"
+                    }
+                    finalContent = "data:$finalMime;base64,$finalB64"
                 } else {
+                    fallbackUsed = true
                     rasterFallbackNote = "Fallback ke SVG berlapis (${rasterRes.exceptionOrNull()?.message?.take(70) ?: "model gambar tidak tersedia"})"
                     finalContent = com.adamstudio.workspace.domain.WebAssetGenerator.buildBespokeSvg(
                         kind = kind,
@@ -267,6 +289,10 @@ internal suspend fun GeminiEngine.executeWave2HarnessTool(
                     )
                 }
             } else {
+                if (format == "raster") {
+                    fallbackUsed = true
+                    rasterFallbackNote = "Fallback ke SVG (API key kosong atau mode demo)"
+                }
                 onStatus("Merancang aset vektor SVG ($kind)…")
                 finalContent = com.adamstudio.workspace.domain.WebAssetGenerator.buildBespokeSvg(
                     kind = kind,
@@ -280,7 +306,20 @@ internal suspend fun GeminiEngine.executeWave2HarnessTool(
                 )
             }
 
+            val requestedExt = if (format == "raster" && targetExt in setOf("png", "webp", "jpg", "jpeg")) {
+                if (targetExt == "jpeg") "jpg" else targetExt
+            } else if (format == "raster") {
+                "png"
+            } else {
+                "svg"
+            }
+            val requestedNormalized = if (rawTarget.isNotBlank()) {
+                com.adamstudio.workspace.domain.WebAssetGenerator.normalizeAssetPath(rawTarget, kind, requestedExt)
+            } else {
+                ""
+            }
             val actualPath = com.adamstudio.workspace.domain.WebAssetGenerator.normalizeAssetPath(rawTarget, kind, resolvedFormat)
+            val pathChanged = requestedNormalized.isNotBlank() && requestedNormalized != actualPath
             val rawNextWs = com.adamstudio.workspace.domain.WorkspaceEngine.upsertWorkspaceFile(ws, actualPath, finalContent)
             val (syncedWs, vmWarn) = if (deferVmSync) {
                 rawNextWs to null
@@ -300,8 +339,15 @@ internal suspend fun GeminiEngine.executeWave2HarnessTool(
                 .put("kind", kind)
                 .put("format", resolvedFormat)
                 .put("bytes", finalContent.length)
+                .put("fallbackUsed", fallbackUsed)
+                .put("pathChanged", pathChanged)
                 .put("vmSynced", if (deferVmSync) false else syncedWs.vmBacked)
                 .put("summary", "Generated $resolvedFormat asset at $actualPath")
+            if (requestedNormalized.isNotBlank()) out.put("requestedPath", requestedNormalized)
+            if (pathChanged) {
+                val reason = if (fallbackUsed) "generasi raster gagal (fallback SVG)" else "kompresi/format output berubah ke .$resolvedFormat"
+                out.put("warning", "Path aset berubah dari '$requestedNormalized' menjadi '$actualPath' karena $reason. Wajib gunakan '$publicUrl' di semua referensi <img src>!")
+            }
             if (deferVmSync) out.put("vmSyncDeferred", true)
             if (rasterFallbackNote != null) out.put("note", rasterFallbackNote)
             if (vmWarn != null) out.put("vmSyncWarning", vmWarn)

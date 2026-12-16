@@ -331,11 +331,70 @@ $JS_ACQUIRE_WARM_BROWSER
   const auditVariants = $auditVariantsLiteral;
   const actions = $actionsJson;
   const specMap = {
-    desktop: { width: 1440, height: 900, isMobile: false, hasTouch: false, deviceScaleFactor: 1 },
-    tablet: { width: 768, height: 1024, isMobile: true, hasTouch: true, deviceScaleFactor: 1 },
-    mobile: { width: 390, height: 844, isMobile: true, hasTouch: true, deviceScaleFactor: 1 },
+    desktop: { width: 1440, height: 900, isMobile: false, hasTouch: false, deviceScaleFactor: 1.25 },
+    tablet: { width: 768, height: 1024, isMobile: true, hasTouch: true, deviceScaleFactor: 1.5 },
+    mobile: { width: 390, height: 844, isMobile: true, hasTouch: true, deviceScaleFactor: 2 },
   };
   const captures = [];
+
+  async function runVariantAudit(targetPage, label) {
+    try {
+      return await targetPage.evaluate((lbl) => {
+        const docEl = document.documentElement;
+        const overflowPx = Math.max(0, Math.round((docEl ? docEl.scrollWidth : 0) - window.innerWidth));
+        const brokenImageUrls = [];
+        for (const img of Array.from(document.querySelectorAll('img'))) {
+          const st = window.getComputedStyle(img);
+          if (st.display === 'none' || st.visibility === 'hidden') continue;
+          const r = img.getBoundingClientRect();
+          if (r.bottom < -40 || r.top > window.innerHeight + 40) continue;
+          if (!img.complete || img.naturalWidth === 0) {
+            const u = img.currentSrc || img.getAttribute('src') || '(no-src)';
+            if (brokenImageUrls.length < 6) brokenImageUrls.push(String(u).slice(0, 120));
+          }
+        }
+        let stuckHiddenCount = 0;
+        try {
+          const revealCandidates = Array.from(document.querySelectorAll('main section, section, article, main h1, main h2, main h3, [data-section], [data-reveal], [data-animate]')).slice(0, 120);
+          for (const el of revealCandidates) {
+            if (el.getAttribute('aria-hidden') === 'true' || (typeof el.className === 'string' && el.className.includes('sr-only'))) continue;
+            const st = window.getComputedStyle(el);
+            if (st.display === 'none') continue;
+            const r = el.getBoundingClientRect();
+            if (r.width < 40 || r.height < 16) continue;
+            if (r.bottom <= 24 || r.top >= window.innerHeight - 24) continue;
+            if (st.visibility === 'hidden' || Number(st.opacity) < 0.08) stuckHiddenCount += 1;
+          }
+        } catch {}
+        $JS_DOM_CONTRAST_AND_PLACEHOLDER
+        const wcag = auditWcagAndPlaceholders();
+        const domAuditWarnings = [];
+        if (overflowPx > 0) domAuditWarnings.push('[' + lbl + '] overflow horizontal ' + overflowPx + 'px');
+        if (brokenImageUrls.length > 0) domAuditWarnings.push('[' + lbl + '] ' + brokenImageUrls.length + ' gambar rusak');
+        if (wcag.wcagContrastIssueCount > 0) domAuditWarnings.push('[' + lbl + '] ' + wcag.wcagContrastIssueCount + ' teks kontras WCAG rendah (' + wcag.wcagContrastDetails.join(', ') + ')');
+        if (stuckHiddenCount > 0) domAuditWarnings.push('[' + lbl + '] ' + stuckHiddenCount + ' elemen terlihat masih opacity: 0 / hidden');
+        return {
+          overflowPx,
+          brokenImageCount: brokenImageUrls.length,
+          brokenImageUrls,
+          wcagContrastIssueCount: wcag.wcagContrastIssueCount || 0,
+          wcagContrastDetails: wcag.wcagContrastDetails || [],
+          stuckHiddenCount,
+          domAuditWarnings,
+        };
+      }, label);
+    } catch {
+      return {
+        overflowPx: 0,
+        brokenImageCount: 0,
+        brokenImageUrls: [],
+        wcagContrastIssueCount: 0,
+        wcagContrastDetails: [],
+        stuckHiddenCount: 0,
+        domAuditWarnings: [],
+      };
+    }
+  }
 
   try {
     for (const vpName of viewports) {
@@ -696,9 +755,11 @@ $JS_ACQUIRE_WARM_BROWSER
           });
           if (themeBefore && themeBefore.found) {
             const errBeforeTheme = pageErrors.length + consoleErrors.length;
+            const cErrStartTheme = consoleErrors.length;
+            const pErrStartTheme = pageErrors.length;
             const themeLoc = page.locator('[data-adam-theme-probe="1"]').first();
             await themeLoc.click({ timeout: 2000 });
-            await page.waitForTimeout(260);
+            await page.waitForTimeout(280);
             const themeAfter = await page.evaluate(() => ({
               cls: document.documentElement.className || '',
               dataTheme: document.documentElement.getAttribute('data-theme') || '',
@@ -708,13 +769,17 @@ $JS_ACQUIRE_WARM_BROWSER
               themeAfter.dataTheme !== themeBefore.dataTheme ||
               themeAfter.bg !== themeBefore.bg;
             const errDeltaTheme = (pageErrors.length + consoleErrors.length) - errBeforeTheme;
-            if (auditVariants && changed && errDeltaTheme === 0 && captureScope !== 'element') {
-              const altBuf = await page.screenshot({ type: 'jpeg', quality: 72, fullPage: false }).catch(() => null);
+            if (auditVariants && changed && captureScope !== 'element') {
+              const altLabel = themeAfter.dataTheme || (themeAfter.cls.includes('dark') ? 'dark' : 'toggled');
+              const altAudit = await runVariantAudit(page, 'alt-theme:' + altLabel);
+              const altBuf = await page.screenshot({ type: 'jpeg', quality: 78, fullPage: false }).catch(() => null);
               if (altBuf) {
-                const altLabel = themeAfter.dataTheme || (themeAfter.cls.includes('dark') ? 'dark' : 'toggled');
                 altThemeCapture = {
                   base64Data: altBuf.toString('base64'),
                   matchedTarget: 'Alternate Theme (' + altLabel + ')',
+                  audit: altAudit,
+                  consoleErrors: consoleErrors.slice(cErrStartTheme),
+                  pageErrors: pageErrors.slice(pErrStartTheme),
                 };
               }
             }
@@ -791,11 +856,21 @@ $JS_ACQUIRE_WARM_BROWSER
               return r.width >= 20 && r.height >= 16 && r.bottom > 0 && r.top < window.innerHeight;
             })
             .slice(0, 90);
-          const rects = overlapCandidates.map((el) => ({ el, r: el.getBoundingClientRect() }));
+          const isPinnedOverlay = (el) => {
+            let cur = el;
+            while (cur && cur !== document.body && cur !== document.documentElement) {
+              const pos = window.getComputedStyle(cur).position;
+              if (pos === 'fixed' || pos === 'sticky') return true;
+              cur = cur.parentElement;
+            }
+            return false;
+          };
+          const rects = overlapCandidates.map((el) => ({ el, r: el.getBoundingClientRect(), pinned: isPinnedOverlay(el) }));
           for (let i = 0; i < rects.length; i += 1) {
             for (let j = i + 1; j < rects.length; j += 1) {
               const a = rects[i];
               const b = rects[j];
+              if (a.pinned !== b.pinned) continue;
               if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
               const ix = Math.max(0, Math.min(a.r.right, b.r.right) - Math.max(a.r.left, b.r.left));
               const iy = Math.max(0, Math.min(a.r.bottom, b.r.bottom) - Math.max(a.r.top, b.r.top));
@@ -987,24 +1062,24 @@ $JS_ACQUIRE_WARM_BROWSER
 
       if (captureScope === 'fullpage') {
         captureMode = 'full_page';
-        buf = await page.screenshot({ type: 'jpeg', quality: 74, fullPage: true });
-        if (buf && buf.length > 360000) {
-          buf = await page.screenshot({ type: 'jpeg', quality: 58, fullPage: true });
+        buf = await page.screenshot({ type: 'jpeg', quality: 80, fullPage: true });
+        if (buf && buf.length > 520000) {
+          buf = await page.screenshot({ type: 'jpeg', quality: 66, fullPage: true });
         }
       } else if (useElementLocator) {
         captureMode = 'element';
         buf = await page.locator('[data-adam-qa-target="1"]').first().screenshot({
           type: 'jpeg',
-          quality: 76,
+          quality: 84,
         }).catch(async () => {
           captureMode = 'scrolled_viewport';
-          return await page.screenshot({ type: 'jpeg', quality: 74, fullPage: false });
+          return await page.screenshot({ type: 'jpeg', quality: 82, fullPage: false });
         });
       } else {
         if (targetResolution.matchedLabel || metrics.scrollY > 0) {
           captureMode = 'scrolled_viewport';
         }
-        buf = await page.screenshot({ type: 'jpeg', quality: 74, fullPage: false });
+        buf = await page.screenshot({ type: 'jpeg', quality: 82, fullPage: false });
       }
       await page.evaluate(() => {
         document.querySelectorAll('[data-adam-qa-target]').forEach((n) => n.removeAttribute('data-adam-qa-target'));
@@ -1060,6 +1135,7 @@ $JS_ACQUIRE_WARM_BROWSER
       });
 
       if (altThemeCapture) {
+        const aa = altThemeCapture.audit || {};
         captures.push({
           viewport: 'desktop_alt_theme',
           width: spec.width,
@@ -1067,10 +1143,10 @@ $JS_ACQUIRE_WARM_BROWSER
           mimeType: 'image/jpeg',
           base64Data: altThemeCapture.base64Data,
           documentTitle: metrics.title,
-          consoleErrors: [],
-          pageErrors: [],
+          consoleErrors: altThemeCapture.consoleErrors || [],
+          pageErrors: altThemeCapture.pageErrors || [],
           httpErrors: [],
-          horizontalOverflowPx: metrics.overflowPx,
+          horizontalOverflowPx: aa.overflowPx ?? metrics.overflowPx,
           rootTextLength: metrics.rootTextLength,
           captureMode: 'theme_variant',
           matchedTarget: altThemeCapture.matchedTarget,
@@ -1078,8 +1154,8 @@ $JS_ACQUIRE_WARM_BROWSER
           documentHeight: metrics.docHeight,
           discoveredSections: targetResolution.sections,
           actionErrors: [],
-          brokenImageCount: 0,
-          brokenImageUrls: [],
+          brokenImageCount: aa.brokenImageCount || 0,
+          brokenImageUrls: aa.brokenImageUrls || [],
           distortedImageCount: 0,
           smallTapTargetCount: 0,
           overlapIssueCount: 0,
@@ -1096,17 +1172,17 @@ $JS_ACQUIRE_WARM_BROWSER
           maxLongTaskMs: 0,
           domNodeCount: metrics.domNodeCount,
           heavyAssetCount: 0,
-          wcagContrastIssueCount: 0,
-          wcagContrastDetails: [],
+          wcagContrastIssueCount: aa.wcagContrastIssueCount || 0,
+          wcagContrastDetails: aa.wcagContrastDetails || [],
           placeholderTextCount: 0,
           rawHtmlControlCount: 0,
           gradientCount: 0,
           garishGradientCount: 0,
-          stuckHiddenCount: 0,
+          stuckHiddenCount: aa.stuckHiddenCount || 0,
           hasCustomScrollbar: true,
           interactiveProbeNote: altThemeCapture.matchedTarget,
           themeProbeNote: altThemeCapture.matchedTarget,
-          domAuditWarnings: [],
+          domAuditWarnings: aa.domAuditWarnings || [],
         });
       }
 
@@ -1120,59 +1196,75 @@ $JS_ACQUIRE_WARM_BROWSER
         captureScope === 'auto' &&
         metrics.docHeight > spec.height * 1.45
       ) {
-        const midY = Math.max(0, Math.round((metrics.docHeight - spec.height) * 0.55));
-        await page.evaluate((y) => window.scrollTo({ top: y, behavior: 'instant' }), midY).catch(() => {});
-        await page.waitForTimeout(450);
-        const lowerBuf = await page.screenshot({ type: 'jpeg', quality: 72, fullPage: false }).catch(() => null);
-        if (lowerBuf) {
-          captures.push({
-            viewport: 'desktop_lower',
-            width: spec.width,
-            height: spec.height,
-            mimeType: 'image/jpeg',
-            base64Data: lowerBuf.toString('base64'),
-            documentTitle: metrics.title,
-            consoleErrors: [],
-            pageErrors: [],
-            httpErrors: [],
-            horizontalOverflowPx: metrics.overflowPx,
-            rootTextLength: metrics.rootTextLength,
-            captureMode: 'scrolled_viewport',
-            matchedTarget: 'Mid/Lower Scroll (~55%)',
-            scrollY: midY,
-            documentHeight: metrics.docHeight,
-            discoveredSections: targetResolution.sections,
-            actionErrors: [],
-            brokenImageCount: 0,
-            brokenImageUrls: [],
-            distortedImageCount: 0,
-            smallTapTargetCount: 0,
-            overlapIssueCount: 0,
-            emptySvgCount: 0,
-            clippedElementCount: 0,
-            clippedDetails: [],
-            deadControlCount: 0,
-            missingLabelCount: 0,
-            unloadedFontCount: 0,
-            clsScore: metrics.clsScore,
-            loadTimeMs: metrics.loadTimeMs,
-            lcpMs: metrics.lcpMs,
-            longTaskCount: 0,
-            maxLongTaskMs: 0,
-            domNodeCount: metrics.domNodeCount,
-            heavyAssetCount: 0,
-            wcagContrastIssueCount: 0,
-            wcagContrastDetails: [],
-            placeholderTextCount: 0,
-            rawHtmlControlCount: 0,
-            gradientCount: 0,
-            garishGradientCount: 0,
-            stuckHiddenCount: 0,
-            hasCustomScrollbar: true,
-            interactiveProbeNote: 'Mid/Lower scroll audit @y=' + midY + 'px',
-            themeProbeNote: null,
-            domAuditWarnings: [],
+        const scrollTargets = [
+          {
+            name: 'desktop_lower',
+            label: 'Mid/Lower Scroll (~55%)',
+            y: Math.max(0, Math.round((metrics.docHeight - spec.height) * 0.55)),
+          },
+        ];
+        if (metrics.docHeight > spec.height * 2.1) {
+          scrollTargets.push({
+            name: 'desktop_footer',
+            label: 'Bottom/Footer Scroll (100%)',
+            y: Math.max(0, metrics.docHeight - spec.height),
           });
+        }
+        for (const stTarget of scrollTargets) {
+          await page.evaluate((y) => window.scrollTo({ top: y, behavior: 'instant' }), stTarget.y).catch(() => {});
+          await page.waitForTimeout(450);
+          const sa = await runVariantAudit(page, stTarget.name);
+          const sBuf = await page.screenshot({ type: 'jpeg', quality: 78, fullPage: false }).catch(() => null);
+          if (sBuf) {
+            captures.push({
+              viewport: stTarget.name,
+              width: spec.width,
+              height: spec.height,
+              mimeType: 'image/jpeg',
+              base64Data: sBuf.toString('base64'),
+              documentTitle: metrics.title,
+              consoleErrors: [],
+              pageErrors: [],
+              httpErrors: [],
+              horizontalOverflowPx: sa.overflowPx ?? metrics.overflowPx,
+              rootTextLength: metrics.rootTextLength,
+              captureMode: 'scrolled_viewport',
+              matchedTarget: stTarget.label,
+              scrollY: stTarget.y,
+              documentHeight: metrics.docHeight,
+              discoveredSections: targetResolution.sections,
+              actionErrors: [],
+              brokenImageCount: sa.brokenImageCount || 0,
+              brokenImageUrls: sa.brokenImageUrls || [],
+              distortedImageCount: 0,
+              smallTapTargetCount: 0,
+              overlapIssueCount: 0,
+              emptySvgCount: 0,
+              clippedElementCount: 0,
+              clippedDetails: [],
+              deadControlCount: 0,
+              missingLabelCount: 0,
+              unloadedFontCount: 0,
+              clsScore: metrics.clsScore,
+              loadTimeMs: metrics.loadTimeMs,
+              lcpMs: metrics.lcpMs,
+              longTaskCount: 0,
+              maxLongTaskMs: 0,
+              domNodeCount: metrics.domNodeCount,
+              heavyAssetCount: 0,
+              wcagContrastIssueCount: sa.wcagContrastIssueCount || 0,
+              wcagContrastDetails: sa.wcagContrastDetails || [],
+              placeholderTextCount: 0,
+              rawHtmlControlCount: 0,
+              gradientCount: 0,
+              garishGradientCount: 0,
+              stuckHiddenCount: sa.stuckHiddenCount || 0,
+              hasCustomScrollbar: true,
+              interactiveProbeNote: stTarget.label + ' @y=' + stTarget.y + 'px',
+              themeProbeNote: null,
+              domAuditWarnings: sa.domAuditWarnings || [],
+            });
+          }
         }
       }
       await context.close();

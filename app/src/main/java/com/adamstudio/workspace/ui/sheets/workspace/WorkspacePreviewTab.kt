@@ -213,7 +213,11 @@ fun WorkspacePreviewTab(
             onToggleInspector = { inspectorEnabled = !inspectorEnabled },
             canUseLocalPreview = canUseLocalPreview,
             localPreviewActive = useLocalPreview && canUseLocalPreview,
-            onToggleLocalPreview = { useLocalPreview = !useLocalPreview },
+            onToggleLocalPreview = {
+                val next = !useLocalPreview
+                useLocalPreview = next
+                if (!next) inspectorEnabled = false
+            },
             onToggleSandboxConsole = { showSandboxConsole = !showSandboxConsole },
             onReload = {
                 buildError = null
@@ -221,7 +225,7 @@ fun WorkspacePreviewTab(
             },
         )
 
-        if (inspectorEnabled && cloudUrlWithToken != null) {
+        if (inspectorEnabled && (cloudUrlWithToken != null || (canUseLocalPreview && useLocalPreview))) {
             Surface(
                 color = colors.primary.copy(alpha = 0.12f),
                 border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.35f)),
@@ -289,7 +293,7 @@ fun WorkspacePreviewTab(
             val targetWidth = when (viewport) {
                 IdeViewport.FULL -> maxWidth
                 IdeViewport.DESKTOP -> maxWidth
-                IdeViewport.TABLET -> minOf(maxWidth, 560.dp)
+                IdeViewport.TABLET -> minOf(maxWidth, 768.dp)
                 IdeViewport.MOBILE -> minOf(maxWidth, 360.dp)
             }
             val animatedWidth by animateDpAsState(
@@ -996,26 +1000,7 @@ internal const val WORKSPACE_INSPECTOR_BOOTSTRAP_JS: String = """
     if (boxEl) boxEl.style.display = 'none';
     if (labelEl) labelEl.style.display = 'none';
   }
-  function buildSelector(el) {
-    if (!el || !el.tagName) return 'element';
-    var sel = el.tagName.toLowerCase();
-    if (el.id) sel += '#' + el.id;
-    if (el.className && typeof el.className === 'string') {
-      var cls = el.className.trim().split(/\s+/).filter(Boolean).slice(0, 2);
-      if (cls.length) sel += '.' + cls.join('.');
-    }
-    return sel;
-  }
-  window.__setAdamInspector = function(enabled) {
-    window.__adamInspectEnabled = Boolean(enabled);
-    if (!enabled) hideOverlay();
-  };
-  document.addEventListener('click', function(e) {
-    if (!window.__adamInspectEnabled) return;
-    var target = e.target;
-    if (!target || (target.getAttribute && target.getAttribute('data-adam-inspector'))) return;
-    e.preventDefault();
-    e.stopPropagation();
+  function showOverlay(target) {
     ensureOverlay();
     var rect = target.getBoundingClientRect();
     boxEl.style.display = 'block';
@@ -1027,6 +1012,63 @@ internal const val WORKSPACE_INSPECTOR_BOOTSTRAP_JS: String = """
     labelEl.textContent = buildSelector(target);
     labelEl.style.left = Math.max(4, rect.left) + 'px';
     labelEl.style.top = (rect.top > 24 ? rect.top - 22 : rect.bottom + 4) + 'px';
+  }
+  function escapeAttr(v) {
+    return String(v || '').replace(/["\\]/g, '\\$&').trim().slice(0, 48);
+  }
+  function formatNode(el) {
+    var tag = el.tagName.toLowerCase();
+    var testId = el.getAttribute && el.getAttribute('data-testid');
+    if (testId) return tag + '[data-testid="' + escapeAttr(testId) + '"]';
+    var dataSrc = el.getAttribute && el.getAttribute('data-source');
+    if (dataSrc) return tag + '[data-source="' + escapeAttr(dataSrc) + '"]';
+    if (el.id) return tag + '#' + el.id;
+    var aria = el.getAttribute && el.getAttribute('aria-label');
+    if (aria) return tag + '[aria-label="' + escapeAttr(aria) + '"]';
+    if (el.className && typeof el.className === 'string') {
+      var cls = el.className.trim().split(/\s+/).filter(Boolean).slice(0, 2);
+      if (cls.length) return tag + '.' + cls.join('.');
+    }
+    return tag;
+  }
+  function buildSelector(el) {
+    if (!el || !el.tagName) return 'element';
+    var own = formatNode(el);
+    if (el.id || (el.getAttribute && (el.getAttribute('data-testid') || el.getAttribute('data-source')))) {
+      return own;
+    }
+    var landmarks = { section: 1, header: 1, nav: 1, main: 1, footer: 1 };
+    var p = el.parentElement;
+    var depth = 0;
+    while (p && p.tagName && depth < 5) {
+      var pt = p.tagName.toLowerCase();
+      if (p.id) return pt + '#' + p.id + ' ' + own;
+      if (landmarks[pt]) return pt + ' ' + own;
+      p = p.parentElement;
+      depth++;
+    }
+    return own;
+  }
+  window.__setAdamInspector = function(enabled) {
+    window.__adamInspectEnabled = Boolean(enabled);
+    if (!enabled) hideOverlay();
+  };
+  document.addEventListener('pointermove', function(e) {
+    if (!window.__adamInspectEnabled) return;
+    var target = e.target;
+    if (!target || !target.tagName || (target.getAttribute && target.getAttribute('data-adam-inspector'))) return;
+    showOverlay(target);
+  }, true);
+  document.documentElement.addEventListener('pointerleave', function() {
+    if (window.__adamInspectEnabled) hideOverlay();
+  });
+  document.addEventListener('click', function(e) {
+    if (!window.__adamInspectEnabled) return;
+    var target = e.target;
+    if (!target || (target.getAttribute && target.getAttribute('data-adam-inspector'))) return;
+    e.preventDefault();
+    e.stopPropagation();
+    showOverlay(target);
     setTimeout(function() {
       hideOverlay();
       window.__adamInspectEnabled = false;
@@ -1065,8 +1107,13 @@ private class ResponseClosingInputStream(
 }
 
 internal fun buildViewportScaleJs(viewport: IdeViewport, containerWidthDp: Float): String {
-    if (viewport == IdeViewport.DESKTOP) {
-        val scale = (containerWidthDp / 1280f).coerceIn(0.20f, 1.0f)
+    val targetCssWidth = when (viewport) {
+        IdeViewport.DESKTOP -> 1280
+        IdeViewport.TABLET -> 768
+        else -> null
+    }
+    if (targetCssWidth != null) {
+        val scale = (containerWidthDp / targetCssWidth.toFloat()).coerceIn(0.20f, 1.0f)
         val scaleStr = String.format(java.util.Locale.US, "%.4f", scale)
         return """
             (function() {
@@ -1080,7 +1127,7 @@ internal fun buildViewportScaleJs(viewport: IdeViewport, containerWidthDp: Float
                 if (!window.__adamOrigViewport) {
                   window.__adamOrigViewport = meta.getAttribute('content') || 'width=device-width, initial-scale=1.0';
                 }
-                meta.setAttribute('content', 'width=1280, initial-scale=$scaleStr, maximum-scale=2.0');
+                meta.setAttribute('content', 'width=$targetCssWidth, initial-scale=$scaleStr, maximum-scale=2.0');
               } catch (_) {}
             })();
         """.trimIndent()
@@ -1150,6 +1197,19 @@ internal fun buildLocalStaticPreviewHtml(files: Map<String, WorkspaceFile>): Str
         if (svgFile != null) {
             val encoded = URLEncoder.encode(svgFile.content, "UTF-8").replace("+", "%20")
             """$attr="data:image/svg+xml;utf8,$encoded""""
+        } else {
+            match.value
+        }
+    }
+
+    val rasterRefRegex = Regex("""\b(src|href|poster)\s*=\s*["']([^"']+\.(?:png|jpe?g|webp|gif|avif)(?:\?[^"']*)?)["']""", RegexOption.IGNORE_CASE)
+    html = rasterRefRegex.replace(html) { match ->
+        val attr = match.groupValues[1]
+        val ref = match.groupValues[2]
+        val imgFile = resolveLocalAsset(ref)
+        val raw = imgFile?.content?.trim().orEmpty()
+        if (raw.startsWith("data:image/", ignoreCase = true) && raw.contains(";base64,", ignoreCase = true) && !raw.contains('"')) {
+            """$attr="$raw""""
         } else {
             match.value
         }

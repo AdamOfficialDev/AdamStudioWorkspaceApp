@@ -791,6 +791,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
             val template = WorkspaceEngine.normalizeTemplateId(rawTemplate)
             val projectTitle = args.optString("projectTitle").ifBlank { ws.plan?.title }
             val designArchetype = args.optString("designArchetype", "neutral").ifBlank { "neutral" }
+            val htmlLang = com.adamstudio.workspace.domain.resolveHtmlLang(args.optString("lang", ""), latestUserPrompt)
             val depsArr = args.optJSONArray("extraDependencies")
             val extraDeps = if (depsArr != null) {
                 (0 until depsArr.length()).mapNotNull { depsArr.optString(it).trim().takeIf { s -> s.isNotBlank() } }
@@ -834,6 +835,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
                     installDeps = installDeps,
                     overwrite = overwrite,
                     designArchetype = designArchetype,
+                    htmlLang = htmlLang,
                     apiKey = settings.daytonaApiKey,
                     apiUrl = settings.daytonaApiUrl,
                 )
@@ -931,6 +933,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
                 extraDependencies = extraDeps,
                 overwrite = overwrite,
                 designArchetype = designArchetype,
+                htmlLang = htmlLang,
             )
             val (syncedInitWs, initSyncWarn) = syncWorkspaceWriteThroughToVm(
                 ws = nextWs,
