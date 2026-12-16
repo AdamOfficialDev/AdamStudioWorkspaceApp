@@ -253,6 +253,7 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                 qaComparisonGroupOverride?.takeIf { it.isNotBlank() } ?: "qa-${ws.projectId ?: "app"}"
             }
             val fullPage = args.optBoolean("fullPage", false)
+            val auditVariants = args.optBoolean("auditVariants", true)
             val selector = args.optString("selector", "").trim().takeIf { it.isNotBlank() }
             val textTarget = args.optString("textTarget", "").trim().takeIf { it.isNotBlank() }
             val scrollPercent = if (args.has("scrollPercent")) args.optInt("scrollPercent", -1).takeIf { it in 0..100 } else null
@@ -308,6 +309,7 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                 actions = actionsList,
                 allowGradients = allowGradients,
                 allowMultiStopGradients = allowMultiStopGradients,
+                auditVariants = auditVariants,
                 apiKey = settings.daytonaApiKey,
                 apiUrl = settings.daytonaApiUrl,
             )

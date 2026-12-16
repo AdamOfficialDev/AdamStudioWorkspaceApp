@@ -164,24 +164,81 @@ async function acquireWarmBrowser(pw, launchOpts) {
 
 internal const val JS_DOM_CONTRAST_AND_PLACEHOLDER: String = """
 function auditWcagAndPlaceholders() {
+  let _colorCtx = null;
+  function getColorCtx() {
+    if (_colorCtx) return _colorCtx;
+    try {
+      const cv = document.createElement('canvas');
+      cv.width = 1;
+      cv.height = 1;
+      _colorCtx = cv.getContext('2d', { willReadFrequently: true });
+    } catch {}
+    return _colorCtx;
+  }
   function parseColor(raw) {
     if (!raw) return null;
-    const s = String(raw);
-    let m = s.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+    const s = String(raw).trim();
+    if (!s || s === 'none') return null;
+    if (s.toLowerCase() === 'transparent') return { r: 0, g: 0, b: 0, a: 0 };
+    let m = s.match(/^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.%]+))?\s*\)$/i);
     if (!m) {
-      m = s.match(/rgba?\(\s*([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.%]+))?\s*\)/i);
+      m = s.match(/^rgba?\(\s*([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.%]+))?\s*\)$/i);
     }
-    if (!m) return null;
-    let a = 1;
-    if (m[4] !== undefined) {
-      a = m[4].endsWith('%') ? Number(m[4].slice(0, -1)) / 100 : Number(m[4]);
+    if (m) {
+      let a = 1;
+      if (m[4] !== undefined) {
+        a = m[4].endsWith('%') ? Number(m[4].slice(0, -1)) / 100 : Number(m[4]);
+      }
+      return { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]), a };
     }
-    return { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]), a };
+    const ctx = getColorCtx();
+    if (!ctx) return null;
+    try {
+      ctx.fillStyle = '#010203';
+      ctx.fillStyle = s;
+      const c1 = ctx.fillStyle;
+      ctx.fillStyle = '#040506';
+      ctx.fillStyle = s;
+      const c2 = ctx.fillStyle;
+      if (c1 !== c2) return null;
+      ctx.clearRect(0, 0, 1, 1);
+      ctx.fillRect(0, 0, 1, 1);
+      const d = ctx.getImageData(0, 0, 1, 1).data;
+      return { r: d[0], g: d[1], b: d[2], a: d[3] / 255 };
+    } catch {
+      return null;
+    }
+  }
+  function extractGradientColorStops(bgImg) {
+    const tokens = [];
+    const str = String(bgImg);
+    const fnRe = /\b(?:rgba?|hsla?|oklch|oklab|lch|lab|color-mix|color)\s*\(/gi;
+    let m;
+    while ((m = fnRe.exec(str)) !== null) {
+      let depth = 0;
+      let i = m.index + m[0].length - 1;
+      for (; i < str.length; i++) {
+        if (str[i] === '(') depth++;
+        else if (str[i] === ')') {
+          depth--;
+          if (depth === 0) {
+            tokens.push(str.slice(m.index, i + 1));
+            fnRe.lastIndex = i + 1;
+            break;
+          }
+        }
+      }
+    }
+    const hexRe = /#[0-9a-f]{3,8}\b/gi;
+    while ((m = hexRe.exec(str)) !== null) {
+      tokens.push(m[0]);
+    }
+    return tokens;
   }
   function parseGradientAvg(bgImg) {
     if (!bgImg || bgImg === 'none') return null;
     if (!/gradient\(/i.test(bgImg)) return { unknown: true };
-    const matches = String(bgImg).match(/rgba?\([^)]+\)/gi) || [];
+    const matches = extractGradientColorStops(bgImg);
     const parsed = matches.map(parseColor).filter((c) => c && c.a > 0.05);
     if (!parsed.length) return { unknown: true };
     let r = 0, g = 0, b = 0, a = 0;

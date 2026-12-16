@@ -212,6 +212,7 @@ object WorkspaceSelfReviewEngine {
         }
 
         for ((path, wf) in files) {
+            if (WorkspaceToolHelpers.isBinaryDataUriAsset(path, wf.content)) continue
             val isTest = testFileRegex.containsMatchIn(path)
             if (path.endsWith(".py", true)) {
                 val pyTopDir = if ('/' in path) path.substringBefore('/') else null
@@ -386,6 +387,31 @@ object WorkspaceSelfReviewEngine {
                 if (garishHits > 0) {
                     suggestions.add("Terdeteksi $garishHits gradasi multi-stop (>=3 warna / via-*) yang terlalu ramai — ringkas ke gradien 2 warna yang elegan dan harmonis di light & dark mode.")
                     score -= 3
+                }
+            }
+        }
+
+        // 7. Web head craft hygiene: favicon & Open Graph metadata (non-blocking warnings)
+        files["index.html"]?.content?.let { htmlContent ->
+            val isFullHtmlDoc = Regex("""<(?:!doctype|html|head)\b""", RegexOption.IGNORE_CASE).containsMatchIn(htmlContent)
+            if (isFullHtmlDoc) {
+                val hasIconLink = Regex("""<link\b[^>]*\brel\s*=\s*["'][^"']*\bicon\b[^"']*["']""", RegexOption.IGNORE_CASE).containsMatchIn(htmlContent)
+                val hasFaviconAsset = allKnownPaths.any { p ->
+                    p.equals("public/favicon.svg", ignoreCase = true) ||
+                        p.equals("favicon.svg", ignoreCase = true) ||
+                        p.equals("public/favicon.ico", ignoreCase = true) ||
+                        p.equals("favicon.ico", ignoreCase = true) ||
+                        p.equals("public/favicon.png", ignoreCase = true)
+                }
+                if (!hasIconLink && !hasFaviconAsset) {
+                    warnings.add("index.html belum memiliki favicon (`<link rel=\"icon\">` / `public/favicon.svg`) — tambahkan ikon tab browser agar terasa siap rilis.")
+                    score -= 1
+                }
+                val hasOgTitle = Regex("""<meta\b[^>]*\bproperty\s*=\s*["']og:title["']""", RegexOption.IGNORE_CASE).containsMatchIn(htmlContent)
+                val hasTwitterCard = Regex("""<meta\b[^>]*\bname\s*=\s*["']twitter:card["']""", RegexOption.IGNORE_CASE).containsMatchIn(htmlContent)
+                if (!hasOgTitle && !hasTwitterCard) {
+                    warnings.add("index.html belum menyertakan metadata Open Graph / Twitter Card (`og:title`, `og:description`, `twitter:card`) untuk preview link modern.")
+                    score -= 1
                 }
             }
         }

@@ -3,6 +3,330 @@ package com.adamstudio.workspace.domain
 import com.adamstudio.workspace.data.model.VirtualWorkspace
 import com.adamstudio.workspace.data.model.WorkspaceFile
 
+internal data class DesignArchetypePreset(
+    val id: String,
+    val googleFontsHref: String,
+    val displayFontCss: String,
+    val sansFontCss: String,
+    val nextDisplayImport: String,
+    val nextSansImport: String,
+    val lightBg: String,
+    val lightSurface: String,
+    val lightSurfaceElevated: String,
+    val lightSurfaceSubtle: String,
+    val lightInk: String,
+    val lightInkMuted: String,
+    val lightAccent: String,
+    val lightAccentForeground: String,
+    val lightAccentSoft: String,
+    val lightBorder: String,
+    val lightRing: String,
+    val darkBg: String,
+    val darkSurface: String,
+    val darkSurfaceElevated: String,
+    val darkSurfaceSubtle: String,
+    val darkInk: String,
+    val darkInkMuted: String,
+    val darkAccent: String,
+    val darkAccentForeground: String,
+    val darkAccentSoft: String,
+    val darkBorder: String,
+    val darkRing: String,
+    val radiusControl: String,
+    val radiusCard: String,
+)
+
+internal fun resolveDesignArchetypePreset(raw: String): DesignArchetypePreset {
+    val norm = when (raw.trim().lowercase()) {
+        "editorial-serif", "editorial", "serif", "magazine", "creative-studio" -> "editorial-serif"
+        "precision-saas", "saas", "developer", "ai-product", "product" -> "precision-saas"
+        "warm-organic", "organic", "warm", "culinary", "umkm", "lifestyle" -> "warm-organic"
+        "swiss-grid", "swiss", "brutalist", "architectural", "portfolio" -> "swiss-grid"
+        "fintech-dark", "fintech", "finance", "crypto", "dark-luxury" -> "fintech-dark"
+        "playful-consumer", "playful", "consumer", "edtech", "gaming" -> "playful-consumer"
+        else -> "neutral"
+    }
+    return when (norm) {
+        "editorial-serif" -> DesignArchetypePreset(
+            id = "editorial-serif",
+            googleFontsHref = "https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap",
+            displayFontCss = "'Fraunces', Georgia, serif",
+            sansFontCss = "'Plus Jakarta Sans', system-ui, -apple-system, sans-serif",
+            nextDisplayImport = "Fraunces",
+            nextSansImport = "Plus_Jakarta_Sans",
+            lightBg = "#fbf9f5",
+            lightSurface = "#ffffff",
+            lightSurfaceElevated = "#f5f0e6",
+            lightSurfaceSubtle = "#ebe3d5",
+            lightInk = "#171512",
+            lightInkMuted = "#5f584e",
+            lightAccent = "#8b3d22",
+            lightAccentForeground = "#fbf9f5",
+            lightAccentSoft = "rgba(139, 61, 34, 0.10)",
+            lightBorder = "rgba(23, 21, 18, 0.12)",
+            lightRing = "rgba(139, 61, 34, 0.28)",
+            darkBg = "#11100e",
+            darkSurface = "#191714",
+            darkSurfaceElevated = "#221f1a",
+            darkSurfaceSubtle = "#2c2822",
+            darkInk = "#f5f1e8",
+            darkInkMuted = "#aba294",
+            darkAccent = "#e08b67",
+            darkAccentForeground = "#11100e",
+            darkAccentSoft = "rgba(224, 139, 103, 0.14)",
+            darkBorder = "rgba(245, 241, 232, 0.13)",
+            darkRing = "rgba(224, 139, 103, 0.30)",
+            radiusControl = "0.5rem",
+            radiusCard = "0.875rem",
+        )
+        "precision-saas" -> DesignArchetypePreset(
+            id = "precision-saas",
+            googleFontsHref = "https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap",
+            displayFontCss = "'Space Grotesk', 'Inter', system-ui, -apple-system, sans-serif",
+            sansFontCss = "'Inter', system-ui, -apple-system, sans-serif",
+            nextDisplayImport = "Space_Grotesk",
+            nextSansImport = "Inter",
+            lightBg = "#f8fafc",
+            lightSurface = "#ffffff",
+            lightSurfaceElevated = "#f1f5f9",
+            lightSurfaceSubtle = "#e2e8f0",
+            lightInk = "#0f172a",
+            lightInkMuted = "#475569",
+            lightAccent = "#2563eb",
+            lightAccentForeground = "#ffffff",
+            lightAccentSoft = "rgba(37, 99, 235, 0.10)",
+            lightBorder = "rgba(15, 23, 42, 0.10)",
+            lightRing = "rgba(37, 99, 235, 0.28)",
+            darkBg = "#070b14",
+            darkSurface = "#0d1322",
+            darkSurfaceElevated = "#141d33",
+            darkSurfaceSubtle = "#1c2845",
+            darkInk = "#f8fafc",
+            darkInkMuted = "#94a3b8",
+            darkAccent = "#60a5fa",
+            darkAccentForeground = "#070b14",
+            darkAccentSoft = "rgba(96, 165, 250, 0.15)",
+            darkBorder = "rgba(248, 250, 252, 0.11)",
+            darkRing = "rgba(96, 165, 250, 0.30)",
+            radiusControl = "0.625rem",
+            radiusCard = "0.875rem",
+        )
+        "warm-organic" -> DesignArchetypePreset(
+            id = "warm-organic",
+            googleFontsHref = "https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Lora:wght@500;600;700&display=swap",
+            displayFontCss = "'Lora', Georgia, serif",
+            sansFontCss = "'DM Sans', system-ui, -apple-system, sans-serif",
+            nextDisplayImport = "Lora",
+            nextSansImport = "DM_Sans",
+            lightBg = "#f9f6f0",
+            lightSurface = "#fffdf9",
+            lightSurfaceElevated = "#f1ebe0",
+            lightSurfaceSubtle = "#e5dccb",
+            lightInk = "#1f241d",
+            lightInkMuted = "#575e51",
+            lightAccent = "#2f5d3a",
+            lightAccentForeground = "#f9f6f0",
+            lightAccentSoft = "rgba(47, 93, 58, 0.11)",
+            lightBorder = "rgba(31, 36, 29, 0.11)",
+            lightRing = "rgba(47, 93, 58, 0.26)",
+            darkBg = "#111510",
+            darkSurface = "#181e17",
+            darkSurfaceElevated = "#21291f",
+            darkSurfaceSubtle = "#2b3529",
+            darkInk = "#f3efe6",
+            darkInkMuted = "#a8b2a2",
+            darkAccent = "#7ec28b",
+            darkAccentForeground = "#111510",
+            darkAccentSoft = "rgba(126, 194, 139, 0.14)",
+            darkBorder = "rgba(243, 239, 230, 0.12)",
+            darkRing = "rgba(126, 194, 139, 0.28)",
+            radiusControl = "0.875rem",
+            radiusCard = "1.375rem",
+        )
+        "swiss-grid" -> DesignArchetypePreset(
+            id = "swiss-grid",
+            googleFontsHref = "https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Syne:wght@600;700;800&display=swap",
+            displayFontCss = "'Syne', 'Inter', system-ui, sans-serif",
+            sansFontCss = "'Inter', system-ui, -apple-system, sans-serif",
+            nextDisplayImport = "Syne",
+            nextSansImport = "Inter",
+            lightBg = "#f5f5f4",
+            lightSurface = "#ffffff",
+            lightSurfaceElevated = "#e7e5e4",
+            lightSurfaceSubtle = "#d6d3d1",
+            lightInk = "#111111",
+            lightInkMuted = "#525252",
+            lightAccent = "#dc2626",
+            lightAccentForeground = "#ffffff",
+            lightAccentSoft = "rgba(220, 38, 38, 0.10)",
+            lightBorder = "rgba(17, 17, 17, 0.18)",
+            lightRing = "rgba(220, 38, 38, 0.28)",
+            darkBg = "#0c0c0c",
+            darkSurface = "#141414",
+            darkSurfaceElevated = "#1e1e1e",
+            darkSurfaceSubtle = "#282828",
+            darkInk = "#fafaf9",
+            darkInkMuted = "#a3a3a3",
+            darkAccent = "#f87171",
+            darkAccentForeground = "#0c0c0c",
+            darkAccentSoft = "rgba(248, 113, 113, 0.15)",
+            darkBorder = "rgba(250, 250, 249, 0.18)",
+            darkRing = "rgba(248, 113, 113, 0.30)",
+            radiusControl = "0.25rem",
+            radiusCard = "0.375rem",
+        )
+        "fintech-dark" -> DesignArchetypePreset(
+            id = "fintech-dark",
+            googleFontsHref = "https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Manrope:wght@500;600;700;800&display=swap",
+            displayFontCss = "'Manrope', 'Inter', system-ui, -apple-system, sans-serif",
+            sansFontCss = "'Inter', system-ui, -apple-system, sans-serif",
+            nextDisplayImport = "Manrope",
+            nextSansImport = "Inter",
+            lightBg = "#f6f8f7",
+            lightSurface = "#ffffff",
+            lightSurfaceElevated = "#ecf1ee",
+            lightSurfaceSubtle = "#dce5e0",
+            lightInk = "#0a1410",
+            lightInkMuted = "#4b5d54",
+            lightAccent = "#059669",
+            lightAccentForeground = "#ffffff",
+            lightAccentSoft = "rgba(5, 150, 105, 0.10)",
+            lightBorder = "rgba(10, 20, 16, 0.11)",
+            lightRing = "rgba(5, 150, 105, 0.26)",
+            darkBg = "#060b09",
+            darkSurface = "#0b1410",
+            darkSurfaceElevated = "#111f19",
+            darkSurfaceSubtle = "#182b23",
+            darkInk = "#ecfdf5",
+            darkInkMuted = "#8ca89a",
+            darkAccent = "#34d399",
+            darkAccentForeground = "#060b09",
+            darkAccentSoft = "rgba(52, 211, 153, 0.14)",
+            darkBorder = "rgba(236, 253, 245, 0.12)",
+            darkRing = "rgba(52, 211, 153, 0.30)",
+            radiusControl = "0.625rem",
+            radiusCard = "1rem",
+        )
+        "playful-consumer" -> DesignArchetypePreset(
+            id = "playful-consumer",
+            googleFontsHref = "https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,600;12..96,700&family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap",
+            displayFontCss = "'Bricolage Grotesque', 'Plus Jakarta Sans', system-ui, sans-serif",
+            sansFontCss = "'Plus Jakarta Sans', system-ui, -apple-system, sans-serif",
+            nextDisplayImport = "Bricolage_Grotesque",
+            nextSansImport = "Plus_Jakarta_Sans",
+            lightBg = "#fdfaf6",
+            lightSurface = "#ffffff",
+            lightSurfaceElevated = "#f5efe6",
+            lightSurfaceSubtle = "#ebe0d2",
+            lightInk = "#181326",
+            lightInkMuted = "#5b536e",
+            lightAccent = "#6d28d9",
+            lightAccentForeground = "#ffffff",
+            lightAccentSoft = "rgba(109, 40, 217, 0.10)",
+            lightBorder = "rgba(24, 19, 38, 0.11)",
+            lightRing = "rgba(109, 40, 217, 0.26)",
+            darkBg = "#0f0b18",
+            darkSurface = "#171224",
+            darkSurfaceElevated = "#211a33",
+            darkSurfaceSubtle = "#2b2242",
+            darkInk = "#f8f5ff",
+            darkInkMuted = "#afa7c7",
+            darkAccent = "#a78bfa",
+            darkAccentForeground = "#0f0b18",
+            darkAccentSoft = "rgba(167, 139, 250, 0.15)",
+            darkBorder = "rgba(248, 245, 255, 0.12)",
+            darkRing = "rgba(167, 139, 250, 0.30)",
+            radiusControl = "1rem",
+            radiusCard = "1.5rem",
+        )
+        else -> DesignArchetypePreset(
+            id = "neutral",
+            googleFontsHref = "https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap",
+            displayFontCss = "'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, sans-serif",
+            sansFontCss = "'Inter', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif",
+            nextDisplayImport = "Plus_Jakarta_Sans",
+            nextSansImport = "Inter",
+            lightBg = "#fafafa",
+            lightSurface = "#ffffff",
+            lightSurfaceElevated = "#f4f4f5",
+            lightSurfaceSubtle = "#e4e4e7",
+            lightInk = "#09090b",
+            lightInkMuted = "#52525b",
+            lightAccent = "#18181b",
+            lightAccentForeground = "#ffffff",
+            lightAccentSoft = "rgba(24, 24, 27, 0.08)",
+            lightBorder = "rgba(9, 9, 11, 0.10)",
+            lightRing = "rgba(24, 24, 27, 0.24)",
+            darkBg = "#09090b",
+            darkSurface = "#111114",
+            darkSurfaceElevated = "#18181d",
+            darkSurfaceSubtle = "#27272a",
+            darkInk = "#fafafa",
+            darkInkMuted = "#a1a1aa",
+            darkAccent = "#f4f4f5",
+            darkAccentForeground = "#09090b",
+            darkAccentSoft = "rgba(244, 244, 245, 0.12)",
+            darkBorder = "rgba(255, 255, 255, 0.10)",
+            darkRing = "rgba(244, 244, 245, 0.28)",
+            radiusControl = "0.75rem",
+            radiusCard = "1rem",
+        )
+    }
+}
+
+internal fun defaultFaviconSvg(title: String, designArchetype: String = "neutral"): String {
+    val preset = resolveDesignArchetypePreset(designArchetype)
+    val letter = title.trim().firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString() ?: "A"
+    return """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <rect width="64" height="64" rx="16" fill="${preset.lightAccent}"/>
+  <rect x="3" y="3" width="58" height="58" rx="13" fill="none" stroke="${preset.lightAccentForeground}" stroke-opacity="0.22" stroke-width="1.5"/>
+  <text x="32" y="42" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="30" font-weight="700" fill="${preset.lightAccentForeground}">$letter</text>
+</svg>
+"""
+}
+
+internal fun modernIndexHtml(
+    title: String,
+    description: String,
+    mountId: String = "root",
+    entryScriptTag: String = """<script type="module" src="/src/main.tsx"></script>""",
+    faviconHref: String = "/favicon.svg",
+    extraHeadTag: String = "",
+    bodyClass: String = "antialiased",
+    bodyContent: String? = null,
+    designArchetype: String = "neutral",
+): String {
+    val preset = resolveDesignArchetypePreset(designArchetype)
+    val escTitle = title.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    val attrTitle = escTitle.replace("\"", "&quot;")
+    val attrDesc = description.replace("&", "&amp;").replace("<", "&lt;").replace("\"", "&quot;")
+    val classAttr = if (bodyClass.isNotBlank()) """ class="$bodyClass"""" else ""
+    val bodyInner = bodyContent ?: """    <div id="$mountId"></div>
+    $entryScriptTag"""
+    val extraHead = if (extraHeadTag.isNotBlank()) "\n    $extraHeadTag" else ""
+    return """<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="$attrDesc" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="$attrTitle" />
+    <meta property="og:description" content="$attrDesc" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="icon" type="image/svg+xml" href="$faviconHref" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="${preset.googleFontsHref}" rel="stylesheet" />
+    <title>$escTitle</title>$extraHead
+  </head>
+  <body$classAttr>
+$bodyInner
+  </body>
+</html>
+"""
+}
+
 internal fun initProjectTemplateImpl(
     ws: VirtualWorkspace,
     template: String,
@@ -10,9 +334,11 @@ internal fun initProjectTemplateImpl(
     port: Int = 5173,
     extraDependencies: List<String> = emptyList(),
     overwrite: Boolean = false,
+    designArchetype: String = "neutral",
 ): Pair<VirtualWorkspace, List<String>> {
     val safePort = port.coerceIn(1024, 65535)
     val normTemplate = WorkspaceEngine.normalizeTemplateId(template)
+    val preset = resolveDesignArchetypePreset(designArchetype)
     val title = projectTitle?.trim()?.takeIf { it.isNotBlank() } ?: "Emergent App"
     val slug = title
         .lowercase()
@@ -85,24 +411,16 @@ export default defineConfig({
   "include": ["src"]
 }
 """
-            templateFiles["index.html"] = """<!doctype html>
-<html lang="id">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="$title — pengalaman web modern yang cepat, responsif, dan terstruktur." />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-    <title>$title</title>
-  </head>
-  <body>
-    <div id="app"></div>
-    <script type="module" src="/src/main.ts"></script>
-  </body>
-</html>
-"""
-            templateFiles["src/style.css"] = modernBaseStylesCss(includeTailwindDirectives = false)
+            templateFiles["index.html"] = modernIndexHtml(
+                title = title,
+                description = "$title — pengalaman web modern yang cepat, responsif, dan terstruktur.",
+                mountId = "app",
+                entryScriptTag = """<script type="module" src="/src/main.ts"></script>""",
+                bodyClass = "",
+                designArchetype = preset.id,
+            )
+            templateFiles["public/favicon.svg"] = defaultFaviconSvg(title, preset.id)
+            templateFiles["src/style.css"] = modernBaseStylesCss(includeTailwindDirectives = false, designArchetype = preset.id)
             templateFiles["src/main.ts"] = """import './style.css';
 
 const app = document.querySelector<HTMLDivElement>('#app');
@@ -180,24 +498,39 @@ export default nextConfig;
   plugins: { '@tailwindcss/postcss': {} },
 };
 """
-            templateFiles["src/app/globals.css"] = modernBaseStylesCss(includeTailwindDirectives = true)
+            templateFiles["src/app/globals.css"] = modernBaseStylesCss(includeTailwindDirectives = true, designArchetype = preset.id)
+            templateFiles["public/favicon.svg"] = defaultFaviconSvg(title, preset.id)
+            val safeNextTitle = title.replace("'", "\\'")
             templateFiles["src/app/layout.tsx"] = """import type { Metadata } from 'next';
-import { Inter, JetBrains_Mono, Plus_Jakarta_Sans } from 'next/font/google';
+import { ${preset.nextSansImport}, ${preset.nextDisplayImport}, JetBrains_Mono } from 'next/font/google';
 import './globals.css';
 
-const inter = Inter({ subsets: ['latin'], display: 'swap', variable: '--font-sans' });
-const plusJakarta = Plus_Jakarta_Sans({ subsets: ['latin'], display: 'swap', variable: '--font-display' });
+const bodyFont = ${preset.nextSansImport}({ subsets: ['latin'], display: 'swap', variable: '--font-sans' });
+const displayFont = ${preset.nextDisplayImport}({ subsets: ['latin'], display: 'swap', variable: '--font-display' });
 const jetbrainsMono = JetBrains_Mono({ subsets: ['latin'], display: 'swap', variable: '--font-mono' });
 
 export const metadata: Metadata = {
-  title: '$title',
-  description: '$title — dibangun dengan fokus UI, UX, aksesibilitas, dan performa tinggi.',
+  title: '$safeNextTitle',
+  description: '$safeNextTitle — dibangun dengan fokus UI, UX, aksesibilitas, dan performa tinggi.',
+  icons: {
+    icon: '/favicon.svg',
+  },
+  openGraph: {
+    type: 'website',
+    title: '$safeNextTitle',
+    description: '$safeNextTitle — dibangun dengan fokus UI, UX, aksesibilitas, dan performa tinggi.',
+  },
+  twitter: {
+    card: 'summary_large_image',
+    title: '$safeNextTitle',
+    description: '$safeNextTitle — dibangun dengan fokus UI, UX, aksesibilitas, dan performa tinggi.',
+  },
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="id" className={`${'$'}{inter.variable} ${'$'}{plusJakarta.variable} ${'$'}{jetbrainsMono.variable}`}>
-      <body className={`${'$'}{inter.className} bg-[var(--bg)] text-[var(--ink)] antialiased`}>{children}</body>
+    <html lang="id" className={`${'$'}{bodyFont.variable} ${'$'}{displayFont.variable} ${'$'}{jetbrainsMono.variable}`}>
+      <body className={`${'$'}{bodyFont.className} bg-[var(--bg)] text-[var(--ink)] antialiased`}>{children}</body>
     </html>
   );
 }
@@ -240,7 +573,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
                         .put("dev:web", "vite --host 0.0.0.0 --port $safePort")
                         .put("dev:api", "tsx watch server/index.ts")
                         .put("build", "tsc --noEmit && vite build")
-                        .put("start", "node --loader tsx server/index.ts"),
+                        .put("start", "node --import tsx server/index.ts"),
                 )
                 .put("dependencies", deps)
                 .put(
@@ -284,24 +617,15 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   "include": ["src", "server"]
 }
 """
-            templateFiles["index.html"] = """<!doctype html>
-<html lang="id">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="$title — aplikasi web full-stack modern dengan frontend React dan REST API Express." />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-    <title>$title</title>
-  </head>
-  <body class="antialiased">
-    <div id="root"></div>
-    <script type="module" src="/src/main.tsx"></script>
-  </body>
-</html>
-"""
-            templateFiles["src/index.css"] = modernBaseStylesCss(includeTailwindDirectives = true)
+            templateFiles["index.html"] = modernIndexHtml(
+                title = title,
+                description = "$title — aplikasi web full-stack modern dengan frontend React dan REST API Express.",
+                mountId = "root",
+                entryScriptTag = """<script type="module" src="/src/main.tsx"></script>""",
+                designArchetype = preset.id,
+            )
+            templateFiles["public/favicon.svg"] = defaultFaviconSvg(title, preset.id)
+            templateFiles["src/index.css"] = modernBaseStylesCss(includeTailwindDirectives = true, designArchetype = preset.id)
             templateFiles["src/main.tsx"] = """import React from 'react';
 import ReactDOM from 'react-dom/client';
 import './index.css';
@@ -397,7 +721,7 @@ app.listen(apiPort, '0.0.0.0', () => {
                         .put("dev:api", "tsx watch server/index.ts")
                         .put("build", "tsc --noEmit && vite build")
                         .put("test", "vitest run")
-                        .put("start", "node --loader tsx server/index.ts"),
+                        .put("start", "node --import tsx server/index.ts"),
                 )
                 .put("dependencies", deps)
                 .put(
@@ -443,24 +767,15 @@ app.listen(apiPort, '0.0.0.0', () => {
   "include": ["src", "server"]
 }
 """
-            templateFiles["index.html"] = """<!doctype html>
-<html lang="id">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="$title — full-stack React + Express + SQLite persisten siap produksi." />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-    <title>$title</title>
-  </head>
-  <body class="antialiased">
-    <div id="root"></div>
-    <script type="module" src="/src/main.tsx"></script>
-  </body>
-</html>
-"""
-            templateFiles["src/index.css"] = modernBaseStylesCss(includeTailwindDirectives = true)
+            templateFiles["index.html"] = modernIndexHtml(
+                title = title,
+                description = "$title — full-stack React + Express + SQLite persisten siap produksi.",
+                mountId = "root",
+                entryScriptTag = """<script type="module" src="/src/main.tsx"></script>""",
+                designArchetype = preset.id,
+            )
+            templateFiles["public/favicon.svg"] = defaultFaviconSvg(title, preset.id)
+            templateFiles["src/index.css"] = modernBaseStylesCss(includeTailwindDirectives = true, designArchetype = preset.id)
             templateFiles["src/main.tsx"] = """import React from 'react';
 import ReactDOM from 'react-dom/client';
 import './index.css';
@@ -769,27 +1084,20 @@ __pycache__/
 
         "static-html" -> {
             templateFiles["package.json"] = """{"name":"$slug","private":true,"version":"0.1.0","scripts":{"dev":"npx -y serve -l tcp://0.0.0.0:$safePort .","build":"echo 'Static HTML ready'"}}""" + "\n"
-            templateFiles["index.html"] = """<!doctype html>
-<html lang="id">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="$title — antarmuka web modern, cepat, dan responsif." />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-    <title>$title</title>
-    <link rel="stylesheet" href="./styles.css" />
-  </head>
-  <body>
-    <main id="app">
+            templateFiles["index.html"] = modernIndexHtml(
+                title = title,
+                description = "$title — antarmuka web modern, cepat, dan responsif.",
+                faviconHref = "./favicon.svg",
+                extraHeadTag = """<link rel="stylesheet" href="./styles.css" />""",
+                bodyClass = "",
+                bodyContent = """    <main id="app">
       <h1>$title</h1>
     </main>
-    <script src="./app.js"></script>
-  </body>
-</html>
-"""
-            templateFiles["styles.css"] = modernBaseStylesCss(includeTailwindDirectives = false)
+    <script src="./app.js"></script>""",
+                designArchetype = preset.id,
+            )
+            templateFiles["favicon.svg"] = defaultFaviconSvg(title, preset.id)
+            templateFiles["styles.css"] = modernBaseStylesCss(includeTailwindDirectives = false, designArchetype = preset.id)
             templateFiles["app.js"] = """document.addEventListener('DOMContentLoaded', () => {
   console.log('$slug initialized');
 });
@@ -831,6 +1139,7 @@ export default function App() {
                 ),
                 projectTitle = title,
                 port = safePort,
+                designArchetype = preset.id,
             )
             baseScaffold.forEach { (p, c) -> templateFiles[p] = c }
             modernUiPrimitivesMap().forEach { (p, c) ->
@@ -1016,68 +1325,72 @@ export default {
 };
 """
 
-internal fun semanticCssRoot(): String = """:root {
-  /* Neutral monochrome starter tokens — customize brand accent, surface tint & font family per project */
-  --bg: #fafafa;
-  --surface: #ffffff;
-  --surface-elevated: #f4f4f5;
-  --surface-subtle: #e4e4e7;
-  --ink: #09090b;
-  --ink-muted: #52525b;
-  --accent: #18181b;
-  --accent-foreground: #ffffff;
-  --accent-soft: rgba(24, 24, 27, 0.08);
-  --border: rgba(9, 9, 11, 0.10);
-  --ring: rgba(24, 24, 27, 0.24);
-  --font-display: 'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, sans-serif;
-  --font-sans: 'Inter', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+internal fun semanticCssRoot(designArchetype: String = "neutral"): String {
+    val preset = resolveDesignArchetypePreset(designArchetype)
+    return """:root {
+  /* Semantic design tokens (archetype: ${preset.id}) — light & dark adaptive */
+  --bg: ${preset.lightBg};
+  --surface: ${preset.lightSurface};
+  --surface-elevated: ${preset.lightSurfaceElevated};
+  --surface-subtle: ${preset.lightSurfaceSubtle};
+  --ink: ${preset.lightInk};
+  --ink-muted: ${preset.lightInkMuted};
+  --accent: ${preset.lightAccent};
+  --accent-foreground: ${preset.lightAccentForeground};
+  --accent-soft: ${preset.lightAccentSoft};
+  --border: ${preset.lightBorder};
+  --ring: ${preset.lightRing};
+  --font-display: ${preset.displayFontCss};
+  --font-sans: ${preset.sansFontCss};
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
   --scrollbar-thumb: rgba(113, 113, 122, 0.34);
   --scrollbar-thumb-hover: rgba(82, 82, 91, 0.56);
-  --radius-control: 0.75rem;
-  --radius-card: 1rem;
+  --radius-control: ${preset.radiusControl};
+  --radius-card: ${preset.radiusCard};
   --shadow-soft: 0 1px 2px rgba(9, 9, 11, 0.04), 0 10px 28px -14px rgba(9, 9, 11, 0.12);
   color-scheme: light dark;
 }
 :root.dark,
 [data-theme="dark"] {
-  --bg: #09090b;
-  --surface: #111114;
-  --surface-elevated: #18181d;
-  --surface-subtle: #27272a;
-  --ink: #fafafa;
-  --ink-muted: #a1a1aa;
-  --accent: #f4f4f5;
-  --accent-foreground: #09090b;
-  --accent-soft: rgba(244, 244, 245, 0.12);
-  --border: rgba(255, 255, 255, 0.10);
-  --ring: rgba(244, 244, 245, 0.28);
+  --bg: ${preset.darkBg};
+  --surface: ${preset.darkSurface};
+  --surface-elevated: ${preset.darkSurfaceElevated};
+  --surface-subtle: ${preset.darkSurfaceSubtle};
+  --ink: ${preset.darkInk};
+  --ink-muted: ${preset.darkInkMuted};
+  --accent: ${preset.darkAccent};
+  --accent-foreground: ${preset.darkAccentForeground};
+  --accent-soft: ${preset.darkAccentSoft};
+  --border: ${preset.darkBorder};
+  --ring: ${preset.darkRing};
   --scrollbar-thumb: rgba(161, 161, 170, 0.28);
   --scrollbar-thumb-hover: rgba(161, 161, 170, 0.48);
   --shadow-soft: 0 1px 2px rgba(0, 0, 0, 0.35), 0 14px 32px -14px rgba(0, 0, 0, 0.65);
 }
 @media (prefers-color-scheme: dark) {
   :root:not(.light):not([data-theme="light"]) {
-    --bg: #09090b;
-    --surface: #111114;
-    --surface-elevated: #18181d;
-    --surface-subtle: #27272a;
-    --ink: #fafafa;
-    --ink-muted: #a1a1aa;
-    --accent: #f4f4f5;
-    --accent-foreground: #09090b;
-    --accent-soft: rgba(244, 244, 245, 0.12);
-    --border: rgba(255, 255, 255, 0.10);
-    --ring: rgba(244, 244, 245, 0.28);
+    --bg: ${preset.darkBg};
+    --surface: ${preset.darkSurface};
+    --surface-elevated: ${preset.darkSurfaceElevated};
+    --surface-subtle: ${preset.darkSurfaceSubtle};
+    --ink: ${preset.darkInk};
+    --ink-muted: ${preset.darkInkMuted};
+    --accent: ${preset.darkAccent};
+    --accent-foreground: ${preset.darkAccentForeground};
+    --accent-soft: ${preset.darkAccentSoft};
+    --border: ${preset.darkBorder};
+    --ring: ${preset.darkRing};
     --scrollbar-thumb: rgba(161, 161, 170, 0.28);
     --scrollbar-thumb-hover: rgba(161, 161, 170, 0.48);
     --shadow-soft: 0 1px 2px rgba(0, 0, 0, 0.35), 0 14px 32px -14px rgba(0, 0, 0, 0.65);
   }
 }"""
+}
 
 internal fun modernBaseStylesCss(
     includeTailwindDirectives: Boolean = true,
     useTailwindV4: Boolean = true,
+    designArchetype: String = "neutral",
 ): String {
     val twPrefix = if (includeTailwindDirectives) {
         if (useTailwindV4) {
@@ -1199,7 +1512,7 @@ select {
     } else {
         baseElementRules
     }
-    return """${twPrefix}${semanticCssRoot()}
+    return """${twPrefix}${semanticCssRoot(designArchetype)}
 
 $wrappedBase
 

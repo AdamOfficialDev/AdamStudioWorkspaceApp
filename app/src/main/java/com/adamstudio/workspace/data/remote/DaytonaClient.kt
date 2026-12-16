@@ -655,10 +655,11 @@ class DaytonaClient(
         extraDependencies: List<String> = emptyList(),
         installDeps: Boolean = true,
         overwrite: Boolean = false,
+        designArchetype: String = "neutral",
         apiKey: String,
         apiUrl: String? = null,
     ): DaytonaCloneResult = initTemplateInSandboxImpl(
-        sandboxId, projectId, template, projectTitle, port, extraDependencies, installDeps, overwrite, apiKey, apiUrl,
+        sandboxId, projectId, template, projectTitle, port, extraDependencies, installDeps, overwrite, designArchetype, apiKey, apiUrl,
     )
 
     suspend fun cloneGitHubIntoSandbox(
@@ -1007,6 +1008,7 @@ class DaytonaClient(
         actions: List<DaytonaScreenshotAction> = emptyList(),
         allowGradients: Boolean = true,
         allowMultiStopGradients: Boolean = false,
+        auditVariants: Boolean = true,
         apiKey: String,
         apiUrl: String? = null,
     ): DaytonaScreenshotResult = capturePreviewScreenshotsImpl(
@@ -1025,6 +1027,7 @@ class DaytonaClient(
         actions = actions,
         allowGradients = allowGradients,
         allowMultiStopGradients = allowMultiStopGradients,
+        auditVariants = auditVariants,
         apiKey = apiKey,
         apiUrl = apiUrl,
     )

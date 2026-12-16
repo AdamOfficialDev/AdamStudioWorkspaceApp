@@ -314,8 +314,14 @@ internal suspend fun DaytonaClient.syncFilesWithOutcomeImpl(
     delClean.forEach { cmds.add("rm -f \"$appDir/\"${shellQuote(it)}") }
 
     val totalDeltaChars = deltaFiles.sumOf { it.second.length }
+    val hasBinaryDataUri = deltaFiles.any { (cleanPath, content) ->
+        val ext = cleanPath.substringAfterLast('.', "").lowercase()
+        ext in setOf("png", "jpg", "jpeg", "webp", "gif") &&
+            content.startsWith("data:image/", ignoreCase = true) &&
+            content.contains(";base64,", ignoreCase = true)
+    }
     var compressedSucceeded = false
-    if (deltaFiles.size >= 2 || totalDeltaChars > 1200) {
+    if (hasBinaryDataUri || deltaFiles.size >= 2 || totalDeltaChars > 1200) {
         if (cmds.isNotEmpty()) {
             val prepRes = execCommand(sandboxId, lastTb, cmds.joinToString(" && "), apiKey = apiKey, apiUrl = apiUrl)
             lastTb = prepRes.toolboxBaseUrl
@@ -1123,6 +1129,7 @@ internal suspend fun DaytonaClient.initTemplateInSandboxImpl(
     extraDependencies: List<String> = emptyList(),
     installDeps: Boolean = true,
     overwrite: Boolean = false,
+    designArchetype: String = "neutral",
     apiKey: String,
     apiUrl: String? = null,
 ): DaytonaCloneResult {
@@ -1133,6 +1140,7 @@ internal suspend fun DaytonaClient.initTemplateInSandboxImpl(
         val safePort = port.coerceIn(1024, 65535)
         val safeApiPort = if (safePort == 3001) 3002 else 3001
         val normTemplate = com.adamstudio.workspace.domain.WorkspaceEngine.normalizeTemplateId(template)
+        val preset = com.adamstudio.workspace.domain.resolveDesignArchetypePreset(designArchetype)
         val title = projectTitle?.trim()?.takeIf { it.isNotBlank() } ?: "Emergent App"
         val slug = title.lowercase().replace(Regex("[^a-z0-9-]+"), "-").trim('-').ifBlank { "adam-emergent-app" }
         val safeExtraDeps = extraDependencies
@@ -1180,30 +1188,30 @@ for (const f of ['tsconfig.app.json','tsconfig.json']) {
         val patchTsAliasB64 = toB64(patchTsAliasJs)
 
         val patchViteHtmlB64 = toB64(
-            """<!doctype html>
-<html lang="id">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="${title.replace("\"", "&quot;")} — aplikasi web modern dengan UI presisi, UX responsif, dan performa tinggi." />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-    <title>${title.replace("<", "&lt;")}</title>
-  </head>
-  <body class="antialiased">
-    <div id="${if (normTemplate == "vite-vanilla-ts") "app" else "root"}"></div>
-    <script type="module" src="/src/${if (normTemplate == "vite-vanilla-ts") "main.ts" else "main.tsx"}"></script>
-  </body>
-</html>
-"""
+            com.adamstudio.workspace.domain.modernIndexHtml(
+                title = title,
+                description = "$title — aplikasi web modern dengan UI presisi, UX responsif, dan performa tinggi.",
+                mountId = if (normTemplate == "vite-vanilla-ts") "app" else "root",
+                entryScriptTag = """<script type="module" src="/src/${if (normTemplate == "vite-vanilla-ts") "main.ts" else "main.tsx"}"></script>""",
+                designArchetype = preset.id,
+            )
+        )
+        val faviconSvgB64 = toB64(
+            com.adamstudio.workspace.domain.defaultFaviconSvg(title, preset.id),
         )
 
         val modernCssTwB64 = toB64(
-            com.adamstudio.workspace.domain.modernBaseStylesCss(includeTailwindDirectives = true, useTailwindV4 = true),
+            com.adamstudio.workspace.domain.modernBaseStylesCss(
+                includeTailwindDirectives = true,
+                useTailwindV4 = true,
+                designArchetype = preset.id,
+            ),
         )
         val modernCssPlainB64 = toB64(
-            com.adamstudio.workspace.domain.modernBaseStylesCss(includeTailwindDirectives = false),
+            com.adamstudio.workspace.domain.modernBaseStylesCss(
+                includeTailwindDirectives = false,
+                designArchetype = preset.id,
+            ),
         )
         val viteConfigReactB64 = toB64(
             com.adamstudio.workspace.domain.modernViteReactConfigTs(safePort, apiProxyPort = null),
@@ -1218,7 +1226,8 @@ for (const f of ['tsconfig.app.json','tsconfig.json']) {
             }
         }
         val writeUiKitSnippet = buildString {
-            appendLine("mkdir -p src/lib src/components/ui")
+            appendLine("mkdir -p src/lib src/components/ui public")
+            appendLine("printf '%s' '$faviconSvgB64' | base64 -d > public/favicon.svg")
             uiKitB64Entries.forEach { (relPath, b64) ->
                 appendLine("printf '%s' '$b64' | base64 -d > \"$relPath\"")
             }
@@ -1290,6 +1299,8 @@ export default defineConfig({
   preview: { host: '0.0.0.0', port: $safePort, allowedHosts: true },
 });
 EOF
+mkdir -p public
+printf '%s' '$faviconSvgB64' | base64 -d > public/favicon.svg
 printf '%s' '$patchViteHtmlB64' | base64 -d > index.html
 printf '%s' '$modernCssPlainB64' | base64 -d > src/style.css
 printf '%s' '$gitignoreB64' | base64 -d > .gitignore
@@ -1324,7 +1335,7 @@ $commonHeader
 npx --yes create-vite@6 "${'$'}STAGE_NAME" --template react-ts </dev/null
 if [ ! -d "${'$'}STAGE_DIR" ]; then echo "create-vite gagal membuat ${'$'}STAGE_DIR"; exit 1; fi
 cd "${'$'}STAGE_DIR"
-node --input-type=commonjs -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));pkg.scripts=Object.assign({},pkg.scripts,{dev:'concurrently -k -n api,web \"npm:dev:api\" \"npm:dev:web\"','dev:web':'vite --host 0.0.0.0 --port $safePort','dev:api':'tsx watch server/index.ts',build:'tsc -p tsconfig.app.json --noEmit && vite build'});pkg.dependencies=Object.assign({},pkg.dependencies||{},{'lucide-react':'^0.475.0',clsx:'^2.1.1','tailwind-merge':'^2.6.0',express:'^4.21.1',cors:'^2.8.5'});pkg.devDependencies=Object.assign({},pkg.devDependencies||{},{'@tailwindcss/vite':'^4.1.0','@types/node':'^22.10.0','@types/express':'^5.0.0','@types/cors':'^2.8.17',concurrently:'^9.1.0',tsx:'^4.19.2',tailwindcss:'^4.1.0'});fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
+node --input-type=commonjs -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));pkg.scripts=Object.assign({},pkg.scripts,{dev:'concurrently -k -n api,web \"npm:dev:api\" \"npm:dev:web\"','dev:web':'vite --host 0.0.0.0 --port $safePort','dev:api':'tsx watch server/index.ts',build:'tsc -p tsconfig.app.json --noEmit && vite build',start:'node --import tsx server/index.ts'});pkg.dependencies=Object.assign({},pkg.dependencies||{},{'lucide-react':'^0.475.0',clsx:'^2.1.1','tailwind-merge':'^2.6.0',express:'^4.21.1',cors:'^2.8.5'});pkg.devDependencies=Object.assign({},pkg.devDependencies||{},{'@tailwindcss/vite':'^4.1.0','@types/node':'^22.10.0','@types/express':'^5.0.0','@types/cors':'^2.8.17',concurrently:'^9.1.0',tsx:'^4.19.2',tailwindcss:'^4.1.0'});fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
 printf '%s' '$patchPkgB64' | base64 -d | node --input-type=commonjs -
 printf '%s' '$patchTsAliasB64' | base64 -d | node --input-type=commonjs -
 printf '%s' '$viteConfigProxyB64' | base64 -d > vite.config.ts
@@ -1353,7 +1364,7 @@ $commonHeader
 npx --yes create-vite@6 "${'$'}STAGE_NAME" --template react-ts </dev/null
 if [ ! -d "${'$'}STAGE_DIR" ]; then echo "create-vite gagal membuat ${'$'}STAGE_DIR"; exit 1; fi
 cd "${'$'}STAGE_DIR"
-node --input-type=commonjs -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));pkg.scripts=Object.assign({},pkg.scripts,{dev:'concurrently -k -n api,web \"npm:dev:api\" \"npm:dev:web\"','dev:web':'vite --host 0.0.0.0 --port $safePort','dev:api':'tsx watch server/index.ts',test:'vitest run',build:'tsc -p tsconfig.app.json --noEmit && vite build'});pkg.dependencies=Object.assign({},pkg.dependencies||{},{'lucide-react':'^0.475.0',clsx:'^2.1.1','tailwind-merge':'^2.6.0',express:'^4.21.1',cors:'^2.8.5','better-sqlite3':'^11.7.0'});pkg.devDependencies=Object.assign({},pkg.devDependencies||{},{'@tailwindcss/vite':'^4.1.0','@types/node':'^22.10.0','@types/express':'^5.0.0','@types/cors':'^2.8.17','@types/better-sqlite3':'^7.6.12',concurrently:'^9.1.0',tsx:'^4.19.2',vitest:'^2.1.8',tailwindcss:'^4.1.0'});fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
+node --input-type=commonjs -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));pkg.scripts=Object.assign({},pkg.scripts,{dev:'concurrently -k -n api,web \"npm:dev:api\" \"npm:dev:web\"','dev:web':'vite --host 0.0.0.0 --port $safePort','dev:api':'tsx watch server/index.ts',test:'vitest run',build:'tsc -p tsconfig.app.json --noEmit && vite build',start:'node --import tsx server/index.ts'});pkg.dependencies=Object.assign({},pkg.dependencies||{},{'lucide-react':'^0.475.0',clsx:'^2.1.1','tailwind-merge':'^2.6.0',express:'^4.21.1',cors:'^2.8.5','better-sqlite3':'^11.7.0'});pkg.devDependencies=Object.assign({},pkg.devDependencies||{},{'@tailwindcss/vite':'^4.1.0','@types/node':'^22.10.0','@types/express':'^5.0.0','@types/cors':'^2.8.17','@types/better-sqlite3':'^7.6.12',concurrently:'^9.1.0',tsx:'^4.19.2',vitest:'^2.1.8',tailwindcss:'^4.1.0'});fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
 printf '%s' '$patchPkgB64' | base64 -d | node --input-type=commonjs -
 printf '%s' '$patchTsAliasB64' | base64 -d | node --input-type=commonjs -
 printf '%s' '$viteConfigProxyB64' | base64 -d > vite.config.ts

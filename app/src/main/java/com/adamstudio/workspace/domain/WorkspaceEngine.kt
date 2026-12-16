@@ -273,6 +273,7 @@ object WorkspaceEngine {
         rawFiles: Map<String, WorkspaceFile>,
         projectTitle: String?,
         port: Int = 5173,
+        designArchetype: String = "neutral",
     ): List<Pair<String, String>> {
         val safePort = port.coerceIn(1024, 65535)
         val resultMap = LinkedHashMap<String, String>()
@@ -419,7 +420,11 @@ object WorkspaceEngine {
 """
             }
             if (!pkgExists && !resultMap.containsKey("src/index.css") && !resultMap.containsKey("src/styles.css") && !resultMap.containsKey("index.css")) {
-                resultMap["src/index.css"] = modernBaseStylesCss(includeTailwindDirectives = true, useTailwindV4 = useTailwindV4)
+                resultMap["src/index.css"] = modernBaseStylesCss(
+                    includeTailwindDirectives = true,
+                    useTailwindV4 = useTailwindV4,
+                    designArchetype = designArchetype,
+                )
             }
             val canScaffoldCnHelper = (!pkgExists || ("clsx" in pkgDeps && "tailwind-merge" in pkgDeps)) &&
                 !resultMap.containsKey("src/lib/cn.ts") &&
@@ -427,25 +432,18 @@ object WorkspaceEngine {
             if (canScaffoldCnHelper) {
                 resultMap["src/lib/cn.ts"] = modernCnHelperTs()
             }
+            if (!resultMap.containsKey("public/favicon.svg") && !resultMap.containsKey("public/favicon.ico")) {
+                resultMap["public/favicon.svg"] = defaultFaviconSvg(projectTitle ?: "Emergent App", designArchetype)
+            }
             if (!resultMap.containsKey("index.html")) {
                 val safeDesc = (projectTitle ?: "Emergent App") + " — website modern dengan UI presisi, UX responsif, dan performa tinggi."
-                resultMap["index.html"] = """<!doctype html>
-<html lang="id">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="$safeDesc" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-    <title>${projectTitle ?: "Emergent App"}</title>
-  </head>
-  <body class="antialiased">
-    <div id="root"></div>
-    <script type="module" src="/src/main.tsx"></script>
-  </body>
-</html>
-"""
+                resultMap["index.html"] = modernIndexHtml(
+                    title = projectTitle ?: "Emergent App",
+                    description = safeDesc,
+                    mountId = "root",
+                    entryScriptTag = """<script type="module" src="/src/main.tsx"></script>""",
+                    designArchetype = designArchetype,
+                )
             }
             val hasAnyEntry = listOf(
                 "src/main.tsx", "src/main.jsx", "src/main.ts", "src/main.js",
@@ -523,8 +521,9 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
         port: Int = 5173,
         extraDependencies: List<String> = emptyList(),
         overwrite: Boolean = false,
+        designArchetype: String = "neutral",
     ): Pair<VirtualWorkspace, List<String>> =
-        initProjectTemplateImpl(ws, template, projectTitle, port, extraDependencies, overwrite)
+        initProjectTemplateImpl(ws, template, projectTitle, port, extraDependencies, overwrite, designArchetype)
 
     internal fun normalizeTemplateId(raw: String): String = when (raw.trim().lowercase()) {
         "vite-vanilla-ts", "vite-ts", "vanilla-ts" -> "vite-vanilla-ts"

@@ -19,6 +19,7 @@ internal suspend fun DaytonaClient.capturePreviewScreenshotsImpl(
     actions: List<DaytonaScreenshotAction> = emptyList(),
     allowGradients: Boolean = true,
     allowMultiStopGradients: Boolean = false,
+    auditVariants: Boolean = true,
     apiKey: String,
     apiUrl: String? = null,
 ): DaytonaScreenshotResult {
@@ -138,6 +139,7 @@ echo "__HOST_MODE__=${'$'}HOST_MODE"
             actionsJson = actionsJson,
             allowGradients = allowGradients,
             allowMultiStopGradients = allowMultiStopGradients,
+            auditVariants = auditVariants,
         )
 
         val runnerB64 = toB64(runnerJs)
@@ -280,12 +282,14 @@ internal fun buildSmartScreenshotRunnerJs(
     actionsJson: String,
     allowGradients: Boolean = false,
     allowMultiStopGradients: Boolean = false,
+    auditVariants: Boolean = true,
 ): String {
     val selectorLiteral = if (selector != null) JSONObject.quote(selector) else "null"
     val textTargetLiteral = if (textTarget != null) JSONObject.quote(textTarget) else "null"
     val scrollPctLiteral = scrollPercent?.toString() ?: "null"
     val allowGradientsLiteral = if (allowGradients) "true" else "false"
     val allowMultiStopLiteral = if (allowMultiStopGradients) "true" else "false"
+    val auditVariantsLiteral = if (auditVariants) "true" else "false"
     return """
 const fs = require('fs');
 const path = require('path');
@@ -324,6 +328,7 @@ $JS_ACQUIRE_WARM_BROWSER
   const targetScrollPct = $scrollPctLiteral;
   const allowGradients = $allowGradientsLiteral;
   const allowMultiStopGradients = $allowMultiStopLiteral;
+  const auditVariants = $auditVariantsLiteral;
   const actions = $actionsJson;
   const specMap = {
     desktop: { width: 1440, height: 900, isMobile: false, hasTouch: false, deviceScaleFactor: 1 },
@@ -665,6 +670,7 @@ $JS_ACQUIRE_WARM_BROWSER
       }
 
       let themeProbeNote = '';
+      let altThemeCapture = null;
       if (vpName === 'desktop' && actions.length === 0 && !targetSelector && !targetText && targetScrollPct === null) {
         try {
           const themeBefore = await page.evaluate(() => {
@@ -692,21 +698,31 @@ $JS_ACQUIRE_WARM_BROWSER
             const errBeforeTheme = pageErrors.length + consoleErrors.length;
             const themeLoc = page.locator('[data-adam-theme-probe="1"]').first();
             await themeLoc.click({ timeout: 2000 });
-            await page.waitForTimeout(240);
+            await page.waitForTimeout(260);
             const themeAfter = await page.evaluate(() => ({
               cls: document.documentElement.className || '',
               dataTheme: document.documentElement.getAttribute('data-theme') || '',
               bg: window.getComputedStyle(document.body).backgroundColor || '',
             }));
+            const changed = themeAfter.cls !== themeBefore.cls ||
+              themeAfter.dataTheme !== themeBefore.dataTheme ||
+              themeAfter.bg !== themeBefore.bg;
+            const errDeltaTheme = (pageErrors.length + consoleErrors.length) - errBeforeTheme;
+            if (auditVariants && changed && errDeltaTheme === 0 && captureScope !== 'element') {
+              const altBuf = await page.screenshot({ type: 'jpeg', quality: 72, fullPage: false }).catch(() => null);
+              if (altBuf) {
+                const altLabel = themeAfter.dataTheme || (themeAfter.cls.includes('dark') ? 'dark' : 'toggled');
+                altThemeCapture = {
+                  base64Data: altBuf.toString('base64'),
+                  matchedTarget: 'Alternate Theme (' + altLabel + ')',
+                };
+              }
+            }
             await themeLoc.click({ timeout: 2000 }).catch(() => {});
             await page.waitForTimeout(180);
             await page.evaluate(() => {
               document.querySelectorAll('[data-adam-theme-probe]').forEach((n) => n.removeAttribute('data-adam-theme-probe'));
             }).catch(() => {});
-            const errDeltaTheme = (pageErrors.length + consoleErrors.length) - errBeforeTheme;
-            const changed = themeAfter.cls !== themeBefore.cls ||
-              themeAfter.dataTheme !== themeBefore.dataTheme ||
-              themeAfter.bg !== themeBefore.bg;
             if (errDeltaTheme > 0) {
               themeProbeNote = 'Theme toggle memicu ' + errDeltaTheme + ' error';
             } else if (changed) {
@@ -1042,6 +1058,123 @@ $JS_ACQUIRE_WARM_BROWSER
         themeProbeNote: themeProbeNote || null,
         domAuditWarnings: metrics.domAuditWarnings,
       });
+
+      if (altThemeCapture) {
+        captures.push({
+          viewport: 'desktop_alt_theme',
+          width: spec.width,
+          height: spec.height,
+          mimeType: 'image/jpeg',
+          base64Data: altThemeCapture.base64Data,
+          documentTitle: metrics.title,
+          consoleErrors: [],
+          pageErrors: [],
+          httpErrors: [],
+          horizontalOverflowPx: metrics.overflowPx,
+          rootTextLength: metrics.rootTextLength,
+          captureMode: 'theme_variant',
+          matchedTarget: altThemeCapture.matchedTarget,
+          scrollY: metrics.scrollY,
+          documentHeight: metrics.docHeight,
+          discoveredSections: targetResolution.sections,
+          actionErrors: [],
+          brokenImageCount: 0,
+          brokenImageUrls: [],
+          distortedImageCount: 0,
+          smallTapTargetCount: 0,
+          overlapIssueCount: 0,
+          emptySvgCount: 0,
+          clippedElementCount: 0,
+          clippedDetails: [],
+          deadControlCount: 0,
+          missingLabelCount: 0,
+          unloadedFontCount: 0,
+          clsScore: metrics.clsScore,
+          loadTimeMs: metrics.loadTimeMs,
+          lcpMs: metrics.lcpMs,
+          longTaskCount: 0,
+          maxLongTaskMs: 0,
+          domNodeCount: metrics.domNodeCount,
+          heavyAssetCount: 0,
+          wcagContrastIssueCount: 0,
+          wcagContrastDetails: [],
+          placeholderTextCount: 0,
+          rawHtmlControlCount: 0,
+          gradientCount: 0,
+          garishGradientCount: 0,
+          stuckHiddenCount: 0,
+          hasCustomScrollbar: true,
+          interactiveProbeNote: altThemeCapture.matchedTarget,
+          themeProbeNote: altThemeCapture.matchedTarget,
+          domAuditWarnings: [],
+        });
+      }
+
+      if (
+        auditVariants &&
+        vpName === 'desktop' &&
+        actions.length === 0 &&
+        !targetSelector &&
+        !targetText &&
+        targetScrollPct === null &&
+        captureScope === 'auto' &&
+        metrics.docHeight > spec.height * 1.45
+      ) {
+        const midY = Math.max(0, Math.round((metrics.docHeight - spec.height) * 0.55));
+        await page.evaluate((y) => window.scrollTo({ top: y, behavior: 'instant' }), midY).catch(() => {});
+        await page.waitForTimeout(450);
+        const lowerBuf = await page.screenshot({ type: 'jpeg', quality: 72, fullPage: false }).catch(() => null);
+        if (lowerBuf) {
+          captures.push({
+            viewport: 'desktop_lower',
+            width: spec.width,
+            height: spec.height,
+            mimeType: 'image/jpeg',
+            base64Data: lowerBuf.toString('base64'),
+            documentTitle: metrics.title,
+            consoleErrors: [],
+            pageErrors: [],
+            httpErrors: [],
+            horizontalOverflowPx: metrics.overflowPx,
+            rootTextLength: metrics.rootTextLength,
+            captureMode: 'scrolled_viewport',
+            matchedTarget: 'Mid/Lower Scroll (~55%)',
+            scrollY: midY,
+            documentHeight: metrics.docHeight,
+            discoveredSections: targetResolution.sections,
+            actionErrors: [],
+            brokenImageCount: 0,
+            brokenImageUrls: [],
+            distortedImageCount: 0,
+            smallTapTargetCount: 0,
+            overlapIssueCount: 0,
+            emptySvgCount: 0,
+            clippedElementCount: 0,
+            clippedDetails: [],
+            deadControlCount: 0,
+            missingLabelCount: 0,
+            unloadedFontCount: 0,
+            clsScore: metrics.clsScore,
+            loadTimeMs: metrics.loadTimeMs,
+            lcpMs: metrics.lcpMs,
+            longTaskCount: 0,
+            maxLongTaskMs: 0,
+            domNodeCount: metrics.domNodeCount,
+            heavyAssetCount: 0,
+            wcagContrastIssueCount: 0,
+            wcagContrastDetails: [],
+            placeholderTextCount: 0,
+            rawHtmlControlCount: 0,
+            gradientCount: 0,
+            garishGradientCount: 0,
+            stuckHiddenCount: 0,
+            hasCustomScrollbar: true,
+            interactiveProbeNote: 'Mid/Lower scroll audit @y=' + midY + 'px',
+            themeProbeNote: null,
+            domAuditWarnings: [],
+          });
+        }
+      }
       await context.close();
     }
   } finally {

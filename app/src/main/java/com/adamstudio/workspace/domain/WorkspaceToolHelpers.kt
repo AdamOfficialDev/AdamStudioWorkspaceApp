@@ -52,8 +52,21 @@ object WorkspaceToolHelpers {
     private val headingPattern = Regex("""^(#{1,4})\s+(.+)$""")
     private val skipMethodKeywords = setOf("if", "for", "while", "switch", "catch", "when", "return", "else", "try", "synchronized")
 
+    private val binaryRasterExtRegex = Regex("""\.(?:png|jpe?g|webp|gif|avif|bmp|ico)$""", RegexOption.IGNORE_CASE)
+    private val binaryDataUriLineRegex = Regex("""data:image/(?:png|jpe?g|webp|gif|avif|bmp|ico);base64,[A-Za-z0-9+/=]{24,}""", RegexOption.IGNORE_CASE)
+
+    fun isBinaryDataUriAsset(path: String, content: String): Boolean {
+        if (binaryRasterExtRegex.containsMatchIn(path.trim())) return true
+        var idx = 0
+        val len = content.length
+        while (idx < len && idx < 64 && content[idx].isWhitespace()) idx++
+        if (idx >= len) return false
+        return content.regionMatches(idx, "data:image/", 0, 11, ignoreCase = true) &&
+            !content.regionMatches(idx, "data:image/svg+xml", 0, 18, ignoreCase = true)
+    }
+
     fun extractSymbolSpans(path: String, content: String): List<CodeSymbolSpan> {
-        if (content.isBlank()) return emptyList()
+        if (content.isBlank() || isBinaryDataUriAsset(path, content)) return emptyList()
         val lines = content.split('\n')
         val ext = path.substringAfterLast('.', "").lowercase()
         val isPython = ext == "py"
@@ -129,7 +142,13 @@ object WorkspaceToolHelpers {
         var prevLineAnnotation = ""
         lines.forEachIndexed { idx, raw ->
             val trimmed = raw.trim()
-            if (trimmed.isEmpty() || trimmed.startsWith("//") || trimmed.startsWith("/*") || trimmed.startsWith("*")) {
+            if (
+                trimmed.isEmpty() ||
+                trimmed.startsWith("//") ||
+                trimmed.startsWith("/*") ||
+                trimmed.startsWith("*") ||
+                (trimmed.contains("data:image/", ignoreCase = true) && binaryDataUriLineRegex.containsMatchIn(trimmed))
+            ) {
                 return@forEachIndexed
             }
             if (trimmed.startsWith("@")) {
@@ -360,11 +379,13 @@ object WorkspaceToolHelpers {
             val tokens = qLower.split(Regex("\\s+")).filter { it.length >= 2 }
             for ((path, content) in targetEntries) {
                 if (lineHits.size >= maxHits * 2) break
+                if (isBinaryDataUriAsset(path, content)) continue
                 val lines = content.split('\n')
                 val fileSpans = spansByPath[path].orEmpty()
                 var hitsInThisFile = 0
                 lines.forEachIndexed { idx, ln ->
                     if (hitsInThisFile >= 12 || lineHits.size >= maxHits * 2) return@forEachIndexed
+                    if (ln.contains("data:image/", ignoreCase = true) && binaryDataUriLineRegex.containsMatchIn(ln)) return@forEachIndexed
                     val lnLower = ln.lowercase()
                     val directMatch = if (regex != null) regex.containsMatchIn(ln) else lnLower.contains(qLower)
                     val multiMatch = !directMatch && tokens.size > 1 && tokens.all { lnLower.contains(it) }
@@ -1592,11 +1613,17 @@ object WorkspaceToolHelpers {
         val codeExtRegex = Regex("""\.(tsx?|jsx?|mts|cts|mjs|cjs)$""", RegexOption.IGNORE_CASE)
         val uiCodeCount = paths.count { Regex("""^src/.*\.(tsx|jsx)$""", RegexOption.IGNORE_CASE).containsMatchIn(it) }
         for ((path, file) in files) {
+            if (isBinaryDataUriAsset(path, file.content)) continue
             val isMemoryOrDoc = path.startsWith(".adam/") || path.endsWith(".md", ignoreCase = true) || path == ".cursorrules"
-            if (!isMemoryOrDoc && todoRegex.containsMatchIn(file.content)) {
+            val textWithoutDataUri = if (file.content.contains("data:image/", ignoreCase = true)) {
+                binaryDataUriLineRegex.replace(file.content, "data:image/raster-omitted")
+            } else {
+                file.content
+            }
+            if (!isMemoryOrDoc && todoRegex.containsMatchIn(textWithoutDataUri)) {
                 issues.add("$path mengandung placeholder TODO/FIXME atau kode disingkat.")
             }
-            if (secretLiteralRegex.containsMatchIn(file.content)) {
+            if (secretLiteralRegex.containsMatchIn(textWithoutDataUri)) {
                 issues.add("$path mengandung literal API key/token sensitif yang ter-hardcode. Pindahkan ke environment variable (`process.env`).")
             }
             if (path.endsWith(".json", ignoreCase = true) && path != "package.json") {

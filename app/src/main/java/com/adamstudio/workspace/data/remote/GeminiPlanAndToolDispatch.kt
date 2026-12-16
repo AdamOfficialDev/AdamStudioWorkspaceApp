@@ -790,6 +790,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
             val rawTemplate = args.optString("template", "vite-react-ts").ifBlank { "vite-react-ts" }
             val template = WorkspaceEngine.normalizeTemplateId(rawTemplate)
             val projectTitle = args.optString("projectTitle").ifBlank { ws.plan?.title }
+            val designArchetype = args.optString("designArchetype", "neutral").ifBlank { "neutral" }
             val depsArr = args.optJSONArray("extraDependencies")
             val extraDeps = if (depsArr != null) {
                 (0 until depsArr.length()).mapNotNull { depsArr.optString(it).trim().takeIf { s -> s.isNotBlank() } }
@@ -822,7 +823,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
             }
 
             if (template != "static-html") {
-                onStatus("Scaffolding $template via CLI & package manager di Daytona VM…")
+                onStatus("Scaffolding $template ($designArchetype) via CLI & package manager di Daytona VM…")
                 val cliOut = daytonaClient.initTemplateInSandbox(
                     sandboxId = ws.daytonaSandboxId,
                     projectId = ws.projectId.orEmpty(),
@@ -832,6 +833,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
                     extraDependencies = extraDeps,
                     installDeps = installDeps,
                     overwrite = overwrite,
+                    designArchetype = designArchetype,
                     apiKey = settings.daytonaApiKey,
                     apiUrl = settings.daytonaApiUrl,
                 )
@@ -863,6 +865,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
                         .put("ok", true)
                         .put("mode", "daytona-cli")
                         .put("template", template)
+                        .put("designArchetype", designArchetype)
                         .put("installDeps", installDeps)
                         .put("overwrite", overwrite)
                         .put("vmSynced", true)
@@ -927,6 +930,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
                 port = ws.selectedPort,
                 extraDependencies = extraDeps,
                 overwrite = overwrite,
+                designArchetype = designArchetype,
             )
             val (syncedInitWs, initSyncWarn) = syncWorkspaceWriteThroughToVm(
                 ws = nextWs,

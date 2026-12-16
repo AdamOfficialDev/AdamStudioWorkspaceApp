@@ -244,11 +244,13 @@ object WebAssetGenerator {
     private fun pickHeroMotif(prompt: String, seed: Int): String {
         val low = prompt.lowercase()
         return when {
+            Regex("""\b(fintech|banking|bank|wallet|ledger|crypto|payment|invoice|treasury|trading|finance|keuangan)\b""").containsMatchIn(low) -> "fintech"
+            Regex("""\b(workflow|automation|pipeline|agent|node|integration|crm|devops|orchestr)\b""").containsMatchIn(low) -> "saas_workflow"
+            Regex("""\b(store|shop|commerce|ecommerce|catalog|marketplace|product|retail|sneaker|brand|checkout)\b""").containsMatchIn(low) -> "commerce"
             Regex("""\b(editorial|journal|magazine|architecture|architect|fashion|studio|portfolio|minimal|gallery|serif)\b""").containsMatchIn(low) -> "editorial"
             Regex("""\b(coffee|cafe|food|kuliner|umkm|wellness|spa|skincare|organic|nature|botanical|travel|craft)\b""").containsMatchIn(low) -> "organic"
-            Regex("""\b(store|shop|commerce|ecommerce|catalog|marketplace|product|bento|landing|saas)\b""").containsMatchIn(low) -> "bento"
-            Regex("""\b(analytics|dashboard|telemetry|fintech|chart|metric|cloud|monitoring|ai|ops)\b""").containsMatchIn(low) -> "telemetry"
-            else -> listOf("editorial", "organic", "bento", "telemetry")[seed % 4]
+            Regex("""\b(analytics|dashboard|telemetry|chart|metric|cloud|monitoring|ai|ops|saas|bento|landing)\b""").containsMatchIn(low) -> "telemetry"
+            else -> listOf("editorial", "organic", "bento", "telemetry", "fintech", "saas_workflow", "commerce")[seed % 7]
         }
     }
 
@@ -281,7 +283,67 @@ object WebAssetGenerator {
             }
         }.trimEnd()
         val accentFill = if (allowGradients) "url(#${uid}_accent)" else c1
+        val orbFill = if (allowGradients) "url(#${uid}_orb)" else c1
+        val orbOpacity = if (allowGradients) "1" else "0.14"
         val bodyMarkup = when (motif) {
+            "fintech" -> """
+  <circle cx="${(w * 0.78).toInt()}" cy="${(h * 0.28).toInt()}" r="${(h * 0.34).toInt()}" fill="$orbFill" fill-opacity="$orbOpacity" />
+  <circle cx="${(w * 0.22).toInt()}" cy="${(h * 0.76).toInt()}" r="${(h * 0.24).toInt()}" fill="$c2" fill-opacity="0.12" />
+  <g transform="translate(${(w * 0.08).toInt()}, ${(h * 0.14).toInt()})">
+    <rect x="0" y="0" width="${(w * 0.52).toInt()}" height="${(h * 0.72).toInt()}" rx="22" fill="#0F172A" fill-opacity="0.90" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.5" />
+    <rect x="28" y="28" width="96" height="12" rx="6" fill="#94A3B8" fill-opacity="0.38" />
+    <rect x="28" y="54" width="${(w * 0.24).toInt()}" height="26" rx="10" fill="$accentFill" />
+    <path d="M 28 ${(h * 0.52).toInt()} L ${(w * 0.12).toInt()} ${(h * 0.44).toInt()} L ${(w * 0.22).toInt()} ${(h * 0.48).toInt()} L ${(w * 0.34).toInt()} ${(h * 0.30).toInt()} L ${(w * 0.46).toInt()} ${(h * 0.35).toInt()}" fill="none" stroke="$accentFill" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" />
+    <circle cx="${(w * 0.34).toInt()}" cy="${(h * 0.30).toInt()}" r="6" fill="$c2" />
+    <rect x="${(w * 0.55).toInt()}" y="0" width="${(w * 0.29).toInt()}" height="${(h * 0.34).toInt()}" rx="20" fill="#1E293B" stroke="$c1" stroke-opacity="0.45" stroke-width="1.5" />
+    <rect x="${(w * 0.58).toInt()}" y="28" width="44" height="28" rx="8" fill="$c1" fill-opacity="0.85" />
+    <rect x="${(w * 0.58).toInt()}" y="74" width="${(w * 0.18).toInt()}" height="10" rx="5" fill="#F8FAFC" fill-opacity="0.72" />
+    <rect x="${(w * 0.55).toInt()}" y="${(h * 0.38).toInt()}" width="${(w * 0.29).toInt()}" height="${(h * 0.34).toInt()}" rx="20" fill="#0F172A" fill-opacity="0.9" stroke="$c2" stroke-opacity="0.4" stroke-width="1.5" />
+    <circle cx="${(w * 0.62).toInt()}" cy="${(h * 0.55).toInt()}" r="22" fill="$c2" fill-opacity="0.22" stroke="$c2" stroke-width="2" />
+    <path d="M ${(w * 0.61).toInt()} ${(h * 0.55).toInt()} l 6 6 l 12 -14" fill="none" stroke="$c2" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+    <rect x="${(w * 0.68).toInt()}" y="${(h * 0.49).toInt()}" width="${(w * 0.12).toInt()}" height="10" rx="5" fill="#F8FAFC" fill-opacity="0.82" />
+    <rect x="${(w * 0.68).toInt()}" y="${(h * 0.56).toInt()}" width="${(w * 0.09).toInt()}" height="8" rx="4" fill="#94A3B8" fill-opacity="0.45" />
+  </g>
+""".trimIndent()
+            "saas_workflow" -> """
+  <circle cx="${(w * 0.50).toInt()}" cy="${(h * 0.48).toInt()}" r="${(h * 0.38).toInt()}" fill="$orbFill" fill-opacity="$orbOpacity" />
+  <g stroke="$c1" stroke-opacity="0.48" stroke-width="2.5" fill="none">
+    <path d="M ${(w * 0.26).toInt()} ${(h * 0.32).toInt()} C ${(w * 0.38).toInt()} ${(h * 0.32).toInt()}, ${(w * 0.38).toInt()} ${(h * 0.50).toInt()}, ${(w * 0.48).toInt()} ${(h * 0.50).toInt()}" />
+    <path d="M ${(w * 0.26).toInt()} ${(h * 0.68).toInt()} C ${(w * 0.38).toInt()} ${(h * 0.68).toInt()}, ${(w * 0.38).toInt()} ${(h * 0.50).toInt()}, ${(w * 0.48).toInt()} ${(h * 0.50).toInt()}" />
+    <path d="M ${(w * 0.62).toInt()} ${(h * 0.50).toInt()} L ${(w * 0.74).toInt()} ${(h * 0.50).toInt()}" stroke="$c2" />
+  </g>
+  <rect x="${(w * 0.08).toInt()}" y="${(h * 0.20).toInt()}" width="${(w * 0.20).toInt()}" height="${(h * 0.24).toInt()}" rx="16" fill="#0F172A" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="1.5" />
+  <rect x="${(w * 0.11).toInt()}" y="${(h * 0.26).toInt()}" width="36" height="10" rx="5" fill="$c1" />
+  <rect x="${(w * 0.11).toInt()}" y="${(h * 0.33).toInt()}" width="${(w * 0.12).toInt()}" height="8" rx="4" fill="#94A3B8" fill-opacity="0.5" />
+  <rect x="${(w * 0.08).toInt()}" y="${(h * 0.56).toInt()}" width="${(w * 0.20).toInt()}" height="${(h * 0.24).toInt()}" rx="16" fill="#0F172A" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="1.5" />
+  <rect x="${(w * 0.11).toInt()}" y="${(h * 0.62).toInt()}" width="36" height="10" rx="5" fill="$c2" />
+  <rect x="${(w * 0.11).toInt()}" y="${(h * 0.69).toInt()}" width="${(w * 0.12).toInt()}" height="8" rx="4" fill="#94A3B8" fill-opacity="0.5" />
+  <rect x="${(w * 0.46).toInt()}" y="${(h * 0.34).toInt()}" width="${(w * 0.18).toInt()}" height="${(h * 0.32).toInt()}" rx="20" fill="#1E293B" stroke="$c1" stroke-width="2" />
+  <circle cx="${(w * 0.55).toInt()}" cy="${(h * 0.47).toInt()}" r="22" fill="$accentFill" />
+  <rect x="${(w * 0.49).toInt()}" y="${(h * 0.58).toInt()}" width="${(w * 0.12).toInt()}" height="9" rx="4.5" fill="#F8FAFC" fill-opacity="0.86" />
+  <rect x="${(w * 0.72).toInt()}" y="${(h * 0.26).toInt()}" width="${(w * 0.20).toInt()}" height="${(h * 0.48).toInt()}" rx="18" fill="#0F172A" stroke="$c2" stroke-opacity="0.5" stroke-width="1.5" />
+  <rect x="${(w * 0.75).toInt()}" y="${(h * 0.34).toInt()}" width="${(w * 0.12).toInt()}" height="12" rx="6" fill="$c2" />
+  <rect x="${(w * 0.75).toInt()}" y="${(h * 0.44).toInt()}" width="${(w * 0.14).toInt()}" height="10" rx="5" fill="#E2E8F0" fill-opacity="0.7" />
+  <rect x="${(w * 0.75).toInt()}" y="${(h * 0.52).toInt()}" width="${(w * 0.10).toInt()}" height="10" rx="5" fill="#94A3B8" fill-opacity="0.45" />
+""".trimIndent()
+            "commerce" -> """
+  <circle cx="${(w * 0.74).toInt()}" cy="${(h * 0.38).toInt()}" r="${(h * 0.35).toInt()}" fill="$orbFill" fill-opacity="$orbOpacity" />
+  <g transform="translate(${(w * 0.10).toInt()}, ${(h * 0.14).toInt()})">
+    <rect x="0" y="0" width="${(w * 0.46).toInt()}" height="${(h * 0.72).toInt()}" rx="24" fill="#0F172A" fill-opacity="0.92" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.5" />
+    <rect x="24" y="24" width="${(w * 0.40).toInt()}" height="${(h * 0.38).toInt()}" rx="18" fill="#1E293B" />
+    <circle cx="${(w * 0.23).toInt()}" cy="${(h * 0.24).toInt()}" r="${(h * 0.14).toInt()}" fill="$accentFill" fill-opacity="0.92" />
+    <rect x="24" y="${(h * 0.47).toInt()}" width="${(w * 0.26).toInt()}" height="14" rx="7" fill="#F8FAFC" fill-opacity="0.9" />
+    <rect x="24" y="${(h * 0.55).toInt()}" width="${(w * 0.16).toInt()}" height="10" rx="5" fill="#94A3B8" fill-opacity="0.5" />
+    <rect x="${(w * 0.28).toInt()}" y="${(h * 0.53).toInt()}" width="${(w * 0.12).toInt()}" height="28" rx="14" fill="$c2" />
+    <rect x="${(w * 0.50).toInt()}" y="28" width="${(w * 0.30).toInt()}" height="${(h * 0.26).toInt()}" rx="18" fill="#0F172A" fill-opacity="0.88" stroke="$c1" stroke-opacity="0.45" stroke-width="1.5" />
+    <rect x="${(w * 0.53).toInt()}" y="52" width="64" height="12" rx="6" fill="$c1" />
+    <rect x="${(w * 0.53).toInt()}" y="76" width="${(w * 0.20).toInt()}" height="10" rx="5" fill="#E2E8F0" fill-opacity="0.68" />
+    <rect x="${(w * 0.50).toInt()}" y="${(h * 0.38).toInt()}" width="${(w * 0.30).toInt()}" height="${(h * 0.30).toInt()}" rx="18" fill="#0F172A" fill-opacity="0.88" stroke="$c2" stroke-opacity="0.4" stroke-width="1.5" />
+    <circle cx="${(w * 0.56).toInt()}" cy="${(h * 0.53).toInt()}" r="18" fill="$c2" fill-opacity="0.86" />
+    <rect x="${(w * 0.62).toInt()}" y="${(h * 0.48).toInt()}" width="${(w * 0.13).toInt()}" height="10" rx="5" fill="#F8FAFC" fill-opacity="0.78" />
+    <rect x="${(w * 0.62).toInt()}" y="${(h * 0.55).toInt()}" width="${(w * 0.09).toInt()}" height="8" rx="4" fill="#94A3B8" fill-opacity="0.48" />
+  </g>
+""".trimIndent()
             "editorial" -> """
   <circle cx="${(w * 0.72).toInt()}" cy="${(h * 0.42).toInt()}" r="${(h * 0.34).toInt()}" fill="${if (allowGradients) "url(#${uid}_orb)" else c1}" fill-opacity="${if (allowGradients) "1" else "0.14"}" />
   <g stroke="#94A3B8" stroke-opacity="0.22" stroke-width="1.2" fill="none">
