@@ -14,7 +14,11 @@ import androidx.room.RoomDatabase
 import com.adamstudio.workspace.data.model.AppSettings
 import com.adamstudio.workspace.data.model.Attachment
 import com.adamstudio.workspace.data.model.Conversation
+import com.adamstudio.workspace.data.model.PersistedWorkspaceCheckpoint
 import com.adamstudio.workspace.data.model.StudioBackupPayload
+import com.adamstudio.workspace.data.model.VirtualWorkspace
+import com.adamstudio.workspace.data.model.WorkspaceFile
+import com.adamstudio.workspace.domain.WorkspaceEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOn
@@ -112,7 +116,12 @@ class StudioRepository(
     )
 
     private val decodeCache = ConcurrentHashMap<String, CachedConvEntry>()
-    private val convWriteLocks = ConcurrentHashMap<String, Mutex>()
+
+    init {
+        filesDir?.let { base ->
+            registeredAttachmentsDir = File(base, "attachments")
+        }
+    }
 
     private fun lockForConversation(id: String): Mutex =
         convWriteLocks.getOrPut(id) { Mutex() }
@@ -166,60 +175,72 @@ class StudioRepository(
      * because the OS killed the process or an unexpected crash terminated an active stream.
      * Preserves 100% of partial text, thoughts, tool traces, plans, and workspace edits.
      */
-    suspend fun recoverInterruptedStreams(): Int = withContext(Dispatchers.IO) {
+    suspend fun recoverInterruptedStreams(
+        activeIds: Set<String> = activeStreamingConversationIds,
+    ): Int = withContext(Dispatchers.IO) {
         var recoveredCount = 0
         val entities = runCatching { dao.getAllOnce() }.getOrElse { emptyList() }
         for (entity in entities) {
-            val conv = decodeEntityConversation(entity) ?: continue
-            val hasOrphanedStream = conv.messages.any { it.isStreaming }
-            if (!hasOrphanedStream) continue
+            if (entity.id in activeIds) continue
+            val recovered = lockForConversation(entity.id).withLock {
+                if (entity.id in activeIds) return@withLock false
+                val latestEntity = runCatching { dao.getByIdOnce(entity.id) }.getOrNull() ?: return@withLock false
+                val conv = decodeEntityConversation(latestEntity) ?: return@withLock false
+                val hasOrphanedStream = conv.messages.any { it.isStreaming }
+                if (!hasOrphanedStream) return@withLock false
 
-            val fixedMessages = conv.messages.map { msg ->
-                if (!msg.isStreaming) {
-                    msg
-                } else {
-                    val fixedTools = msg.toolEvents?.map { ev ->
-                        if (ev.status == "running") {
-                            ev.copy(
-                                status = "error",
-                                resultSummary = ev.resultSummary
-                                    ?.takeIf { it.isNotBlank() }
-                                    ?: "Terhenti saat sesi ditutup — progres tersimpan lokal",
-                            )
-                        } else {
-                            ev
+                val fixedMessages = conv.messages.map { msg ->
+                    if (!msg.isStreaming) {
+                        msg
+                    } else {
+                        val fixedTools = msg.toolEvents?.map { ev ->
+                            if (ev.status == "running") {
+                                ev.copy(
+                                    status = "error",
+                                    resultSummary = ev.resultSummary
+                                        ?.takeIf { it.isNotBlank() }
+                                        ?: "Terhenti saat sesi ditutup — progres tersimpan lokal",
+                                )
+                            } else {
+                                ev
+                            }
                         }
+                        val planProgressNote = msg.plan
+                            ?.takeIf { p -> p.tasks.any { it.status != "completed" } }
+                            ?.let { p ->
+                                val done = p.tasks.count { it.status == "completed" }
+                                "Terhenti pada $done/${p.tasks.size} tahap Emergent Build Plan — siap dilanjutkan."
+                            }
+                        msg.copy(
+                            isStreaming = false,
+                            stopped = true,
+                            statusText = planProgressNote ?: msg.statusText,
+                            toolEvents = fixedTools,
+                        )
                     }
-                    val planProgressNote = msg.plan
-                        ?.takeIf { p -> p.tasks.any { it.status != "completed" } }
-                        ?.let { p ->
-                            val done = p.tasks.count { it.status == "completed" }
-                            "Terhenti pada $done/${p.tasks.size} tahap Emergent Build Plan — siap dilanjutkan."
-                        }
-                    msg.copy(
-                        isStreaming = false,
-                        stopped = true,
-                        statusText = planProgressNote ?: msg.statusText,
-                        toolEvents = fixedTools,
-                    )
                 }
-            }
-            saveConversation(
-                conv.copy(
-                    messages = fixedMessages,
-                    updatedAt = maxOf(conv.updatedAt, System.currentTimeMillis()),
+                saveConversationUnlocked(
+                    conv.copy(
+                        messages = fixedMessages,
+                        updatedAt = maxOf(conv.updatedAt, System.currentTimeMillis()),
+                    )
                 )
-            )
-            recoveredCount += 1
+                true
+            }
+            if (recovered) recoveredCount += 1
         }
         recoveredCount
+    }
+
+    private suspend fun saveConversationUnlocked(conversation: Conversation) {
+        val entity = prepareEntityForStorage(conversation)
+        dao.upsert(entity)
     }
 
     suspend fun saveConversation(conversation: Conversation) {
         withContext(Dispatchers.IO) {
             lockForConversation(conversation.id).withLock {
-                val entity = prepareEntityForStorage(conversation)
-                dao.upsert(entity)
+                saveConversationUnlocked(conversation)
             }
         }
     }
@@ -259,7 +280,6 @@ class StudioRepository(
     suspend fun clearAllConversations() {
         withContext(Dispatchers.IO) {
             decodeCache.clear()
-            convWriteLocks.clear()
             attachmentsDir?.listFiles()?.forEach { runCatching { it.delete() } }
             conversationsDataDir?.listFiles()?.forEach { runCatching { it.delete() } }
             filesDir?.let { base ->
@@ -275,7 +295,11 @@ class StudioRepository(
         includeSecrets: Boolean = false,
     ): String = withContext(Dispatchers.IO) {
         val convs = dao.getAllOnce().mapNotNull { entity ->
-            decodeEntityConversation(entity)?.let { hydrateConversationAttachments(it) }
+            decodeEntityConversation(entity)
+                ?.let { hydrateConversationAttachments(it) }
+                ?.let { conv ->
+                    if (includeSecrets) conv else conv.copy(workspace = conv.workspace?.copy(daytonaPreviewToken = null))
+                }
         }
         val exportedSettings = if (includeSecrets) {
             settings
@@ -284,6 +308,7 @@ class StudioRepository(
                 apiKey = "",
                 githubToken = "",
                 daytonaApiKey = "",
+                cloudflareTunnelToken = "",
             )
         }
         val payload = StudioBackupPayload(
@@ -298,10 +323,11 @@ class StudioRepository(
     suspend fun importBackupJson(rawJson: String): Pair<List<Conversation>, AppSettings?> =
         withContext(Dispatchers.IO) {
             val payload = json.decodeFromString<StudioBackupPayload>(rawJson)
-            if (payload.conversations.isNotEmpty()) {
-                saveAllConversations(payload.conversations)
+            val sanitizedConversations = payload.conversations.map { sanitizeImportedConversation(it) }
+            if (sanitizedConversations.isNotEmpty()) {
+                saveAllConversations(sanitizedConversations)
             }
-            payload.conversations to payload.settings
+            sanitizedConversations to payload.settings
         }
 
     fun saveGeneratedImageAttachment(
@@ -409,7 +435,7 @@ class StudioRepository(
                     val primary = File(dir, pointer.fileName)
                     val backup = File(dir, "${pointer.fileName}.bak")
                     val externalRaw = listOf(primary, backup).firstNotNullOfOrNull { f ->
-                        if (f.exists() && f.isFile && f.length() > 0L) {
+                        if (isFileInsideDirectory(f, dir) && f.exists() && f.isFile && f.length() > 0L) {
                             runCatching { f.readText(Charsets.UTF_8) }.getOrNull()
                         } else {
                             null
@@ -456,14 +482,12 @@ class StudioRepository(
         runCatching { File(dir, "$base.json.tmp").delete() }
     }
 
-    private fun safeStorageId(rawId: String): String =
-        rawId.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "conv" }
-
     private fun hydrateConversationAttachments(conversation: Conversation): Conversation {
+        val allowedDir = attachmentsDir
         val hydratedMessages = conversation.messages.map { msg ->
             val atts = msg.attachments?.map { att ->
                 if (att.data == null && !att.previewUri.isNullOrBlank()) {
-                    val b64 = readAttachmentBase64(att)
+                    val b64 = readAttachmentBase64(att, allowedDir)
                     if (b64 != null && b64.length <= 1_800_000) att.copy(data = b64) else att
                 } else {
                     att
@@ -480,17 +504,24 @@ class StudioRepository(
             val atts = msg.attachments?.map { att ->
                 val rawBase64 = att.data
                 if (!rawBase64.isNullOrBlank() && dir != null) {
-                    val existingFile = att.previewUri?.takeIf { it.startsWith("/") }?.let { File(it) }
+                    val existingFile = att.previewUri
+                        ?.takeIf { it.startsWith("/") }
+                        ?.let { File(it) }
+                        ?.takeIf { isFileInsideDirectory(it, dir) }
                     val ext = attachmentExtension(att.mimeType, att.name)
-                    val safeId = att.id.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+                    val safeId = safeStorageId(att.id)
                     val targetFile = existingFile ?: File(dir, "$safeId.$ext")
-                    val saved = runCatching {
-                        if (!targetFile.exists() || targetFile.length() == 0L) {
-                            val decoded = Base64.decode(rawBase64, Base64.DEFAULT)
-                            targetFile.writeBytes(decoded)
-                        }
-                        true
-                    }.getOrDefault(false)
+                    val saved = if (isFileInsideDirectory(targetFile, dir)) {
+                        runCatching {
+                            if (!targetFile.exists() || targetFile.length() == 0L) {
+                                val decoded = java.util.Base64.getMimeDecoder().decode(rawBase64)
+                                targetFile.writeBytes(decoded)
+                            }
+                            true
+                        }.getOrDefault(false)
+                    } else {
+                        false
+                    }
                     if (saved) {
                         att.copy(
                             data = null,
@@ -516,21 +547,106 @@ class StudioRepository(
     private fun deleteLocalAttachmentFile(att: Attachment) {
         val uri = att.previewUri ?: return
         val dir = attachmentsDir ?: return
-        if (uri.startsWith(dir.absolutePath)) {
-            runCatching { File(uri).delete() }
+        val candidate = File(uri)
+        if (isFileInsideDirectory(candidate, dir)) {
+            runCatching { candidate.delete() }
         }
     }
 
     companion object {
         private const val EXTERNAL_PAYLOAD_THRESHOLD_CHARS = 180_000
+        private val safeIdRegex = Regex("[^a-zA-Z0-9_-]")
+        private val convWriteLocks = ConcurrentHashMap<String, Mutex>()
 
-        fun readAttachmentBase64(attachment: Attachment): String? {
+        internal val activeStreamingConversationIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+        @Volatile
+        internal var registeredAttachmentsDir: File? = null
+
+        fun markConversationStreaming(id: String, active: Boolean) {
+            if (active) activeStreamingConversationIds.add(id) else activeStreamingConversationIds.remove(id)
+        }
+
+        fun clearAllActiveStreaming() {
+            activeStreamingConversationIds.clear()
+        }
+
+        internal fun safeStorageId(rawId: String): String =
+            rawId.replace(safeIdRegex, "_").ifBlank { "conv" }
+
+        internal fun isFileInsideDirectory(file: File, directory: File): Boolean =
+            runCatching {
+                val dirPath = directory.canonicalFile.path
+                val filePath = file.canonicalFile.path
+                val prefix = if (dirPath.endsWith(File.separator)) dirPath else "$dirPath${File.separator}"
+                filePath != dirPath && filePath.startsWith(prefix)
+            }.getOrDefault(false)
+
+        internal fun isOrphanPayloadFileName(fileName: String, validSafeIds: Set<String>): Boolean {
+            if (fileName.endsWith(".tmp")) return false
+            val baseId = when {
+                fileName.endsWith(".json.bak") -> fileName.removeSuffix(".json.bak")
+                fileName.endsWith(".json") -> fileName.removeSuffix(".json")
+                else -> return false
+            }
+            return baseId.isNotBlank() && !validSafeIds.contains(baseId)
+        }
+
+        internal fun sanitizeImportedConversation(conversation: Conversation): Conversation {
+            val cleanMessages = conversation.messages.map { msg ->
+                val cleanAttachments = msg.attachments?.map { att ->
+                    if (!att.previewUri.isNullOrBlank()) att.copy(previewUri = null) else att
+                }
+                msg.copy(attachments = cleanAttachments)
+            }
+            val cleanWorkspace = conversation.workspace?.let { sanitizeImportedWorkspace(it) }
+            return conversation.copy(messages = cleanMessages, workspace = cleanWorkspace)
+        }
+
+        private fun sanitizeWorkspaceFileMap(files: Map<String, WorkspaceFile>): Map<String, WorkspaceFile> {
+            if (files.isEmpty()) return emptyMap()
+            val out = LinkedHashMap<String, WorkspaceFile>(files.size)
+            for ((rawPath, wf) in files) {
+                val norm = WorkspaceEngine.normalizeWorkspacePath(rawPath)
+                if (norm.isBlank()) continue
+                out[norm] = if (wf.path == norm) wf else wf.copy(path = norm)
+            }
+            return out
+        }
+
+        private fun sanitizeImportedWorkspace(workspace: VirtualWorkspace): VirtualWorkspace {
+            val cleanFiles = sanitizeWorkspaceFileMap(workspace.files)
+            val cleanEntry = WorkspaceEngine.pickEntryPath(cleanFiles, WorkspaceEngine.normalizeWorkspacePath(workspace.entryPath))
+            val normActive = WorkspaceEngine.normalizeWorkspacePath(workspace.activePath)
+            val cleanActive = if (normActive.isNotBlank() && cleanFiles.containsKey(normActive)) normActive else cleanEntry
+            val cleanCheckpoints = workspace.persistedCheckpoints.map { cp: PersistedWorkspaceCheckpoint ->
+                val cpFiles = sanitizeWorkspaceFileMap(cp.files)
+                val cpEntry = WorkspaceEngine.pickEntryPath(cpFiles, WorkspaceEngine.normalizeWorkspacePath(cp.entryPath))
+                val cpNormActive = WorkspaceEngine.normalizeWorkspacePath(cp.activePath)
+                val cpActive = if (cpNormActive.isNotBlank() && cpFiles.containsKey(cpNormActive)) cpNormActive else cpEntry
+                cp.copy(files = cpFiles, activePath = cpActive, entryPath = cpEntry)
+            }
+            return workspace.copy(
+                files = cleanFiles,
+                activePath = cleanActive,
+                entryPath = cleanEntry,
+                deletedPaths = workspace.deletedPaths.map { WorkspaceEngine.normalizeWorkspacePath(it) }.filter { it.isNotBlank() }.distinct(),
+                vmFileTree = workspace.vmFileTree.map { WorkspaceEngine.normalizeWorkspacePath(it) }.filter { it.isNotBlank() }.distinct(),
+                persistedCheckpoints = cleanCheckpoints,
+            )
+        }
+
+        fun readAttachmentBase64(
+            attachment: Attachment,
+            allowedDir: File? = registeredAttachmentsDir,
+        ): String? {
             if (!attachment.data.isNullOrBlank()) return attachment.data
             val path = attachment.previewUri?.takeIf { it.startsWith("/") } ?: return null
             val file = File(path)
+            if (allowedDir != null && !isFileInsideDirectory(file, allowedDir)) return null
             if (!file.exists() || !file.isFile) return null
             return runCatching {
-                Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
+                java.util.Base64.getEncoder().encodeToString(file.readBytes())
             }.getOrNull()
         }
 

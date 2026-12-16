@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import com.adamstudio.workspace.audio.AndroidSpeechHelper
 import com.adamstudio.workspace.audio.StudioTtsController
 import com.adamstudio.workspace.audio.WavAudioRecorder
+import com.adamstudio.workspace.data.local.SecretVaultUnavailableException
 import com.adamstudio.workspace.data.local.SettingsStore
 import com.adamstudio.workspace.data.local.StudioDatabase
 import com.adamstudio.workspace.data.local.StudioRepository
@@ -81,6 +82,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     val geminiEngine = GeminiEngine(keyPoolManager, gitHubClient, daytonaClient)
     val isVaultEncryptionReady: Boolean
         get() = settingsStore.isEncryptionReady
+    var pendingExportBytes: ByteArray? = null
 
     internal val wavRecorder = WavAudioRecorder()
     internal val speechHelper = AndroidSpeechHelper(application)
@@ -868,7 +870,11 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updateSettings(next: AppSettings) {
         viewModelScope.launch {
-            settingsStore.saveSettings(next)
+            try {
+                settingsStore.saveSettings(next)
+            } catch (e: SecretVaultUnavailableException) {
+                showToast(e.message ?: "Enkripsi Keystore tidak tersedia; API key tidak disimpan.")
+            }
         }
     }
 
@@ -1046,6 +1052,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         gitHubClient.cancelActiveRequests()
         handles.forEach { it.job?.cancel() }
         streamHandles.clear()
+        StudioRepository.clearAllActiveStreaming()
         AgentForegroundService.stop(getApplication())
     }
 

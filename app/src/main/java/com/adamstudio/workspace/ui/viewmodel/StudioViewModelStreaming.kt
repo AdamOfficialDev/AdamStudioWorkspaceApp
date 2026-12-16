@@ -2,6 +2,7 @@ package com.adamstudio.workspace.ui.viewmodel
 
 import androidx.lifecycle.viewModelScope
 import com.adamstudio.workspace.audio.SoundChimePlayer
+import com.adamstudio.workspace.data.local.StudioRepository
 import com.adamstudio.workspace.data.model.ActiveStreamState
 import com.adamstudio.workspace.data.model.AgentAttemptLog
 import com.adamstudio.workspace.data.model.BuilderMode
@@ -184,7 +185,9 @@ internal fun StudioViewModel.submitEmergentClarificationImpl(
         // so the brief submission launches a fresh build turn instead of getting queued as steering.
         val activeHandle = streamHandles[targetId]
         if (activeHandle != null && activeHandle.activeMessageId == messageId) {
-            streamHandles.remove(targetId, activeHandle)
+            if (streamHandles.remove(targetId, activeHandle)) {
+                StudioRepository.markConversationStreaming(targetId, false)
+            }
             activeHandle.markClarificationSubmittedHook?.invoke(messageId, summaryText)
             activeHandle.stopImmediateHook?.invoke()
             activeHandle.job?.cancel()
@@ -291,6 +294,7 @@ internal fun StudioViewModel.startAssistantGeneration(
         generation = myGen,
     )
     streamHandles[targetConvId] = handle
+    StudioRepository.markConversationStreaming(targetConvId, true)
 
     val currentCfg = settings.value
     val assistantMsgId = continueFromMsg?.id ?: StudioFormatUtils.generateId()
@@ -1192,6 +1196,7 @@ internal fun StudioViewModel.startAssistantGeneration(
             handle.markClarificationSubmittedHook = null
             val removedThis = streamHandles.remove(targetConvId, handle)
             if (removedThis) {
+                StudioRepository.markConversationStreaming(targetConvId, false)
                 sessionRegistry.clearStreamStateIfMatches(targetConvId, assistantMsgId)
             }
             refreshForegroundServiceNotification(force = true)

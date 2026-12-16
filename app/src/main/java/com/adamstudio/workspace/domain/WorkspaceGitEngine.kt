@@ -1,5 +1,6 @@
 package com.adamstudio.workspace.domain
 
+import com.adamstudio.workspace.data.local.StudioRepository
 import com.adamstudio.workspace.data.model.WorkspaceFile
 import com.github.difflib.DiffUtils
 import com.github.difflib.UnifiedDiffUtils
@@ -120,6 +121,16 @@ object WorkspaceGitEngine {
     }
 
     private fun syncWorkspaceFilesToWorkingTree(repoDir: File, files: Map<String, WorkspaceFile>) {
+        val canonicalRepo = repoDir.canonicalFile
+        val safeFiles = LinkedHashMap<String, WorkspaceFile>(files.size)
+        for ((rawPath, vFile) in files) {
+            val norm = WorkspaceEngine.normalizeWorkspacePath(rawPath)
+            if (norm.isBlank()) continue
+            val candidate = File(canonicalRepo, norm)
+            if (!StudioRepository.isFileInsideDirectory(candidate, canonicalRepo)) continue
+            safeFiles[norm] = vFile
+        }
+
         // Delete tracked working-tree files outside .git that are no longer in workspace
         fun cleanDir(dir: File, relPrefix: String) {
             dir.listFiles()?.forEach { child ->
@@ -130,17 +141,23 @@ object WorkspaceGitEngine {
                     if (child.listFiles()?.isEmpty() == true) {
                         child.delete()
                     }
-                } else if (!files.containsKey(relPath)) {
+                } else if (!safeFiles.containsKey(relPath)) {
                     child.delete()
                 }
             }
         }
-        cleanDir(repoDir, "")
+        cleanDir(canonicalRepo, "")
 
-        files.forEach { (path, vFile) ->
-            val target = File(repoDir, path)
-            target.parentFile?.mkdirs()
-            target.writeText(vFile.content, StandardCharsets.UTF_8)
+        safeFiles.forEach { (path, vFile) ->
+            val target = File(canonicalRepo, path)
+            val parent = target.parentFile
+            if (parent != null && parent.canonicalFile != canonicalRepo && !StudioRepository.isFileInsideDirectory(parent, canonicalRepo)) {
+                return@forEach
+            }
+            parent?.mkdirs()
+            if (StudioRepository.isFileInsideDirectory(target, canonicalRepo)) {
+                target.writeText(vFile.content, StandardCharsets.UTF_8)
+            }
         }
     }
 

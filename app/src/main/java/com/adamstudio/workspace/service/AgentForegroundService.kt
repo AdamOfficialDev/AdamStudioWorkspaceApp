@@ -59,6 +59,12 @@ class AgentForegroundService : Service() {
         }
     }
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        runCatching { stopStreamHandler?.invoke() }
+        stopForegroundCompat()
+        stopSelf(startId)
+    }
+
     override fun onDestroy() {
         stopForegroundCompat()
         super.onDestroy()

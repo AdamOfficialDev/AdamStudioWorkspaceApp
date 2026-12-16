@@ -32,12 +32,29 @@ object WorkspaceEngine {
         }
     }
 
+    private val multiSlashRegex = Regex("/{2,}")
+
+    fun isSafeWorkspacePath(rawPath: String): Boolean {
+        if (rawPath.isBlank() || rawPath.indexOf('\u0000') >= 0) return false
+        var cleaned = rawPath.trim().replace('\\', '/')
+        while (cleaned.startsWith("./")) cleaned = cleaned.removePrefix("./")
+        cleaned = cleaned.trimStart('/').trimEnd('/')
+        if (cleaned.isEmpty()) return false
+        val segments = cleaned.split('/')
+        for (seg in segments) {
+            if (seg.isEmpty() || seg == "." || seg == "..") return false
+            if (seg.equals(".git", ignoreCase = true)) return false
+        }
+        return true
+    }
+
     fun normalizeWorkspacePath(rawPath: String): String {
-        return rawPath.trim()
-            .replace('\\', '/')
-            .removePrefix("./")
-            .trimStart('/')
-            .replace(Regex("/{2,}"), "/")
+        if (rawPath.isBlank() || rawPath.indexOf('\u0000') >= 0) return ""
+        var cleaned = rawPath.trim().replace('\\', '/')
+        while (cleaned.startsWith("./")) cleaned = cleaned.removePrefix("./")
+        cleaned = cleaned.trimStart('/').replace(multiSlashRegex, "/").trimEnd('/')
+        if (cleaned.isEmpty()) return ""
+        return if (isSafeWorkspacePath(cleaned)) cleaned else ""
     }
 
     fun generateWorkspaceProjectId(): String {
@@ -246,6 +263,7 @@ object WorkspaceEngine {
     fun removeWorkspaceFile(workspace: VirtualWorkspace?, filePath: String): VirtualWorkspace {
         if (workspace == null) return createEmptyWorkspace()
         val cleanPath = normalizeWorkspacePath(filePath)
+        if (cleanPath.isBlank()) return workspace
         val nextFiles = workspace.files.toMutableMap().apply { remove(cleanPath) }
         val isVm = workspace.vmBacked || workspace.vmFileTree.isNotEmpty()
         val nextDeleted = if (isVm) (workspace.deletedPaths + cleanPath).distinct() else workspace.deletedPaths

@@ -236,9 +236,9 @@ internal fun SettingsDataTab(
         StudioPremiumSwitchRow(
             title = "Sertakan API Key (butuh verifikasi Biometric)",
             subtitle = if (includeSecretsInBackup) {
-                "Aktif — API Key Gemini, GitHub PAT, & Daytona akan ikut diekspor plaintext."
+                "Aktif — API Key Gemini, GitHub PAT, Daytona, Cloudflare, & token preview akan ikut diekspor plaintext."
             } else {
-                "Aman — secret key dikosongkan otomatis saat ekspor JSON."
+                "Aman — semua API key & token (termasuk Cloudflare dan preview) dikosongkan otomatis."
             },
             checked = includeSecretsInBackup,
             onCheckedChange = { wantInclude ->
@@ -326,7 +326,7 @@ internal fun SettingsDataTab(
                         Icon(Icons.Filled.Restore, null, tint = colors.foreground, modifier = Modifier.size(18.dp))
                     }
                     Text("Pulihkan Data", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = colors.foreground)
-                    Text("Impor file backup .json", style = MaterialTheme.typography.bodySmall, fontSize = 11.sp, color = colors.mutedForeground)
+                    Text("Impor .json (key lama dipertahankan)", style = MaterialTheme.typography.bodySmall, fontSize = 11.sp, color = colors.mutedForeground)
                 }
             }
         }

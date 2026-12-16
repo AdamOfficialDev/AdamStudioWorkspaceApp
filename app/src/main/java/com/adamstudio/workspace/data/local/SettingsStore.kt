@@ -88,6 +88,18 @@ class SettingsStore(
             stored.cloudflareTunnelToken,
         ).any { it.isNotBlank() && !it.startsWith(SecretVault.CIPHER_PREFIX) }
         if (!needsSecretMigration && unlockDone) return
+        if (!vault.isEncryptionReady && !unlockDone) {
+            val updated = stored.copy(
+                autoFallbackOnOverload = false,
+                enableTieredModelRouting = false,
+                maxOutputTokens = if (stored.maxOutputTokens <= 24576) 65536 else stored.maxOutputTokens,
+            )
+            context.studioDataStore.edit { p ->
+                p[KEY_SETTINGS] = json.encodeToString(updated)
+                p[KEY_UNLOCK_100_V1] = true
+            }
+            return
+        }
         val decrypted = stored.copy(
             apiKey = vault.decrypt(stored.apiKey),
             githubToken = vault.decrypt(stored.githubToken),
@@ -97,7 +109,22 @@ class SettingsStore(
             enableTieredModelRouting = if (!unlockDone) false else stored.enableTieredModelRouting,
             maxOutputTokens = if (!unlockDone && stored.maxOutputTokens <= 24576) 65536 else stored.maxOutputTokens,
         )
-        saveSettings(decrypted)
+        runCatching { saveSettings(decrypted) }
+    }
+
+    private fun protectSecretField(incoming: String, existingRaw: String): String {
+        if (incoming.isBlank()) {
+            return if (!vault.isEncryptionReady && existingRaw.startsWith(SecretVault.CIPHER_PREFIX)) {
+                existingRaw
+            } else {
+                ""
+            }
+        }
+        if (incoming.startsWith(SecretVault.CIPHER_PREFIX)) return incoming
+        if (!vault.isEncryptionReady && existingRaw == incoming) {
+            return existingRaw
+        }
+        return vault.encrypt(incoming)
     }
 
     suspend fun saveSettings(settings: AppSettings) {
@@ -118,11 +145,17 @@ class SettingsStore(
             autoContinueMaxRetries = settings.autoContinueMaxRetries.coerceIn(1, 20),
             maxOutputTokens = settings.maxOutputTokens.coerceIn(256, 65536),
         )
+        val existingRawSettings = context.studioDataStore.data.first()[KEY_SETTINGS]
+            ?.takeIf { it.isNotBlank() }
+            ?.let { runCatching { json.decodeFromString<AppSettings>(it) }.getOrNull() }
         val encryptedForDisk = sanitized.copy(
-            apiKey = vault.encrypt(sanitized.apiKey),
-            githubToken = vault.encrypt(sanitized.githubToken),
-            daytonaApiKey = vault.encrypt(sanitized.daytonaApiKey),
-            cloudflareTunnelToken = vault.encrypt(sanitized.cloudflareTunnelToken),
+            apiKey = protectSecretField(sanitized.apiKey, existingRawSettings?.apiKey.orEmpty()),
+            githubToken = protectSecretField(sanitized.githubToken, existingRawSettings?.githubToken.orEmpty()),
+            daytonaApiKey = protectSecretField(sanitized.daytonaApiKey, existingRawSettings?.daytonaApiKey.orEmpty()),
+            cloudflareTunnelToken = protectSecretField(
+                sanitized.cloudflareTunnelToken,
+                existingRawSettings?.cloudflareTunnelToken.orEmpty(),
+            ),
         )
         context.studioDataStore.edit { prefs ->
             prefs[KEY_SETTINGS] = json.encodeToString(encryptedForDisk)

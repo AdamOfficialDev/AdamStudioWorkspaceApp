@@ -86,12 +86,33 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.nio.charset.StandardCharsets
+
+private const val MAX_IMPORT_DOCUMENT_BYTES = 50L * 1024L * 1024L
+
+private class ImportFileTooLargeException : IllegalStateException(
+    "File terlalu besar (maksimal 50 MB)",
+)
+
+internal fun readInputStreamUtf8Bounded(input: InputStream, maxBytes: Long = MAX_IMPORT_DOCUMENT_BYTES): String {
+    val buffer = ByteArray(16 * 1024)
+    val out = ByteArrayOutputStream()
+    var total = 0L
+    while (true) {
+        val read = input.read(buffer)
+        if (read < 0) break
+        total += read
+        if (total > maxBytes) throw ImportFileTooLargeException()
+        out.write(buffer, 0, read)
+    }
+    return String(out.toByteArray(), StandardCharsets.UTF_8)
+}
 
 class MainActivity : FragmentActivity() {
     private val viewModel: StudioViewModel by viewModels()
 
-    private var pendingExportBytes: ByteArray? = null
     private var pendingImportCallback: ((String) -> Unit)? = null
     private var pendingRestoreBackup = false
 
@@ -114,15 +135,22 @@ class MainActivity : FragmentActivity() {
     private val createExportDocumentLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("*/*")
     ) { uri: Uri? ->
-        val bytes = pendingExportBytes
-        pendingExportBytes = null
+        val bytes = viewModel.pendingExportBytes
+        viewModel.pendingExportBytes = null
         if (uri != null && bytes != null) {
-            runCatching {
-                contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
-            }.onSuccess {
-                viewModel.showToast("File berhasil disimpan")
-            }.onFailure { err ->
-                viewModel.showToast(err.message ?: "Gagal menyimpan file")
+            lifecycleScope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val stream = contentResolver.openOutputStream(uri)
+                            ?: error("Tidak dapat membuka file tujuan")
+                        stream.use { it.write(bytes) }
+                    }
+                }
+                result.onSuccess {
+                    viewModel.showToast("File berhasil disimpan")
+                }.onFailure { err ->
+                    viewModel.showToast(err.message ?: "Gagal menyimpan file")
+                }
             }
         }
     }
@@ -140,23 +168,25 @@ class MainActivity : FragmentActivity() {
         pendingRestoreBackup = false
         pendingImportCallback = null
 
-        val raw = runCatching {
-            contentResolver.openInputStream(uri)?.use { String(it.readBytes(), StandardCharsets.UTF_8) }
-        }.getOrNull()
-
-        if (raw == null) {
-            viewModel.showToast("Gagal membaca file terpilih")
-            return@registerForActivityResult
-        }
-
-        if (isBackup) {
-            lifecycleScope.launch {
+        lifecycleScope.launch {
+            val readResult = withContext(Dispatchers.IO) {
+                runCatching {
+                    val stream = contentResolver.openInputStream(uri)
+                        ?: error("Gagal membaca file terpilih")
+                    stream.use { readInputStreamUtf8Bounded(it) }
+                }
+            }
+            val raw = readResult.getOrElse { err ->
+                viewModel.showToast(err.message ?: "Gagal membaca file terpilih")
+                return@launch
+            }
+            if (isBackup) {
                 viewModel.importFullBackupJson(raw)
                     .onSuccess { count -> viewModel.showToast("Backup dipulihkan ($count percakapan)") }
                     .onFailure { err -> viewModel.showToast(err.message ?: "File backup tidak valid") }
+            } else {
+                cb?.invoke(raw)
             }
-        } else {
-            cb?.invoke(raw)
         }
     }
 
@@ -203,7 +233,7 @@ class MainActivity : FragmentActivity() {
                         )
                     },
                     onExportBytes = { suggestedName, bytes ->
-                        pendingExportBytes = bytes
+                        viewModel.pendingExportBytes = bytes
                         createExportDocumentLauncher.launch(suggestedName)
                     },
                     onPickTextFileForImport = { cb ->

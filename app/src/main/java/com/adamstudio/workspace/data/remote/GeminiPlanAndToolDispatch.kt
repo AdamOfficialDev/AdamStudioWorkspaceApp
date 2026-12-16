@@ -972,7 +972,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
         "workspace_write_file" -> {
             val p = WorkspaceEngine.normalizeWorkspacePath(args.optString("path"))
             val content = args.optString("content")
-            if (p.isBlank()) return AgentToolResult(false, JSONObject().put("error", "Path file wajib diisi."))
+            if (p.isBlank()) return AgentToolResult(false, JSONObject().put("error", "Path file wajib diisi dan tidak boleh memakai segmen `..` atau `.git`."))
             val isManualConfigBeforeInit = !ws.files.containsKey("package.json") && !ws.files.containsKey("requirements.txt") &&
                 p in setOf("package.json", "vite.config.ts", "vite.config.js", "tsconfig.json", "tailwind.config.js", "postcss.config.js")
             val rawNextWs = WorkspaceEngine.upsertWorkspaceFile(ws, p, content)

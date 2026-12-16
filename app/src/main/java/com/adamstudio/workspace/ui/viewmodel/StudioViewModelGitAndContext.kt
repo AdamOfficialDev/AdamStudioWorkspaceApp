@@ -2,6 +2,8 @@ package com.adamstudio.workspace.ui.viewmodel
 
 import android.app.Application
 import androidx.lifecycle.viewModelScope
+import com.adamstudio.workspace.data.local.StudioRepository
+import com.adamstudio.workspace.data.model.AppSettings
 import com.adamstudio.workspace.data.model.BuilderMode
 import com.adamstudio.workspace.data.model.CompactedContextState
 import com.adamstudio.workspace.data.model.Conversation
@@ -709,7 +711,7 @@ internal fun StudioViewModel.createImportedConversationImpl(parsed: ParsedImport
     sessionRegistry.selectConversation(conv.id)
     syncActiveSessionUiState()
     viewModelScope.launch {
-        repository.saveConversation(conv)
+        repository.saveConversation(StudioRepository.sanitizeImportedConversation(conv))
         settingsStore.saveActiveConversationId(conv.id)
         showToast("Sesi diimpor (${parsed.messages.size} pesan)")
     }
@@ -731,14 +733,26 @@ internal fun StudioViewModel.exportActiveConversationMarkdownImpl(): String {
 
 internal fun StudioViewModel.exportActiveConversationJsonImpl(): String {
     val conv = activeConversation.value ?: return "{}"
-    return repository.json.encodeToString(conv)
+    val sanitized = conv.copy(workspace = conv.workspace?.copy(daytonaPreviewToken = null))
+    return repository.json.encodeToString(sanitized)
 }
+
+internal fun mergeRestoredSettingsPreservingSecrets(
+    restored: AppSettings,
+    current: AppSettings,
+): AppSettings = restored.copy(
+    apiKey = restored.apiKey.ifBlank { current.apiKey },
+    githubToken = restored.githubToken.ifBlank { current.githubToken },
+    daytonaApiKey = restored.daytonaApiKey.ifBlank { current.daytonaApiKey },
+    cloudflareTunnelToken = restored.cloudflareTunnelToken.ifBlank { current.cloudflareTunnelToken },
+)
 
 internal suspend fun StudioViewModel.importFullBackupJsonImpl(rawJson: String): Result<Int> {
     return runCatching {
         val (convs, restoredSettings) = repository.importBackupJson(rawJson)
         if (restoredSettings != null) {
-            settingsStore.saveSettings(restoredSettings)
+            val merged = mergeRestoredSettingsPreservingSecrets(restoredSettings, settings.value)
+            settingsStore.saveSettings(merged)
         }
         convs.size
     }

@@ -6,7 +6,6 @@ import android.os.Handler
 import android.os.Looper
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
-import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -51,6 +50,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -69,6 +69,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import com.adamstudio.workspace.data.model.VirtualWorkspace
 import com.adamstudio.workspace.data.model.VisualTarget
 import com.adamstudio.workspace.data.model.WorkspaceFile
@@ -81,6 +83,7 @@ import kotlinx.coroutines.delay
 import android.content.Context
 import okhttp3.Cache
 import okhttp3.Dispatcher
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -489,9 +492,31 @@ fun WorkspacePreviewTab(
                 }
                 val latestPreviewHeaders by rememberUpdatedState(previewHeaders)
                 val latestSelectedPort by rememberUpdatedState(selectedPort)
-                val latestAllowedCloudHost by rememberUpdatedState(
+                val latestViewport by rememberUpdatedState(viewport)
+                val latestDesktopContainerWidthDp by rememberUpdatedState(desktopContainerWidthDp)
+                val latestIsLocalMode by rememberUpdatedState(isLocalMode)
+                val allowedCloudHost = remember(cloudUrlWithToken) {
                     runCatching { Uri.parse(cloudUrlWithToken).host?.lowercase() }.getOrNull()
-                )
+                }
+                val latestAllowedCloudHost by rememberUpdatedState(allowedCloudHost)
+                val allowedBridgeOrigin = remember(isLocalMode, cloudUrlWithToken) {
+                    if (isLocalMode) {
+                        "https://adam-local.invalid"
+                    } else {
+                        runCatching {
+                            val parsed = Uri.parse(cloudUrlWithToken)
+                            val scheme = parsed.scheme?.lowercase()
+                            val host = parsed.host?.lowercase()
+                            val port = parsed.port
+                            if (!scheme.isNullOrBlank() && !host.isNullOrBlank()) {
+                                if (port > 0) "$scheme://$host:$port" else "$scheme://$host"
+                            } else {
+                                null
+                            }
+                        }.getOrNull()
+                    }
+                }
+                val latestAllowedBridgeOrigin by rememberUpdatedState(allowedBridgeOrigin)
                 Surface(
                     shape = frameShape,
                     color = colors.card,
@@ -615,11 +640,16 @@ fun WorkspacePreviewTab(
                                     .height(2.5.dp),
                             )
                         }
-                        AndroidView(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth(),
-                            factory = { ctx ->
+                        key(allowedBridgeOrigin) {
+                            AndroidView(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth(),
+                                onRelease = { wv ->
+                                    if (previewWebViewRef === wv) previewWebViewRef = null
+                                    runCatching { wv.destroy() }
+                                },
+                                factory = { ctx ->
                                 WebView(ctx).apply {
                                     val wv = this
                                     setBackgroundColor(android.graphics.Color.TRANSPARENT)
@@ -682,7 +712,7 @@ fun WorkspacePreviewTab(
                                                 isWebViewLoading = false
                                                 webViewProgress = 100
                                                 val flag = if (latestInspectorEnabled) "true" else "false"
-                                                val vpJs = buildViewportScaleJs(viewport, desktopContainerWidthDp)
+                                                val vpJs = buildViewportScaleJs(latestViewport, latestDesktopContainerWidthDp)
                                                 view?.evaluateJavascript(
                                                     "$WORKSPACE_INSPECTOR_BOOTSTRAP_JS\nwindow.__setAdamInspector && window.__setAdamInspector($flag);\n$vpJs",
                                                     null,
@@ -701,10 +731,13 @@ fun WorkspacePreviewTab(
                                             }
                                             if (reqUri.toString() == "about:blank") return false
                                             val host = reqUri.host?.lowercase().orEmpty()
+                                            if (latestIsLocalMode) {
+                                                return !(scheme == "https" && host == "adam-local.invalid")
+                                            }
                                             val allowedHost = latestAllowedCloudHost
                                             val isLocalHttp = scheme == "http" && (host == "localhost" || host == "127.0.0.1" || (allowedHost != null && host == allowedHost))
-                                            val isAllowedDaytona = scheme == "https" && ((allowedHost != null && host == allowedHost) || isDaytonaPreviewHost(host))
-                                            return !(isLocalHttp || isAllowedDaytona)
+                                            val isAllowedHttps = scheme == "https" && allowedHost != null && host == allowedHost
+                                            return !(isLocalHttp || isAllowedHttps)
                                         }
 
                                         override fun onRenderProcessGone(
@@ -737,34 +770,59 @@ fun WorkspacePreviewTab(
                                             if (scheme != "https" && scheme != "http") return null
                                             val host = req.url?.host?.lowercase().orEmpty()
                                             val allowedHost = latestAllowedCloudHost
-                                            if (host != allowedHost && !isDaytonaPreviewHost(host)) return null
+                                            if (!shouldAttachPreviewTokenHeader(host, allowedHost, latestIsLocalMode)) return null
                                             val incomingHeaders = req.requestHeaders.orEmpty()
                                             if (incomingHeaders.keys.any { it.equals("Range", ignoreCase = true) }) return null
 
                                             return runCatching {
-                                                val reqBuilder = Request.Builder().url(reqUrl).get()
-                                                for ((k, v) in incomingHeaders) {
-                                                    val lower = k.lowercase()
-                                                    if (lower !in setOf("host", "connection", "content-length", "accept-encoding")) {
+                                                var currentUrl = reqUrl
+                                                var redirectsFollowed = 0
+                                                var response: Response
+                                                while (true) {
+                                                    val reqBuilder = Request.Builder().url(currentUrl).get()
+                                                    for ((k, v) in incomingHeaders) {
+                                                        val lower = k.lowercase()
+                                                        if (lower !in setOf("host", "connection", "content-length", "accept-encoding")) {
+                                                            reqBuilder.header(k, v)
+                                                        }
+                                                    }
+                                                    for ((k, v) in latestPreviewHeaders) {
                                                         reqBuilder.header(k, v)
                                                     }
-                                                }
-                                                for ((k, v) in latestPreviewHeaders) {
-                                                    reqBuilder.header(k, v)
-                                                }
-                                                val cookieHeader = runCatching { CookieManager.getInstance().getCookie(reqUrl) }.getOrNull()
-                                                if (!cookieHeader.isNullOrBlank() && incomingHeaders.keys.none { it.equals("Cookie", ignoreCase = true) }) {
-                                                    reqBuilder.header("Cookie", cookieHeader)
-                                                }
-
-                                                val response = previewHttpClient.newCall(reqBuilder.build()).execute()
-                                                val setCookies = response.headers("Set-Cookie")
-                                                if (setCookies.isNotEmpty()) {
-                                                    runCatching {
-                                                        val cm = CookieManager.getInstance()
-                                                        setCookies.forEach { sc -> cm.setCookie(reqUrl, sc) }
-                                                        cm.flush()
+                                                    val cookieHeader = runCatching { CookieManager.getInstance().getCookie(currentUrl) }.getOrNull()
+                                                    if (!cookieHeader.isNullOrBlank() && incomingHeaders.keys.none { it.equals("Cookie", ignoreCase = true) }) {
+                                                        reqBuilder.header("Cookie", cookieHeader)
                                                     }
+
+                                                    response = previewHttpClient.newCall(reqBuilder.build()).execute()
+                                                    val setCookies = response.headers("Set-Cookie")
+                                                    if (setCookies.isNotEmpty()) {
+                                                        runCatching {
+                                                            val cm = CookieManager.getInstance()
+                                                            setCookies.forEach { sc -> cm.setCookie(currentUrl, sc) }
+                                                            cm.flush()
+                                                        }
+                                                    }
+
+                                                    if (response.isRedirect && redirectsFollowed < 5) {
+                                                        val location = response.header("Location")?.trim().orEmpty()
+                                                        val currentHttpUrl = currentUrl.toHttpUrlOrNull()
+                                                        val nextHttpUrl = if (location.isNotEmpty()) currentHttpUrl?.resolve(location) else null
+                                                        val schemeSafe = nextHttpUrl != null && (
+                                                            nextHttpUrl.scheme.equals("https", ignoreCase = true) ||
+                                                                nextHttpUrl.scheme.equals(currentHttpUrl?.scheme, ignoreCase = true)
+                                                            )
+                                                        if (nextHttpUrl != null &&
+                                                            schemeSafe &&
+                                                            shouldAttachPreviewTokenHeader(nextHttpUrl.host, allowedHost, latestIsLocalMode)
+                                                        ) {
+                                                            response.close()
+                                                            currentUrl = nextHttpUrl.toString()
+                                                            redirectsFollowed += 1
+                                                            continue
+                                                        }
+                                                    }
+                                                    break
                                                 }
 
                                                 val rawCt = response.header("Content-Type").orEmpty()
@@ -841,21 +899,31 @@ fun WorkspacePreviewTab(
                                             }
                                         }
                                     }
-                                    addJavascriptInterface(
-                                        WorkspaceInspectorJsBridge { rawMsg ->
+                                    if (allowedBridgeOrigin != null && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+                                        WebViewCompat.addWebMessageListener(
+                                            this,
+                                            "AdamWorkspaceBridge",
+                                            setOf(allowedBridgeOrigin),
+                                        ) { _, message, sourceOrigin, isMainFrame, _ ->
+                                            if (!isMainFrame) return@addWebMessageListener
+                                            if (!sourceOrigin.toString().equals(latestAllowedBridgeOrigin, ignoreCase = true)) {
+                                                return@addWebMessageListener
+                                            }
+                                            if (!latestInspectorEnabled) return@addWebMessageListener
+                                            val rawMsg = message.data ?: return@addWebMessageListener
                                             dispatchArtifactBridgeMessage(
                                                 raw = rawMsg,
                                                 mainHandler = mainHandler,
                                                 onConsole = { _, _ -> },
                                                 onError = {},
                                                 onElementSelected = { vt ->
+                                                    if (!latestInspectorEnabled) return@dispatchArtifactBridgeMessage
                                                     inspectorEnabled = false
                                                     latestOnAttachVisualTarget(vt)
                                                 },
                                             )
-                                        },
-                                        "AdamWorkspaceBridge",
-                                    )
+                                        }
+                                    }
                                     tag = targetTag
                                     previewWebViewRef = this
                                     if (isLocalMode) {
@@ -894,7 +962,8 @@ fun WorkspacePreviewTab(
                                     }
                                 }
                             },
-                        )
+                            )
+                        }
                     }
                 }
             }
@@ -931,8 +1000,8 @@ private fun getDaytonaPreviewHttpClient(context: Context): OkHttpClient {
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
             .also { cachedDaytonaPreviewHttpClient = it }
     }
@@ -940,15 +1009,28 @@ private fun getDaytonaPreviewHttpClient(context: Context): OkHttpClient {
 
 private object WorkspacePreviewTabLock
 
-private fun isDaytonaPreviewHost(host: String): Boolean {
-    val clean = host.lowercase()
+private val daytonaProxyHostRegex = Regex("""^([a-z0-9-]+\.)+daytonaproxy\d+\.net$""")
+
+internal fun isDaytonaPreviewHost(host: String): Boolean {
+    val clean = host.trim().lowercase()
+    if (clean.isEmpty() || clean.startsWith(".") || clean.endsWith(".")) return false
     return clean.endsWith(".daytona.works") ||
         clean.endsWith(".daytona.app") ||
         clean.endsWith(".daytona.io") ||
-        clean.endsWith(".daytonaproxy01.net") ||
-        clean.contains(".daytonaproxy") ||
+        daytonaProxyHostRegex.matches(clean) ||
         clean == "daytona.works" ||
         clean == "daytona.app"
+}
+
+internal fun shouldAttachPreviewTokenHeader(
+    requestHost: String,
+    allowedHost: String?,
+    isLocalMode: Boolean,
+): Boolean {
+    if (isLocalMode) return false
+    val req = requestHost.trim().lowercase()
+    val allowed = allowedHost?.trim()?.lowercase().orEmpty()
+    return req.isNotEmpty() && allowed.isNotEmpty() && req == allowed
 }
 
 private fun daytonaHttpReasonPhrase(code: Int): String = when (code) {
@@ -969,14 +1051,6 @@ private fun daytonaHttpReasonPhrase(code: Int): String = when (code) {
     else -> "HTTP $code"
 }
 
-private class WorkspaceInspectorJsBridge(
-    private val onMessage: (String) -> Unit,
-) {
-    @JavascriptInterface
-    fun postMessage(raw: String) {
-        onMessage(raw)
-    }
-}
 
 internal const val WORKSPACE_INSPECTOR_BOOTSTRAP_JS: String = """
 (function() {

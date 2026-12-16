@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.VpnKey
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -172,6 +173,27 @@ internal fun SettingsConnectionsTab(
                         )
                     }
                 }
+            } else {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = colors.destructive.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, colors.destructive.copy(alpha = 0.4f)),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(Icons.Filled.Warning, null, tint = colors.destructive, modifier = Modifier.size(11.dp))
+                        Text(
+                            text = "Keystore Nonaktif",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.destructive,
+                        )
+                    }
+                }
             }
             Surface(
                 shape = RoundedCornerShape(8.dp),
@@ -187,6 +209,23 @@ internal fun SettingsConnectionsTab(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+            }
+        }
+
+        if (!isVaultEncryptionReady) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = colors.destructive.copy(alpha = 0.10f),
+                border = BorderStroke(1.dp, colors.destructive.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = "Enkripsi Android Keystore sedang tidak tersedia. API key atau token baru tidak akan disimpan sebagai teks biasa; key terenkripsi sebelumnya tetap dipertahankan.",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontSize = 11.sp,
+                    color = colors.destructive,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                 )
             }
         }

@@ -1000,7 +1000,7 @@ object WorkspaceToolHelpers {
     )
 
     internal val importSpecifierRegex = Regex(
-        """(?:^|\n)\s*(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"\n]+)['"]|import\(\s*['"]([^'"\n]+)['"]\s*\)|require\(\s*['"]([^'"\n]+)['"]\s*\)""",
+        """(?:^|\n)[^\S\n]*(?:import|export)[^\S\n]+(?:(?:type[^\S\n]+)?(?:\*(?:[^\S\n]+as[^\S\n]+[A-Za-z_${'$'}][A-Za-z0-9_${'$'}]*)?|[A-Za-z_${'$'}][A-Za-z0-9_${'$'}]*(?:[^\S\n]*,[^\S\n]*(?:\{[^'"{};()=]*\}|\*(?:[^\S\n]+as[^\S\n]+[A-Za-z_${'$'}][A-Za-z0-9_${'$'}]*)?))?|\{[^'"{};()=]*\})\s+from\s+)?['"]([^'"\n]+)['"]|import\(\s*['"]([^'"\n]+)['"]\s*\)|require\(\s*['"]([^'"\n]+)['"]\s*\)""",
     )
 
     internal fun resolveWorkspaceImportPath(fromPath: String, specifier: String, fileKeys: Set<String>): String? {

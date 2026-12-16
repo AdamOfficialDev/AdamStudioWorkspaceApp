@@ -53,12 +53,11 @@ class WorkspaceSyncWorker(
             repo.recoverInterruptedStreams()
 
             // Prune orphaned external payload files whose sessions were deleted
-            val validIds = dao.getAllOnce().map { it.id }.toSet()
+            val validSafeIds = dao.getAllOnce().map { StudioRepository.safeStorageId(it.id) }.toSet()
             val payloadDir = File(applicationContext.filesDir, "conversations_data")
             if (payloadDir.exists() && payloadDir.isDirectory) {
                 payloadDir.listFiles()?.forEach { f ->
-                    val id = f.nameWithoutExtension
-                    if (f.isFile && id.isNotBlank() && !validIds.contains(id) && !f.name.endsWith(".tmp")) {
+                    if (f.isFile && StudioRepository.isOrphanPayloadFileName(f.name, validSafeIds)) {
                         f.delete()
                     }
                 }
