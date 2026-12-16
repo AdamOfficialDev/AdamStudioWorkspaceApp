@@ -70,7 +70,7 @@ internal object AgentSkillRouter {
         val domains = linkedSetOf<AgentSkillDomain>()
 
         if (builderMode == BuilderMode.EMERGENT) {
-            val isPureBackendOnlyTask = asksBackend && !asksUi && !hasFrontendFiles
+            val isPureBackendOnlyTask = asksBackend && !asksUi && !hasVisualTarget
             if (!isPureQuestion && !isPureBackendOnlyTask && (asksUi || hasFrontendFiles || allPaths.isEmpty())) {
                 domains += AgentSkillDomain.UI_DESIGN
                 domains += AgentSkillDomain.FRONTEND_MODULAR

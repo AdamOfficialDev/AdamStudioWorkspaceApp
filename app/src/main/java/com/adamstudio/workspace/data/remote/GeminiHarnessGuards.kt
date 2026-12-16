@@ -165,32 +165,49 @@ internal class AgentDoomLoopTracker(
                         val p = item?.optString("path")?.trim().orEmpty()
                         val sym = item?.optString("symbolName")?.ifBlank { item.optString("symbol") }?.trim().orEmpty()
                         val outline = item?.optBoolean("outlineOnly", false) == true
+                        val rangeSuffix = if (item != null) extractLineRangeSuffix(item) else ""
                         when {
                             p.isBlank() -> null
                             sym.isNotBlank() -> "symbol:$p#$sym"
                             outline -> "outline:$p"
-                            else -> "file:$p"
+                            else -> "file:$p$rangeSuffix"
                         }
                     }
                     arr != null && arr.length() > 1 -> {
-                        val paths = (0 until arr.length())
-                            .mapNotNull { arr.optJSONObject(it)?.optString("path")?.trim()?.takeIf { s -> s.isNotBlank() } }
+                        val entries = (0 until arr.length())
+                            .mapNotNull { idx ->
+                                val item = arr.optJSONObject(idx) ?: return@mapNotNull null
+                                val p = item.optString("path").trim().takeIf { s -> s.isNotBlank() } ?: return@mapNotNull null
+                                val sym = item.optString("symbolName").ifBlank { item.optString("symbol") }.trim()
+                                val outline = item.optBoolean("outlineOnly", false)
+                                val rangeSuffix = extractLineRangeSuffix(item)
+                                when {
+                                    sym.isNotBlank() -> "$p#$sym"
+                                    outline -> "$p:outline"
+                                    else -> "$p$rangeSuffix"
+                                }
+                            }
                             .sorted()
-                        if (paths.isNotEmpty()) "batch:${paths.joinToString(",")}" else null
+                        if (entries.isNotEmpty()) "batch:${entries.joinToString(",")}" else null
                     }
                     singlePath.isNotBlank() -> {
                         val sym = args.optString("symbolName").ifBlank { args.optString("symbol") }.trim()
                         val outline = args.optBoolean("outlineOnly", false)
+                        val rangeSuffix = extractLineRangeSuffix(args)
                         when {
                             sym.isNotBlank() -> "symbol:$singlePath#$sym"
                             outline -> "outline:$singlePath"
-                            else -> "file:$singlePath"
+                            else -> "file:$singlePath$rangeSuffix"
                         }
                     }
                     else -> null
                 }
             }
-            "code_read_lines", "workspace_read_file", "github_read_file", "code_outline", "workspace_file_outline" -> {
+            "workspace_read_file" -> {
+                val p = args.optString("path").trim()
+                if (p.isNotBlank()) "file:$p${extractLineRangeSuffix(args)}" else null
+            }
+            "code_read_lines", "github_read_file", "code_outline", "workspace_file_outline" -> {
                 val p = args.optString("path").trim()
                 if (p.isNotBlank()) "file:$p" else null
             }
@@ -220,6 +237,18 @@ internal class AgentDoomLoopTracker(
                 }
             }
             else -> null
+        }
+    }
+
+    private fun extractLineRangeSuffix(obj: JSONObject): String {
+        val start = obj.optInt("startLine", 0)
+        val end = obj.optInt("endLine", 0)
+        return if (start > 0 || end > 0) {
+            val s = start.coerceAtLeast(1)
+            val e = if (end > 0) end.toString() else "end"
+            ":L$s-$e"
+        } else {
+            ""
         }
     }
 
@@ -990,12 +1019,16 @@ internal class BehavioralVerificationTracker(
         private set
     var visualIssuesPendingInRun: Boolean = false
         private set
+    var hasCriticalVisualBlockerInRun: Boolean = false
+        private set
     var customUiWriteBatchCount: Int = 0
         private set
 
     private var beforeVisualBaseline: VisualCaptureIssueSnapshot? = null
     private var requiresMandatoryVisualScreenshot: Boolean = false
     private val touchedUiPathsInRun = LinkedHashSet<String>()
+    private val _softVisualPolishNotesInRun = mutableListOf<String>()
+    val softVisualPolishNotesInRun: List<String> get() = _softVisualPolishNotesInRun.toList()
 
     private val uiFileRegex = Regex("""\.(tsx|jsx|html|css|scss|vue|svelte)$""", RegexOption.IGNORE_CASE)
     private val interactiveContentRegex = Regex(
@@ -1316,53 +1349,62 @@ internal class BehavioralVerificationTracker(
                             beforeVisualBaseline = extractSoftIssueSnapshot(capturesArr)
                         }
                         visualIssuesPendingInRun = false
+                        hasCriticalVisualBlockerInRun = false
+                        _softVisualPolishNotesInRun.clear()
                         browserQaPassedInRun = false
                     } else {
-                        val hasBlockingIssues = if (capturesArr != null && capturesArr.length() > 0) {
+                        _softVisualPolishNotesInRun.clear()
+                        val (hasCritical, hasSoftPolish) = if (capturesArr != null && capturesArr.length() > 0) {
                             val severe = hasSevereCaptureIssue(capturesArr)
                             val snap = extractSoftIssueSnapshot(capturesArr)
                             val base = beforeVisualBaseline
-                            val softRegressionOrNew = if (base == null) {
-                                snap.wcagContrastIssueCount > 0 ||
-                                    snap.clippedElementCount > 0 ||
-                                    snap.placeholderTextCount > 0 ||
-                                    snap.unloadedFontCount > 0 ||
-                                    snap.deadControlCount >= 2 ||
-                                    snap.emptySvgCount >= 2 ||
-                                    snap.rawHtmlControlCount > 0 ||
-                                    snap.missingCustomScrollbarCount > 0 ||
-                                    snap.distortedImageCount > 0 ||
-                                    snap.overlapIssueCount > 0 ||
-                                    snap.smallTapTargetCount >= 3 ||
-                                    snap.stuckHiddenCount > 0 ||
-                                    (!allowGradients && snap.gradientCount > 0) ||
-                                    (!allowMultiStopGradients && snap.garishGradientCount > 0)
-                            } else {
-                                val baseN = base.captureCount.coerceAtLeast(1)
-                                val snapN = snap.captureCount.coerceAtLeast(1)
-                                fun regressed(cur: Int, prev: Int): Boolean = cur.toLong() * baseN > prev.toLong() * snapN
-                                regressed(snap.wcagContrastIssueCount, base.wcagContrastIssueCount) ||
-                                    regressed(snap.clippedElementCount, base.clippedElementCount) ||
-                                    regressed(snap.placeholderTextCount, base.placeholderTextCount) ||
-                                    regressed(snap.unloadedFontCount, base.unloadedFontCount) ||
-                                    regressed(snap.deadControlCount, base.deadControlCount) ||
-                                    regressed(snap.emptySvgCount, base.emptySvgCount) ||
-                                    regressed(snap.rawHtmlControlCount, base.rawHtmlControlCount) ||
-                                    regressed(snap.missingCustomScrollbarCount, base.missingCustomScrollbarCount) ||
-                                    regressed(snap.distortedImageCount, base.distortedImageCount) ||
-                                    regressed(snap.overlapIssueCount, base.overlapIssueCount) ||
-                                    regressed(snap.smallTapTargetCount, base.smallTapTargetCount) ||
-                                    regressed(snap.stuckHiddenCount, base.stuckHiddenCount) ||
-                                    (!allowGradients && regressed(snap.gradientCount, base.gradientCount)) ||
-                                    (!allowMultiStopGradients && regressed(snap.garishGradientCount, base.garishGradientCount))
+                            val baseN = (base?.captureCount ?: 1).coerceAtLeast(1)
+                            val snapN = snap.captureCount.coerceAtLeast(1)
+                            fun exceededOrRegressed(cur: Int, prev: Int?, minAbsolute: Int = 1): Boolean =
+                                if (prev == null) {
+                                    cur >= minAbsolute
+                                } else {
+                                    cur.toLong() * baseN > prev.toLong() * snapN
+                                }
+
+                            val criticalRegressionOrNew =
+                                exceededOrRegressed(snap.wcagContrastIssueCount, base?.wcagContrastIssueCount) ||
+                                    exceededOrRegressed(snap.clippedElementCount, base?.clippedElementCount) ||
+                                    exceededOrRegressed(snap.placeholderTextCount, base?.placeholderTextCount) ||
+                                    exceededOrRegressed(snap.distortedImageCount, base?.distortedImageCount) ||
+                                    exceededOrRegressed(snap.overlapIssueCount, base?.overlapIssueCount) ||
+                                    exceededOrRegressed(snap.stuckHiddenCount, base?.stuckHiddenCount) ||
+                                    (!allowGradients && exceededOrRegressed(snap.gradientCount, base?.gradientCount)) ||
+                                    (!allowMultiStopGradients && exceededOrRegressed(snap.garishGradientCount, base?.garishGradientCount))
+
+                            if (exceededOrRegressed(snap.rawHtmlControlCount, base?.rawHtmlControlCount)) {
+                                _softVisualPolishNotesInRun.add("${snap.rawHtmlControlCount} kontrol HTML bawaan browser")
                             }
-                            severe || softRegressionOrNew
+                            if (exceededOrRegressed(snap.missingCustomScrollbarCount, base?.missingCustomScrollbarCount)) {
+                                _softVisualPolishNotesInRun.add("scrollbar default OS belum custom thin scrollbar")
+                            }
+                            if (exceededOrRegressed(snap.unloadedFontCount, base?.unloadedFontCount)) {
+                                _softVisualPolishNotesInRun.add("${snap.unloadedFontCount} custom font belum termuat")
+                            }
+                            if (exceededOrRegressed(snap.deadControlCount, base?.deadControlCount, minAbsolute = 2)) {
+                                _softVisualPolishNotesInRun.add("${snap.deadControlCount} kontrol/tautan placeholder (#)")
+                            }
+                            if (exceededOrRegressed(snap.emptySvgCount, base?.emptySvgCount, minAbsolute = 2)) {
+                                _softVisualPolishNotesInRun.add("${snap.emptySvgCount} SVG kosong")
+                            }
+                            if (exceededOrRegressed(snap.smallTapTargetCount, base?.smallTapTargetCount, minAbsolute = 3)) {
+                                _softVisualPolishNotesInRun.add("${snap.smallTapTargetCount} target sentuh mobile < 44px")
+                            }
+                            (severe || criticalRegressionOrNew) to _softVisualPolishNotesInRun.isNotEmpty()
                         } else {
-                            result.json.optBoolean("hasVisualOrRuntimeIssues", false)
+                            val fallbackIssue = result.json.optBoolean("hasVisualOrRuntimeIssues", false)
+                            fallbackIssue to false
                         }
+                        val hasBlockingIssues = hasCritical || hasSoftPolish
+                        hasCriticalVisualBlockerInRun = hasCritical
                         visualIssuesPendingInRun = hasBlockingIssues
                         browserQaPassedInRun = !hasBlockingIssues
-                        screenshotCapturedInRun = !hasBlockingIssues
+                        screenshotCapturedInRun = !hasCritical
                     }
                 }
             }
@@ -1387,6 +1429,7 @@ internal class BehavioralVerificationTracker(
     fun missingGateRequirements(
         daytonaActive: Boolean,
         workspace: com.adamstudio.workspace.data.model.VirtualWorkspace?,
+        allowSoftPolishSkip: Boolean = false,
     ): List<String> {
         if (!wroteFilesInRun) return emptyList()
         val missing = mutableListOf<String>()
@@ -1405,12 +1448,19 @@ internal class BehavioralVerificationTracker(
         if (daytonaActive && wroteInteractiveCodeInRun && !e2ePassedInRun && !e2eFailedInRun) {
             missing.add("Jalankan `sandbox_e2e_verify` untuk memverifikasi form/alur interaktif atau endpoint API yang baru ditulis")
         }
-        if (visualIssuesPendingInRun) {
-            missing.add("Perbaiki temuan visual/console/DOM pada screenshot terakhir, verifikasi build, lalu ambil ulang `sandbox_capture_screenshot(..., phase=\"after\")`")
+        val effectiveVisualPending = visualIssuesPendingInRun && !(allowSoftPolishSkip && !hasCriticalVisualBlockerInRun)
+        val effectiveBrowserQaPassed = browserQaPassedInRun || (allowSoftPolishSkip && !hasCriticalVisualBlockerInRun && _softVisualPolishNotesInRun.isNotEmpty())
+        if (effectiveVisualPending) {
+            val softHint = if (!hasCriticalVisualBlockerInRun && _softVisualPolishNotesInRun.isNotEmpty()) {
+                " (${_softVisualPolishNotesInRun.joinToString(", ")})"
+            } else {
+                ""
+            }
+            missing.add("Perbaiki temuan visual/console/DOM pada screenshot terakhir$softHint, verifikasi build, lalu ambil ulang `sandbox_capture_screenshot(..., phase=\"after\")`")
         }
-        if (daytonaActive && wroteUiFilesInRun && !browserQaPassedInRun && !visualIssuesPendingInRun) {
+        if (daytonaActive && wroteUiFilesInRun && !effectiveBrowserQaPassed && !effectiveVisualPending) {
             missing.add("Jalankan audit real-browser (`sandbox_capture_screenshot` atau `sandbox_e2e_verify`) untuk memverifikasi layout Desktop/Mobile, gambar, dan bebas error runtime")
-        } else if (daytonaActive && wroteUiFilesInRun && requiresMandatoryVisualScreenshot && !screenshotCapturedInRun && !visualIssuesPendingInRun) {
+        } else if (daytonaActive && wroteUiFilesInRun && requiresMandatoryVisualScreenshot && !screenshotCapturedInRun && !effectiveVisualPending) {
             missing.add("Ambil inspeksi visual multimodal wajib menggunakan `sandbox_capture_screenshot` (Desktop & Mobile) sebelum finalisasi UI")
         }
         return missing

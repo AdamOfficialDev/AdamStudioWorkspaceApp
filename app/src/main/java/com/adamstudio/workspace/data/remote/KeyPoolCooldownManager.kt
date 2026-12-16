@@ -158,45 +158,47 @@ class KeyPoolCooldownManager(
         val cooldownModels: List<KeyCooldownModelInfo>,
     )
 
+    private fun getKeyStateLocked(apiKey: String, targetModel: String, now: Long): KeyState {
+        val fp = keyFingerprint(apiKey)
+        val entry = cooldownMap[fp]
+            ?: return KeyState(false, false, 0L, 0, null, null, null, null, emptyList())
+        val globalActive = entry.until > now
+        val activeModels = entry.models.mapNotNull { (m, info) ->
+            if (info.until > now) {
+                KeyCooldownModelInfo(
+                    model = m,
+                    remainingSec = ceil((info.until - now) / 1000.0).toInt(),
+                    reason = info.reason,
+                    statusCode = info.statusCode,
+                    message = info.message,
+                )
+            } else {
+                null
+            }
+        }
+        val targetModelInfo = if (targetModel.isNotBlank()) entry.models[targetModel]?.takeIf { it.until > now } else null
+        val activeUntil = maxOf(if (globalActive) entry.until else 0L, targetModelInfo?.until ?: 0L)
+        val isInvalid = globalActive && entry.reason == "invalid_key"
+        val cooling = activeUntil > now
+        val effective = targetModelInfo ?: entry.takeIf { globalActive }
+        return KeyState(
+            isInvalid = isInvalid,
+            cooling = cooling,
+            until = activeUntil,
+            remainingSec = if (cooling) ceil((activeUntil - now) / 1000.0).toInt() else 0,
+            reason = effective?.reason,
+            statusCode = effective?.statusCode,
+            model = effective?.model,
+            message = effective?.message,
+            cooldownModels = activeModels,
+        )
+    }
+
     suspend fun getKeyState(apiKey: String, targetModel: String = ""): KeyState {
         ensureHydrated()
-        val fp = keyFingerprint(apiKey)
         val now = System.currentTimeMillis()
         return mutex.withLock {
-            val entry = cooldownMap[fp]
-            if (entry == null) {
-                return@withLock KeyState(false, false, 0L, 0, null, null, null, null, emptyList())
-            }
-            val globalActive = entry.until > now
-            val activeModels = entry.models.mapNotNull { (m, info) ->
-                if (info.until > now) {
-                    KeyCooldownModelInfo(
-                        model = m,
-                        remainingSec = ceil((info.until - now) / 1000.0).toInt(),
-                        reason = info.reason,
-                        statusCode = info.statusCode,
-                        message = info.message,
-                    )
-                } else {
-                    null
-                }
-            }
-            val targetModelInfo = if (targetModel.isNotBlank()) entry.models[targetModel]?.takeIf { it.until > now } else null
-            val activeUntil = maxOf(if (globalActive) entry.until else 0L, targetModelInfo?.until ?: 0L)
-            val isInvalid = globalActive && entry.reason == "invalid_key"
-            val cooling = activeUntil > now
-            val effective = targetModelInfo ?: entry.takeIf { globalActive }
-            KeyState(
-                isInvalid = isInvalid,
-                cooling = cooling,
-                until = activeUntil,
-                remainingSec = if (cooling) ceil((activeUntil - now) / 1000.0).toInt() else 0,
-                reason = effective?.reason,
-                statusCode = effective?.statusCode,
-                model = effective?.model,
-                message = effective?.message,
-                cooldownModels = activeModels,
-            )
+            getKeyStateLocked(apiKey, targetModel, now)
         }
     }
 
@@ -207,25 +209,28 @@ class KeyPoolCooldownManager(
     ): List<CandidateKey> {
         if (keys.isEmpty()) return emptyList()
         ensureHydrated()
-        val start = roundRobinCursor % keys.size
-        roundRobinCursor = (roundRobinCursor + 1) % keys.size
-        val rotated = keys.drop(start) + keys.take(start)
-
+        val now = System.currentTimeMillis()
         val ready = mutableListOf<CandidateKey>()
         val cooling = mutableListOf<CandidateKey>()
         val invalid = mutableListOf<CandidateKey>()
         val excluded = mutableListOf<CandidateKey>()
 
-        for (item in rotated) {
-            val idx = keys.indexOf(item)
-            val label = maskKeyLabel(item, idx)
-            val state = getKeyState(item, targetModel)
-            val candidate = CandidateKey(key = item, index = idx, label = label, until = state.until)
-            when {
-                excludeKeys.contains(item) -> excluded.add(candidate)
-                state.isInvalid -> invalid.add(candidate)
-                state.cooling -> cooling.add(candidate)
-                else -> ready.add(candidate)
+        mutex.withLock {
+            val start = roundRobinCursor % keys.size
+            roundRobinCursor = (roundRobinCursor + 1) % keys.size
+            val rotated = keys.drop(start) + keys.take(start)
+
+            for (item in rotated) {
+                val idx = keys.indexOf(item)
+                val label = maskKeyLabel(item, idx)
+                val state = getKeyStateLocked(item, targetModel, now)
+                val candidate = CandidateKey(key = item, index = idx, label = label, until = state.until)
+                when {
+                    excludeKeys.contains(item) -> excluded.add(candidate)
+                    state.isInvalid -> invalid.add(candidate)
+                    state.cooling -> cooling.add(candidate)
+                    else -> ready.add(candidate)
+                }
             }
         }
         cooling.sortBy { it.until }

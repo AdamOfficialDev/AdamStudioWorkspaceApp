@@ -61,12 +61,19 @@ internal suspend fun GeminiEngine.streamSingleRound(
     callbacks: GeminiStreamCallbacks,
 ): SingleRoundResult {
     val normalizedBaseUrl = StudioFormatUtils.normalizeGeminiBaseUrl(geminiBaseUrl)
-    val modelsToTry = listOf(targetModel)
+    val cleanFallback = fallbackModel.trim()
+    val modelsToTry = if (autoFallback && cleanFallback.isNotBlank() && cleanFallback != targetModel) {
+        listOf(targetModel, cleanFallback)
+    } else {
+        listOf(targetModel)
+    }
 
+    var lastAttemptedModel = targetModel
     var lastError = "Semua API key sibuk atau gagal terhubung."
     var lastRetryable = true
 
     for ((mIdx, currentModel) in modelsToTry.withIndex()) {
+        lastAttemptedModel = currentModel
         if (mIdx > 0) {
             callbacks.onStatus("Model utama penuh. Beralih otomatis ke $currentModel…")
         }
@@ -297,7 +304,7 @@ internal suspend fun GeminiEngine.streamSingleRound(
 
     return SingleRoundResult(
         ok = false,
-        usedModel = targetModel,
+        usedModel = lastAttemptedModel,
         errorMessage = lastError,
         retryable = lastRetryable,
     )
