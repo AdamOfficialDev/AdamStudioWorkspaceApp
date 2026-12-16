@@ -1359,13 +1359,27 @@ internal suspend fun GeminiEngine.executeAgentTool(
                 return AgentToolResult(report.ok, report.toJson())
             }
             if (checkType in setOf("typecheck", "lint", "build", "test") || rawSubdir.isNotBlank() || customCmd.isNotBlank()) {
-                return runSandboxCheckProject(
+                var latestWs = ws
+                val checkRes = runSandboxCheckProject(
                     args = args,
                     ws = ws,
                     settings = settings,
-                    onWorkspaceUpdate = onWorkspaceUpdate,
+                    onWorkspaceUpdate = { next ->
+                        latestWs = next
+                        onWorkspaceUpdate(next)
+                    },
                     onStatus = onStatus,
                 )
+                if (checkType == "all" && checkRes.json.has("exitCode")) {
+                    val selfReview = WorkspaceSelfReviewEngine.analyze(
+                        ws = latestWs,
+                        vmBuildPassed = checkRes.ok,
+                        allowGradients = allowGradients,
+                        forbidGradients = forbidGradients,
+                    )
+                    checkRes.json.put("selfReview", selfReview.toJson())
+                }
+                return checkRes
             }
             if (settings.daytonaApiKey.isBlank()) {
                 return AgentToolResult(

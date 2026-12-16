@@ -1458,6 +1458,7 @@ internal suspend fun GeminiEngine.runSandboxCheckProject(
     val resultJson = JSONObject()
         .put("ok", passed)
         .put("checkType", checkType)
+        .put("vmBuildRan", checkType in setOf("all", "build", ""))
         .put("exitCode", exec.exitCode)
         .put("diagnosticCount", parsedDiagnostics.size)
         .put("diagnostics", diagArr)

@@ -22,7 +22,9 @@ import com.adamstudio.workspace.data.remote.GitHubClient
 import com.adamstudio.workspace.data.remote.GranularReadCacheHelper
 import com.adamstudio.workspace.data.remote.KeyPoolCooldownManager
 import com.adamstudio.workspace.data.remote.addTokenUsage
+import com.adamstudio.workspace.data.remote.buildGeminiContents
 import com.adamstudio.workspace.data.remote.buildPolyglotVmCheckCommand
+import com.adamstudio.workspace.data.remote.buildWorkspaceDeclarations
 import com.adamstudio.workspace.data.remote.executeAgentTool
 import com.adamstudio.workspace.data.remote.isActionAwareMutatingToolCall
 import com.adamstudio.workspace.data.remote.isCacheableReadOnlyTool
@@ -954,5 +956,102 @@ class EmergentHarnessCategoryAFixesTest {
 
         assertEquals("in_progress", latestPlan?.tasks?.first()?.status)
         assertFalse(latestPlan?.status == "ready")
+    }
+
+    @Test
+    fun resumePrompt_referencesDeclaredEmergentPlanToolInsteadOfUndeclaredNames() {
+        val contents = buildGeminiContents(
+            messages = listOf(ChatMessage(id = "m1", role = "user", content = "bangun dashboard")),
+            continueFrom = "Progres sebelumnya",
+        )
+        val resumePromptText = contents
+            .getJSONObject(contents.length() - 1)
+            .getJSONArray("parts")
+            .getJSONObject(0)
+            .getString("text")
+
+        val declaredNames = buildWorkspaceDeclarations(includeInit = true, includeAssets = true)
+            .map { it.getString("name") }
+            .toSet()
+
+        assertTrue("emergent_plan" in declaredNames)
+        assertFalse("emergent_update_task" in declaredNames)
+        assertFalse("emergent_set_plan" in declaredNames)
+        assertTrue(resumePromptText.contains("emergent_plan"))
+        assertTrue(resumePromptText.contains("update_task"))
+        assertFalse(resumePromptText.contains("emergent_update_task"))
+        assertFalse(resumePromptText.contains("emergent_set_plan"))
+    }
+
+    @Test
+    fun workspaceVerifyProject_withSubdirOrCustomCmd_setsVmBuildRanSelfReviewAndSatisfiesTracker() = runBlocking {
+        val cmds = mutableListOf<String>()
+        val daytona = daytonaStubClient(sandboxId = "sb-1", executedCmds = cmds) {
+            0 to "__ADAM_CHECK_OK__"
+        }
+        val engine = GeminiEngine(testKeyPool(), GitHubClient(), daytona)
+        var ws = WorkspaceEngine.createEmptyWorkspace().copy(
+            projectId = "proj-1",
+            daytonaSandboxId = "sb-1",
+            vmBacked = true,
+        )
+        ws = WorkspaceEngine.upsertWorkspaceFile(
+            ws,
+            "frontend/package.json",
+            """{"name":"fe","scripts":{"build":"vite build"}}""",
+        )
+        ws = WorkspaceEngine.upsertWorkspaceFile(
+            ws,
+            "frontend/index.html",
+            "<!doctype html><html lang=\"en\"><head><title>App</title><meta name=\"description\" content=\"d\"></head><body><main><h1>Hi</h1></main></body></html>",
+        )
+
+        val subdirArgs = JSONObject().put("subdir", "frontend")
+        val subdirRes = engine.executeAgentTool(
+            name = "workspace_verify_project",
+            args = subdirArgs,
+            workspace = ws,
+            githubProject = null,
+            settings = testSettings(),
+            latestUserPrompt = "verifikasi",
+            isResumeTurn = false,
+            explicitResetRequested = false,
+            onWorkspaceUpdate = { ws = it },
+            onClarification = {},
+            onPlan = {},
+            onStatus = {},
+        )
+        assertTrue(subdirRes.ok)
+        assertTrue(subdirRes.json.optBoolean("vmBuildRan", false))
+        assertNotNull(subdirRes.json.optJSONObject("selfReview"))
+
+        val tracker1 = BehavioralVerificationTracker()
+        tracker1.recordToolOutcome("workspace_verify_project", subdirArgs, subdirRes, defaultMutatingTools)
+        assertTrue("vmBuildPassedInRun must be true for subdir default verify", tracker1.vmBuildPassedInRun)
+        assertTrue("selfReviewRunInRun must be true for subdir default verify", tracker1.selfReviewRunInRun)
+
+        val customCmdArgs = JSONObject().put("command", "npm run build")
+        val customCmdRes = engine.executeAgentTool(
+            name = "workspace_verify_project",
+            args = customCmdArgs,
+            workspace = ws,
+            githubProject = null,
+            settings = testSettings(),
+            latestUserPrompt = "verifikasi",
+            isResumeTurn = false,
+            explicitResetRequested = false,
+            onWorkspaceUpdate = { ws = it },
+            onClarification = {},
+            onPlan = {},
+            onStatus = {},
+        )
+        assertTrue(customCmdRes.ok)
+        assertTrue(customCmdRes.json.optBoolean("vmBuildRan", false))
+        assertNotNull(customCmdRes.json.optJSONObject("selfReview"))
+
+        val tracker2 = BehavioralVerificationTracker()
+        tracker2.recordToolOutcome("workspace_verify_project", customCmdArgs, customCmdRes, defaultMutatingTools)
+        assertTrue("vmBuildPassedInRun must be true for custom command default verify", tracker2.vmBuildPassedInRun)
+        assertTrue("selfReviewRunInRun must be true for custom command default verify", tracker2.selfReviewRunInRun)
     }
 }

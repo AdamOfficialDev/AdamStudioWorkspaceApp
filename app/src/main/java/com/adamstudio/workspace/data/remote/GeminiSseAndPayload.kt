@@ -377,7 +377,7 @@ internal fun buildGeminiContents(messages: List<ChatMessage>, continueFrom: Stri
                 JSONArray().put(
                     JSONObject().put(
                         "text",
-                        "Sesi sebelumnya sempat terhenti/disimpan ke memori lokal. File workspace, Emergent Build Plan, & progres di atas sudah tersimpan. Lanjutkan tepat dari task/tahap terakhir yang belum selesai hingga tuntas memakai `emergent_update_task` tanpa membuat ulang `emergent_set_plan` dari nol dan tanpa mengulang langkah atau teks yang sudah selesai.",
+                        "Sesi sebelumnya sempat terhenti/disimpan ke memori lokal. File workspace, Emergent Build Plan, & progres di atas sudah tersimpan. Lanjutkan tepat dari task/tahap terakhir yang belum selesai hingga tuntas memakai `emergent_plan` (`action='update_task'`) tanpa membuat ulang `emergent_plan` (`action='set'`) dari nol dan tanpa mengulang langkah atau teks yang sudah selesai.",
                     )
                 ),
             )
