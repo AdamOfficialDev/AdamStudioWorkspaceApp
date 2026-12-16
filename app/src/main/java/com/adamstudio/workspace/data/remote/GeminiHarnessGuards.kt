@@ -83,18 +83,41 @@ internal class AgentDoomLoopTracker(
             totalFailuresBySig.remove(sig)
             if (isActionAwareMutatingToolCall(toolName, args, mutatingTools)) {
                 // Code state changed, so verify/check/e2e/edit failures & read counters from prior revision can reset cleanly
-                val keysToClear = consecutiveFailuresBySig.keys.filter { k ->
+                val isGlobalVerifyOrCmdKey: (String) -> Boolean = { k ->
                     k.startsWith("workspace_verify_project::") ||
                         k.startsWith("sandbox_check_project::") ||
                         k.startsWith("sandbox_e2e_verify::") ||
                         k.startsWith("sandbox_run_command::") ||
-                        k.startsWith("sandbox_server::") ||
-                        k.startsWith("workspace_patch_file::") ||
+                        k.startsWith("sandbox_server::")
+                }
+                val isFileEditKey: (String) -> Boolean = { k ->
+                    k.startsWith("workspace_patch_file::") ||
                         k.startsWith("workspace_patch_files::") ||
                         k.startsWith("workspace_write_file::") ||
                         k.startsWith("workspace_write_files::")
                 }
-                keysToClear.forEach { consecutiveFailuresBySig.remove(it) }
+                val mutatedPaths = GranularReadCacheHelper.extractMutatedPaths(
+                    toolName = toolName,
+                    args = args,
+                    result = AgentToolResult(true, JSONObject()),
+                )
+                val isResettableKey: (String) -> Boolean = { k -> isGlobalVerifyOrCmdKey(k) || isFileEditKey(k) }
+                val isTotalResettableKey: (String) -> Boolean = { k ->
+                    when {
+                        isGlobalVerifyOrCmdKey(k) -> true
+                        isFileEditKey(k) -> if (mutatedPaths == null) {
+                            true
+                        } else {
+                            val normKey = k.replace("\\/", "/")
+                            mutatedPaths.any { p ->
+                                normKey.contains("\"$p\"") || normKey.contains("\"./$p\"") || normKey.contains("\"/$p\"")
+                            }
+                        }
+                        else -> false
+                    }
+                }
+                consecutiveFailuresBySig.keys.filter(isResettableKey).forEach { consecutiveFailuresBySig.remove(it) }
+                totalFailuresBySig.keys.filter(isTotalResettableKey).forEach { totalFailuresBySig.remove(it) }
                 readCallsByTarget.clear()
                 totalPivotWarnings = (totalPivotWarnings - 1).coerceAtLeast(0)
                 consecutiveSameCount = 1
@@ -178,7 +201,7 @@ internal class AgentDoomLoopTracker(
             }
             "code_locate" -> {
                 val kind = args.optString("kind", "all").trim().lowercase()
-                val dir = args.optString("directory").trim()
+                val dir = args.optString("dir").ifBlank { args.optString("directory") }.trim()
                 val q = args.optString("query").ifBlank { args.optString("pattern") }.trim().lowercase()
                 if (q.isNotBlank() || kind == "tree" || dir.isNotBlank()) "locate:$kind:$dir:$q" else null
             }
@@ -934,6 +957,7 @@ internal data class VisualCaptureIssueSnapshot(
     val gradientCount: Int = 0,
     val garishGradientCount: Int = 0,
     val stuckHiddenCount: Int = 0,
+    val captureCount: Int = 1,
 )
 
 internal class BehavioralVerificationTracker(
@@ -1028,6 +1052,7 @@ internal class BehavioralVerificationTracker(
             gradientCount = gradients,
             garishGradientCount = garishGradients,
             stuckHiddenCount = stuckHidden,
+            captureCount = captures.length().coerceAtLeast(1),
         )
     }
 
@@ -1127,9 +1152,19 @@ internal class BehavioralVerificationTracker(
             "workspace_patch_files" -> {
                 val arr = args.optJSONArray("files")
                 val arrMatch = arr != null && (0 until arr.length()).any { i ->
-                    interactiveContentRegex.containsMatchIn(arr.optJSONObject(i)?.optString("replace").orEmpty())
+                    val item = arr.optJSONObject(i)
+                    val direct = interactiveContentRegex.containsMatchIn(item?.optString("replace").orEmpty())
+                    val patchesArr = item?.optJSONArray("patches")
+                    val nested = patchesArr != null && (0 until patchesArr.length()).any { j ->
+                        interactiveContentRegex.containsMatchIn(patchesArr.optJSONObject(j)?.optString("replace").orEmpty())
+                    }
+                    direct || nested
                 }
-                arrMatch || interactiveContentRegex.containsMatchIn(args.optString("replace"))
+                val topPatches = args.optJSONArray("patches")
+                val topNested = topPatches != null && (0 until topPatches.length()).any { j ->
+                    interactiveContentRegex.containsMatchIn(topPatches.optJSONObject(j)?.optString("replace").orEmpty())
+                }
+                arrMatch || topNested || interactiveContentRegex.containsMatchIn(args.optString("replace"))
             }
             else -> false
         }
@@ -1146,8 +1181,7 @@ internal class BehavioralVerificationTracker(
         val subAgentWroteFiles = ok && toolName == "delegate_subagent" && (
             (stagedArr?.length() ?: 0) > 0 || result.json.optBoolean("workspaceUpdated", false)
             )
-        val isSnapshotRollback = toolName == "workspace_snapshot" &&
-            (args.optString("action").trim().lowercase() == "rollback" || args.has("checkpointId") || args.has("target"))
+        val isSnapshotRollback = toolName == "workspace_snapshot" && isWorkspaceSnapshotRollback(args)
         if (ok && (
                 toolName in setOf(
                     "workspace_init_project",
@@ -1256,7 +1290,6 @@ internal class BehavioralVerificationTracker(
                     e2ePassedInRun = true
                     e2eFailedInRun = false
                     if (browserRan) {
-                        visualIssuesPendingInRun = false
                         val domClean = result.json.optInt("brokenImageCount", 0) == 0 &&
                             result.json.optInt("horizontalOverflowPx", 0) == 0 &&
                             result.json.optInt("clippedElementCount", 0) == 0 &&
@@ -1305,20 +1338,23 @@ internal class BehavioralVerificationTracker(
                                     (!allowGradients && snap.gradientCount > 0) ||
                                     (!allowMultiStopGradients && snap.garishGradientCount > 0)
                             } else {
-                                snap.wcagContrastIssueCount > base.wcagContrastIssueCount ||
-                                    snap.clippedElementCount > base.clippedElementCount ||
-                                    snap.placeholderTextCount > base.placeholderTextCount ||
-                                    snap.unloadedFontCount > base.unloadedFontCount ||
-                                    snap.deadControlCount > base.deadControlCount ||
-                                    snap.emptySvgCount > base.emptySvgCount ||
-                                    snap.rawHtmlControlCount > base.rawHtmlControlCount ||
-                                    snap.missingCustomScrollbarCount > base.missingCustomScrollbarCount ||
-                                    snap.distortedImageCount > base.distortedImageCount ||
-                                    snap.overlapIssueCount > base.overlapIssueCount ||
-                                    snap.smallTapTargetCount > base.smallTapTargetCount ||
-                                    snap.stuckHiddenCount > base.stuckHiddenCount ||
-                                    (!allowGradients && snap.gradientCount > base.gradientCount) ||
-                                    (!allowMultiStopGradients && snap.garishGradientCount > base.garishGradientCount)
+                                val baseN = base.captureCount.coerceAtLeast(1)
+                                val snapN = snap.captureCount.coerceAtLeast(1)
+                                fun regressed(cur: Int, prev: Int): Boolean = cur.toLong() * baseN > prev.toLong() * snapN
+                                regressed(snap.wcagContrastIssueCount, base.wcagContrastIssueCount) ||
+                                    regressed(snap.clippedElementCount, base.clippedElementCount) ||
+                                    regressed(snap.placeholderTextCount, base.placeholderTextCount) ||
+                                    regressed(snap.unloadedFontCount, base.unloadedFontCount) ||
+                                    regressed(snap.deadControlCount, base.deadControlCount) ||
+                                    regressed(snap.emptySvgCount, base.emptySvgCount) ||
+                                    regressed(snap.rawHtmlControlCount, base.rawHtmlControlCount) ||
+                                    regressed(snap.missingCustomScrollbarCount, base.missingCustomScrollbarCount) ||
+                                    regressed(snap.distortedImageCount, base.distortedImageCount) ||
+                                    regressed(snap.overlapIssueCount, base.overlapIssueCount) ||
+                                    regressed(snap.smallTapTargetCount, base.smallTapTargetCount) ||
+                                    regressed(snap.stuckHiddenCount, base.stuckHiddenCount) ||
+                                    (!allowGradients && regressed(snap.gradientCount, base.gradientCount)) ||
+                                    (!allowMultiStopGradients && regressed(snap.garishGradientCount, base.garishGradientCount))
                             }
                             severe || softRegressionOrNew
                         } else {
@@ -1388,6 +1424,7 @@ internal object GranularReadCacheHelper {
         "workspace_list_files",
         "workspace_search",
         "workspace_self_review",
+        "workspace_verify_project",
         "workspace_snapshot",
         "workspace_diff",
         "project_memory",
@@ -1461,8 +1498,7 @@ internal object GranularReadCacheHelper {
                 if (manifest.isNotBlank()) setOf(manifest) else null
             }
             "workspace_snapshot" -> {
-                val action = args.optString("action").trim().lowercase()
-                if (action == "rollback" || args.has("checkpointId") || args.has("target")) null else emptySet()
+                if (isWorkspaceSnapshotRollback(args)) null else emptySet()
             }
             "project_memory" -> {
                 val action = args.optString("action").trim().lowercase()

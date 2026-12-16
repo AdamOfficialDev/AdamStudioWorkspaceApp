@@ -68,12 +68,22 @@ internal object GeminiSubAgentRunner {
         "workspace_verify_project",
     )
 
-    fun allowedToolsForRole(role: String, daytonaActive: Boolean = false): Set<String> = when (role.trim().lowercase()) {
+    val PARALLEL_WORKER_BLOCKED_VM_TOOLS = setOf(
+        "sandbox_check_project",
+        "sandbox_run_command",
+        "sandbox_install_packages",
+    )
+
+    fun allowedToolsForRole(
+        role: String,
+        daytonaActive: Boolean = false,
+        isParallelWorker: Boolean = false,
+    ): Set<String> = when (role.trim().lowercase()) {
         "qa_reviewer", "architect_planner" ->
             SUBAGENT_ALLOWED_TOOLS + if (daytonaActive) setOf("sandbox_check_project") else emptySet()
         "worker_implementer" ->
-            SUBAGENT_ALLOWED_TOOLS + WORKER_WRITE_TOOLS + if (daytonaActive) {
-                setOf("sandbox_check_project", "sandbox_run_command", "sandbox_install_packages")
+            SUBAGENT_ALLOWED_TOOLS + WORKER_WRITE_TOOLS + if (daytonaActive && !isParallelWorker) {
+                PARALLEL_WORKER_BLOCKED_VM_TOOLS
             } else {
                 emptySet()
             }
@@ -95,8 +105,9 @@ internal object GeminiSubAgentRunner {
         hasGitHubTools: Boolean,
         hasDaytonaLogs: Boolean,
         daytonaActive: Boolean = hasDaytonaLogs,
+        isParallelWorker: Boolean = false,
     ): JSONArray {
-        val allowedSet = allowedToolsForRole(role, daytonaActive)
+        val allowedSet = allowedToolsForRole(role, daytonaActive, isParallelWorker)
         val exposeGitHub = hasGitHubTools && !daytonaActive
         val allowedDecls = buildList {
             addAll(buildCodeIntelDeclarations())
@@ -149,7 +160,11 @@ internal object GeminiSubAgentRunner {
         }
     }
 
-    internal fun buildRoleSystemPrompt(role: String, cleanScope: List<String> = emptyList()): String {
+    internal fun buildRoleSystemPrompt(
+        role: String,
+        cleanScope: List<String> = emptyList(),
+        isParallelWorker: Boolean = false,
+    ): String {
         val isWorker = role == "worker_implementer"
         val isQaOrArch = role == "qa_reviewer" || role == "architect_planner"
         val roleDirective = when (role) {
@@ -160,17 +175,24 @@ internal object GeminiSubAgentRunner {
             "architect_planner" ->
                 "Kamu adalah Sub-Agent Specialist: ARCHITECT PLANNER. Evaluasi struktur modul, kontrak tipe/API, ketergantungan antar file, dan rancang daftar langkah refactoring/implementasi yang bersih."
             "worker_implementer" ->
-                "Kamu adalah Sub-Agent Specialist: WORKER IMPLEMENTER. Implementasikan perubahan kode secara tuntas dan bersih HANYA di dalam `scopePaths` yang diberikan (${cleanScope.joinToString(", ")}), lalu verifikasi dengan `workspace_verify_project`."
+                if (isParallelWorker) {
+                    "Kamu adalah Sub-Agent Specialist: WORKER IMPLEMENTER (MODE PARALEL). Implementasikan perubahan kode secara tuntas dan bersih HANYA di dalam `scopePaths` yang diberikan (${cleanScope.joinToString(", ")}), lalu verifikasi statis dengan `workspace_verify_project(checkType=\"static\")`. Biarkan agent utama menjalankan build VM/perintah/instalasi paket setelah semua worker digabung."
+                } else {
+                    "Kamu adalah Sub-Agent Specialist: WORKER IMPLEMENTER. Implementasikan perubahan kode secara tuntas dan bersih HANYA di dalam `scopePaths` yang diberikan (${cleanScope.joinToString(", ")}), lalu verifikasi dengan `workspace_verify_project`."
+                }
             else ->
                 "Kamu adalah Sub-Agent Specialist: QA REVIEWER. Periksa celah edge-case, konsistensi kontrak (`workspace_verify_project` dengan `checkType=\"static\"` maupun `\"all\"`), modul orphan, error/loading state UI, serta usulkan langkah uji E2E yang konkret."
         }
         val boundaryLines = if (isWorker) {
-            listOf(
-                "- Kamu hanya diizinkan menulis/mem-patch file di dalam `scopePaths`: ${cleanScope.joinToString(", ")}.",
-                "- Dilarang memanggil `delegate_subagent` atau mengarang isi kode/baris yang belum dibaca.",
-                "- Khusus modul UI/frontend: patuhi Design Contract, ciptakan UI/UX modern kekinian yang unik (anti-template, tidak kaku meniru proyek lain), gunakan warna harmonis Light/Dark Mode (gradien 2-warna halus yang elegan diperbolehkan; DILARANG gradien ramai 3+ warna/norak kecuali diminta user), DILARANG memakai HTML mentah browser untuk kontrol UI apa pun—pilih antara bespoke custom component ter-styling penuh (pakai Portal untuk dropdown agar tidak terpotong `overflow-hidden`) atau UI library yang memang tepat guna (bebas pasang paket npm modern apa saja via `sandbox_install_packages` tanpa memaksakan paket yang tidak perlu), tambahkan custom thin scrollbar + micro-interaction GPU-friendly variatif (`transform`/`opacity`/`clip-path`), responsif 360px–1440px tanpa overflow horizontal, serta 4 state UI (Loading, Empty, Error, Success).",
-                "- Selesaikan perubahan seefisien mungkin, verifikasi, lalu rangkum file yang diubah beserta hasil verifikasi.",
-            )
+            buildList {
+                add("- Kamu hanya diizinkan menulis/mem-patch file di dalam `scopePaths`: ${cleanScope.joinToString(", ")}.")
+                add("- Dilarang memanggil `delegate_subagent` atau mengarang isi kode/baris yang belum dibaca.")
+                if (isParallelWorker) {
+                    add("- Kamu berjalan paralel bersama worker lain pada VM yang sama: tool VM bersama (`sandbox_run_command`, `sandbox_install_packages`, `sandbox_check_project`, dan `workspace_verify_project` non-static) dinonaktifkan agar tidak saling menimpa file. Cukup edit file di `scopePaths` dan jalankan `workspace_verify_project(checkType=\"static\")` bila perlu.")
+                }
+                add("- Khusus modul UI/frontend: patuhi Design Contract, ciptakan UI/UX modern kekinian yang unik (anti-template, tidak kaku meniru proyek lain), gunakan warna harmonis Light/Dark Mode (gradien 2-warna halus yang elegan diperbolehkan; DILARANG gradien ramai 3+ warna/norak kecuali diminta user), DILARANG memakai HTML mentah browser untuk kontrol UI apa pun—pilih antara bespoke custom component ter-styling penuh (pakai Portal untuk dropdown agar tidak terpotong `overflow-hidden`) atau UI library yang memang tepat guna (bebas pasang paket npm modern apa saja via `sandbox_install_packages` tanpa memaksakan paket yang tidak perlu), tambahkan custom thin scrollbar + micro-interaction GPU-friendly variatif (`transform`/`opacity`/`clip-path`), responsif 360px–1440px tanpa overflow horizontal, serta 4 state UI (Loading, Empty, Error, Success).")
+                add("- Selesaikan perubahan seefisien mungkin, verifikasi, lalu rangkum file yang diubah beserta hasil verifikasi.")
+            }
         } else {
             val uiAuditLine = if (isQaOrArch) {
                 listOf(
@@ -208,6 +230,7 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
     onStatus: (String) -> Unit,
     onWorkspaceUpdate: (VirtualWorkspace) -> Unit = {},
     onToolEvent: (ToolTraceItem) -> Unit = {},
+    isParallelWorker: Boolean = false,
 ): AgentToolResult {
     val normRole = role.trim().lowercase()
     if (normRole !in GeminiSubAgentRunner.VALID_ROLES) {
@@ -264,15 +287,21 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
     var subWorkingWs = workspace.copy()
     val stagedFiles = linkedSetOf<String>()
     val isWorkerRole = normRole == "worker_implementer"
+    val effectiveParallelWorker = isWorkerRole && isParallelWorker
     val daytonaActive = settings.daytonaApiKey.isNotBlank()
     val hasGitHubTools = githubProject != null && githubProject.agenticToolsEnabled && !daytonaActive
     val hasDaytonaLogs = daytonaActive && !subWorkingWs.daytonaSandboxId.isNullOrBlank()
-    val allowedToolSet = GeminiSubAgentRunner.allowedToolsForRole(normRole, daytonaActive = daytonaActive)
+    val allowedToolSet = GeminiSubAgentRunner.allowedToolsForRole(
+        role = normRole,
+        daytonaActive = daytonaActive,
+        isParallelWorker = effectiveParallelWorker,
+    )
     val declarations = GeminiSubAgentRunner.buildSubAgentAllowedDeclarationsForRole(
         role = normRole,
         hasGitHubTools = hasGitHubTools,
         hasDaytonaLogs = hasDaytonaLogs,
         daytonaActive = daytonaActive,
+        isParallelWorker = effectiveParallelWorker,
     )
 
     val boundedMaxRounds = maxRounds.coerceIn(2, 8)
@@ -283,7 +312,7 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
         .joinToString(", ")
 
     val subSystemPrompt = buildString {
-        appendLine(GeminiSubAgentRunner.buildRoleSystemPrompt(normRole, cleanScope))
+        appendLine(GeminiSubAgentRunner.buildRoleSystemPrompt(normRole, cleanScope, isParallelWorker = effectiveParallelWorker))
         if (workspaceInventory.isNotBlank()) {
             appendLine("\nFile Workspace (${subWorkingWs.files.size} tersimpan): $workspaceInventory")
         }
@@ -360,6 +389,9 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
     )
     var roundsUsed = 0
     var lastError: String? = null
+    var hasDeferredVmSync = false
+    var revertedOutOfScopeOnVm = false
+    var roundLastUsage: TokenUsage? = null
     val desiredRoleThinking = settings.thinkingLevel
 
     val silentCallbacks = object : GeminiStreamCallbacks {
@@ -377,7 +409,7 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
         override fun onWorkspaceChanged(workspace: VirtualWorkspace) {}
         override fun onGrounding(grounding: GroundingMetadataInfo) {}
         override fun onUsage(usage: TokenUsage) {
-            onUsage(usage)
+            roundLastUsage = usage
         }
         override fun onFinish(usedModel: String, finishReason: String?) {}
         override fun onError(message: String, retryable: Boolean) {
@@ -402,23 +434,24 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
 
         val allowToolsThisRound = round < boundedMaxRounds && declarations.length() > 0
         if (round == boundedMaxRounds && reportBuffer.isBlank()) {
-            workingContents.put(
-                JSONObject()
-                    .put("role", "user")
-                    .put(
-                        "parts",
-                        JSONArray().put(
-                            JSONObject().put(
-                                "text",
-                                "Batas inspeksi tercapai. Jangan memanggil tool lagi—langsung rangkum temuan terverifikasi dan rekomendasi final secara terstruktur.",
-                            ),
-                        ),
-                    ),
-            )
+            val synthText = "Batas inspeksi tercapai. Jangan memanggil tool lagi—langsung rangkum temuan terverifikasi dan rekomendasi final secara terstruktur."
+            val lastIdx = workingContents.length() - 1
+            val lastTurn = if (lastIdx >= 0) workingContents.optJSONObject(lastIdx) else null
+            if (lastTurn != null && lastTurn.optString("role") == "user") {
+                val parts = lastTurn.optJSONArray("parts") ?: JSONArray().also { lastTurn.put("parts", it) }
+                parts.put(JSONObject().put("text", synthText))
+            } else {
+                workingContents.put(
+                    JSONObject()
+                        .put("role", "user")
+                        .put("parts", JSONArray().put(JSONObject().put("text", synthText))),
+                )
+            }
         }
 
         roundsUsed += 1
         roundDeltaBuffer.clear()
+        roundLastUsage = null
         val effectiveThinking = ModelCatalog.resolveValidThinkingLevel(activeModel, desiredRoleThinking)
         val result = streamSingleRound(
             targetModel = activeModel,
@@ -436,6 +469,7 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
             geminiBaseUrl = settings.geminiBaseUrl,
             callbacks = silentCallbacks,
         )
+        roundLastUsage?.let(onUsage)
 
         if (!result.ok) {
             lastError = result.errorMessage ?: "Sub-agent stream gagal"
@@ -472,6 +506,8 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
                     val ct = fc.args.optString("checkType", "all").trim().lowercase()
                     if (normRole in setOf("code_explorer", "security_auditor") && ct != "static") {
                         "Sub-agent [$normRole] hanya diizinkan menjalankan `workspace_verify_project(checkType=\"static\")`."
+                    } else if (effectiveParallelWorker && ct != "static") {
+                        "Worker paralel hanya diizinkan menjalankan `workspace_verify_project(checkType=\"static\")` agar tidak menyinkronkan snapshot parsial ke VM bersama."
                     } else {
                         null
                     }
@@ -574,6 +610,20 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
                     abortedByDoomLoop = true
                 }
                 if (execOut.ok) {
+                    if (isWorkerRole) {
+                        if (execOut.json.optBoolean("vmSyncDeferred", false)) {
+                            hasDeferredVmSync = true
+                        }
+                        if (execOut.json.optBoolean("revertedOutOfScopeOnVm", false)) {
+                            hasDeferredVmSync = true
+                            revertedOutOfScopeOnVm = true
+                        }
+                        val syncedFullToVm = (fc.name == "sandbox_check_project") ||
+                            (fc.name == "workspace_verify_project" && fc.args.optString("checkType", "all").trim().lowercase() != "static" && execOut.json.optBoolean("vmBuildRan", false))
+                        if (syncedFullToVm && !revertedOutOfScopeOnVm) {
+                            hasDeferredVmSync = false
+                        }
+                    }
                     if (fc.name !in subMutatingTools) {
                         readCache[prep.cacheKey] = execOut.json
                     }
@@ -617,8 +667,12 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
         if (abortedByDoomLoop) break
     }
 
-    val wsUpdated = isWorkerRole && (stagedFiles.isNotEmpty() || subWorkingWs != workspace)
+    val wsUpdated = isWorkerRole && (stagedFiles.isNotEmpty() || revertedOutOfScopeOnVm || subWorkingWs != workspace)
     if (wsUpdated) {
+        if (revertedOutOfScopeOnVm) {
+            subWorkingWs.daytonaSandboxId?.takeIf { it.isNotBlank() }?.let { daytonaClient.syncedFileHashes.remove(it) }
+            subWorkingWs = subWorkingWs.copy(vmBacked = false)
+        }
         onWorkspaceUpdate(subWorkingWs)
     }
 
@@ -661,6 +715,8 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
         .put("workspaceUpdated", wsUpdated)
         .put("report", reportText)
         .apply {
+            if (isWorkerRole && (hasDeferredVmSync || revertedOutOfScopeOnVm)) put("vmSyncDeferred", true)
+            if (revertedOutOfScopeOnVm) put("revertedOutOfScopeOnVm", true)
             if (!lastError.isNullOrBlank()) put("error", lastError)
             if (synthesizedFallback.isNotBlank()) put("fallbackSynthesized", true)
         }
@@ -805,9 +861,10 @@ private suspend fun GeminiEngine.executeSubAgentCall(
                             stagedFiles.addAll(inScopePulledPaths)
                         }
                         if (revertedOutOfScopePaths.isNotEmpty()) {
+                            res.json.put("revertedOutOfScopeOnVm", true)
                             res.json.put(
                                 "scopeNotice",
-                                "File di luar scopePaths dibatalkan dari workspace lokal: ${revertedOutOfScopePaths.joinToString(", ")}",
+                                "File di luar scopePaths dibatalkan dari workspace lokal dan akan disinkronkan ulang ke VM: ${revertedOutOfScopePaths.joinToString(", ")}",
                             )
                         }
                         if (res.json.optInt("syncedFromVm", 0) > 0) readCache.clear()

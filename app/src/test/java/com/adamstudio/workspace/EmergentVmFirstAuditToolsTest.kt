@@ -1090,7 +1090,7 @@ class EmergentVmFirstAuditToolsTest {
             hostModeOnVm = "dev",
             devServerAlive = true,
             onCustomExec = { unquoted, _ ->
-                if (unquoted.contains("git -c http.extraheader")) {
+                if (unquoted.contains("git -c http.https://github.com/.extraheader=")) {
                     1 to "fatal: remote error AUTHORIZATION: basic $authB64 with token $ghToken"
                 } else {
                     null

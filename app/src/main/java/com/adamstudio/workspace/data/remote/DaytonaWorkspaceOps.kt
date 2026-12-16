@@ -179,6 +179,7 @@ internal suspend fun DaytonaClient.syncFilesImpl(
     appDir: String = "\$HOME/adam-app",
     projectId: String = "",
     forceFull: Boolean = false,
+    partialSync: Boolean = false,
     apiKey: String,
     apiUrl: String? = null,
 ): String = syncFilesWithOutcomeImpl(
@@ -190,6 +191,7 @@ internal suspend fun DaytonaClient.syncFilesImpl(
     appDir = appDir,
     projectId = projectId,
     forceFull = forceFull,
+    partialSync = partialSync,
     apiKey = apiKey,
     apiUrl = apiUrl,
 ).toolboxBaseUrl
@@ -203,9 +205,25 @@ internal suspend fun DaytonaClient.syncFilesWithOutcomeImpl(
     appDir: String = "\$HOME/adam-app",
     projectId: String = "",
     forceFull: Boolean = false,
+    partialSync: Boolean = false,
     apiKey: String,
     apiUrl: String? = null,
 ): DaytonaSyncOutcome {
+    fun commitSyncedHashes(hashes: Map<String, String>, deleted: List<String>) {
+        if (!partialSync) {
+            syncedFileHashes[sandboxId] = projectId to hashes
+            return
+        }
+        val existing = syncedFileHashes[sandboxId]
+        if (existing != null && (projectId.isBlank() || existing.first == projectId)) {
+            val merged = LinkedHashMap(existing.second)
+            merged.putAll(hashes)
+            deleted.forEach { merged.remove(it) }
+            val effectivePid = projectId.ifBlank { existing.first }
+            syncedFileHashes[sandboxId] = effectivePid to merged
+        }
+    }
+
     val explicitDeleted = deletedPaths.map { it.replace('\\', '/').trimStart('/') }.filter { it.isNotBlank() && !it.contains("..") }
     if (files.isEmpty() && explicitDeleted.isEmpty() && !allowEmpty) {
         throw IllegalStateException("Tidak ada file untuk disinkronkan ke Daytona.")
@@ -213,7 +231,7 @@ internal suspend fun DaytonaClient.syncFilesWithOutcomeImpl(
 
     var lastTb = toolboxBaseUrl
     var warmedFromVm = false
-    if (!forceFull && syncedFileHashes[sandboxId] == null && files.size >= 2) {
+    if (!partialSync && !forceFull && syncedFileHashes[sandboxId] == null && files.size >= 2) {
         val (warmOk, warmedTb) = warmSyncedFileHashesFromVm(
             sandboxId = sandboxId,
             toolboxBaseUrl = lastTb,
@@ -233,9 +251,10 @@ internal suspend fun DaytonaClient.syncFilesWithOutcomeImpl(
         files = files,
         deletedPaths = explicitDeleted,
         forceFull = forceFull,
+        partialSync = partialSync,
     )
 
-    val sentinels = if (!forceFull && !warmedFromVm && nextHashes.isNotEmpty()) {
+    val sentinels = if (!partialSync && !forceFull && !warmedFromVm && nextHashes.isNotEmpty()) {
         pickVmSyncSentinels(nextHashes.keys)
     } else {
         emptyList()
@@ -286,12 +305,12 @@ internal suspend fun DaytonaClient.syncFilesWithOutcomeImpl(
     }
 
     if (deltaFiles.isEmpty() && delClean.isEmpty()) {
-        syncedFileHashes[sandboxId] = projectId to nextHashes
+        commitSyncedHashes(nextHashes, delClean)
         val tbOut = lastTb ?: resolveToolboxBaseUrl(sandboxId, apiKey, apiUrl)
         return DaytonaSyncOutcome(tbOut, emptyList(), 0)
     }
 
-    val needPrep = forceFull || syncedFileHashes[sandboxId]?.first != projectId
+    val needPrep = !partialSync && (forceFull || syncedFileHashes[sandboxId]?.first != projectId)
     val cmds = mutableListOf<String>()
     if (needPrep) {
         val prepCmd = if (projectId.isNotBlank()) {
@@ -490,7 +509,7 @@ for it in items:
         lastTb = res.toolboxBaseUrl
         if (res.exitCode != 0) throw IllegalStateException("Gagal sync ke Daytona: ${res.output}")
     }
-    syncedFileHashes[sandboxId] = projectId to nextHashes
+    commitSyncedHashes(nextHashes, delClean)
     val tbOut = lastTb ?: resolveToolboxBaseUrl(sandboxId, apiKey, apiUrl)
     return DaytonaSyncOutcome(
         toolboxBaseUrl = tbOut,

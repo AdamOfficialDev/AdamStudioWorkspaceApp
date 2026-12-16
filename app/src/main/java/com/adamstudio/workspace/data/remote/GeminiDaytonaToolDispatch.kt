@@ -145,9 +145,10 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                 apiKey = settings.daytonaApiKey,
                 apiUrl = settings.daytonaApiUrl,
             )
+            val didSyncFiles = shouldSyncBeforeRun && (filesToSync.isNotEmpty() || ws.deletedPaths.isNotEmpty())
             var nextWs = ws.copy(
                 daytonaSandboxId = sbId,
-                vmBacked = true,
+                vmBacked = if (didSyncFiles) true else ws.vmBacked,
                 deletedPaths = if (shouldSyncBeforeRun) emptyList() else ws.deletedPaths,
             )
             var pulledCount = 0
@@ -313,11 +314,11 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                 apiKey = settings.daytonaApiKey,
                 apiUrl = settings.daytonaApiUrl,
             )
-            if (res.sandboxId != null && (!ws.vmBacked || ws.daytonaSandboxId != res.sandboxId || (res.ok && ws.deletedPaths.isNotEmpty()))) {
+            if (res.sandboxId != null && (ws.daytonaSandboxId != res.sandboxId || (res.ok && (!ws.vmBacked || ws.deletedPaths.isNotEmpty())))) {
                 onWorkspaceUpdate(
                     ws.copy(
                         daytonaSandboxId = res.sandboxId,
-                        vmBacked = true,
+                        vmBacked = if (res.ok) true else ws.vmBacked,
                         deletedPaths = if (res.ok) emptyList() else ws.deletedPaths,
                     ),
                 )
@@ -569,8 +570,8 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                 apiKey = settings.daytonaApiKey,
                 apiUrl = settings.daytonaApiUrl,
             )
-            if (res.sandboxId != null && (!ws.vmBacked || ws.daytonaSandboxId != res.sandboxId)) {
-                onWorkspaceUpdate(ws.copy(daytonaSandboxId = res.sandboxId, vmBacked = true))
+            if (res.sandboxId != null && ws.daytonaSandboxId != res.sandboxId) {
+                onWorkspaceUpdate(ws.copy(daytonaSandboxId = res.sandboxId))
             }
             val extraObj = JSONObject().apply {
                 res.extraLogs.forEach { (k, v) -> put(k, v) }
@@ -715,11 +716,11 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                 apiKey = settings.daytonaApiKey,
                 apiUrl = settings.daytonaApiUrl,
             )
-            if (res.sandboxId != null && (!ws.vmBacked || ws.daytonaSandboxId != res.sandboxId || (res.ok && ws.deletedPaths.isNotEmpty()))) {
+            if (res.sandboxId != null && (ws.daytonaSandboxId != res.sandboxId || (res.ok && (!ws.vmBacked || ws.deletedPaths.isNotEmpty())))) {
                 onWorkspaceUpdate(
                     ws.copy(
                         daytonaSandboxId = res.sandboxId,
-                        vmBacked = true,
+                        vmBacked = if (res.ok) true else ws.vmBacked,
                         deletedPaths = if (res.ok) emptyList() else ws.deletedPaths,
                     ),
                 )
@@ -844,8 +845,8 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
             res.fold(
                 onSuccess = { json ->
                     val sbId = json.optString("sandboxId").takeIf { it.isNotBlank() }
-                    if (sbId != null && (!ws.vmBacked || ws.daytonaSandboxId != sbId)) {
-                        onWorkspaceUpdate(ws.copy(daytonaSandboxId = sbId, vmBacked = true))
+                    if (sbId != null && ws.daytonaSandboxId != sbId) {
+                        onWorkspaceUpdate(ws.copy(daytonaSandboxId = sbId))
                     }
                     AgentToolResult(json.optBoolean("ok", true), json)
                 },
@@ -901,7 +902,7 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                     val sbId = json.optString("sandboxId").takeIf { it.isNotBlank() } ?: ws.daytonaSandboxId
                     val manifestPath = WorkspaceEngine.normalizeWorkspacePath(json.optString("manifestPath"))
                     val manifestContent = json.optString("manifestContent")
-                    var nextWs = ws.copy(daytonaSandboxId = sbId, vmBacked = true)
+                    var nextWs = ws.copy(daytonaSandboxId = sbId)
                     if (json.optBoolean("ok", false) && manifestPath.isNotBlank() && manifestContent.isNotBlank()) {
                         nextWs = WorkspaceEngine.upsertWorkspaceFile(nextWs, manifestPath, manifestContent)
                         if (sbId != null) {
@@ -943,7 +944,17 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
             val branch = args.optString("branch", "").trim()
             val create = args.optBoolean("create", false)
             val message = args.optString("message", "").trim()
-            val remote = args.optString("remote", "origin").trim().ifBlank { "origin" }
+            val requestedRemote = if (args.has("remote") && !args.isNull("remote")) args.optString("remote", "origin").trim().ifBlank { "origin" } else "origin"
+            if (requestedRemote != "origin") {
+                return AgentToolResult(
+                    false,
+                    JSONObject()
+                        .put("ok", false)
+                        .put("error", "Remote '$requestedRemote' tidak diizinkan pada sandbox_git; hanya remote 'origin' yang didukung.")
+                        .put("summary", "Remote tidak didukung"),
+                )
+            }
+            val remote = "origin"
             val limit = args.optInt("limit", 10).coerceIn(1, 50)
             val paths = buildList {
                 val arr = args.optJSONArray("paths")
@@ -971,7 +982,7 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
             res.fold(
                 onSuccess = { json ->
                     val sbId = json.optString("sandboxId").takeIf { it.isNotBlank() } ?: ws.daytonaSandboxId
-                    var nextWs = ws.copy(daytonaSandboxId = sbId, vmBacked = true)
+                    var nextWs = ws.copy(daytonaSandboxId = sbId)
                     if (json.optBoolean("ok", false) && action == "checkout" && sbId != null) {
                         var syncedCount = 0
                         daytonaClient.pullTreeAndFiles(
@@ -985,7 +996,7 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                                 entries = pulledFiles,
                                 clearDeletedPaths = true,
                                 replaceProjectFiles = true,
-                            ).copy(vmFileTree = allPaths, vmTotalFiles = allPaths.size)
+                            ).copy(vmBacked = true, vmFileTree = allPaths, vmTotalFiles = allPaths.size)
                             daytonaClient.markSyncedFiles(sbId, nextWs.projectId.orEmpty(), pulledFiles)
                             syncedCount = pulledFiles.size
                         }
@@ -1028,8 +1039,8 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
             res.fold(
                 onSuccess = { json ->
                     val sbId = json.optString("sandboxId").takeIf { it.isNotBlank() }
-                    if (sbId != null && (!ws.vmBacked || ws.daytonaSandboxId != sbId)) {
-                        onWorkspaceUpdate(ws.copy(daytonaSandboxId = sbId, vmBacked = true))
+                    if (sbId != null && ws.daytonaSandboxId != sbId) {
+                        onWorkspaceUpdate(ws.copy(daytonaSandboxId = sbId))
                     }
                     AgentToolResult(json.optBoolean("ok", false), json)
                 },
@@ -1074,7 +1085,23 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                         return AgentToolResult(false, JSONObject().put("ok", false).put("error", e.message ?: "Sandbox error"))
                     }
                     val selectedFiles = explicitPaths.mapNotNull { p -> ws.files[p]?.let { p to it.content } }
-                    val selectedDeletes = explicitPaths.filter { it in ws.deletedPaths || it !in ws.files }
+                    val selectedDeletes = explicitPaths.filter { it in ws.deletedPaths && it !in ws.files }
+                    val skippedMissing = explicitPaths.filter { it !in ws.files && it !in ws.deletedPaths }
+                    if (selectedFiles.isEmpty() && selectedDeletes.isEmpty()) {
+                        return AgentToolResult(
+                            false,
+                            JSONObject()
+                                .put("ok", false)
+                                .put("direction", "push")
+                                .put("sandboxId", sbId)
+                                .put("skippedMissingPaths", JSONArray(skippedMissing))
+                                .put(
+                                    "error",
+                                    "Path tidak ditemukan di cache workspace lokal dan tidak ditandai hapus (tidak ada file VM yang dihapus): ${skippedMissing.joinToString(", ")}",
+                                )
+                                .put("summary", "Tidak ada file valid untuk di-push"),
+                        )
+                    }
                     daytonaClient.syncFiles(
                         sandboxId = sbId,
                         files = selectedFiles,
@@ -1082,6 +1109,7 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                         allowEmpty = selectedDeletes.isNotEmpty(),
                         projectId = ws.projectId.orEmpty(),
                         forceFull = force,
+                        partialSync = true,
                         apiKey = settings.daytonaApiKey,
                         apiUrl = settings.daytonaApiUrl,
                     )
@@ -1089,23 +1117,25 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                     onWorkspaceUpdate(
                         ws.copy(
                             daytonaSandboxId = sbId,
-                            vmBacked = true,
+                            vmBacked = ws.vmBacked,
                             deletedPaths = ws.deletedPaths - selectedDeletes.toSet(),
                             vmFileTree = updatedTree,
                             vmTotalFiles = maxOf(updatedTree.size, ws.vmTotalFiles),
                         ),
                     )
-                    AgentToolResult(
-                        true,
-                        JSONObject()
-                            .put("ok", true)
-                            .put("direction", "push")
-                            .put("sandboxId", sbId)
-                            .put("pushedCount", selectedFiles.size)
-                            .put("deletedCount", selectedDeletes.size)
-                            .put("pulledCount", 0)
-                            .put("summary", "Push ${selectedFiles.size} file ke VM selesai"),
-                    )
+                    val respJson = JSONObject()
+                        .put("ok", true)
+                        .put("direction", "push")
+                        .put("sandboxId", sbId)
+                        .put("pushedCount", selectedFiles.size)
+                        .put("deletedCount", selectedDeletes.size)
+                        .put("pulledCount", 0)
+                        .put("summary", "Push ${selectedFiles.size} file ke VM selesai")
+                    if (skippedMissing.isNotEmpty()) {
+                        respJson.put("skippedMissingPaths", JSONArray(skippedMissing))
+                        respJson.put("warning", "Path tidak ada di cache lokal dilewati tanpa menghapus file di VM: ${skippedMissing.joinToString(", ")}")
+                    }
+                    AgentToolResult(true, respJson)
                 } else {
                     val (syncedWs, warn) = syncWorkspaceWriteThroughToVm(
                         ws = ws,
@@ -1398,8 +1428,11 @@ internal suspend fun GeminiEngine.runSandboxCheckProject(
         parsedDiagnostics.firstOrNull()?.let { "${it.file}:${it.line}: ${it.message}" }
             ?: exec.output.takeLast(400).ifBlank { "Check $checkType gagal (exit ${exec.exitCode})" }
     }
-    if (!ws.vmBacked || ws.daytonaSandboxId != sbId || ws.lastBuildError != nextBuildError) {
-        onWorkspaceUpdate(ws.copy(daytonaSandboxId = sbId, vmBacked = true, lastBuildError = nextBuildError))
+    val didSyncCheckFiles = filesToSync.isNotEmpty() || ws.deletedPaths.isNotEmpty()
+    val nextVmBacked = if (didSyncCheckFiles) true else ws.vmBacked
+    val nextDeletedPaths = if (didSyncCheckFiles) emptyList() else ws.deletedPaths
+    if (ws.vmBacked != nextVmBacked || ws.daytonaSandboxId != sbId || ws.lastBuildError != nextBuildError || ws.deletedPaths != nextDeletedPaths) {
+        onWorkspaceUpdate(ws.copy(daytonaSandboxId = sbId, vmBacked = nextVmBacked, deletedPaths = nextDeletedPaths, lastBuildError = nextBuildError))
     }
     val diagArr = JSONArray().apply {
         parsedDiagnostics.forEach { d ->
@@ -1476,8 +1509,8 @@ internal suspend fun GeminiEngine.runSandboxProcessControl(
                     JSONObject().put("ok", false).put("error", e.message ?: "Telemetry gagal").put("summary", "Status gagal"),
                 )
             }
-            if (!ws.vmBacked || ws.daytonaSandboxId != sbId) {
-                onWorkspaceUpdate(ws.copy(daytonaSandboxId = sbId, vmBacked = true))
+            if (ws.daytonaSandboxId != sbId) {
+                onWorkspaceUpdate(ws.copy(daytonaSandboxId = sbId))
             }
             AgentToolResult(
                 true,
@@ -1512,7 +1545,7 @@ internal suspend fun GeminiEngine.runSandboxProcessControl(
             onWorkspaceUpdate(
                 ws.copy(
                     daytonaSandboxId = sbId,
-                    vmBacked = true,
+                    vmBacked = ws.vmBacked,
                     hostingMode = "stopped",
                     hostingTunnelUrl = null,
                 ),
@@ -1544,7 +1577,7 @@ internal suspend fun GeminiEngine.runSandboxProcessControl(
                         daytonaPreviewToken = restarted.previewToken ?: ws.daytonaPreviewToken,
                         selectedPort = port,
                         deployNonce = ws.deployNonce + 1,
-                        vmBacked = true,
+                        vmBacked = ws.vmBacked,
                         hostingMode = restarted.mode,
                         hostingTunnelUrl = restarted.tunnelUrl ?: ws.hostingTunnelUrl,
                     ),
@@ -1620,7 +1653,7 @@ internal suspend fun GeminiEngine.runSandboxProcessControl(
                     onWorkspaceUpdate(
                         ws.copy(
                             daytonaSandboxId = sbId,
-                            vmBacked = true,
+                            vmBacked = ws.vmBacked,
                             hostingTunnelUrl = result.url,
                             hostingTunnelProvider = result.provider,
                         ),
@@ -1658,7 +1691,7 @@ internal suspend fun GeminiEngine.runSandboxProcessControl(
             onWorkspaceUpdate(
                 ws.copy(
                     daytonaSandboxId = sbId,
-                    vmBacked = true,
+                    vmBacked = ws.vmBacked,
                     hostingTunnelUrl = null,
                     hostingTunnelProvider = null,
                 ),

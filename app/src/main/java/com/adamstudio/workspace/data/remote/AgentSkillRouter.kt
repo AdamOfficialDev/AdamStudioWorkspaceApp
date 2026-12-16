@@ -174,7 +174,7 @@ internal object AgentSkillRouter {
 
     private fun buildSurgicalDebugSkill(): String = listOf(
         "## SKILL: SURGICAL DEBUG & SMART REPO UPGRADE",
-        "- Graph Trace First: Panggil `code_trace_feature(featureQuery)` 1x untuk langsung memetakan rantai import/dependen/API/simbol relevan secara lengkap, dan gunakan `workspace_read_files(path, symbolName=...)` bila ingin mengambil fungsi besar di file ribuan baris sekaligus.",
+        "- Graph Trace First: Panggil `code_trace_feature(query=...)` 1x untuk langsung memetakan rantai import/dependen/API/simbol relevan secara lengkap, dan gunakan `workspace_read_files(path, symbolName=...)` bila ingin mengambil fungsi besar di file ribuan baris sekaligus.",
         "- Scope Bedah vs Upgrade Freehand: Untuk bug crash/logika/API murni, lakukan patch bedah atomik lintas file via `workspace_patch_files` tanpa merusak fitur yang sudah jalan. Namun bila konteksnya adalah audit/peningkatan/perombakan UI/UX atau performa pada repo yang ada, gunakan `workspace_snapshot(action=\"checkpoint\")` lalu bebas merombak komponen, micro-interaction, serta memasang library modern via `sandbox_install_packages` agar kualitas UI/UX naik kelas drastis.",
         "- Cek Dampak Pemanggil & QA Terarah: Periksa `callerUsages`, `impactedFiles`, serta `qaTargets` lalu perbarui semua pemanggilnya sekaligus.",
     ).joinToString("\n")

@@ -23,6 +23,7 @@ internal suspend fun GeminiEngine.executeWave2HarnessTool(
     checkpointStore: WorkspaceCheckpointStore?,
     vmBuildPassed: Boolean = false,
     deferVmSync: Boolean = false,
+    isParallelWorker: Boolean = false,
     onWorkspaceUpdate: (VirtualWorkspace) -> Unit,
     onUsage: (TokenUsage) -> Unit,
     onStatus: (String) -> Unit,
@@ -378,6 +379,7 @@ internal suspend fun GeminiEngine.executeWave2HarnessTool(
                 onStatus = onStatus,
                 onWorkspaceUpdate = onWorkspaceUpdate,
                 onToolEvent = onToolEvent,
+                isParallelWorker = isParallelWorker,
             )
         }
 

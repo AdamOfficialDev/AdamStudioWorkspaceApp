@@ -115,7 +115,7 @@ class GeminiEngine(
         "2. SCAFFOLD SEKALI + FIT-FOR-PURPOSE PACKAGES (DILARANG MENULIS CONFIG SATU PER SATU):",
         "   - Untuk proyek/website baru dari nol (atau workspace belum punya `package.json`/`requirements.txt`/config), WAJIB panggil `workspace_init_project` 1x di awal dengan memilih template tepat (`vite-react-ts`, `vite-vanilla-ts`, `nextjs-app`, `fullstack-vite-express`, `fullstack-vite-sqlite`, `node-express-api`, `python-fastapi`, atau `static-html`), mengisi `projectTitle`, serta mengisi `extraDependencies` HANYA dengan paket ekosistem modern terbaik yang memang dibutuhkan proyek ini (bisa `motion`, `gsap`, `lenis`, `react-aria-components`, `@base-ui/react`, `@radix-ui/*`, `@phosphor-icons/react`, `@tabler/icons-react`, `recharts`, `echarts`, `three`, `tiptap`, `react-router-dom`, atau paket apa pun—dan boleh kosong jika CSS modern + bespoke components lebih tepat!).",
         "   - DILARANG menulis `package.json`, `vite.config.*`, `tsconfig.json`, `tailwind.config.*`, `postcss.config.*`, `requirements.txt`, atau `index.html` standar satu per satu. Gunakan `overwrite: true` hanya jika ingin mereset bersih workspace saat ganti stack.",
-        "3. INSPECT PINTAR TANPA BUTA KONTEKS: Mulai dengan `code_trace_feature(featureQuery)` (1x panggilan melacak grafik import/caller/API route + cuplikan simbol lintas file secara lengkap!), atau `code_locate` (`kind='all'|'symbol'|'file'|'tree'`) + `workspace_read_files` (baca hingga 16 file paralel: file penuh <1.500 baris, `startLine`/`endLine`, `symbolName` untuk fungsi besar di file ribuan baris, atau `outlineOnly=true`).",
+        "3. INSPECT PINTAR TANPA BUTA KONTEKS: Mulai dengan `code_trace_feature(query=...)` (1x panggilan melacak grafik import/caller/API route + cuplikan simbol lintas file secara lengkap!), atau `code_locate` (`kind='all'|'symbol'|'file'|'tree'`) + `workspace_read_files` (baca hingga 16 file paralel: file penuh <1.500 baris, `startLine`/`endLine`, `symbolName` untuk fungsi besar di file ribuan baris, atau `outlineOnly=true`).",
         "4. BUILD ADAPTIF, BESPOKE CRAFT & MULTI-FILE ARCHITECTURE (VM-FIRST WRITE-THROUGH): Mode Emergent E1 berjalan eksklusif di Daytona Cloud VM — setiap `workspace_write_files` (menulis/menimpa atau `delete=true` hapus file) dan `workspace_patch_files` otomatis tersinkron ke disk VM (`~/adam-app`) sekaligus IDE.",
         "   - ANTI-TEMPLATE & ANTI-SERAGAM: Jangan pernah menghasilkan layout yang sama terus-menerus! Sesuaikan komposisi, ritme visual, skala tipografi `clamp(...)`, serta strategi komponen dengan arketipe domain.",
         "   - LIGHT/DARK HARMONY & REFINED 2-COLOR GRADIENTS: Bangun token Light & Dark Mode yang harmonis sejak awal; gradien 2-warna halus (radial spotlight, subtle duotone wash, 1px hairline gradient border) diperbolehkan untuk kedalaman modern, sementara gradien 3+ warna ramai/pelangi dilarang keras kecuali diminta eksplisit oleh user.",
@@ -206,7 +206,7 @@ class GeminiEngine(
         val codeIntelHint = if (hasCodeIntelToolsInitial) {
             listOf(
                 "[FAST SMART CODE INTELLIGENCE AKTIF — GRAPH TRACER & FULL CONTEXT]",
-                "- Gunakan `code_trace_feature(featureQuery)` untuk langsung memetakan grafik dependensi penuh sebuah fitur (simbol, import maju/mundur, endpoint `/api/*`, pemanggil lintas file, dan isi kode relevan sekaligus dalam 1 langkah).",
+                "- Gunakan `code_trace_feature(query=...)` untuk langsung memetakan grafik dependensi penuh sebuah fitur (simbol, import maju/mundur, endpoint `/api/*`, pemanggil lintas file, dan isi kode relevan sekaligus dalam 1 langkah).",
                 "- Gunakan `code_locate` (`kind='all'|'symbol'|'file'|'tree'`) untuk mencari definisi simbol/file/baris atau melihat struktur pohon direktori.",
                 "- Gunakan `workspace_read_files` (hingga 16 file paralel dalam 1 panggilan) baik untuk file penuh (<1.500 baris), rentang baris `startLine`/`endLine`, isi utuh satu simbol via `symbolName` (di file 5.000+ baris), atau daftar simbol ringkas via `outlineOnly=true`.",
             ).joinToString("\n")
@@ -324,25 +324,33 @@ class GeminiEngine(
                     ).onSuccess { sbId ->
                         var provisionedWs = wsNow.copy(daytonaSandboxId = sbId)
                         if (provisionedWs.files.isNotEmpty() || provisionedWs.deletedPaths.isNotEmpty()) {
-                            val (syncedWs, _) = syncWorkspaceWriteThroughToVm(
+                            val (syncedWs, vmWarn) = syncWorkspaceWriteThroughToVm(
                                 ws = provisionedWs.copy(vmBacked = false),
                                 settings = settings,
                                 onStatus = { callbacks.onStatus(it) },
                                 forceFull = true,
                             )
+                            if (!vmWarn.isNullOrBlank()) {
+                                callbacks.onStatus("Peringatan sync VM awal: $vmWarn")
+                            }
                             provisionedWs = syncedWs
                         }
                         val syncedCp = syncCheckpointsToWorkspace(provisionedWs) ?: provisionedWs
                         currentWorkspace = syncedCp
                         callbacks.onWorkspaceChanged(syncedCp)
+                    }.onFailure { err ->
+                        callbacks.onStatus("Gagal menyiapkan Daytona VM: ${err.message?.take(120) ?: "error"}")
                     }
                 } else if (!wsNow.vmBacked && (wsNow.files.isNotEmpty() || wsNow.deletedPaths.isNotEmpty())) {
-                    val (syncedWs, _) = syncWorkspaceWriteThroughToVm(
+                    val (syncedWs, vmWarn) = syncWorkspaceWriteThroughToVm(
                         ws = wsNow,
                         settings = settings,
                         onStatus = { callbacks.onStatus(it) },
                         forceFull = true,
                     )
+                    if (!vmWarn.isNullOrBlank()) {
+                        callbacks.onStatus("Peringatan sync VM awal: $vmWarn")
+                    }
                     val syncedCp = syncCheckpointsToWorkspace(syncedWs) ?: syncedWs
                     currentWorkspace = syncedCp
                     callbacks.onWorkspaceChanged(syncedCp)
@@ -366,7 +374,7 @@ class GeminiEngine(
                 !wsAfterSetup.daytonaSandboxId.isNullOrBlank()
             )
         val hasCodeIntelTools = isEmergent || hasGitHubTools || hasWorkspaceAfterSetup || hasLargeAttachment
-        val (isRepoAlreadyClonedInVm, exposeGitHubApiTools) = resolveEmergentToolExposure(
+        val (isRepoAlreadyClonedInVm, _) = resolveEmergentToolExposure(
             isEmergent = isEmergent,
             daytonaActive = daytonaActive,
             hasGitHubProject = githubProject != null,
@@ -374,78 +382,96 @@ class GeminiEngine(
             workspace = currentWorkspace,
         )
 
-        // Smart context-gating keeps active schema count lean (19-21 typical / 25 max) without losing capability
-        val allKnownPaths = buildSet {
-            currentWorkspace?.files?.keys?.let(::addAll)
-            currentWorkspace?.vmFileTree?.let(::addAll)
-            githubProject?.treePaths?.let(::addAll)
-        }
-        val hasProjectManifest = allKnownPaths.any {
-            it == "package.json" || it.endsWith("/package.json") ||
-                it == "requirements.txt" || it.endsWith("/requirements.txt") ||
-                it == "index.html"
-        }
-        val includeInitTool = !hasProjectManifest || Regex(
-            """\b(init|scaffold|template|reset|mulai\s+dari\s+(awal|nol)|nextjs|fastapi|sqlite|fullstack)\b""",
-            RegexOption.IGNORE_CASE,
-        ).containsMatchIn(latestUserPrompt)
+        // Smart context-gating keeps active schema count lean while adapting per round as workspace or steering changes
         val isPureBackendTask = AgentSkillDomain.BACKEND_SECURITY in skillRouting.activeDomains &&
             AgentSkillDomain.UI_DESIGN !in skillRouting.activeDomains &&
             !hasVisualTarget && !hasImageReference
-        val includeAssetsTool = !isPureBackendTask || Regex(
-            """\b(logo|svg|ikon|icon|gambar|ilustrasi|asset|favicon|avatar|hero)\b""",
-            RegexOption.IGNORE_CASE,
-        ).containsMatchIn(latestUserPrompt)
-        val hideCloneTool = isRepoAlreadyClonedInVm || (
-            githubProject == null && !Regex(
-                """\b(github|clone|klon|repo)\b""",
-                RegexOption.IGNORE_CASE,
-            ).containsMatchIn(latestUserPrompt)
+        fun computeActiveDeclarations(extraPromptHint: String = ""): JSONArray {
+            val wsNow = currentWorkspace
+            val effectivePrompt = if (extraPromptHint.isBlank()) latestUserPrompt else "$latestUserPrompt\n$extraPromptHint"
+            val hasWsNow = wsNow != null && (
+                wsNow.files.isNotEmpty() ||
+                    wsNow.vmFileTree.isNotEmpty() ||
+                    !wsNow.daytonaSandboxId.isNullOrBlank()
+                )
+            val codeIntelNow = isEmergent || hasGitHubTools || hasWsNow || hasLargeAttachment
+            val (repoClonedNow, exposeGitHubNow) = resolveEmergentToolExposure(
+                isEmergent = isEmergent,
+                daytonaActive = daytonaActive,
+                hasGitHubProject = githubProject != null,
+                hasGitHubTools = hasGitHubTools,
+                workspace = wsNow,
             )
-        val includeGitTool = githubProject != null ||
-            isRepoAlreadyClonedInVm ||
-            allKnownPaths.any { it == ".git" || it.startsWith(".git/") } ||
-            Regex("""\b(git|commit|branch|push|checkout|pull\s*request|pr)\b""", RegexOption.IGNORE_CASE)
-                .containsMatchIn(latestUserPrompt)
-        val hasDbPackageInManifest = currentWorkspace?.files?.entries?.any { (p, wf) ->
-            (p == "package.json" || p.endsWith("/package.json") || p == "requirements.txt" || p.endsWith("/requirements.txt")) &&
-                Regex("""\b(better-sqlite3|sqlite3|prisma|drizzle-orm|sqlalchemy|psycopg|mysql2|aiosqlite)\b""", RegexOption.IGNORE_CASE)
-                    .containsMatchIn(wf.content)
-        } == true
-        val includeDbTool = hasDbPackageInManifest ||
-            allKnownPaths.any {
-                it.endsWith(".db", ignoreCase = true) ||
-                    it.endsWith(".sqlite", ignoreCase = true) ||
-                    it.endsWith(".sqlite3", ignoreCase = true) ||
-                    it.contains("sqlite", ignoreCase = true)
-            } || Regex("""\b(sql|sqlite|db|database|tabel|table|schema|query|prisma|drizzle)\b""", RegexOption.IGNORE_CASE)
-            .containsMatchIn(latestUserPrompt)
-        val includeSyncVmTool = (wsAfterSetup?.vmTotalFiles ?: 0) > 400 ||
-            ((wsAfterSetup?.vmTotalFiles ?: 0) > (wsAfterSetup?.files?.size ?: 0)) ||
-            githubProject != null ||
-            (wsAfterSetup?.files?.isNotEmpty() == true && wsAfterSetup.vmBacked == false) ||
-            Regex("""\b(sync|sinkron|vm|pull|push)\b""", RegexOption.IGNORE_CASE).containsMatchIn(latestUserPrompt)
-
-        val activeDeclarations = JSONArray().apply {
-            if (hasCodeIntelTools) buildCodeIntelDeclarations().forEach { put(it) }
-            if (exposeGitHubApiTools) buildGitHubDeclarations().forEach { put(it) }
-            if (isEmergent) {
-                buildWorkspaceDeclarations(
-                    includeInit = includeInitTool,
-                    includeAssets = includeAssetsTool,
-                ).forEach { put(it) }
+            val allKnownPaths = buildSet {
+                wsNow?.files?.keys?.let(::addAll)
+                wsNow?.vmFileTree?.let(::addAll)
+                githubProject?.treePaths?.let(::addAll)
             }
-            if (isEmergent) buildWebResearchDeclarations().forEach { put(it) }
-            if (isEmergent || hasCodeIntelTools) buildSubAgentDeclarations().forEach { put(it) }
-            if (isEmergent && daytonaActive) {
-                buildDaytonaDeclarations(
-                    alreadyCloned = hideCloneTool,
-                    includeGit = includeGitTool,
-                    includeDb = includeDbTool,
-                    includeSyncVm = includeSyncVmTool,
-                ).forEach { put(it) }
+            val hasProjectManifest = allKnownPaths.any {
+                it == "package.json" || it.endsWith("/package.json") ||
+                    it == "requirements.txt" || it.endsWith("/requirements.txt") ||
+                    it == "index.html"
+            }
+            val includeInitTool = !hasProjectManifest || Regex(
+                """\b(init|scaffold|template|reset|mulai\s+dari\s+(awal|nol)|nextjs|fastapi|sqlite|fullstack)\b""",
+                RegexOption.IGNORE_CASE,
+            ).containsMatchIn(effectivePrompt)
+            val includeAssetsTool = !isPureBackendTask || Regex(
+                """\b(logo|svg|ikon|icon|gambar|ilustrasi|asset|favicon|avatar|hero)\b""",
+                RegexOption.IGNORE_CASE,
+            ).containsMatchIn(effectivePrompt)
+            val hideCloneTool = repoClonedNow || (
+                githubProject == null && !Regex(
+                    """\b(github|clone|klon|repo)\b""",
+                    RegexOption.IGNORE_CASE,
+                ).containsMatchIn(effectivePrompt)
+                )
+            val includeGitTool = githubProject != null ||
+                repoClonedNow ||
+                allKnownPaths.any { it == ".git" || it.startsWith(".git/") } ||
+                Regex("""\b(git|commit|branch|push|checkout|pull\s*request|pr)\b""", RegexOption.IGNORE_CASE)
+                    .containsMatchIn(effectivePrompt)
+            val hasDbPackageInManifest = wsNow?.files?.entries?.any { (p, wf) ->
+                (p == "package.json" || p.endsWith("/package.json") || p == "requirements.txt" || p.endsWith("/requirements.txt")) &&
+                    Regex("""\b(better-sqlite3|sqlite3|prisma|drizzle-orm|sqlalchemy|psycopg|mysql2|aiosqlite)\b""", RegexOption.IGNORE_CASE)
+                        .containsMatchIn(wf.content)
+            } == true
+            val includeDbTool = hasDbPackageInManifest ||
+                allKnownPaths.any {
+                    it.endsWith(".db", ignoreCase = true) ||
+                        it.endsWith(".sqlite", ignoreCase = true) ||
+                        it.endsWith(".sqlite3", ignoreCase = true) ||
+                        it.contains("sqlite", ignoreCase = true)
+                } || Regex("""\b(sql|sqlite|db|database|tabel|table|schema|query|prisma|drizzle)\b""", RegexOption.IGNORE_CASE)
+                .containsMatchIn(effectivePrompt)
+            val includeSyncVmTool = (wsNow?.vmTotalFiles ?: 0) > 400 ||
+                ((wsNow?.vmTotalFiles ?: 0) > (wsNow?.files?.size ?: 0)) ||
+                githubProject != null ||
+                (wsNow?.files?.isNotEmpty() == true && wsNow.vmBacked == false) ||
+                Regex("""\b(sync|sinkron|vm|pull|push)\b""", RegexOption.IGNORE_CASE).containsMatchIn(effectivePrompt)
+
+            return JSONArray().apply {
+                if (codeIntelNow) buildCodeIntelDeclarations().forEach { put(it) }
+                if (exposeGitHubNow) buildGitHubDeclarations().forEach { put(it) }
+                if (isEmergent) {
+                    buildWorkspaceDeclarations(
+                        includeInit = includeInitTool,
+                        includeAssets = includeAssetsTool,
+                    ).forEach { put(it) }
+                }
+                if (isEmergent) buildWebResearchDeclarations().forEach { put(it) }
+                if (isEmergent || codeIntelNow) buildSubAgentDeclarations().forEach { put(it) }
+                if (isEmergent && daytonaActive) {
+                    buildDaytonaDeclarations(
+                        alreadyCloned = hideCloneTool,
+                        includeGit = includeGitTool,
+                        includeDb = includeDbTool,
+                        includeSyncVm = includeSyncVmTool,
+                    ).forEach { put(it) }
+                }
             }
         }
+        val initialDeclarations = computeActiveDeclarations()
 
         val activePlanHint = if (isEmergent) {
             buildActivePlanSystemSection(
@@ -500,7 +526,7 @@ class GeminiEngine(
         ).joinToString("\n\n")
 
         val workingContents = buildGeminiContents(messages, continueFrom)
-        val declarationsEnabled = activeDeclarations.length() > 0
+        val declarationsEnabled = initialDeclarations.length() > 0
 
         val mutatingTools = setOf(
             "workspace_init_project", "workspace_write_file", "workspace_write_files",
@@ -536,36 +562,66 @@ class GeminiEngine(
         var qaCheckSeq = 0
         val runTag = (System.currentTimeMillis() % 100_000L).toString()
         val toolTurnIndexPairs = mutableListOf<Pair<Int, Int>>() // (modelTurnIdx, userToolRespTurnIdx)
+        val seenSteeringHints = StringBuilder()
+        val usageLock = Any()
+        var committedUsage: TokenUsage? = null
+        var activeRoundUsage: TokenUsage? = null
+        fun recordFinalizedSubUsage(u: TokenUsage) {
+            val combined = synchronized(usageLock) {
+                committedUsage = addTokenUsage(committedUsage, u)
+                addTokenUsage(committedUsage, activeRoundUsage)
+            }
+            if (combined != null) callbacks.onUsage(combined)
+        }
+        fun drainAndInjectSteering(appendModelParts: JSONArray? = null): Boolean {
+            val drainedSteering = steeringMessageDrain?.invoke().orEmpty()
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+            if (drainedSteering.isEmpty()) return false
+            drainedSteering.forEach { dir ->
+                scratchpad.addSteeringDirective(dir)
+                if (seenSteeringHints.isNotEmpty()) seenSteeringHints.append('\n')
+                seenSteeringHints.append(dir)
+            }
+            callbacks.onStatus("Menerapkan ${drainedSteering.size} arahan Live Steering dari user…")
+            val steeringText = buildString {
+                appendLine("[LIVE USER STEERING — PRIORITAS TINGGI]")
+                appendLine("User mengirimkan arahan tambahan saat kamu sedang berjalan. Wajib prioritaskan penyesuaian ini di langkah berikutnya:")
+                drainedSteering.forEachIndexed { idx, dir ->
+                    appendLine("${idx + 1}. $dir")
+                }
+            }.trim()
+            if (appendModelParts != null) {
+                val safeModelParts = if (appendModelParts.length() > 0) {
+                    appendModelParts
+                } else {
+                    JSONArray().put(JSONObject().put("text", "Menyiapkan ringkasan akhir."))
+                }
+                workingContents.put(
+                    JSONObject()
+                        .put("role", "model")
+                        .put("parts", safeModelParts),
+                )
+            }
+            val lastIdx = workingContents.length() - 1
+            val lastTurn = if (lastIdx >= 0) workingContents.optJSONObject(lastIdx) else null
+            if (lastTurn != null && lastTurn.optString("role") == "user") {
+                val parts = lastTurn.optJSONArray("parts") ?: JSONArray().also { lastTurn.put("parts", it) }
+                parts.put(JSONObject().put("text", steeringText))
+            } else {
+                workingContents.put(
+                    JSONObject()
+                        .put("role", "user")
+                        .put("parts", JSONArray().put(JSONObject().put("text", steeringText))),
+                )
+            }
+            return true
+        }
 
         for (round in 0 until maxRounds) {
             if (!coroutineContext.isActive) throw CancellationException()
 
-            val drainedSteering = steeringMessageDrain?.invoke().orEmpty()
-                .map { it.trim() }
-                .filter { it.isNotBlank() }
-            if (drainedSteering.isNotEmpty()) {
-                drainedSteering.forEach { scratchpad.addSteeringDirective(it) }
-                callbacks.onStatus("Menerapkan ${drainedSteering.size} arahan Live Steering dari user…")
-                val steeringText = buildString {
-                    appendLine("[LIVE USER STEERING — PRIORITAS TINGGI]")
-                    appendLine("User mengirimkan arahan tambahan saat kamu sedang berjalan. Wajib prioritaskan penyesuaian ini di langkah berikutnya:")
-                    drainedSteering.forEachIndexed { idx, dir ->
-                        appendLine("${idx + 1}. $dir")
-                    }
-                }.trim()
-                val lastIdx = workingContents.length() - 1
-                val lastTurn = if (lastIdx >= 0) workingContents.optJSONObject(lastIdx) else null
-                if (lastTurn != null && lastTurn.optString("role") == "user") {
-                    val parts = lastTurn.optJSONArray("parts") ?: JSONArray().also { lastTurn.put("parts", it) }
-                    parts.put(JSONObject().put("text", steeringText))
-                } else {
-                    workingContents.put(
-                        JSONObject()
-                            .put("role", "user")
-                            .put("parts", JSONArray().put(JSONObject().put("text", steeringText))),
-                    )
-                }
-            }
+            drainAndInjectSteering()
 
             val cpList = checkpointStore.listCheckpoints()
             val cpSummary = if (cpList.size > 1) {
@@ -587,7 +643,11 @@ class GeminiEngine(
                 maxContextTokensBudget = 240_000,
             )
             val roundContents = injectEphemeralScratchpadIntoContents(workingContents, scratchpadBlock)
-            val roundTools = if (clarificationEmitted || !declarationsEnabled) null else activeDeclarations
+            val roundTools = if (clarificationEmitted || !declarationsEnabled) {
+                null
+            } else {
+                computeActiveDeclarations(seenSteeringHints.toString()).takeIf { it.length() > 0 }
+            }
 
             val userCapThinking = settings.thinkingLevel
             val roundThinking = if (userCapThinking == ThinkingLevel.OFF) {
@@ -602,6 +662,14 @@ class GeminiEngine(
                 override fun onDelta(text: String) {
                     roundTextBuf.append(text)
                     callbacks.onDelta(text)
+                }
+
+                override fun onUsage(usage: TokenUsage) {
+                    val combined = synchronized(usageLock) {
+                        activeRoundUsage = usage
+                        addTokenUsage(committedUsage, activeRoundUsage)
+                    }
+                    if (combined != null) callbacks.onUsage(combined)
                 }
             }
 
@@ -622,6 +690,13 @@ class GeminiEngine(
                 allowToolStrippingOn400 = !isEmergent,
                 callbacks = roundCallbacks,
             )
+
+            synchronized(usageLock) {
+                if (activeRoundUsage != null) {
+                    committedUsage = addTokenUsage(committedUsage, activeRoundUsage)
+                    activeRoundUsage = null
+                }
+            }
 
             if (!result.ok) {
                 if (roundTextBuf.isNotEmpty()) {
@@ -697,6 +772,22 @@ class GeminiEngine(
                     )
                     continue
                 }
+                if (!clarificationEmitted && round < maxRounds - 1 && drainAndInjectSteering(appendModelParts = result.modelPartsJson)) {
+                    val emittedVisibleText = (0 until result.modelPartsJson.length()).any { idx ->
+                        val p = result.modelPartsJson.optJSONObject(idx)
+                        p != null && !p.optBoolean("thought", false) && p.optString("text").isNotEmpty()
+                    }
+                    if (emittedVisibleText) {
+                        callbacks.onDelta("\n\n")
+                    }
+                    callbacks.onRoundCommitted(
+                        roundIndex = round,
+                        roundText = roundTextBuf.toString(),
+                        isIntermediate = true,
+                        reason = "live_steering",
+                    )
+                    continue
+                }
                 callbacks.onRoundCommitted(
                     roundIndex = round,
                     roundText = roundTextBuf.toString(),
@@ -705,13 +796,6 @@ class GeminiEngine(
                 )
                 break
             }
-
-            callbacks.onRoundCommitted(
-                roundIndex = round,
-                roundText = roundTextBuf.toString(),
-                isIntermediate = true,
-                reason = "tools:${result.functionCalls.size}",
-            )
 
             // Append model turn containing functionCall parts
             val modelTurnIdx = workingContents.length()
@@ -723,12 +807,13 @@ class GeminiEngine(
 
             val responseParts = JSONArray()
             var pendingVmSync = false
+            var pendingSyncWarning: String? = null
 
-            suspend fun flushPendingVmSyncIfNeeded() {
-                if (!pendingVmSync || !isEmergent || !daytonaActive) return
-                val wsNow = currentWorkspace ?: return
+            suspend fun flushPendingVmSyncIfNeeded(): String? {
+                if (!pendingVmSync || !isEmergent || !daytonaActive) return null
+                val wsNow = currentWorkspace ?: return null
                 pendingVmSync = false
-                val (syncedWs, _) = syncWorkspaceWriteThroughToVm(
+                val (syncedWs, vmWarn) = syncWorkspaceWriteThroughToVm(
                     ws = wsNow,
                     settings = settings,
                     onStatus = { callbacks.onStatus(it) },
@@ -736,6 +821,48 @@ class GeminiEngine(
                 val syncedCp = syncCheckpointsToWorkspace(syncedWs) ?: syncedWs
                 currentWorkspace = syncedCp
                 callbacks.onWorkspaceChanged(syncedCp)
+                if (!vmWarn.isNullOrBlank()) {
+                    callbacks.onStatus("Peringatan sync VM tertunda: $vmWarn")
+                    pendingSyncWarning = vmWarn
+                }
+                return vmWarn
+            }
+
+            fun buildResultJsonWithPendingSyncWarn(raw: JSONObject, isCachedInstance: Boolean): JSONObject {
+                val warn = pendingSyncWarning ?: return raw
+                pendingSyncWarning = null
+                val target = if (isCachedInstance) JSONObject(raw.toString()) else raw
+                if (!target.has("vmSyncWarning")) {
+                    target.put("vmSyncWarning", warn)
+                }
+                return target
+            }
+
+            fun appendSkippedClarificationCalls(calls: List<FunctionCallItem>) {
+                for (fc in calls) {
+                    val skippedJson = JSONObject()
+                        .put("ok", false)
+                        .put("skipped", true)
+                        .put("summary", "Dilewati karena klarifikasi sudah dikirim")
+                    callbacks.onToolEvent(
+                        ToolTraceItem(
+                            id = StudioFormatUtils.generateId(),
+                            name = fc.name,
+                            argsSummary = summarizeToolArgs(fc.name, fc.args),
+                            status = "done",
+                            resultSummary = "Dilewati setelah klarifikasi",
+                            durationMs = 0L,
+                        ),
+                    )
+                    responseParts.put(
+                        JSONObject().put(
+                            "functionResponse",
+                            JSONObject()
+                                .put("name", fc.name)
+                                .put("response", JSONObject().put("result", skippedJson)),
+                        ),
+                    )
+                }
             }
 
             // Partition functionCalls into contiguous segments:
@@ -777,6 +904,10 @@ class GeminiEngine(
 
             for ((segKind, segCalls) in segments) {
                 coroutineContext.ensureActive()
+                if (clarificationEmitted) {
+                    appendSkippedClarificationCalls(segCalls)
+                    continue
+                }
                 if (segKind == SegmentKind.READ_PARALLEL && segCalls.size >= 2) {
                     if (segCalls.any { requiresFreshVmBeforeExecution(it.name, it.args) }) {
                         flushPendingVmSyncIfNeeded()
@@ -851,7 +982,7 @@ class GeminiEngine(
                                                 preferredModel = activeModel,
                                                 checkpointStore = checkpointStore,
                                                 vmBuildPassed = verificationTracker.vmBuildPassedInRun,
-                                                onUsage = { usage -> callbacks.onUsage(usage) },
+                                                onUsage = ::recordFinalizedSubUsage,
                                                 onWorkspaceUpdate = { /* Read-only batch never mutates workspace */ },
                                                 onClarification = {},
                                                 onPlan = {},
@@ -899,12 +1030,16 @@ class GeminiEngine(
                             ),
                         )
 
+                        val resultForModel = buildResultJsonWithPendingSyncWarn(
+                            raw = execOutput.json,
+                            isCachedInstance = item.cachedJson != null,
+                        )
                         responseParts.put(
                             JSONObject().put(
                                 "functionResponse",
                                 JSONObject()
                                     .put("name", fc.name)
-                                    .put("response", JSONObject().put("result", execOutput.json)),
+                                    .put("response", JSONObject().put("result", resultForModel)),
                             ),
                         )
                     }
@@ -973,7 +1108,8 @@ class GeminiEngine(
                                         preferredModel = activeModel,
                                         checkpointStore = checkpointStore,
                                         vmBuildPassed = verificationTracker.vmBuildPassedInRun,
-                                        onUsage = { usage -> callbacks.onUsage(usage) },
+                                        isParallelWorker = true,
+                                        onUsage = ::recordFinalizedSubUsage,
                                         onWorkspaceUpdate = { nextWs -> workerWsOutputs[idx] = nextWs },
                                         onClarification = {},
                                         onPlan = {},
@@ -988,6 +1124,7 @@ class GeminiEngine(
 
                     var mergedWs = currentWorkspace
                     var anyWorkerMutated = false
+                    var anyWorkerRevertedOnVm = false
                     prepItems.forEachIndexed { idx, item ->
                         val fc = item.fc
                         val execOutput = batchOutputs[idx]
@@ -1051,16 +1188,27 @@ class GeminiEngine(
                             ),
                         )
 
+                        if (execOutput.json.optBoolean("revertedOutOfScopeOnVm", false)) {
+                            anyWorkerRevertedOnVm = true
+                        }
+                        val resultForModel = buildResultJsonWithPendingSyncWarn(
+                            raw = execOutput.json,
+                            isCachedInstance = false,
+                        )
                         responseParts.put(
                             JSONObject().put(
                                 "functionResponse",
                                 JSONObject()
                                     .put("name", fc.name)
-                                    .put("response", JSONObject().put("result", execOutput.json)),
+                                    .put("response", JSONObject().put("result", resultForModel)),
                             ),
                         )
                     }
-                    if (anyWorkerMutated && mergedWs != null) {
+                    if (anyWorkerRevertedOnVm && mergedWs != null) {
+                        mergedWs.daytonaSandboxId?.takeIf { it.isNotBlank() }?.let { daytonaClient.syncedFileHashes.remove(it) }
+                        mergedWs = mergedWs.copy(vmBacked = false)
+                    }
+                    if ((anyWorkerMutated || anyWorkerRevertedOnVm) && mergedWs != null) {
                         val syncedCp = syncCheckpointsToWorkspace(mergedWs) ?: mergedWs
                         currentWorkspace = syncedCp
                         callbacks.onWorkspaceChanged(syncedCp!!)
@@ -1071,6 +1219,10 @@ class GeminiEngine(
 
                 for (fc in segCalls) {
                     coroutineContext.ensureActive()
+                    if (clarificationEmitted) {
+                        appendSkippedClarificationCalls(listOf(fc))
+                        continue
+                    }
                     if (requiresFreshVmBeforeExecution(fc.name, fc.args)) {
                         flushPendingVmSyncIfNeeded()
                     }
@@ -1186,7 +1338,7 @@ class GeminiEngine(
                                     checkpointStore = checkpointStore,
                                     vmBuildPassed = verificationTracker.vmBuildPassedInRun,
                                     deferVmSync = shouldDeferVmSync,
-                                    onUsage = { usage -> callbacks.onUsage(usage) },
+                                    onUsage = ::recordFinalizedSubUsage,
                                     onWorkspaceUpdate = { nextWs ->
                                         val synced = syncCheckpointsToWorkspace(nextWs) ?: nextWs
                                         currentWorkspace = synced
@@ -1231,7 +1383,9 @@ class GeminiEngine(
                     }
                     coroutineContext.ensureActive()
 
-                    if (execOutput.ok && execOutput.json.optBoolean("vmSyncDeferred", false)) {
+                    if (execOutput.json.optBoolean("vmSyncDeferred", false) ||
+                        execOutput.json.optBoolean("revertedOutOfScopeOnVm", false)
+                    ) {
                         pendingVmSync = true
                     }
 
@@ -1322,12 +1476,17 @@ class GeminiEngine(
                     )
                     callbacks.onToolEvent(trace)
 
+                    val usedCacheHit = preDoom.action == DoomLoopAction.ALLOW && isCacheableRead && readCache.containsKey(cacheKey)
+                    val resultForModel = buildResultJsonWithPendingSyncWarn(
+                        raw = execOutput.json,
+                        isCachedInstance = usedCacheHit,
+                    )
                     responseParts.put(
                         JSONObject().put(
                             "functionResponse",
                             JSONObject()
                                 .put("name", fc.name)
-                                .put("response", JSONObject().put("result", execOutput.json)),
+                                .put("response", JSONObject().put("result", resultForModel)),
                         ),
                     )
                     execOutput.multimodalImages.forEach { img ->
@@ -1344,7 +1503,34 @@ class GeminiEngine(
                 }
             }
 
-            flushPendingVmSyncIfNeeded()
+            val endFlushWarn = flushPendingVmSyncIfNeeded() ?: pendingSyncWarning
+            pendingSyncWarning = null
+            if (!endFlushWarn.isNullOrBlank()) {
+                var attached = false
+                for (i in responseParts.length() - 1 downTo 0) {
+                    val resObj = responseParts.optJSONObject(i)
+                        ?.optJSONObject("functionResponse")
+                        ?.optJSONObject("response")
+                        ?.optJSONObject("result")
+                    if (resObj != null && !resObj.has("vmSyncWarning")) {
+                        val copy = JSONObject(resObj.toString()).put("vmSyncWarning", endFlushWarn)
+                        responseParts.optJSONObject(i)
+                            ?.optJSONObject("functionResponse")
+                            ?.optJSONObject("response")
+                            ?.put("result", copy)
+                        attached = true
+                        break
+                    }
+                }
+                if (!attached) {
+                    responseParts.put(
+                        JSONObject().put(
+                            "text",
+                            "[HARNESS WARNING] Sinkronisasi file tertunda ke Daytona VM gagal: $endFlushWarn. File di VM mungkin belum terbaru.",
+                        ),
+                    )
+                }
+            }
 
             val userToolTurnIdx = workingContents.length()
             workingContents.put(
@@ -1353,6 +1539,13 @@ class GeminiEngine(
                     .put("parts", responseParts),
             )
             toolTurnIndexPairs.add(modelTurnIdx to userToolTurnIdx)
+
+            callbacks.onRoundCommitted(
+                roundIndex = round,
+                roundText = roundTextBuf.toString(),
+                isIntermediate = true,
+                reason = "tools:${result.functionCalls.size}",
+            )
 
             if (hitDoomLoopAbort != null) {
                 break
@@ -1570,6 +1763,31 @@ private fun workerScopesOverlap(a: List<String>, b: List<String>): Boolean {
     }
 }
 
+internal fun addTokenUsage(a: TokenUsage?, b: TokenUsage?): TokenUsage? {
+    if (a == null) return b
+    if (b == null) return a
+    fun sumOpt(x: Int?, y: Int?): Int? = when {
+        x == null -> y
+        y == null -> x
+        else -> x + y
+    }
+    return TokenUsage(
+        promptTokenCount = sumOpt(a.promptTokenCount, b.promptTokenCount),
+        candidatesTokenCount = sumOpt(a.candidatesTokenCount, b.candidatesTokenCount),
+        thoughtsTokenCount = sumOpt(a.thoughtsTokenCount, b.thoughtsTokenCount),
+        totalTokenCount = sumOpt(a.totalTokenCount, b.totalTokenCount),
+    )
+}
+
+internal fun isWorkspaceSnapshotRollback(args: JSONObject): Boolean {
+    val act = if (args.has("action") && !args.isNull("action")) args.optString("action").trim().lowercase() else ""
+    if (act == "rollback") return true
+    if (act.isNotEmpty()) return false
+    val hasCpId = args.has("checkpointId") && !args.isNull("checkpointId") && args.optString("checkpointId").isNotBlank()
+    val hasTarget = args.has("target") && !args.isNull("target") && args.optString("target").isNotBlank()
+    return hasCpId || hasTarget
+}
+
 internal fun isCacheableReadOnlyTool(toolName: String, args: JSONObject): Boolean = when (toolName) {
     "code_locate", "code_outline", "code_read_lines", "code_read_symbol", "code_trace_feature",
     "workspace_list_files", "workspace_search", "workspace_read_file", "workspace_read_files", "workspace_file_outline",
@@ -1577,8 +1795,9 @@ internal fun isCacheableReadOnlyTool(toolName: String, args: JSONObject): Boolea
     "project_memory_read", "workspace_self_review", "workspace_diff" -> true
     "project_memory" -> args.optString("action").trim().lowercase() != "update" && args.optString("note").isBlank()
     "workspace_snapshot" -> {
-        val act = args.optString("action").trim().lowercase()
-        act == "diff" || (act.isBlank() && !args.has("label") && !args.has("checkpointId") && !args.has("target"))
+        val act = if (args.has("action") && !args.isNull("action")) args.optString("action").trim().lowercase() else ""
+        val hasLabel = args.has("label") && !args.isNull("label") && args.optString("label").isNotBlank()
+        act == "diff" || (act.isBlank() && !hasLabel && !isWorkspaceSnapshotRollback(args))
     }
     "workspace_verify_project" -> args.optString("checkType").trim().lowercase() == "static"
     else -> false
@@ -1602,8 +1821,7 @@ private fun requiresFreshVmBeforeExecution(toolName: String, args: JSONObject): 
     toolName == "sandbox_clone_github" -> false
     toolName.startsWith("sandbox_") -> true
     toolName == "workspace_init_project" || toolName == "workspace_rollback" -> true
-    toolName == "workspace_snapshot" -> args.optString("action").trim().lowercase() == "rollback" ||
-        args.has("checkpointId") || args.has("target")
+    toolName == "workspace_snapshot" -> isWorkspaceSnapshotRollback(args)
     toolName == "workspace_verify_project" -> args.optString("checkType", "all").trim().lowercase() != "static"
     toolName == "delegate_subagent" -> args.optString("role").trim().lowercase() in setOf(
         "worker_implementer", "qa_reviewer", "architect_planner",
@@ -1662,8 +1880,7 @@ internal fun isActionAwareMutatingToolCall(
     }
     if (toolName in mutatingTools) return true
     return when (toolName) {
-        "workspace_snapshot" -> args.optString("action").trim().lowercase() == "rollback" ||
-            args.has("checkpointId") || args.has("target")
+        "workspace_snapshot" -> isWorkspaceSnapshotRollback(args)
         "sandbox_sync_vm" -> args.optString("direction", "pull").trim().lowercase() == "pull"
         "sandbox_env" -> args.optString("action", "list").trim().lowercase() in setOf("set", "unset")
         "sandbox_git" -> args.optString("action", "status").trim().lowercase() == "checkout"

@@ -58,11 +58,62 @@ object WorkspaceSelfReviewEngine {
     )
     private val pythonThirdPartyHintRegex = Regex("""^\s*(?:from|import)\s+([A-Za-z_][A-Za-z0-9_]*)""")
     private val pythonStdlibAndLocalSkip = setOf(
-        "os", "sys", "json", "re", "math", "time", "datetime", "pathlib", "typing", "collections",
-        "functools", "itertools", "asyncio", "logging", "uuid", "hashlib", "hmac", "base64",
-        "urllib", "http", "subprocess", "tempfile", "shutil", "glob", "io", "dataclasses", "enum",
-        "abc", "contextlib", "sqlite3", "csv", "random", "string", "copy", "unittest", "pytest",
+        "__future__", "os", "sys", "json", "re", "math", "cmath", "time", "datetime", "calendar", "zoneinfo",
+        "pathlib", "typing", "collections", "functools", "itertools", "operator", "asyncio", "logging",
+        "uuid", "hashlib", "hmac", "secrets", "base64", "binascii", "quopri", "urllib", "http", "email",
+        "mimetypes", "html", "xml", "ipaddress", "socket", "ssl", "select", "selectors", "signal",
+        "socketserver", "wsgiref", "xmlrpc", "webbrowser", "subprocess", "threading", "multiprocessing",
+        "concurrent", "queue", "sched", "contextvars", "tempfile", "shutil", "glob", "fnmatch", "stat",
+        "filecmp", "fileinput", "io", "dataclasses", "enum", "abc", "contextlib", "sqlite3", "csv",
+        "random", "string", "stringprep", "textwrap", "difflib", "unicodedata", "codecs", "struct",
+        "ctypes", "copy", "copyreg", "pickle", "shelve", "marshal", "dbm", "decimal", "fractions",
+        "statistics", "numbers", "array", "bisect", "heapq", "weakref", "types", "pprint", "reprlib",
+        "graphlib", "zlib", "gzip", "bz2", "lzma", "zipfile", "tarfile", "configparser", "tomllib",
+        "netrc", "plistlib", "argparse", "getopt", "shlex", "getpass", "locale", "gettext", "warnings",
+        "inspect", "traceback", "linecache", "gc", "dis", "ast", "token", "tokenize", "importlib",
+        "pkgutil", "modulefinder", "runpy", "sysconfig", "platform", "errno", "atexit", "builtins",
+        "faulthandler", "timeit", "trace", "tracemalloc", "cProfile", "profile", "pstats", "pdb",
+        "doctest", "unittest", "pytest", "venv", "zipapp", "zipimport",
         "app", "src", "routes", "models", "services", "utils", "config", "db", "core", "api",
+    )
+    private val pythonImportToPypiNames = mapOf(
+        "dotenv" to setOf("python_dotenv"),
+        "jwt" to setOf("pyjwt", "python_jose"),
+        "jose" to setOf("python_jose"),
+        "yaml" to setOf("pyyaml"),
+        "pil" to setOf("pillow"),
+        "psycopg2" to setOf("psycopg2", "psycopg2_binary"),
+        "psycopg" to setOf("psycopg", "psycopg_binary"),
+        "bs4" to setOf("beautifulsoup4"),
+        "sklearn" to setOf("scikit_learn"),
+        "skimage" to setOf("scikit_image"),
+        "cv2" to setOf("opencv_python", "opencv_python_headless", "opencv_contrib_python"),
+        "multipart" to setOf("python_multipart"),
+        "dateutil" to setOf("python_dateutil"),
+        "slugify" to setOf("python_slugify"),
+        "magic" to setOf("python_magic", "python_magic_bin"),
+        "docx" to setOf("python_docx"),
+        "pptx" to setOf("python_pptx"),
+        "fitz" to setOf("pymupdf"),
+        "crypto" to setOf("pycryptodome", "pycryptodomex"),
+        "nacl" to setOf("pynacl"),
+        "decouple" to setOf("python_decouple"),
+        "attr" to setOf("attrs"),
+        "websocket" to setOf("websocket_client"),
+        "dns" to setOf("dnspython"),
+        "git" to setOf("gitpython"),
+        "github" to setOf("pygithub"),
+        "telegram" to setOf("python_telegram_bot"),
+        "discord" to setOf("discord_py"),
+        "bson" to setOf("pymongo"),
+        "gridfs" to setOf("pymongo"),
+        "serial" to setOf("pyserial"),
+        "mysqldb" to setOf("mysqlclient"),
+        "starlette" to setOf("fastapi", "starlette"),
+        "werkzeug" to setOf("flask", "werkzeug"),
+        "jinja2" to setOf("fastapi", "flask", "jinja2"),
+        "email_validator" to setOf("email_validator", "pydantic"),
+        "pkg_resources" to setOf("setuptools"),
     )
 
     fun analyze(
@@ -143,6 +194,8 @@ object WorkspaceSelfReviewEngine {
 
         // 3. EmergentPlan.apiContract endpoint presence
         val missingApiRoutes = mutableListOf<String>()
+        val hasUncachedVmFiles = ws.vmTotalFiles > files.size
+        var hasBlockingApiRoutes = false
         val apiContractText = ws.plan?.apiContract.orEmpty()
         if (apiContractText.isNotBlank()) {
             val expectedRoutes = linkedSetOf<String>()
@@ -155,13 +208,37 @@ object WorkspaceSelfReviewEngine {
                 .joinToString("\n") { it.value.content }
             expectedRoutes.forEach { route ->
                 val requiredTokens = routeTokensForLookup(route)
-                if (requiredTokens.isNotEmpty() && requiredTokens.any { tok -> !codeCorpus.contains(tok, ignoreCase = true) }) {
+                if (requiredTokens.isEmpty()) return@forEach
+                val directMatch = requiredTokens.all { tok -> codeCorpus.contains(tok, ignoreCase = true) }
+                val splitRouterMatch = if (!directMatch) {
+                    val stemParts = requiredTokens.first().split('/').filter { it.isNotBlank() }
+                    if (stemParts.size >= 2) {
+                        val prefix = "/" + stemParts.dropLast(1).joinToString("/")
+                        val leaf = "/" + stemParts.last()
+                        val rootPrefix = "/" + stemParts.first()
+                        val tail = "/" + stemParts.drop(1).joinToString("/")
+                        val mountedMatch = (codeCorpus.contains(prefix, ignoreCase = true) && codeCorpus.contains(leaf, ignoreCase = true)) ||
+                            (codeCorpus.contains(rootPrefix, ignoreCase = true) && codeCorpus.contains(tail, ignoreCase = true))
+                        mountedMatch && requiredTokens.drop(1).all { tok -> codeCorpus.contains(tok, ignoreCase = true) }
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+                if (!directMatch && !splitRouterMatch) {
                     missingApiRoutes.add(route)
                 }
             }
             if (missingApiRoutes.isNotEmpty()) {
-                blockers.add("Endpoint pada apiContract belum ditemukan di kode: ${missingApiRoutes.joinToString(", ")}")
-                score -= minOf(25, missingApiRoutes.size * 12)
+                if (hasUncachedVmFiles) {
+                    warnings.add("Endpoint pada apiContract belum terlihat di file lokal (sebagian file repo masih di VM): ${missingApiRoutes.joinToString(", ")}")
+                    score -= minOf(10, missingApiRoutes.size * 3)
+                } else {
+                    hasBlockingApiRoutes = true
+                    blockers.add("Endpoint pada apiContract belum ditemukan di kode: ${missingApiRoutes.joinToString(", ")}")
+                    score -= minOf(25, missingApiRoutes.size * 12)
+                }
             }
         }
 
@@ -194,8 +271,8 @@ object WorkspaceSelfReviewEngine {
                 val deps = mutableSetOf<String>()
                 wf.content.lineSequence().forEach { ln ->
                     val clean = ln.substringBefore('#').trim()
-                    if (clean.isNotEmpty()) {
-                        val pkgName = clean.split(Regex("[=<>!~\\[]"), limit = 2).first().trim().lowercase().replace('-', '_')
+                    if (clean.isNotEmpty() && !clean.startsWith("-")) {
+                        val pkgName = clean.split(Regex("[=<>!~\\[;]"), limit = 2).first().trim().lowercase().replace('-', '_')
                         if (pkgName.isNotEmpty()) deps.add(pkgName)
                     }
                 }
@@ -234,7 +311,11 @@ object WorkspaceSelfReviewEngine {
                     val pm = pythonThirdPartyHintRegex.find(ln) ?: return@forEach
                     val mod = pm.groupValues[1].trim()
                     val modNorm = mod.lowercase()
-                    if (declaredPyForFile != null && !isTest && modNorm !in pythonStdlibAndLocalSkip && modNorm !in pyBaseDirs && modNorm !in declaredPyForFile) {
+                    val isDeclaredPy = declaredPyForFile != null && (
+                        modNorm in declaredPyForFile ||
+                            pythonImportToPypiNames[modNorm].orEmpty().any { it in declaredPyForFile }
+                        )
+                    if (declaredPyForFile != null && !isTest && modNorm !in pythonStdlibAndLocalSkip && modNorm !in pyBaseDirs && !isDeclaredPy) {
                         missingDepsSet.add(mod)
                     }
                     allKnownPaths.filter { it.endsWith(".py", true) && it != path && it.contains(mod, ignoreCase = true) }.forEach { target ->
@@ -267,9 +348,15 @@ object WorkspaceSelfReviewEngine {
         }
 
         val missingPackageDeps = missingDepsSet.sorted()
+        val hasBlockingMissingDeps = missingPackageDeps.isNotEmpty() && !vmBuildPassed
         if (missingPackageDeps.isNotEmpty()) {
-            blockers.add("Paket diimpor tetapi belum terdaftar di package.json/requirements.txt: ${missingPackageDeps.joinToString(", ")}")
-            score -= minOf(30, missingPackageDeps.size * 15)
+            if (vmBuildPassed) {
+                warnings.add("Paket diimpor tetapi belum terdaftar eksplisit di package.json/requirements.txt (terverifikasi lolos compiler VM): ${missingPackageDeps.joinToString(", ")}")
+                score -= minOf(10, missingPackageDeps.size * 3)
+            } else {
+                blockers.add("Paket diimpor tetapi belum terdaftar di package.json/requirements.txt: ${missingPackageDeps.joinToString(", ")}")
+                score -= minOf(30, missingPackageDeps.size * 15)
+            }
         }
 
         // 5. Unwired / orphan module detection under modular folders
@@ -422,7 +509,7 @@ object WorkspaceSelfReviewEngine {
         }
 
         val clampedScore = score.coerceIn(0, 100)
-        val ok = staticOk && missingContractFiles.isEmpty() && missingApiRoutes.isEmpty() && missingPackageDeps.isEmpty() && blockers.isEmpty()
+        val ok = staticOk && missingContractFiles.isEmpty() && !hasBlockingApiRoutes && !hasBlockingMissingDeps && blockers.isEmpty()
         val summary = if (ok) {
             if (unwiredModules.isEmpty()) {
                 "Self-review lolos sempurna (skor $clampedScore/100)"

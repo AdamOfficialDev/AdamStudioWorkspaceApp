@@ -218,8 +218,13 @@ def mask_val(v):
     return v[:2] + '****'
 
 def format_env_val(v):
-    if v == '' or any(ch in v for ch in (' ', '\t', '#', '"', "'", '$', '`')):
-        escaped = v.replace('\\', '\\\\').replace('"', '\\"')
+    if v == '' or any(ch in v for ch in (' ', '\t', '#', '"', "'", '$', '`', '\\', '\n', '\r')):
+        escaped = (
+            v.replace('\\', '\\\\')
+            .replace('"', '\\"')
+            .replace('$', '\\$')
+            .replace('`', '\\`')
+        )
         return f'"{escaped}"'
     return v
 
@@ -498,9 +503,17 @@ case "${'$'}CUR_URL" in
   https://*:*@github.com/*)
     CLEAN_URL="https://github.com/${'$'}{CUR_URL#*@github.com/}"
     git remote set-url ${shellQuote(validRemote)} "${'$'}CLEAN_URL"
+    CUR_URL="${'$'}CLEAN_URL"
     ;;
 esac
-git -c http.extraheader="AUTHORIZATION: basic $authB64" push -u ${shellQuote(validRemote)} $branchExpr 2>&1
+case "${'$'}CUR_URL" in
+  https://github.com/*)
+    git -c http.https://github.com/.extraheader="AUTHORIZATION: basic $authB64" push -u ${shellQuote(validRemote)} $branchExpr 2>&1
+    ;;
+  *)
+    git push -u ${shellQuote(validRemote)} $branchExpr 2>&1
+    ;;
+esac
 """.trimIndent()
             } else {
                 "cd \"$appDir\" && git push -u ${shellQuote(validRemote)} $branchExpr 2>&1"

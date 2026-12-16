@@ -18,6 +18,7 @@ import com.adamstudio.workspace.data.model.TokenUsage
 import com.adamstudio.workspace.data.model.ToolTraceItem
 import com.adamstudio.workspace.data.model.VirtualWorkspace
 import com.adamstudio.workspace.data.remote.GeminiStreamCallbacks
+import com.adamstudio.workspace.data.remote.addTokenUsage
 import com.adamstudio.workspace.domain.ArtifactEngine
 import com.adamstudio.workspace.domain.ContextManagerEngine
 import com.adamstudio.workspace.domain.StudioFormatUtils
@@ -367,6 +368,7 @@ internal fun StudioViewModel.startAssistantGeneration(
             ?: baseConv.workspace?.plan?.takeIf { continueFromMsg != null }
         var latestGrounding: GroundingMetadataInfo? = continueFromMsg?.grounding
         var latestUsage: TokenUsage? = continueFromMsg?.usage
+        var attemptBaseUsage: TokenUsage? = continueFromMsg?.usage
         var latestWs: VirtualWorkspace? = baseConv.workspace
         var latestStatusText = ""
         var resolvedModel = baseConv.model
@@ -779,6 +781,9 @@ internal fun StudioViewModel.startAssistantGeneration(
                 var retryRequested = false
                 synchronized(streamLock) {
                     currentAttemptNum = attemptOffset + attempt
+                    if (attempt > 1) {
+                        attemptBaseUsage = latestUsage
+                    }
                     liveRoundBuf.clear()
                     lastRoundError = null
                     roundStartedAtMs = System.currentTimeMillis()
@@ -907,7 +912,7 @@ internal fun StudioViewModel.startAssistantGeneration(
 
                         override fun onUsage(usage: TokenUsage) {
                             synchronized(streamLock) {
-                                latestUsage = usage
+                                latestUsage = addTokenUsage(attemptBaseUsage, usage)
                                 stateVersion += 1
                             }
                             requestSnapshotEmit(immediate = false)

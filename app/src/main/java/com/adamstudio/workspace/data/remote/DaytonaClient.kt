@@ -72,6 +72,7 @@ class DaytonaClient(
         files: List<Pair<String, String>>,
         deletedPaths: List<String>,
         forceFull: Boolean,
+        partialSync: Boolean = false,
     ): Triple<List<Pair<String, String>>, List<String>, Map<String, String>> {
         val nextHashes = LinkedHashMap<String, String>(files.size)
         val normalizedFiles = ArrayList<Pair<String, String>>(files.size)
@@ -92,7 +93,11 @@ class DaytonaClient(
 
         val prevMap = prev.second
         val changedFiles = normalizedFiles.filter { (clean, _) -> prevMap[clean] != nextHashes[clean] }
-        val removedFiles = prevMap.keys.filter { it !in nextHashes && !isProtectedVmRuntimePath(it) }
+        val removedFiles = if (partialSync) {
+            emptyList()
+        } else {
+            prevMap.keys.filter { it !in nextHashes && !isProtectedVmRuntimePath(it) }
+        }
         val allDeletes = (explicitDeletes + removedFiles).distinct()
         return Triple(changedFiles, allDeletes, nextHashes)
     }
@@ -465,9 +470,10 @@ class DaytonaClient(
         appDir: String = "\$HOME/adam-app",
         projectId: String = "",
         forceFull: Boolean = false,
+        partialSync: Boolean = false,
         apiKey: String,
         apiUrl: String? = null,
-    ): String = syncFilesImpl(sandboxId, toolboxBaseUrl, files, deletedPaths, allowEmpty, appDir, projectId, forceFull, apiKey, apiUrl)
+    ): String = syncFilesImpl(sandboxId, toolboxBaseUrl, files, deletedPaths, allowEmpty, appDir, projectId, forceFull, partialSync, apiKey, apiUrl)
 
     suspend fun getPreviewUrl(sandboxId: String, port: Int = 5173, apiKey: String, apiUrl: String? = null): Pair<String, String?> =
         getPreviewUrlImpl(sandboxId, port, apiKey, apiUrl)

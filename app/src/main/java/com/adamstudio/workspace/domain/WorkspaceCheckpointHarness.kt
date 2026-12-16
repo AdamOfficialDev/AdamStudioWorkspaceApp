@@ -466,8 +466,6 @@ class WorkspaceCheckpointStore {
                 t.equals("green", ignoreCase = true)
             ) {
                 return checkpoints.lastOrNull { it.label.equals(VERIFIED_GREEN_LABEL, ignoreCase = true) }
-                    ?: checkpoints.lastOrNull()
-                    ?: baseline
             }
             if (t.equals("last_checkpoint", ignoreCase = true) ||
                 t.equals("last", ignoreCase = true) ||

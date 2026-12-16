@@ -239,7 +239,12 @@ internal suspend fun GeminiEngine.streamSingleRound(
                     }
 
                     val isBadKey = resp.code == 401 || resp.code == 403 ||
-                        (resp.code == 400 && Regex("api.?key|expired|invalid|quota", RegexOption.IGNORE_CASE).containsMatchIn(parsedMsg))
+                        (
+                            resp.code == 400 && Regex(
+                                """api[_ ]?key[_ ]?(?:invalid|not[_ ]?valid|expired|missing)|invalid[_ ]+api[_ ]?key|quota[_ ]?(?:exceeded|exhausted)""",
+                                RegexOption.IGNORE_CASE,
+                            ).containsMatchIn(parsedMsg)
+                            )
                     if (isBadKey || resp.code == 429 || resp.code in 500..599) {
                         val coolMs = when {
                             isBadKey -> 900_000L

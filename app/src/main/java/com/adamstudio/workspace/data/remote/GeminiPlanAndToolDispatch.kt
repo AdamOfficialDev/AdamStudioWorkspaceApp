@@ -124,7 +124,7 @@ internal fun buildPolyglotVmCheckCommand(
                 appendLine("  if node -e \"const p=JSON.parse(require('fs').readFileSync('package.json','utf8'));process.exit(p.scripts&&p.scripts.build?0:1)\" 2>/dev/null; then npm run build 2>&1 || exit 3; ${buildVmBundleStatsSnippet()}; fi")
             }
             if (runTest) {
-                appendLine("  if node -e \"const p=JSON.parse(require('fs').readFileSync('package.json','utf8'));process.exit(p.scripts&&p.scripts.test?0:1)\" 2>/dev/null; then CI=true npm test -- --watchAll=false --run 2>&1 || CI=true npm test 2>&1 || exit 5; else echo 'NO_TEST_SCRIPT'; fi")
+                appendLine("  TEST_SCRIPT=\"\${'$'}(node -e \"const p=JSON.parse(require('fs').readFileSync('package.json','utf8'));console.log((p.scripts&&p.scripts.test)||'')\" 2>/dev/null)\"; if [ -n \"\${'$'}TEST_SCRIPT\" ]; then case \"\${'$'}TEST_SCRIPT\" in *vitest*) CI=true npm test -- --run 2>&1 || exit 5 ;; *jest*|*react-scripts*) CI=true npm test -- --watchAll=false 2>&1 || exit 5 ;; *) CI=true npm test 2>&1 || exit 5 ;; esac; else echo 'NO_TEST_SCRIPT'; fi")
             }
             appendLine(") || exit ${'$'}?; fi")
         }
@@ -135,10 +135,10 @@ internal fun buildPolyglotVmCheckCommand(
             appendLine("  cd $targetExpr || exit 1")
             appendLine("  PY_BIN=\"\${'$'}([ -x .venv/bin/python ] && echo .venv/bin/python || command -v python3 || command -v python)\"")
             if (runTsc || runLint || runBuild) {
-                appendLine("  if [ -n \"\${'$'}PY_BIN\" ]; then \"\${'$'}PY_BIN\" -m compileall -q . 2>&1 || exit 2; fi")
+                appendLine("  if [ -n \"\${'$'}PY_BIN\" ]; then \"\${'$'}PY_BIN\" -m compileall -q -x '(^|/)(\\.venv|venv|env|node_modules|__pycache__|\\.git)(/|$)' . 2>&1 || exit 2; fi")
             }
             if (runTest) {
-                appendLine("  if [ -x .venv/bin/pytest ] || command -v pytest >/dev/null 2>&1; then ( .venv/bin/pytest -q 2>&1 || pytest -q 2>&1 ) || exit 5; else echo 'NO_PYTEST'; fi")
+                appendLine("  if [ -x .venv/bin/pytest ]; then .venv/bin/pytest -q 2>&1 || exit 5; elif command -v pytest >/dev/null 2>&1; then pytest -q 2>&1 || exit 5; else echo 'NO_PYTEST'; fi")
             }
             appendLine(") || exit ${'$'}?; fi")
         }
@@ -355,6 +355,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
     checkpointStore: WorkspaceCheckpointStore? = null,
     vmBuildPassed: Boolean = false,
     deferVmSync: Boolean = false,
+    isParallelWorker: Boolean = false,
     onUsage: (TokenUsage) -> Unit = {},
     onWorkspaceUpdate: (VirtualWorkspace) -> Unit,
     onClarification: (EmergentClarification) -> Unit,
@@ -543,9 +544,12 @@ internal suspend fun GeminiEngine.executeAgentTool(
         }
 
         "code_trace_feature" -> {
-            val query = args.optString("query")
+            val primaryQuery = if (args.has("query") && !args.isNull("query")) args.optString("query") else ""
+            val query = primaryQuery.ifBlank {
+                if (args.has("featureQuery") && !args.isNull("featureQuery")) args.optString("featureQuery") else ""
+            }
             val entryPath = if (args.has("entryPath") && !args.isNull("entryPath")) args.optString("entryPath") else null
-            val depth = if (args.has("depth")) args.optInt("depth", 2) else 2
+            val depth = if (args.has("depth") && !args.isNull("depth")) args.optInt("depth", 2) else 2
             val includeCode = args.optBoolean("includeCode", true)
             pairRes(
                 traceFeatureUnified(
@@ -725,7 +729,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
                             sym.isNotBlank() -> readSymbolUnified(
                                 rawPath = rawP,
                                 symbolName = sym,
-                                contextLines = if (item.has("contextLines")) item.optInt("contextLines", 6) else 6,
+                                contextLines = if (item.has("contextLines") && !item.isNull("contextLines")) item.optInt("contextLines", 6) else 6,
                                 ws = ws,
                                 attachmentFiles = attachmentFiles,
                                 githubProject = githubProject,
@@ -733,8 +737,8 @@ internal suspend fun GeminiEngine.executeAgentTool(
                             )
                             else -> readLinesUnified(
                                 rawPath = rawP,
-                                startLine = if (item.has("startLine")) item.optInt("startLine") else null,
-                                endLine = if (item.has("endLine")) item.optInt("endLine") else null,
+                                startLine = if (item.has("startLine") && !item.isNull("startLine")) item.optInt("startLine") else null,
+                                endLine = if (item.has("endLine") && !item.isNull("endLine")) item.optInt("endLine") else null,
                                 ws = ws,
                                 attachmentFiles = attachmentFiles,
                                 githubProject = githubProject,
@@ -1042,6 +1046,15 @@ internal suspend fun GeminiEngine.executeAgentTool(
                             .put("deleted", true),
                     )
                 } else {
+                    if (!item.has("content") || item.isNull("content")) {
+                        return AgentToolResult(
+                            false,
+                            JSONObject()
+                                .put("ok", false)
+                                .put("error", "Parameter 'content' wajib diisi untuk menulis '$p' (atau setel delete=true jika ingin menghapus). Tidak ada file yang diubah.")
+                                .put("summary", "content kosong/hilang pada $p"),
+                        )
+                    }
                     val content = item.optString("content")
                     nextWs = WorkspaceEngine.upsertWorkspaceFile(nextWs, p, content)
                     writtenPaths.add(p)
@@ -1128,9 +1141,9 @@ internal suspend fun GeminiEngine.executeAgentTool(
                 val hunks = (0 until patchesArr.length()).mapNotNull { idx ->
                     val h = patchesArr.optJSONObject(idx) ?: return@mapNotNull null
                     WorkspaceToolHelpers.PatchHunk(
-                        startLine = if (h.has("startLine")) h.optInt("startLine") else null,
-                        endLine = if (h.has("endLine")) h.optInt("endLine") else null,
-                        search = if (h.has("search")) h.optString("search") else null,
+                        startLine = if (h.has("startLine") && !h.isNull("startLine")) h.optInt("startLine") else null,
+                        endLine = if (h.has("endLine") && !h.isNull("endLine")) h.optInt("endLine") else null,
+                        search = if (h.has("search") && !h.isNull("search")) h.optString("search") else null,
                         replace = h.optString("replace"),
                     )
                 }
@@ -1138,9 +1151,9 @@ internal suspend fun GeminiEngine.executeAgentTool(
             } else {
                 WorkspaceToolHelpers.applyPatch(
                     original = existing,
-                    startLine = if (args.has("startLine")) args.optInt("startLine") else null,
-                    endLine = if (args.has("endLine")) args.optInt("endLine") else null,
-                    search = if (args.has("search")) args.optString("search") else null,
+                    startLine = if (args.has("startLine") && !args.isNull("startLine")) args.optInt("startLine") else null,
+                    endLine = if (args.has("endLine") && !args.isNull("endLine")) args.optInt("endLine") else null,
+                    search = if (args.has("search") && !args.isNull("search")) args.optString("search") else null,
                     replace = args.optString("replace"),
                 )
             }
@@ -1220,9 +1233,9 @@ internal suspend fun GeminiEngine.executeAgentTool(
                     val hunks = (0 until patchesArr.length()).mapNotNull { idx ->
                         val h = patchesArr.optJSONObject(idx) ?: return@mapNotNull null
                         WorkspaceToolHelpers.PatchHunk(
-                            startLine = if (h.has("startLine")) h.optInt("startLine") else null,
-                            endLine = if (h.has("endLine")) h.optInt("endLine") else null,
-                            search = if (h.has("search")) h.optString("search") else null,
+                            startLine = if (h.has("startLine") && !h.isNull("startLine")) h.optInt("startLine") else null,
+                            endLine = if (h.has("endLine") && !h.isNull("endLine")) h.optInt("endLine") else null,
+                            search = if (h.has("search") && !h.isNull("search")) h.optString("search") else null,
                             replace = h.optString("replace"),
                         )
                     }
@@ -1230,9 +1243,9 @@ internal suspend fun GeminiEngine.executeAgentTool(
                 } else {
                     WorkspaceToolHelpers.applyPatch(
                         original = existing,
-                        startLine = if (item.has("startLine")) item.optInt("startLine") else null,
-                        endLine = if (item.has("endLine")) item.optInt("endLine") else null,
-                        search = if (item.has("search")) item.optString("search") else null,
+                        startLine = if (item.has("startLine") && !item.isNull("startLine")) item.optInt("startLine") else null,
+                        endLine = if (item.has("endLine") && !item.isNull("endLine")) item.optInt("endLine") else null,
+                        search = if (item.has("search") && !item.isNull("search")) item.optString("search") else null,
                         replace = item.optString("replace"),
                     )
                 }
@@ -1495,16 +1508,23 @@ internal suspend fun GeminiEngine.executeAgentTool(
                 reportJson.put("vmBuildOutput", vmBuildOutput)
             }
 
+            val selfReview = WorkspaceSelfReviewEngine.analyze(
+                ws = workingWs,
+                vmBuildPassed = vmBuildRan && buildCheckPassed,
+                allowGradients = allowGradients,
+                forbidGradients = forbidGradients,
+            )
+            val fullyVerified = finalOk && selfReview.ok
             val nextBuildError = if (finalOk) null else combinedIssues.firstOrNull()?.take(450)
             workingWs = workingWs.copy(lastBuildError = nextBuildError)
             workingWs.plan?.let { curPlan ->
-                val updatedTasks = if (finalOk) {
+                val updatedTasks = if (fullyVerified) {
                     curPlan.tasks.map { t -> if (t.status == "in_progress") t.copy(status = "completed") else t }
                 } else {
                     curPlan.tasks
                 }
                 val nextStatus = when {
-                    finalOk && updatedTasks.all { it.status == "completed" } -> "ready"
+                    fullyVerified && updatedTasks.all { it.status == "completed" } -> "ready"
                     else -> "verifying"
                 }
                 val nextPlan = curPlan.copy(
@@ -1518,14 +1538,8 @@ internal suspend fun GeminiEngine.executeAgentTool(
             if (workingWs != ws) {
                 onWorkspaceUpdate(workingWs)
             }
-            val selfReview = WorkspaceSelfReviewEngine.analyze(
-                ws = workingWs,
-                vmBuildPassed = vmBuildRan && buildCheckPassed,
-                allowGradients = allowGradients,
-                forbidGradients = forbidGradients,
-            )
             reportJson.put("selfReview", selfReview.toJson())
-            if (finalOk && selfReview.ok) {
+            if (fullyVerified) {
                 checkpointStore?.saveCheckpoint("verified-green", workingWs, autoCreated = true)
             }
             val warnSuffix = if (warningCount > 0) " ($warningCount catatan kualitas)" else ""
@@ -1686,6 +1700,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
                 checkpointStore = checkpointStore,
                 vmBuildPassed = vmBuildPassed,
                 deferVmSync = deferVmSync,
+                isParallelWorker = isParallelWorker,
                 onWorkspaceUpdate = onWorkspaceUpdate,
                 onUsage = onUsage,
                 onStatus = onStatus,
