@@ -40,6 +40,7 @@ class DaytonaClient(
     internal val toolboxUrlCache = ConcurrentHashMap<String, String>()
     internal val verifiedActiveSandboxAt = ConcurrentHashMap<String, Long>()
     internal val syncedFileHashes = ConcurrentHashMap<String, Pair<String, Map<String, String>>>()
+    internal val lastConfirmedSyncAt = ConcurrentHashMap<String, Pair<String, Long>>()
 
     fun cancelActiveRequests() {
         activeCalls.toList().forEach { call ->
@@ -51,6 +52,7 @@ class DaytonaClient(
         toolboxUrlCache.remove(sandboxId)
         verifiedActiveSandboxAt.remove(sandboxId)
         syncedFileHashes.remove(sandboxId)
+        lastConfirmedSyncAt.remove(sandboxId)
     }
 
     internal fun contentSha256Hex(text: String): String {

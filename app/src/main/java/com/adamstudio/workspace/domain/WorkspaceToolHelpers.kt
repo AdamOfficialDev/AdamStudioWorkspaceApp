@@ -1586,14 +1586,41 @@ object WorkspaceToolHelpers {
         """\bbg-(?:gradient|linear|radial|conic)-[^\n"']*\bvia-(?:[a-z]+(?:-\d+)?|\[[^\]]+\])""",
         RegexOption.IGNORE_CASE,
     )
-    private val cssGradientCallRegex = Regex(
-        """(?:repeating-)?(?:linear|radial|conic)-gradient\s*\(([^()]*|\([^()]*\))*\)""",
+    private val cssGradientStartRegex = Regex(
+        """(?:repeating-)?(?:linear|radial|conic)-gradient\s*\(""",
         RegexOption.IGNORE_CASE,
+    )
+    private val keyframeStartRegex = Regex("""@keyframes\s+[^{]+\{""", RegexOption.IGNORE_CASE)
+    private val layoutKeyframePropRegex = Regex(
+        """(?:^|[;\s{])(?:width|height|top|left|right|bottom|margin(?:-[a-z]+)?|padding(?:-[a-z]+)?)\s*:""",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE),
     )
     private val svgGradientBlockRegex = Regex(
         """<(?:linear|radial)Gradient\b[\s\S]*?</(?:linear|radial)Gradient>""",
         RegexOption.IGNORE_CASE,
     )
+
+    internal fun hasLayoutKeyframeInCss(cssCorpus: String): Boolean {
+        if (!cssCorpus.contains("@keyframes", ignoreCase = true)) return false
+        val len = cssCorpus.length
+        for (m in keyframeStartRegex.findAll(cssCorpus)) {
+            var depth = 1
+            var i = m.range.last + 1
+            val blockStart = i
+            while (i < len && depth > 0) {
+                when (cssCorpus[i]) {
+                    '{' -> depth++
+                    '}' -> depth--
+                }
+                i++
+            }
+            val blockEnd = if (depth == 0) i - 1 else len
+            if (blockEnd > blockStart && layoutKeyframePropRegex.containsMatchIn(cssCorpus.substring(blockStart, blockEnd))) {
+                return true
+            }
+        }
+        return false
+    }
 
     fun isGradientForbiddenByUser(prompt: String): Boolean {
         if (prompt.isBlank()) return false
@@ -1651,37 +1678,54 @@ object WorkspaceToolHelpers {
             val window = content.substring(match.range.first, end)
             !isNeutralTailwindViaScrim(window)
         }
-        cssGradientCallRegex.findAll(content).forEach { match ->
-            val rawCall = match.value
-            val inner = rawCall.substringAfter('(').substringBeforeLast(')')
-            // Split top-level comma arguments (skip commas inside rgb(...) / hsl(...))
-            var depth = 0
+        var searchFrom = 0
+        val contentLen = content.length
+        while (searchFrom < contentLen) {
+            val startMatch = cssGradientStartRegex.find(content, searchFrom) ?: break
+            val openParenEnd = startMatch.range.last + 1
+            var depth = 1
+            var i = openParenEnd
             val args = mutableListOf<String>()
             val cur = StringBuilder()
-            for (ch in inner) {
+            while (i < contentLen && depth > 0) {
+                val ch = content[i]
                 when (ch) {
-                    '(' -> { depth++; cur.append(ch) }
-                    ')' -> { if (depth > 0) depth--; cur.append(ch) }
-                    ',' -> if (depth == 0) {
-                        args.add(cur.toString().trim())
-                        cur.clear()
-                    } else cur.append(ch)
+                    '(' -> {
+                        depth++
+                        cur.append(ch)
+                    }
+                    ')' -> {
+                        depth--
+                        if (depth > 0) cur.append(ch)
+                    }
+                    ',' -> {
+                        if (depth == 1) {
+                            args.add(cur.toString().trim())
+                            cur.clear()
+                        } else {
+                            cur.append(ch)
+                        }
+                    }
                     else -> cur.append(ch)
                 }
+                i++
             }
-            if (cur.isNotBlank()) args.add(cur.toString().trim())
-            val firstLower = args.firstOrNull()?.lowercase().orEmpty()
-            val hasDirectionArg = firstLower.startsWith("to ") ||
-                firstLower.startsWith("in ") ||
-                firstLower.endsWith("deg") ||
-                firstLower.endsWith("rad") ||
-                firstLower.endsWith("turn") ||
-                firstLower.startsWith("at ") ||
-                firstLower.startsWith("circle") ||
-                firstLower.startsWith("ellipse") ||
-                firstLower.startsWith("from ")
-            val stops = if (hasDirectionArg) args.drop(1) else args
-            if (stops.size >= 3 && !stops.all { isAchromaticCssStop(it) }) count += 1
+            if (depth == 0) {
+                if (cur.isNotBlank()) args.add(cur.toString().trim())
+                val firstLower = args.firstOrNull()?.lowercase().orEmpty()
+                val hasDirectionArg = firstLower.startsWith("to ") ||
+                    firstLower.startsWith("in ") ||
+                    firstLower.endsWith("deg") ||
+                    firstLower.endsWith("rad") ||
+                    firstLower.endsWith("turn") ||
+                    firstLower.startsWith("at ") ||
+                    firstLower.startsWith("circle") ||
+                    firstLower.startsWith("ellipse") ||
+                    firstLower.startsWith("from ")
+                val stops = if (hasDirectionArg) args.drop(1) else args
+                if (stops.size >= 3 && !stops.all { isAchromaticCssStop(it) }) count += 1
+            }
+            searchFrom = maxOf(openParenEnd, i)
         }
         svgGradientBlockRegex.findAll(content).forEach { m ->
             val stopCount = Regex("""<stop\b""", RegexOption.IGNORE_CASE).findAll(m.value).count()
@@ -1875,9 +1919,7 @@ object WorkspaceToolHelpers {
             if (!hasCustomScrollbarCss) {
                 warnings.add("Stylesheet proyek belum mendefinisikan custom thin scrollbar (`scrollbar-width: thin` / `::-webkit-scrollbar`) — pastikan panel scroll tidak memakai scrollbar OS default.")
             }
-            val hasLayoutKeyframe = Regex("""@keyframes\s+[^{]+\{[\s\S]*?(?:^|[;\s{])(?:width|height|top|left|right|bottom|margin(?:-[a-z]+)?|padding(?:-[a-z]+)?)\s*:""", setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE))
-                .containsMatchIn(cssCorpus)
-            if (hasLayoutKeyframe) {
+            if (hasLayoutKeyframeInCss(cssCorpus)) {
                 warnings.add("Terdeteksi `@keyframes` menganimasikan properti layout (`width`/`height`/`top`/`left`/`margin`) — ubah ke `transform` & `opacity` agar animasi 60fps bebas jank.")
             }
         }

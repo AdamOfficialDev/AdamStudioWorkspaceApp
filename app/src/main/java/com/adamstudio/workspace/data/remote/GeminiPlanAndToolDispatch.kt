@@ -36,7 +36,7 @@ internal data class AgentToolResult(
 
 internal fun buildVmNpmSyncSnippet(): String = """
 unset NPM_CONFIG_PRODUCTION npm_config_production NPM_CONFIG_OMIT npm_config_omit
-export npm_config_update_notifier=false
+export npm_config_update_notifier=false npm_config_progress=false CI=true
 if [ -f package.json ]; then
   NEW_HASH="$(sha256sum package.json 2>/dev/null | awk '{print $1}')"
   OLD_HASH="$(cat .adam-pkg-hash 2>/dev/null || echo '')"
@@ -49,7 +49,7 @@ if [ -f package.json ]; then
     NEED_INSTALL=1
   fi
   if [ "${'$'}NEED_INSTALL" = "1" ]; then
-    (NODE_ENV=development npm install --include=dev --no-audit --no-fund --prefer-offline >/dev/null 2>&1 || NODE_ENV=development npm install --include=dev --no-audit --no-fund --legacy-peer-deps 2>&1) || exit 1
+    (NODE_ENV=development npm install --include=dev --no-audit --no-fund --no-progress --prefer-offline >/dev/null 2>&1 || NODE_ENV=development npm install --include=dev --no-audit --no-fund --no-progress --legacy-peer-deps 2>&1) || exit 1
     printf '%s' "${'$'}NEW_HASH" > .adam-pkg-hash
   fi
 fi
@@ -82,11 +82,11 @@ internal fun buildPolyglotVmCheckCommand(
     customCmd: String = "",
     okMarker: String = "__ADAM_CHECK_OK__",
 ): String {
-    val pathBootstrap = "export PATH=\"/usr/local/bin:\${'$'}HOME/.local/bin:\${'$'}PATH\"; " +
-        "if ! command -v node >/dev/null 2>&1 && [ -s \"\${'$'}HOME/.nvm/nvm.sh\" ]; then . \"\${'$'}HOME/.nvm/nvm.sh\" >/dev/null 2>&1 || true; fi"
+    val pathBootstrap = "export PATH=\"/usr/local/bin:${'$'}HOME/.local/bin:${'$'}PATH\"; " +
+        "if ! command -v node >/dev/null 2>&1 && [ -s \"${'$'}HOME/.nvm/nvm.sh\" ]; then . \"${'$'}HOME/.nvm/nvm.sh\" >/dev/null 2>&1 || true; fi"
     if (customCmd.isNotBlank()) {
         val cdSuffix = if (!subdirFilter.isNullOrBlank() && subdirFilter != ".") "/$subdirFilter" else ""
-        return "$pathBootstrap\ncd \"\${'$'}HOME/adam-app$cdSuffix\" && { $customCmd; } 2>&1"
+        return "$pathBootstrap\ncd \"${'$'}HOME/adam-app$cdSuffix\" && { $customCmd; } 2>&1"
     }
 
     val runTsc = checkType == "all" || checkType == "typecheck"
@@ -109,7 +109,7 @@ internal fun buildPolyglotVmCheckCommand(
     return buildString {
         appendLine(pathBootstrap)
         effNodeRoots.forEach { rootDir ->
-            val targetExpr = if (rootDir == ".") "\"\${'$'}HOME/adam-app\"" else "\"\${'$'}HOME/adam-app/$rootDir\""
+            val targetExpr = if (rootDir == ".") "\"${'$'}HOME/adam-app\"" else "\"${'$'}HOME/adam-app/$rootDir\""
             appendLine("if [ -f $targetExpr/package.json ]; then (")
             appendLine("  echo \"=== NODE CHECK [$rootDir] ===\"")
             appendLine("  cd $targetExpr || exit 1")
@@ -121,21 +121,25 @@ internal fun buildPolyglotVmCheckCommand(
                 appendLine("  if [ -x ./node_modules/.bin/eslint ] && ls eslint.config.* .eslintrc* >/dev/null 2>&1; then ./node_modules/.bin/eslint . --quiet --format unix 2>&1 || exit 4; elif node -e \"const p=JSON.parse(require('fs').readFileSync('package.json','utf8'));process.exit(p.scripts&&p.scripts.lint?0:1)\" 2>/dev/null; then npm run lint 2>&1 || exit 4; fi")
             }
             if (runBuild) {
-                appendLine("  if node -e \"const p=JSON.parse(require('fs').readFileSync('package.json','utf8'));process.exit(p.scripts&&p.scripts.build?0:1)\" 2>/dev/null; then npm run build 2>&1 || exit 3; ${buildVmBundleStatsSnippet()}; fi")
+                if (runTsc) {
+                    appendLine("  BUILD_TAIL=\"${'$'}(node -e \"const p=JSON.parse(require('fs').readFileSync('package.json','utf8'));const b=(p.scripts&&p.scripts.build)||'';if(!b)process.exit(1);const m=b.match(/^\\\\s*tsc(?:\\\\s+[^&;]+)?\\\\s*&&\\\\s*(.+)${'$'}/);if(m)console.log(m[1]);\" 2>/dev/null)\"; if [ ${'$'}? -eq 0 ]; then if [ -n \"${'$'}BUILD_TAIL\" ]; then PATH=\"./node_modules/.bin:${'$'}PATH\" eval \"${'$'}BUILD_TAIL\" 2>&1 || exit 3; else npm run build 2>&1 || exit 3; fi; ${buildVmBundleStatsSnippet()}; fi")
+                } else {
+                    appendLine("  if node -e \"const p=JSON.parse(require('fs').readFileSync('package.json','utf8'));process.exit(p.scripts&&p.scripts.build?0:1)\" 2>/dev/null; then npm run build 2>&1 || exit 3; ${buildVmBundleStatsSnippet()}; fi")
+                }
             }
             if (runTest) {
-                appendLine("  TEST_SCRIPT=\"\${'$'}(node -e \"const p=JSON.parse(require('fs').readFileSync('package.json','utf8'));console.log((p.scripts&&p.scripts.test)||'')\" 2>/dev/null)\"; if [ -n \"\${'$'}TEST_SCRIPT\" ]; then case \"\${'$'}TEST_SCRIPT\" in *vitest*) CI=true npm test -- --run 2>&1 || exit 5 ;; *jest*|*react-scripts*) CI=true npm test -- --watchAll=false 2>&1 || exit 5 ;; *) CI=true npm test 2>&1 || exit 5 ;; esac; else echo 'NO_TEST_SCRIPT'; fi")
+                appendLine("  TEST_SCRIPT=\"${'$'}(node -e \"const p=JSON.parse(require('fs').readFileSync('package.json','utf8'));console.log((p.scripts&&p.scripts.test)||'')\" 2>/dev/null)\"; if [ -n \"${'$'}TEST_SCRIPT\" ]; then case \"${'$'}TEST_SCRIPT\" in *vitest*) CI=true npm test -- --run 2>&1 || exit 5 ;; *jest*|*react-scripts*) CI=true npm test -- --watchAll=false 2>&1 || exit 5 ;; *) CI=true npm test 2>&1 || exit 5 ;; esac; else echo 'NO_TEST_SCRIPT'; fi")
             }
             appendLine(") || exit ${'$'}?; fi")
         }
         effPyRoots.forEach { pyDir ->
-            val targetExpr = if (pyDir == ".") "\"\${'$'}HOME/adam-app\"" else "\"\${'$'}HOME/adam-app/$pyDir\""
+            val targetExpr = if (pyDir == ".") "\"${'$'}HOME/adam-app\"" else "\"${'$'}HOME/adam-app/$pyDir\""
             appendLine("if [ -f $targetExpr/requirements.txt ] || [ -f $targetExpr/pyproject.toml ]; then (")
             appendLine("  echo \"=== PYTHON CHECK [$pyDir] ===\"")
             appendLine("  cd $targetExpr || exit 1")
-            appendLine("  PY_BIN=\"\${'$'}([ -x .venv/bin/python ] && echo .venv/bin/python || command -v python3 || command -v python)\"")
+            appendLine("  PY_BIN=\"${'$'}([ -x .venv/bin/python ] && echo .venv/bin/python || command -v python3 || command -v python)\"")
             if (runTsc || runLint || runBuild) {
-                appendLine("  if [ -n \"\${'$'}PY_BIN\" ]; then \"\${'$'}PY_BIN\" -m compileall -q -x '(^|/)(\\.venv|venv|env|node_modules|__pycache__|\\.git)(/|$)' . 2>&1 || exit 2; fi")
+                appendLine("  if [ -n \"${'$'}PY_BIN\" ]; then \"${'$'}PY_BIN\" -m compileall -q -x '(^|/)(\\.venv|venv|env|node_modules|__pycache__|\\.git)(/|$)' . 2>&1 || exit 2; fi")
             }
             if (runTest) {
                 appendLine("  if [ -x .venv/bin/pytest ]; then .venv/bin/pytest -q 2>&1 || exit 5; elif command -v pytest >/dev/null 2>&1; then pytest -q 2>&1 || exit 5; else echo 'NO_PYTEST'; fi")
@@ -1527,6 +1531,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
                 vmBuildPassed = vmBuildRan && buildCheckPassed,
                 allowGradients = allowGradients,
                 forbidGradients = forbidGradients,
+                precomputedStaticVerify = staticOk to reportMap,
             )
             val fullyVerified = finalOk && selfReview.ok
             val nextBuildError = if (finalOk) null else combinedIssues.firstOrNull()?.take(450)

@@ -121,6 +121,7 @@ object WorkspaceSelfReviewEngine {
         vmBuildPassed: Boolean = false,
         allowGradients: Boolean = true,
         forbidGradients: Boolean = false,
+        precomputedStaticVerify: Pair<Boolean, Map<String, Any>>? = null,
     ): SelfReviewReport {
         val files = ws.files
         if (files.isEmpty()) {
@@ -145,7 +146,7 @@ object WorkspaceSelfReviewEngine {
         val suggestions = mutableListOf<String>()
 
         // 1. Static verifier check
-        val (rawStaticOk, staticMap) = WorkspaceToolHelpers.verifyWorkspaceProject(
+        val (rawStaticOk, staticMap) = precomputedStaticVerify ?: WorkspaceToolHelpers.verifyWorkspaceProject(
             files = files,
             extraKnownPaths = ws.vmFileTree,
             allowGradients = allowGradients,
@@ -457,9 +458,7 @@ object WorkspaceSelfReviewEngine {
                 suggestions.add("Tambahkan aturan custom thin scrollbar (`scrollbar-width: thin` & `::-webkit-scrollbar`) di CSS agar panel scroll tampil rapi dan menyatu dengan tema.")
                 score -= 2
             }
-            val hasLayoutKeyframe = Regex("""@keyframes\s+[^{]+\{[\s\S]*?(?:^|[;\s{])(?:width|height|top|left|right|bottom|margin(?:-[a-z]+)?|padding(?:-[a-z]+)?)\s*:""", setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE))
-                .containsMatchIn(cssCorpus)
-            if (hasLayoutKeyframe) {
+            if (WorkspaceToolHelpers.hasLayoutKeyframeInCss(cssCorpus)) {
                 suggestions.add("Terdeteksi `@keyframes` yang menganimasikan properti layout (`width`/`height`/`top`/`left`/`margin`) — ganti ke `transform` & `opacity` agar animasi tetap 60fps tanpa layout thrashing.")
                 score -= 2
             }

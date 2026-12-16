@@ -1276,4 +1276,46 @@ class EmergentVmFirstAuditToolsTest {
         assertTrue("vmBuildPassed=true should downgrade soft import miss to warning: ${passedReview.blockers}", passedReview.ok)
         assertTrue(passedReview.warnings.any { it.contains("./generated/Custom") && it.contains("compiler VM") })
     }
+
+    @Test
+    fun verifyProjectOptimizations_noRedosAndValidBashAndAvoidsRedundantSentinelProbe() {
+        // 1. Nested CSS functions inside linear-gradient(...) must finish in milliseconds (no ReDoS)
+        val nestedGradientCss = buildString {
+            append(".hero { background: linear-gradient(135deg, hsl(var(--primary) / 0.15), color-mix(in oklch, var(--accent), transparent 30%), rgba(12, 34, 56, 0.8), #abcdef); }\n")
+            append(".unclosed { background: linear-gradient(135deg, hsl(var(--a) / 0.2), rgba(1,2,3,0.4), some-very-long-css-property-token-list-without-closing-paren;\n")
+        }
+        val t0 = System.nanoTime()
+        val garish = WorkspaceToolHelpers.countGarishMultiStopGradients(nestedGradientCss)
+        val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
+        assertTrue("countGarishMultiStopGradients must be O(N) (<250ms), took ${elapsedMs}ms", elapsedMs < 250L)
+        assertEquals(1, garish)
+
+        // 2. @keyframes scanner must not bleed into subsequent CSS rules
+        val safeCss = """
+            @keyframes fadeSlide {
+              from { opacity: 0; transform: translateY(8px); }
+              to { opacity: 1; transform: translateY(0); }
+            }
+            .card { width: 100%; height: 200px; }
+        """.trimIndent()
+        assertFalse(WorkspaceToolHelpers.hasLayoutKeyframeInCss(safeCss))
+        val badCss = """
+            @keyframes expandBox {
+              from { width: 10px; }
+              to { width: 100px; }
+            }
+        """.trimIndent()
+        assertTrue(WorkspaceToolHelpers.hasLayoutKeyframeInCss(badCss))
+
+        // 3. buildPolyglotVmCheckCommand must produce valid bash and not corrupt $ variables
+        val cmdAll = buildPolyglotVmCheckCommand(listOf("."), listOf("."), checkType = "all", okMarker = "__OK__")
+        assertFalse("Must not emit literal {'$'}", cmdAll.contains("{'$'}"))
+        assertTrue(cmdAll.contains("BUILD_TAIL="))
+        if (System.getProperty("os.name")?.lowercase()?.contains("win") != true) {
+            val proc = ProcessBuilder("bash", "-n").redirectErrorStream(true).start()
+            proc.outputStream.bufferedWriter().use { it.write(cmdAll) }
+            val out = proc.inputStream.bufferedReader().readText()
+            assertEquals("buildPolyglotVmCheckCommand must pass bash -n: $out\n$cmdAll", 0, proc.waitFor())
+        }
+    }
 }

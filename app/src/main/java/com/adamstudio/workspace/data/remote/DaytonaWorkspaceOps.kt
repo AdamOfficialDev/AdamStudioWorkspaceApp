@@ -212,6 +212,7 @@ internal suspend fun DaytonaClient.syncFilesWithOutcomeImpl(
     fun commitSyncedHashes(hashes: Map<String, String>, deleted: List<String>) {
         if (!partialSync) {
             syncedFileHashes[sandboxId] = projectId to hashes
+            lastConfirmedSyncAt[sandboxId] = projectId to System.currentTimeMillis()
             return
         }
         val existing = syncedFileHashes[sandboxId]
@@ -221,6 +222,7 @@ internal suspend fun DaytonaClient.syncFilesWithOutcomeImpl(
             deleted.forEach { merged.remove(it) }
             val effectivePid = projectId.ifBlank { existing.first }
             syncedFileHashes[sandboxId] = effectivePid to merged
+            lastConfirmedSyncAt[sandboxId] = effectivePid to System.currentTimeMillis()
         }
     }
 
@@ -254,7 +256,11 @@ internal suspend fun DaytonaClient.syncFilesWithOutcomeImpl(
         partialSync = partialSync,
     )
 
-    val sentinels = if (!partialSync && !forceFull && !warmedFromVm && nextHashes.isNotEmpty()) {
+    val confirmedRecently = lastConfirmedSyncAt[sandboxId]?.let { (pid, ts) ->
+        (projectId.isBlank() || pid == projectId) && (System.currentTimeMillis() - ts < 5_000L)
+    } == true
+
+    val sentinels = if (!partialSync && !forceFull && !warmedFromVm && !confirmedRecently && nextHashes.isNotEmpty()) {
         pickVmSyncSentinels(nextHashes.keys)
     } else {
         emptyList()
@@ -291,6 +297,7 @@ internal suspend fun DaytonaClient.syncFilesWithOutcomeImpl(
         }
         if (probeRes == null || probeRes.output.contains("__ADAM_VM_MISSING__")) {
             syncedFileHashes.remove(sandboxId)
+            lastConfirmedSyncAt.remove(sandboxId)
             val fullPlan = computeDeltaSyncPlan(
                 sandboxId = sandboxId,
                 projectId = projectId,
