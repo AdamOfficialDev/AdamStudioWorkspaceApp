@@ -17,7 +17,8 @@ internal suspend fun DaytonaClient.capturePreviewScreenshotsImpl(
     scrollPercent: Int? = null,
     captureScope: String = "auto",
     actions: List<DaytonaScreenshotAction> = emptyList(),
-    allowGradients: Boolean = false,
+    allowGradients: Boolean = true,
+    allowMultiStopGradients: Boolean = false,
     apiKey: String,
     apiUrl: String? = null,
 ): DaytonaScreenshotResult {
@@ -136,6 +137,7 @@ echo "__HOST_MODE__=${'$'}HOST_MODE"
             scrollPercent = cleanScrollPct,
             actionsJson = actionsJson,
             allowGradients = allowGradients,
+            allowMultiStopGradients = allowMultiStopGradients,
         )
 
         val runnerB64 = toB64(runnerJs)
@@ -238,6 +240,9 @@ echo "__HOST_MODE__=${'$'}HOST_MODE"
                 smallTapTargetCount = obj.optInt("smallTapTargetCount", 0),
                 overlapIssueCount = obj.optInt("overlapIssueCount", 0),
                 gradientCount = obj.optInt("gradientCount", 0),
+                garishGradientCount = obj.optInt("garishGradientCount", 0),
+                stuckHiddenCount = obj.optInt("stuckHiddenCount", 0),
+                themeProbeNote = obj.optString("themeProbeNote", "").takeIf { it.isNotBlank() },
             )
         }
 
@@ -274,11 +279,13 @@ internal fun buildSmartScreenshotRunnerJs(
     scrollPercent: Int?,
     actionsJson: String,
     allowGradients: Boolean = false,
+    allowMultiStopGradients: Boolean = false,
 ): String {
     val selectorLiteral = if (selector != null) JSONObject.quote(selector) else "null"
     val textTargetLiteral = if (textTarget != null) JSONObject.quote(textTarget) else "null"
     val scrollPctLiteral = scrollPercent?.toString() ?: "null"
     val allowGradientsLiteral = if (allowGradients) "true" else "false"
+    val allowMultiStopLiteral = if (allowMultiStopGradients) "true" else "false"
     return """
 const fs = require('fs');
 const path = require('path');
@@ -316,6 +323,7 @@ $JS_ACQUIRE_WARM_BROWSER
   const targetText = $textTargetLiteral;
   const targetScrollPct = $scrollPctLiteral;
   const allowGradients = $allowGradientsLiteral;
+  const allowMultiStopGradients = $allowMultiStopLiteral;
   const actions = $actionsJson;
   const specMap = {
     desktop: { width: 1440, height: 900, isMobile: false, hasTouch: false, deviceScaleFactor: 1 },
@@ -656,6 +664,63 @@ $JS_ACQUIRE_WARM_BROWSER
         }
       }
 
+      let themeProbeNote = '';
+      if (vpName === 'desktop' && actions.length === 0 && !targetSelector && !targetText && targetScrollPct === null) {
+        try {
+          const themeBefore = await page.evaluate(() => {
+            const btns = Array.from(document.querySelectorAll('button, [role="switch"]'));
+            for (const b of btns) {
+              const st = window.getComputedStyle(b);
+              if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) continue;
+              const r = b.getBoundingClientRect();
+              if (r.width < 16 || r.height < 16 || r.top > window.innerHeight) continue;
+              const lbl = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.innerText || '')).toLowerCase();
+              if (/(hapus|delete|logout|keluar|submit|kirim|save|simpan)/i.test(lbl)) continue;
+              if (/(tema|theme|dark|light|gelap|terang|night|sun|moon)/i.test(lbl)) {
+                b.setAttribute('data-adam-theme-probe', '1');
+                return {
+                  found: true,
+                  cls: document.documentElement.className || '',
+                  dataTheme: document.documentElement.getAttribute('data-theme') || '',
+                  bg: window.getComputedStyle(document.body).backgroundColor || '',
+                };
+              }
+            }
+            return { found: false };
+          });
+          if (themeBefore && themeBefore.found) {
+            const errBeforeTheme = pageErrors.length + consoleErrors.length;
+            const themeLoc = page.locator('[data-adam-theme-probe="1"]').first();
+            await themeLoc.click({ timeout: 2000 });
+            await page.waitForTimeout(240);
+            const themeAfter = await page.evaluate(() => ({
+              cls: document.documentElement.className || '',
+              dataTheme: document.documentElement.getAttribute('data-theme') || '',
+              bg: window.getComputedStyle(document.body).backgroundColor || '',
+            }));
+            await themeLoc.click({ timeout: 2000 }).catch(() => {});
+            await page.waitForTimeout(180);
+            await page.evaluate(() => {
+              document.querySelectorAll('[data-adam-theme-probe]').forEach((n) => n.removeAttribute('data-adam-theme-probe'));
+            }).catch(() => {});
+            const errDeltaTheme = (pageErrors.length + consoleErrors.length) - errBeforeTheme;
+            const changed = themeAfter.cls !== themeBefore.cls ||
+              themeAfter.dataTheme !== themeBefore.dataTheme ||
+              themeAfter.bg !== themeBefore.bg;
+            if (errDeltaTheme > 0) {
+              themeProbeNote = 'Theme toggle memicu ' + errDeltaTheme + ' error';
+            } else if (changed) {
+              themeProbeNote = 'Theme toggle OK (light/dark berubah mulus)';
+            } else {
+              themeProbeNote = 'Theme toggle terdeteksi tetapi tidak mengubah class/background';
+            }
+            interactiveProbeNote = interactiveProbeNote ? (interactiveProbeNote + '; ' + themeProbeNote) : themeProbeNote;
+          }
+        } catch {
+          themeProbeNote = '';
+        }
+      }
+
       const metrics = await page.evaluate((allowGradients) => {
         const docEl = document.documentElement;
         const body = document.body;
@@ -694,7 +759,7 @@ $JS_ACQUIRE_WARM_BROWSER
             if (el.tagName === 'A' && el.closest('p')) continue;
             const r = el.getBoundingClientRect();
             if (r.width <= 0 || r.height <= 0) continue;
-            if (r.width < 36 || r.height < 36) {
+            if (r.width < 44 || r.height < 44) {
               smallTapTargetCount += 1;
             }
           }
@@ -811,12 +876,28 @@ $JS_ACQUIRE_WARM_BROWSER
         const lcpMs = Number(window.__adamLcpMs || 0);
         const longTaskCount = Number(window.__adamLongTaskCount || 0);
         const maxLongTaskMs = Number(window.__adamMaxLongTaskMs || 0);
+        let stuckHiddenCount = 0;
+        try {
+          const revealCandidates = Array.from(document.querySelectorAll('main section, section, article, main h1, main h2, main h3, [data-section], [data-reveal], [data-animate]')).slice(0, 120);
+          for (const el of revealCandidates) {
+            if (el.getAttribute('aria-hidden') === 'true' || (typeof el.className === 'string' && el.className.includes('sr-only'))) continue;
+            const st = window.getComputedStyle(el);
+            if (st.display === 'none') continue;
+            const r = el.getBoundingClientRect();
+            if (r.width < 40 || r.height < 16) continue;
+            if (r.bottom <= 24 || r.top >= window.innerHeight - 24) continue;
+            if (st.visibility === 'hidden' || Number(st.opacity) < 0.08) {
+              stuckHiddenCount += 1;
+            }
+          }
+        } catch {}
+
         $JS_DOM_CONTRAST_AND_PLACEHOLDER
         const wcag = auditWcagAndPlaceholders();
         const domAuditWarnings = [];
         if (brokenImgUrls.length > 0) domAuditWarnings.push(brokenImgUrls.length + ' gambar rusak/gagal dimuat');
         if (distortedImageCount > 0) domAuditWarnings.push(distortedImageCount + ' gambar terdistorsi/gepeng tanpa object-fit: cover');
-        if (smallTapTargetCount > 0) domAuditWarnings.push(smallTapTargetCount + ' tombol/kontrol mobile < 36px (rawan salah sentuh)');
+        if (smallTapTargetCount > 0) domAuditWarnings.push(smallTapTargetCount + ' tombol/kontrol mobile < 44px (rawan salah sentuh)');
         if (overlapIssueCount > 0) domAuditWarnings.push(overlapIssueCount + ' elemen interaktif/heading saling menumpuk (overlap > 25%)');
         if (emptySvgCount > 0) domAuditWarnings.push(emptySvgCount + ' SVG kosong/0px');
         if (clippedDetails.length > 0) domAuditWarnings.push('Teks terpotong pada ' + clippedDetails.join(', '));
@@ -828,10 +909,12 @@ $JS_ACQUIRE_WARM_BROWSER
         if (missingLabelCount > 0) domAuditWarnings.push(missingLabelCount + ' input form tanpa label A11y');
         if (wcag.wcagContrastIssueCount > 0) domAuditWarnings.push(wcag.wcagContrastIssueCount + ' teks kontras WCAG rendah (' + wcag.wcagContrastDetails.join(', ') + ')');
         if (wcag.placeholderTextCount > 0) domAuditWarnings.push(wcag.placeholderTextCount + ' teks placeholder (Lorem/Insert)');
+        if (stuckHiddenCount > 0) domAuditWarnings.push(stuckHiddenCount + ' elemen terlihat masih tersembunyi (opacity: 0 / hidden) — periksa scroll-reveal/IntersectionObserver');
         const totalRawHtmlControls = (wcag.rawSelectCount || 0) + (wcag.rawNativeControlCount || 0);
         const reportedGradientCount = allowGradients ? 0 : (wcag.gradientCount || 0);
+        const rawGarishGradientCount = wcag.garishGradientCount || 0;
         if (totalRawHtmlControls > 0) domAuditWarnings.push(totalRawHtmlControls + ' komponen UI HTML bawaan browser terdeteksi — ganti ke custom component atau UI library');
-        if (reportedGradientCount > 0) domAuditWarnings.push(reportedGradientCount + ' elemen memakai warna gradasi — ganti ke warna solid modern');
+        if (reportedGradientCount > 0) domAuditWarnings.push(reportedGradientCount + ' elemen memakai warna gradasi — ganti ke warna solid modern sesuai arahan user');
         if (wcag.hasCustomScrollbar === false) domAuditWarnings.push('Scrollbar OS default terdeteksi — tambahkan custom thin scrollbar di CSS');
         if (domNodeCount > 2200) domAuditWarnings.push('DOM terlalu padat (' + domNodeCount + ' node) — pertimbangkan paginasi/content-visibility: auto');
         if (loadTimeMs > 3500) domAuditWarnings.push('Waktu muat lambat (' + loadTimeMs + 'ms) — periksa bundle/lazy-load');
@@ -865,10 +948,18 @@ $JS_ACQUIRE_WARM_BROWSER
           placeholderTextCount: wcag.placeholderTextCount,
           rawHtmlControlCount: totalRawHtmlControls,
           gradientCount: reportedGradientCount,
+          garishGradientCount: rawGarishGradientCount,
+          stuckHiddenCount,
           hasCustomScrollbar: wcag.hasCustomScrollbar !== false,
           domAuditWarnings,
         };
       }, allowGradients);
+
+      const reportedGarishGradientCount = allowMultiStopGradients ? 0 : (metrics.garishGradientCount || 0);
+      metrics.garishGradientCount = reportedGarishGradientCount;
+      if (reportedGarishGradientCount > 0) {
+        metrics.domAuditWarnings.push(reportedGarishGradientCount + ' elemen memakai gradasi ramai >=3 warna — batasi maksimal 2 warna harmonis antara light & dark mode');
+      }
 
       let captureMode = 'viewport';
       let buf;
@@ -944,8 +1035,11 @@ $JS_ACQUIRE_WARM_BROWSER
         placeholderTextCount: metrics.placeholderTextCount,
         rawHtmlControlCount: metrics.rawHtmlControlCount,
         gradientCount: metrics.gradientCount,
+        garishGradientCount: metrics.garishGradientCount,
+        stuckHiddenCount: metrics.stuckHiddenCount,
         hasCustomScrollbar: metrics.hasCustomScrollbar,
         interactiveProbeNote,
+        themeProbeNote: themeProbeNote || null,
         domAuditWarnings: metrics.domAuditWarnings,
       });
       await context.close();

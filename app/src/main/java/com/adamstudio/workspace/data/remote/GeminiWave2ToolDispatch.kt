@@ -2,6 +2,7 @@ package com.adamstudio.workspace.data.remote
 
 import com.adamstudio.workspace.data.model.AppSettings
 import com.adamstudio.workspace.data.model.GitHubProjectContext
+import com.adamstudio.workspace.data.model.ModelCatalog
 import com.adamstudio.workspace.data.model.TokenUsage
 import com.adamstudio.workspace.data.model.VirtualWorkspace
 import com.adamstudio.workspace.domain.ProjectMemoryEngine
@@ -210,16 +211,21 @@ internal suspend fun GeminiEngine.executeWave2HarnessTool(
         "project_memory_update" -> handleMemoryUpdate()
 
         "workspace_self_review" -> {
+            val forbidGradients = com.adamstudio.workspace.domain.WorkspaceToolHelpers.isGradientForbiddenByUser(latestUserPrompt)
+            val allowMultiStop = !forbidGradients &&
+                com.adamstudio.workspace.domain.WorkspaceToolHelpers.isGradientRequestedByUser(latestUserPrompt)
             val report = WorkspaceSelfReviewEngine.analyze(
                 ws = ws,
                 vmBuildPassed = vmBuildPassed,
-                allowGradients = com.adamstudio.workspace.domain.WorkspaceToolHelpers.isGradientRequestedByUser(latestUserPrompt),
+                allowGradients = !forbidGradients || allowMultiStop,
+                forbidGradients = forbidGradients,
             )
             AgentToolResult(report.ok, report.toJson())
         }
 
         "generate_web_asset" -> {
-            val allowGradients = com.adamstudio.workspace.domain.WorkspaceToolHelpers.isGradientRequestedByUser(latestUserPrompt)
+            val forbidGradients = com.adamstudio.workspace.domain.WorkspaceToolHelpers.isGradientForbiddenByUser(latestUserPrompt)
+            val allowGradients = !forbidGradients
             val kind = args.optString("kind", "illustration").trim().lowercase().ifBlank { "illustration" }
             val prompt = args.optString("prompt", "").trim().ifBlank { latestUserPrompt.take(120) }
             val title = args.optString("title", ws.plan?.title.orEmpty()).trim()
@@ -241,11 +247,7 @@ internal suspend fun GeminiEngine.executeWave2HarnessTool(
                     aspectRatio = aspectRatio,
                     rawApiKeys = settings.apiKey,
                     geminiBaseUrl = settings.geminiBaseUrl,
-                    preferredImageModel = if (settings.enableTieredModelRouting && settings.tieredFastModel.isNotBlank()) {
-                        settings.tieredFastModel
-                    } else {
-                        preferredModel
-                    },
+                    preferredImageModel = ModelCatalog.DEFAULT_IMAGE_MODEL_ID,
                 )
                 if (rasterRes.isSuccess) {
                     val (mime, b64) = rasterRes.getOrThrow()

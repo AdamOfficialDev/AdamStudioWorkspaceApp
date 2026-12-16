@@ -461,10 +461,10 @@ class ScaffoldingHarnessUpgradeTest {
             apiKey = "dt_mock_test",
         )
         assertTrue("Expected Daytona initTemplateInSandbox to succeed: ${res.message}", res.ok)
-        val scaffoldCmd = capturedCommands.firstOrNull { it.contains("create-vite@5.5.5") }.orEmpty()
+        val scaffoldCmd = capturedCommands.firstOrNull { it.contains("create-vite@6") }.orEmpty()
         assertTrue("Expected create-vite command to be captured", scaffoldCmd.isNotBlank())
         assertTrue("Expected STAGE_NAME relative target inside STAGE_PARENT", scaffoldCmd.contains("STAGE_NAME=\"adam-stage-"))
-        assertTrue("Expected create-vite invoked with relative \"\$STAGE_NAME\"", scaffoldCmd.contains("create-vite@5.5.5 \"\$STAGE_NAME\""))
+        assertTrue("Expected create-vite invoked with relative \"\$STAGE_NAME\"", scaffoldCmd.contains("create-vite@6 \"\$STAGE_NAME\""))
         assertFalse("Must not use GNU-only cp -rn flag", scaffoldCmd.contains("cp -rn"))
         assertTrue("Expected portable Node CommonJS no-clobber copy", scaffoldCmd.contains("node --input-type=commonjs"))
     }

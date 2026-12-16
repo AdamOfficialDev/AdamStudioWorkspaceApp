@@ -298,9 +298,13 @@ internal suspend fun GeminiEngine.generateRasterImageImpl(
     val keys = StudioFormatUtils.parseUniqueApiKeys(rawApiKeys)
     if (keys.isEmpty()) return@withContext Result.failure(IllegalStateException("API Key belum diisi."))
     val baseUrl = StudioFormatUtils.normalizeGeminiBaseUrl(geminiBaseUrl)
-    val imageModels = listOf(
-        ModelCatalog.normalizeModelIdInput(preferredImageModel).ifBlank { ModelCatalog.DEFAULT_MODEL_ID },
-    )
+    val normalizedPreferred = ModelCatalog.normalizeModelIdInput(preferredImageModel)
+    val isExplicitImageModel = normalizedPreferred.contains("image", ignoreCase = true) ||
+        normalizedPreferred.contains("imagen", ignoreCase = true)
+    val imageModels = buildList {
+        if (isExplicitImageModel) add(normalizedPreferred)
+        addAll(ModelCatalog.IMAGE_CAPABLE_FALLBACK_MODELS)
+    }.distinct()
     var lastErr = "Model generator gambar tidak tersedia."
     for (m in imageModels) {
         val candidates = keyPoolManager.buildOrderedCandidates(keys, targetModel = m)

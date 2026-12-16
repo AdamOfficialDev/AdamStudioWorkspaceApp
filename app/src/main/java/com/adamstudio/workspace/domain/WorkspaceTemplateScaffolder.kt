@@ -39,9 +39,9 @@ internal fun initProjectTemplateImpl(
                 .put(
                     "devDependencies",
                     org.json.JSONObject()
-                        .put("@types/node", "^22.9.0")
-                        .put("typescript", "^5.6.3")
-                        .put("vite", "^5.4.14"),
+                        .put("@types/node", "^22.10.0")
+                        .put("typescript", "^5.7.2")
+                        .put("vite", "^6.2.0"),
                 )
             if (extraDependencies.isNotEmpty()) {
                 val deps = org.json.JSONObject()
@@ -67,10 +67,10 @@ export default defineConfig({
 """
             templateFiles["tsconfig.json"] = """{
   "compilerOptions": {
-    "target": "ES2020",
+    "target": "ES2022",
     "useDefineForClassFields": true,
     "module": "ESNext",
-    "lib": ["ES2020", "DOM", "DOM.Iterable"],
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "skipLibCheck": true,
     "moduleResolution": "bundler",
     "allowImportingTsExtensions": true,
@@ -93,7 +93,7 @@ export default defineConfig({
     <meta name="description" content="$title — pengalaman web modern yang cepat, responsif, dan terstruktur." />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
     <title>$title</title>
   </head>
   <body>
@@ -140,13 +140,12 @@ if (app) {
                 .put(
                     "devDependencies",
                     org.json.JSONObject()
-                        .put("@types/node", "^22.9.0")
+                        .put("@tailwindcss/postcss", "^4.1.0")
+                        .put("@types/node", "^22.10.0")
                         .put("@types/react", "^19.0.0")
                         .put("@types/react-dom", "^19.0.0")
-                        .put("autoprefixer", "^10.4.20")
-                        .put("postcss", "^8.4.49")
-                        .put("tailwindcss", "^3.4.15")
-                        .put("typescript", "^5.6.3"),
+                        .put("tailwindcss", "^4.1.0")
+                        .put("typescript", "^5.7.2"),
                 )
             templateFiles["package.json"] = pkg.toString(2) + "\n"
             templateFiles["next.config.mjs"] = """/** @type {import('next').NextConfig} */
@@ -157,11 +156,11 @@ export default nextConfig;
 """
             templateFiles["tsconfig.json"] = """{
   "compilerOptions": {
-    "target": "ES2017",
+    "target": "ES2022",
     "lib": ["dom", "dom.iterable", "esnext"],
     "allowJs": true,
     "skipLibCheck": true,
-    "strict": false,
+    "strict": true,
     "noEmit": true,
     "esModuleInterop": true,
     "module": "esnext",
@@ -177,62 +176,17 @@ export default nextConfig;
   "exclude": ["node_modules"]
 }
 """
-            templateFiles["tailwind.config.ts"] = """import type { Config } from 'tailwindcss';
-
-const config: Config = {
-  content: ['./src/**/*.{js,ts,jsx,tsx,mdx}'],
-  theme: {
-    extend: {
-      colors: {
-        bg: 'var(--bg)',
-        surface: 'var(--surface)',
-        'surface-elevated': 'var(--surface-elevated)',
-        'surface-subtle': 'var(--surface-subtle)',
-        ink: 'var(--ink)',
-        'ink-muted': 'var(--ink-muted)',
-        accent: 'var(--accent)',
-        'accent-soft': 'var(--accent-soft)',
-        border: 'var(--border)',
-      },
-      fontFamily: {
-        sans: ['var(--font-sans)', 'Plus Jakarta Sans', 'Inter', 'system-ui', 'sans-serif'],
-        display: ['var(--font-display)', 'Space Grotesk', 'Plus Jakarta Sans', 'system-ui', 'sans-serif'],
-        mono: ['var(--font-mono)', 'JetBrains Mono', 'ui-monospace', 'monospace'],
-      },
-      boxShadow: {
-        soft: 'var(--shadow-soft)',
-      },
-      keyframes: {
-        enter: {
-          from: { opacity: '0', transform: 'translate3d(0, 8px, 0)' },
-          to: { opacity: '1', transform: 'translate3d(0, 0, 0)' },
-        },
-        pop: {
-          from: { opacity: '0', transform: 'translate3d(0, -4px, 0) scale(0.98)' },
-          to: { opacity: '1', transform: 'translate3d(0, 0, 0) scale(1)' },
-        },
-      },
-      animation: {
-        enter: 'enter 200ms cubic-bezier(0.22, 1, 0.36, 1) both',
-        pop: 'pop 160ms cubic-bezier(0.22, 1, 0.36, 1) both',
-      },
-    },
-  },
-  plugins: [],
-};
-export default config;
-"""
             templateFiles["postcss.config.js"] = """export default {
-  plugins: { tailwindcss: {}, autoprefixer: {} },
+  plugins: { '@tailwindcss/postcss': {} },
 };
 """
             templateFiles["src/app/globals.css"] = modernBaseStylesCss(includeTailwindDirectives = true)
             templateFiles["src/app/layout.tsx"] = """import type { Metadata } from 'next';
-import { JetBrains_Mono, Plus_Jakarta_Sans, Space_Grotesk } from 'next/font/google';
+import { Inter, JetBrains_Mono, Plus_Jakarta_Sans } from 'next/font/google';
 import './globals.css';
 
-const plusJakarta = Plus_Jakarta_Sans({ subsets: ['latin'], display: 'swap', variable: '--font-sans' });
-const spaceGrotesk = Space_Grotesk({ subsets: ['latin'], display: 'swap', variable: '--font-display' });
+const inter = Inter({ subsets: ['latin'], display: 'swap', variable: '--font-sans' });
+const plusJakarta = Plus_Jakarta_Sans({ subsets: ['latin'], display: 'swap', variable: '--font-display' });
 const jetbrainsMono = JetBrains_Mono({ subsets: ['latin'], display: 'swap', variable: '--font-mono' });
 
 export const metadata: Metadata = {
@@ -242,8 +196,8 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="id" className={`${'$'}{plusJakarta.variable} ${'$'}{spaceGrotesk.variable} ${'$'}{jetbrainsMono.variable}`}>
-      <body className={`${'$'}{plusJakarta.className} bg-[var(--bg)] text-[var(--ink)] antialiased`}>{children}</body>
+    <html lang="id" className={`${'$'}{inter.variable} ${'$'}{plusJakarta.variable} ${'$'}{jetbrainsMono.variable}`}>
+      <body className={`${'$'}{inter.className} bg-[var(--bg)] text-[var(--ink)] antialiased`}>{children}</body>
     </html>
   );
 }
@@ -263,11 +217,11 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
 
         "fullstack-vite-express" -> {
             val deps = org.json.JSONObject()
-                .put("react", "^18.3.1")
-                .put("react-dom", "^18.3.1")
-                .put("lucide-react", "^0.469.0")
+                .put("react", "^19.0.0")
+                .put("react-dom", "^19.0.0")
+                .put("lucide-react", "^0.475.0")
                 .put("clsx", "^2.1.1")
-                .put("tailwind-merge", "^2.5.4")
+                .put("tailwind-merge", "^2.6.0")
                 .put("express", "^4.21.1")
                 .put("cors", "^2.8.5")
             extraDependencies.forEach { raw ->
@@ -292,19 +246,18 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
                 .put(
                     "devDependencies",
                     org.json.JSONObject()
+                        .put("@tailwindcss/vite", "^4.1.0")
                         .put("@types/cors", "^2.8.17")
                         .put("@types/express", "^5.0.0")
-                        .put("@types/node", "^22.9.0")
-                        .put("@types/react", "^18.3.12")
-                        .put("@types/react-dom", "^18.3.1")
+                        .put("@types/node", "^22.10.0")
+                        .put("@types/react", "^19.0.0")
+                        .put("@types/react-dom", "^19.0.0")
                         .put("@vitejs/plugin-react", "^4.3.4")
-                        .put("autoprefixer", "^10.4.20")
                         .put("concurrently", "^9.1.0")
-                        .put("postcss", "^8.4.49")
-                        .put("tailwindcss", "^3.4.15")
+                        .put("tailwindcss", "^4.1.0")
                         .put("tsx", "^4.19.2")
-                        .put("typescript", "^5.6.3")
-                        .put("vite", "^5.4.14"),
+                        .put("typescript", "^5.7.2")
+                        .put("vite", "^6.2.0"),
                 )
             templateFiles["package.json"] = pkg.toString(2) + "\n"
             templateFiles["vite.config.ts"] = modernViteReactConfigTs(safePort, safeApiPort)
@@ -322,7 +275,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     "isolatedModules": true,
     "noEmit": true,
     "jsx": "react-jsx",
-    "strict": false,
+    "strict": true,
     "baseUrl": ".",
     "paths": {
       "@/*": ["./src/*"]
@@ -330,11 +283,6 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   },
   "include": ["src", "server"]
 }
-"""
-            templateFiles["tailwind.config.js"] = modernTailwindConfigJs("'./index.html', './src/**/*.{js,ts,jsx,tsx}'")
-            templateFiles["postcss.config.js"] = """export default {
-  plugins: { tailwindcss: {}, autoprefixer: {} },
-};
 """
             templateFiles["index.html"] = """<!doctype html>
 <html lang="id">
@@ -344,7 +292,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <meta name="description" content="$title — aplikasi web full-stack modern dengan frontend React dan REST API Express." />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
     <title>$title</title>
   </head>
   <body class="antialiased">
@@ -424,11 +372,11 @@ app.listen(apiPort, '0.0.0.0', () => {
 
         "fullstack-vite-sqlite" -> {
             val deps = org.json.JSONObject()
-                .put("react", "^18.3.1")
-                .put("react-dom", "^18.3.1")
-                .put("lucide-react", "^0.469.0")
+                .put("react", "^19.0.0")
+                .put("react-dom", "^19.0.0")
+                .put("lucide-react", "^0.475.0")
                 .put("clsx", "^2.1.1")
-                .put("tailwind-merge", "^2.5.4")
+                .put("tailwind-merge", "^2.6.0")
                 .put("express", "^4.21.1")
                 .put("cors", "^2.8.5")
                 .put("better-sqlite3", "^11.7.0")
@@ -455,20 +403,19 @@ app.listen(apiPort, '0.0.0.0', () => {
                 .put(
                     "devDependencies",
                     org.json.JSONObject()
+                        .put("@tailwindcss/vite", "^4.1.0")
                         .put("@types/better-sqlite3", "^7.6.12")
                         .put("@types/cors", "^2.8.17")
                         .put("@types/express", "^5.0.0")
-                        .put("@types/node", "^22.9.0")
-                        .put("@types/react", "^18.3.12")
-                        .put("@types/react-dom", "^18.3.1")
+                        .put("@types/node", "^22.10.0")
+                        .put("@types/react", "^19.0.0")
+                        .put("@types/react-dom", "^19.0.0")
                         .put("@vitejs/plugin-react", "^4.3.4")
-                        .put("autoprefixer", "^10.4.20")
                         .put("concurrently", "^9.1.0")
-                        .put("postcss", "^8.4.49")
-                        .put("tailwindcss", "^3.4.15")
+                        .put("tailwindcss", "^4.1.0")
                         .put("tsx", "^4.19.2")
-                        .put("typescript", "^5.6.3")
-                        .put("vite", "^5.4.14")
+                        .put("typescript", "^5.7.2")
+                        .put("vite", "^6.2.0")
                         .put("vitest", "^2.1.8"),
                 )
             templateFiles["package.json"] = pkg.toString(2) + "\n"
@@ -487,7 +434,7 @@ app.listen(apiPort, '0.0.0.0', () => {
     "isolatedModules": true,
     "noEmit": true,
     "jsx": "react-jsx",
-    "strict": false,
+    "strict": true,
     "baseUrl": ".",
     "paths": {
       "@/*": ["./src/*"]
@@ -495,11 +442,6 @@ app.listen(apiPort, '0.0.0.0', () => {
   },
   "include": ["src", "server"]
 }
-"""
-            templateFiles["tailwind.config.js"] = modernTailwindConfigJs("'./index.html', './src/**/*.{js,ts,jsx,tsx}'")
-            templateFiles["postcss.config.js"] = """export default {
-  plugins: { tailwindcss: {}, autoprefixer: {} },
-};
 """
             templateFiles["index.html"] = """<!doctype html>
 <html lang="id">
@@ -509,7 +451,7 @@ app.listen(apiPort, '0.0.0.0', () => {
     <meta name="description" content="$title — full-stack React + Express + SQLite persisten siap produksi." />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
     <title>$title</title>
   </head>
   <body class="antialiased">
@@ -835,7 +777,7 @@ __pycache__/
     <meta name="description" content="$title — antarmuka web modern, cepat, dan responsif." />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
     <title>$title</title>
     <link rel="stylesheet" href="./styles.css" />
   </head>
@@ -856,13 +798,13 @@ __pycache__/
         }
 
         else -> {
-            // Default: vite-react-ts with semantic design tokens, Tailwind v3, Lucide, and @/* alias pre-wired
+            // Default: vite-react-ts with React 19, Vite 6, Tailwind CSS v4, Lucide, and @/* alias pre-wired
             val deps = org.json.JSONObject()
-                .put("react", "^18.3.1")
-                .put("react-dom", "^18.3.1")
-                .put("lucide-react", "^0.469.0")
+                .put("react", "^19.0.0")
+                .put("react-dom", "^19.0.0")
+                .put("lucide-react", "^0.475.0")
                 .put("clsx", "^2.1.1")
-                .put("tailwind-merge", "^2.5.4")
+                .put("tailwind-merge", "^2.6.0")
             extraDependencies.forEach { raw ->
                 val (name, ver) = WorkspaceEngine.parseNpmPackageSpec(raw)
                 if (name.isNotBlank()) deps.put(name, ver)
@@ -929,7 +871,11 @@ export default function App() {
     return nextWs to addedPaths
 }
 
-internal fun modernViteReactConfigTs(port: Int, apiProxyPort: Int? = null): String {
+internal fun modernViteReactConfigTs(
+    port: Int,
+    apiProxyPort: Int? = null,
+    useTailwindVitePlugin: Boolean = true,
+): String {
     val proxyBlock = if (apiProxyPort != null) {
         """,
     proxy: {
@@ -941,12 +887,14 @@ internal fun modernViteReactConfigTs(port: Int, apiProxyPort: Int? = null): Stri
     } else {
         ""
     }
+    val tailwindImport = if (useTailwindVitePlugin) "import tailwindcss from '@tailwindcss/vite';\n" else ""
+    val pluginsList = if (useTailwindVitePlugin) "[react(), tailwindcss()]" else "[react()]"
     return """import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
-import path from 'path';
+${tailwindImport}import path from 'path';
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: $pluginsList,
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),
@@ -961,25 +909,34 @@ export default defineConfig({
           if (id.includes('/node_modules/react-dom/') || id.includes('/node_modules/react/') || id.includes('/node_modules/scheduler/')) {
             return 'react-vendor';
           }
-          if (id.includes('/node_modules/framer-motion/') || id.includes('/node_modules/motion/')) {
+          if (id.includes('/node_modules/react-router') || id.includes('/node_modules/@tanstack/react-router') || id.includes('/node_modules/wouter/')) {
+            return 'router-vendor';
+          }
+          if (id.includes('/node_modules/framer-motion/') || id.includes('/node_modules/motion/') || id.includes('/node_modules/gsap/') || id.includes('/node_modules/lenis/')) {
             return 'motion-vendor';
           }
-          if (id.includes('/node_modules/recharts/') || id.includes('/node_modules/d3-') || id.includes('/node_modules/echarts/')) {
-            return 'charts-vendor';
+          if (id.includes('/node_modules/recharts/') || id.includes('/node_modules/d3-') || id.includes('/node_modules/echarts/') || id.includes('/node_modules/@tanstack/react-table')) {
+            return 'data-vendor';
           }
-          if (id.includes('/node_modules/@radix-ui/') || id.includes('/node_modules/cmdk/') || id.includes('/node_modules/vaul/') || id.includes('/node_modules/sonner/')) {
+          if (
+            id.includes('/node_modules/@radix-ui/') ||
+            id.includes('/node_modules/@base-ui/') ||
+            id.includes('/node_modules/react-aria') ||
+            id.includes('/node_modules/@ark-ui/') ||
+            id.includes('/node_modules/@floating-ui/') ||
+            id.includes('/node_modules/cmdk/') ||
+            id.includes('/node_modules/vaul/') ||
+            id.includes('/node_modules/sonner/')
+          ) {
             return 'ui-vendor';
           }
-          if (id.includes('/node_modules/@tanstack/')) {
-            return 'table-vendor';
-          }
-          if (id.includes('/node_modules/embla-carousel') || id.includes('/node_modules/@dnd-kit/') || id.includes('/node_modules/lenis/')) {
+          if (id.includes('/node_modules/embla-carousel') || id.includes('/node_modules/@dnd-kit/')) {
             return 'interaction-vendor';
           }
           if (id.includes('/node_modules/three/') || id.includes('/node_modules/@react-three/')) {
             return 'three-vendor';
           }
-          if (id.includes('/node_modules/lucide-react/')) {
+          if (id.includes('/node_modules/lucide-react/') || id.includes('/node_modules/@phosphor-icons/') || id.includes('/node_modules/@tabler/icons')) {
             return 'icons-vendor';
           }
         },
@@ -1010,6 +967,7 @@ export function cn(...inputs: ClassValue[]) {
 
 internal fun modernTailwindConfigJs(contentGlobs: String): String = """/** @type {import('tailwindcss').Config} */
 export default {
+  darkMode: 'class',
   content: [$contentGlobs],
   theme: {
     extend: {
@@ -1021,13 +979,14 @@ export default {
         ink: 'var(--ink)',
         'ink-muted': 'var(--ink-muted)',
         accent: 'var(--accent)',
+        'accent-foreground': 'var(--accent-foreground)',
         'accent-soft': 'var(--accent-soft)',
         border: 'var(--border)',
       },
       fontFamily: {
-        sans: ['Plus Jakarta Sans', 'Inter', 'system-ui', 'sans-serif'],
-        display: ['Space Grotesk', 'Plus Jakarta Sans', 'system-ui', 'sans-serif'],
-        mono: ['JetBrains Mono', 'ui-monospace', 'monospace'],
+        sans: ['var(--font-sans)', 'Inter', 'Plus Jakarta Sans', 'system-ui', 'sans-serif'],
+        display: ['var(--font-display)', 'Plus Jakarta Sans', 'Inter', 'system-ui', 'sans-serif'],
+        mono: ['var(--font-mono)', 'JetBrains Mono', 'ui-monospace', 'monospace'],
       },
       boxShadow: {
         soft: 'var(--shadow-soft)',
@@ -1058,18 +1017,20 @@ export default {
 """
 
 internal fun semanticCssRoot(): String = """:root {
+  /* Neutral monochrome starter tokens — customize brand accent, surface tint & font family per project */
   --bg: #fafafa;
   --surface: #ffffff;
   --surface-elevated: #f4f4f5;
   --surface-subtle: #e4e4e7;
   --ink: #09090b;
   --ink-muted: #52525b;
-  --accent: #4f46e5;
-  --accent-soft: rgba(79, 70, 229, 0.10);
+  --accent: #18181b;
+  --accent-foreground: #ffffff;
+  --accent-soft: rgba(24, 24, 27, 0.08);
   --border: rgba(9, 9, 11, 0.10);
-  --ring: rgba(79, 70, 229, 0.32);
-  --font-display: 'Space Grotesk', 'Plus Jakarta Sans', system-ui, sans-serif;
-  --font-sans: 'Plus Jakarta Sans', Inter, system-ui, -apple-system, sans-serif;
+  --ring: rgba(24, 24, 27, 0.24);
+  --font-display: 'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, sans-serif;
+  --font-sans: 'Inter', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
   --scrollbar-thumb: rgba(113, 113, 122, 0.34);
   --scrollbar-thumb-hover: rgba(82, 82, 91, 0.56);
@@ -1078,27 +1039,65 @@ internal fun semanticCssRoot(): String = """:root {
   --shadow-soft: 0 1px 2px rgba(9, 9, 11, 0.04), 0 10px 28px -14px rgba(9, 9, 11, 0.12);
   color-scheme: light dark;
 }
+:root.dark,
+[data-theme="dark"] {
+  --bg: #09090b;
+  --surface: #111114;
+  --surface-elevated: #18181d;
+  --surface-subtle: #27272a;
+  --ink: #fafafa;
+  --ink-muted: #a1a1aa;
+  --accent: #f4f4f5;
+  --accent-foreground: #09090b;
+  --accent-soft: rgba(244, 244, 245, 0.12);
+  --border: rgba(255, 255, 255, 0.10);
+  --ring: rgba(244, 244, 245, 0.28);
+  --scrollbar-thumb: rgba(161, 161, 170, 0.28);
+  --scrollbar-thumb-hover: rgba(161, 161, 170, 0.48);
+  --shadow-soft: 0 1px 2px rgba(0, 0, 0, 0.35), 0 14px 32px -14px rgba(0, 0, 0, 0.65);
+}
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not(.light):not([data-theme="light"]) {
     --bg: #09090b;
     --surface: #111114;
     --surface-elevated: #18181d;
     --surface-subtle: #27272a;
     --ink: #fafafa;
     --ink-muted: #a1a1aa;
-    --accent: #818cf8;
-    --accent-soft: rgba(129, 140, 248, 0.14);
+    --accent: #f4f4f5;
+    --accent-foreground: #09090b;
+    --accent-soft: rgba(244, 244, 245, 0.12);
     --border: rgba(255, 255, 255, 0.10);
-    --ring: rgba(129, 140, 248, 0.38);
+    --ring: rgba(244, 244, 245, 0.28);
     --scrollbar-thumb: rgba(161, 161, 170, 0.28);
     --scrollbar-thumb-hover: rgba(161, 161, 170, 0.48);
     --shadow-soft: 0 1px 2px rgba(0, 0, 0, 0.35), 0 14px 32px -14px rgba(0, 0, 0, 0.65);
   }
 }"""
 
-internal fun modernBaseStylesCss(includeTailwindDirectives: Boolean = true): String {
+internal fun modernBaseStylesCss(
+    includeTailwindDirectives: Boolean = true,
+    useTailwindV4: Boolean = true,
+): String {
     val twPrefix = if (includeTailwindDirectives) {
-        "@tailwind base;\n@tailwind components;\n@tailwind utilities;\n\n"
+        if (useTailwindV4) {
+            """@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *));
+
+@theme {
+  --font-sans: var(--font-sans);
+  --font-display: var(--font-display);
+  --font-mono: var(--font-mono);
+  --shadow-soft: var(--shadow-soft);
+  --animate-enter: adamEnter 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  --animate-pop: adamPop 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  --animate-shimmer: adamShimmer 1.6s ease-in-out infinite;
+}
+
+"""
+        } else {
+            "@tailwind base;\n@tailwind components;\n@tailwind utilities;\n\n"
+        }
     } else {
         ""
     }
@@ -1258,7 +1257,7 @@ export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElemen
 }
 
 const variantStyles: Record<NonNullable<ButtonProps['variant']>, string> = {
-  primary: 'bg-[var(--accent)] text-white border border-transparent hover:opacity-90 shadow-soft',
+  primary: 'bg-[var(--accent)] text-[var(--accent-foreground)] border border-transparent hover:opacity-90 shadow-soft',
   secondary: 'bg-[var(--surface-elevated)] text-[var(--ink)] border border-[var(--border)] hover:bg-[var(--surface-subtle)]',
   outline: 'bg-[var(--surface)] text-[var(--ink)] border border-[var(--border)] hover:bg-[var(--surface-elevated)]',
   ghost: 'bg-transparent text-[var(--ink-muted)] border border-transparent hover:bg-[var(--surface-elevated)] hover:text-[var(--ink)]',
@@ -1377,7 +1376,8 @@ export function Input({ label, error, id, className, ...props }: InputProps) {
 """,
     "src/components/ui/Select.tsx" to """'use client';
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Check, ChevronDown, Search } from 'lucide-react';
 import { cn } from '@/lib/cn';
 
@@ -1396,6 +1396,13 @@ export interface SelectProps {
   className?: string;
 }
 
+interface MenuCoords {
+  top: number;
+  left: number;
+  width: number;
+  placeAbove: boolean;
+}
+
 export function Select({
   value,
   onChange,
@@ -1407,7 +1414,10 @@ export function Select({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
+  const [coords, setCoords] = useState<MenuCoords | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
   const selected = options.find((o) => o.value === value);
 
   const filtered = useMemo(() => {
@@ -1416,15 +1426,40 @@ export function Select({
     return options.filter((o) => o.label.toLowerCase().includes(clean));
   }, [options, query]);
 
+  useLayoutEffect(() => {
+    if (!open) return;
+    function updatePosition() {
+      const btn = triggerRef.current;
+      if (!btn) return;
+      const rect = btn.getBoundingClientRect();
+      const spaceBelow = window.innerHeight - rect.bottom;
+      const placeAbove = spaceBelow < 240 && rect.top > 240;
+      setCoords({
+        top: placeAbove ? rect.top - 6 : rect.bottom + 6,
+        left: rect.left,
+        width: rect.width,
+        placeAbove,
+      });
+    }
+    updatePosition();
+    window.addEventListener('resize', updatePosition);
+    window.addEventListener('scroll', updatePosition, true);
+    return () => {
+      window.removeEventListener('resize', updatePosition);
+      window.removeEventListener('scroll', updatePosition, true);
+    };
+  }, [open]);
+
   useEffect(() => {
+    if (!open) return;
     function handleOutside(event: MouseEvent) {
-      if (rootRef.current && !rootRef.current.contains(event.target as Node)) {
-        setOpen(false);
-      }
+      const target = event.target as Node;
+      if (rootRef.current?.contains(target) || menuRef.current?.contains(target)) return;
+      setOpen(false);
     }
     document.addEventListener('mousedown', handleOutside);
     return () => document.removeEventListener('mousedown', handleOutside);
-  }, []);
+  }, [open]);
 
   function handleKeyDown(e: React.KeyboardEvent<HTMLButtonElement>) {
     if (e.key === 'Escape') {
@@ -1434,7 +1469,7 @@ export function Select({
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       if (!open) setOpen(true);
-      else setActiveIndex((prev) => Math.min(filtered.length - 1, prev + 1));
+      else setActiveIndex((prev) => Math.min(Math.max(0, filtered.length - 1), prev + 1));
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       setActiveIndex((prev) => Math.max(0, prev - 1));
@@ -1445,10 +1480,69 @@ export function Select({
     }
   }
 
+  const menuContent = open && coords ? (
+    <div
+      ref={menuRef}
+      style={{
+        position: 'fixed',
+        top: coords.top,
+        left: coords.left,
+        width: coords.width,
+        transform: coords.placeAbove ? 'translateY(-100%)' : undefined,
+        zIndex: 9999,
+      }}
+      className="animate-pop overflow-hidden rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--surface)] p-1.5 shadow-soft"
+    >
+      {options.length > 6 ? (
+        <div className="relative mb-1.5">
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]" />
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setActiveIndex(0);
+            }}
+            placeholder="Cari..."
+            className="w-full min-h-[36px] rounded-lg border border-[var(--border)] bg-[var(--surface-elevated)] pl-8 pr-2.5 text-xs text-[var(--ink)] focus:outline-none"
+          />
+        </div>
+      ) : null}
+      <ul role="listbox" className="max-h-56 overflow-y-auto space-y-0.5">
+        {filtered.map((opt, idx) => {
+          const isSelected = opt.value === value;
+          return (
+            <li
+              key={opt.value}
+              role="option"
+              aria-selected={isSelected}
+              onMouseEnter={() => setActiveIndex(idx)}
+              onClick={() => {
+                onChange(opt.value);
+                setOpen(false);
+              }}
+              className={cn(
+                'flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-sm transition-colors',
+                idx === activeIndex || isSelected ? 'bg-[var(--surface-elevated)] text-[var(--ink)]' : 'text-[var(--ink-muted)]',
+              )}
+            >
+              <span className="truncate">{opt.label}</span>
+              {isSelected ? <Check className="h-4 w-4 shrink-0 text-[var(--accent)]" /> : null}
+            </li>
+          );
+        })}
+        {filtered.length === 0 ? (
+          <li className="px-2.5 py-3 text-center text-xs text-[var(--ink-muted)]">Tidak ditemukan</li>
+        ) : null}
+      </ul>
+    </div>
+  ) : null;
+
   return (
     <div ref={rootRef} className={cn('relative w-full space-y-1.5', className)}>
       {label ? <span className="block text-xs font-medium text-[var(--ink-muted)]">{label}</span> : null}
       <button
+        ref={triggerRef}
         type="button"
         aria-haspopup="listbox"
         aria-expanded={open}
@@ -1462,52 +1556,7 @@ export function Select({
         <ChevronDown className={cn('h-4 w-4 shrink-0 text-[var(--ink-muted)] transition-transform duration-150', open && 'rotate-180')} />
       </button>
 
-      {open ? (
-        <div className="animate-pop absolute left-0 right-0 z-50 mt-1.5 overflow-hidden rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--surface)] p-1.5 shadow-soft">
-          {options.length > 6 ? (
-            <div className="relative mb-1.5">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]" />
-              <input
-                type="text"
-                value={query}
-                onChange={(e) => {
-                  setQuery(e.target.value);
-                  setActiveIndex(0);
-                }}
-                placeholder="Cari..."
-                className="w-full min-h-[36px] rounded-lg border border-[var(--border)] bg-[var(--surface-elevated)] pl-8 pr-2.5 text-xs text-[var(--ink)] focus:outline-none"
-              />
-            </div>
-          ) : null}
-          <ul role="listbox" className="max-h-56 overflow-y-auto space-y-0.5">
-            {filtered.map((opt, idx) => {
-              const isSelected = opt.value === value;
-              return (
-                <li
-                  key={opt.value}
-                  role="option"
-                  aria-selected={isSelected}
-                  onMouseEnter={() => setActiveIndex(idx)}
-                  onClick={() => {
-                    onChange(opt.value);
-                    setOpen(false);
-                  }}
-                  className={cn(
-                    'flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-sm transition-colors',
-                    idx === activeIndex || isSelected ? 'bg-[var(--surface-elevated)] text-[var(--ink)]' : 'text-[var(--ink-muted)]',
-                  )}
-                >
-                  <span className="truncate">{opt.label}</span>
-                  {isSelected ? <Check className="h-4 w-4 shrink-0 text-[var(--accent)]" /> : null}
-                </li>
-              );
-            })}
-            {filtered.length === 0 ? (
-              <li className="px-2.5 py-3 text-center text-xs text-[var(--ink-muted)]">Tidak ditemukan</li>
-            ) : null}
-          </ul>
-        </div>
-      ) : null}
+      {menuContent && typeof document !== 'undefined' ? createPortal(menuContent, document.body) : null}
     </div>
   );
 }

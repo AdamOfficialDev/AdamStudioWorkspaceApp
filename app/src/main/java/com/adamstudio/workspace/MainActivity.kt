@@ -692,6 +692,7 @@ private fun AdamStudioRootScreen(
                     cloudflareTunnelUrl = settings.cloudflareTunnelUrl,
                     cloudflareTunnelFallback = settings.cloudflareTunnelFallback,
                     onUpdateTunnelConfig = viewModel::updateCloudflareTunnelConfig,
+                    onAttachVisualTarget = { target -> viewModel.attachVisualTarget(target, wsSheetKey) },
                     onShowToast = viewModel::showToast,
                 )
             }

@@ -38,6 +38,11 @@ data class ModelInfo(
 object ModelCatalog {
     const val DEFAULT_MODEL_ID = "gemini-4-hydrogen"
     const val DEFAULT_FAST_MODEL_ID = "gemini-3.8-flash"
+    const val DEFAULT_IMAGE_MODEL_ID = "gemini-2.5-flash-image"
+    val IMAGE_CAPABLE_FALLBACK_MODELS = listOf(
+        "gemini-2.5-flash-image",
+        "gemini-2.0-flash-exp-image-generation",
+    )
 
     fun normalizeModelIdInput(raw: String): String {
         val trimmed = raw.trim()

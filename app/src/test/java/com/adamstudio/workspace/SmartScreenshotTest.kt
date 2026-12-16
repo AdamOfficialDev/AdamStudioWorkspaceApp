@@ -303,9 +303,15 @@ class SmartScreenshotTest {
             scrollPercent = null,
             actionsJson = "[]",
             allowGradients = true,
+            allowMultiStopGradients = false,
         )
         assertTrue(runnerTrue.contains("const allowGradients = true;"))
+        assertTrue(runnerTrue.contains("const allowMultiStopGradients = false;"))
         assertTrue(runnerTrue.contains("await page.evaluate((allowGradients) => {"))
         assertTrue(runnerTrue.contains("}, allowGradients);"))
+        assertTrue(runnerTrue.contains("const hardMin = isLarge ? 3.0 : 4.5;"))
+        assertTrue(runnerTrue.contains("r.width < 44 || r.height < 44"))
+        assertTrue(runnerTrue.contains("stuckHiddenCount"))
+        assertTrue(runnerTrue.contains("data-adam-theme-probe"))
     }
 }

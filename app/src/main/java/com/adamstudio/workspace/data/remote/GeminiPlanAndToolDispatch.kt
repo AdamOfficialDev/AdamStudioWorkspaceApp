@@ -1325,12 +1325,16 @@ internal suspend fun GeminiEngine.executeAgentTool(
             val checkType = args.optString("checkType", "all").trim().lowercase().ifBlank { "all" }
             val rawSubdir = args.optString("subdir", "").trim()
             val customCmd = args.optString("command", "").trim()
-            val allowGradients = WorkspaceToolHelpers.isGradientRequestedByUser(latestUserPrompt)
+            val forbidGradients = WorkspaceToolHelpers.isGradientForbiddenByUser(latestUserPrompt)
+            val allowMultiStopGradients = !forbidGradients &&
+                WorkspaceToolHelpers.isGradientRequestedByUser(latestUserPrompt)
+            val allowGradients = !forbidGradients || allowMultiStopGradients
             if (checkType == "static") {
                 val report = WorkspaceSelfReviewEngine.analyze(
                     ws = ws,
                     vmBuildPassed = vmBuildPassed,
                     allowGradients = allowGradients,
+                    forbidGradients = forbidGradients,
                 )
                 return AgentToolResult(report.ok, report.toJson())
             }
@@ -1357,6 +1361,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
                 files = workingWs.files,
                 extraKnownPaths = workingWs.vmFileTree,
                 allowGradients = allowGradients,
+                forbidGradients = forbidGradients,
             )
             val reportJson = JSONObject(reportMap)
             val rawStaticIssues = mutableListOf<String>()
@@ -1510,6 +1515,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
                 ws = workingWs,
                 vmBuildPassed = vmBuildRan && buildCheckPassed,
                 allowGradients = allowGradients,
+                forbidGradients = forbidGradients,
             )
             reportJson.put("selfReview", selfReview.toJson())
             if (finalOk && selfReview.ok) {
@@ -1642,20 +1648,26 @@ internal suspend fun GeminiEngine.executeAgentTool(
             )
         }
 
-            else -> executeDaytonaAgentTool(
-                name = name,
-                args = args,
-                ws = ws,
-                githubProject = githubProject,
-                settings = settings,
-                qaComparisonGroupOverride = qaComparisonGroupOverride,
-                checkpointStore = checkpointStore,
-                allowGradients = WorkspaceToolHelpers.isGradientRequestedByUser(latestUserPrompt),
-                onWorkspaceUpdate = onWorkspaceUpdate,
-                onScreenshotCaptured = onScreenshotCaptured,
-                onScreenshotCapturedWithMeta = onScreenshotCapturedWithMeta,
-                onStatus = onStatus,
-            ) ?: executeWave2HarnessTool(
+            else -> run {
+                val forbidGradients = WorkspaceToolHelpers.isGradientForbiddenByUser(latestUserPrompt)
+                val allowMultiStopGradients = !forbidGradients &&
+                    WorkspaceToolHelpers.isGradientRequestedByUser(latestUserPrompt)
+                executeDaytonaAgentTool(
+                    name = name,
+                    args = args,
+                    ws = ws,
+                    githubProject = githubProject,
+                    settings = settings,
+                    qaComparisonGroupOverride = qaComparisonGroupOverride,
+                    checkpointStore = checkpointStore,
+                    allowGradients = !forbidGradients,
+                    allowMultiStopGradients = allowMultiStopGradients,
+                    onWorkspaceUpdate = onWorkspaceUpdate,
+                    onScreenshotCaptured = onScreenshotCaptured,
+                    onScreenshotCapturedWithMeta = onScreenshotCapturedWithMeta,
+                    onStatus = onStatus,
+                )
+            } ?: executeWave2HarnessTool(
                 name = name,
                 args = args,
                 ws = ws,

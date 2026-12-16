@@ -52,6 +52,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.adamstudio.workspace.data.model.VirtualWorkspace
+import com.adamstudio.workspace.data.model.VisualTarget
 import com.adamstudio.workspace.data.remote.DaytonaCreateSandboxRequest
 import com.adamstudio.workspace.data.remote.DaytonaHostingHealth
 import com.adamstudio.workspace.data.remote.DaytonaSandboxSummary
@@ -149,6 +150,7 @@ fun WorkspacePanelSheet(
     cloudflareTunnelUrl: String = "",
     cloudflareTunnelFallback: Boolean = true,
     onUpdateTunnelConfig: (String, String, Boolean) -> Unit = { _, _, _ -> },
+    onAttachVisualTarget: (VisualTarget) -> Unit = {},
     onShowToast: (String) -> Unit = {},
 ) {
     BackHandler { onClose() }
@@ -510,6 +512,7 @@ fun WorkspacePanelSheet(
                     onOpenDaytonaSettings = onOpenDaytonaSettings,
                     onCloseSheet = onClose,
                     onFixWithAi = onFixWithAi,
+                    onAttachVisualTarget = onAttachVisualTarget,
                 )
 
                 if (selectedTab != 0) {

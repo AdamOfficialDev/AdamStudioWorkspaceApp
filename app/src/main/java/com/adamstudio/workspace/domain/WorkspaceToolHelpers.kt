@@ -1448,17 +1448,34 @@ object WorkspaceToolHelpers {
     private val imgAltAttrRegex = Regex("""\balt\s*=""", RegexOption.IGNORE_CASE)
     private val imgSizeHintRegex = Regex("""\b(?:width|height)\s*=|\baspect-|\b[wh]-\d|\b[wh]-\[""", RegexOption.IGNORE_CASE)
     private val userGradientNegationRegex = Regex(
-        """\b(?:tanpa|no|not|avoid|hindari|jangan(?:\s+(?:pakai|gunakan|buat|ada))?|hilangkan|hapus|anti|zero|bukan|dilarang)\s+(?:warna\s+)?(?:gradien|gradasi|gradients?)\b""",
+        """\b(?:tanpa|no|not|avoid|hindari|jangan(?:\s+(?:pakai|gunakan|buat|ada))?|hilangkan|hapus|anti|zero|bukan|dilarang)\s+(?:warna\s+)?(?:gradien|gradasi|gradients?)\b|\bsolid[- ]only\b""",
         RegexOption.IGNORE_CASE,
     )
     private val userGradientRequestRegex = Regex(
-        """\b(gradien|gradasi|gradients?|linear-gradient|radial-gradient|conic-gradient|mesh\s*gradient)\b""",
+        """\b(gradien|gradasi|gradients?|linear-gradient|radial-gradient|conic-gradient|mesh\s*gradient|rainbow)\b""",
         RegexOption.IGNORE_CASE,
     )
     internal val uiGradientUsageRegex = Regex(
         """(?:(?:repeating-)?(?:linear|radial|conic)-gradient\s*\(|\bbg-(?:gradient|linear|radial|conic)-[a-z0-9\[\]/_-]+|<linearGradient\b|<radialGradient\b)""",
         RegexOption.IGNORE_CASE,
     )
+    private val tailwindViaGradientRegex = Regex(
+        """\bbg-(?:gradient|linear|radial|conic)-[^\n"']*\bvia-(?:[a-z]+(?:-\d+)?|\[[^\]]+\])""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val cssGradientCallRegex = Regex(
+        """(?:repeating-)?(?:linear|radial|conic)-gradient\s*\(([^()]*|\([^()]*\))*\)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val svgGradientBlockRegex = Regex(
+        """<(?:linear|radial)Gradient\b[\s\S]*?</(?:linear|radial)Gradient>""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    fun isGradientForbiddenByUser(prompt: String): Boolean {
+        if (prompt.isBlank()) return false
+        return userGradientNegationRegex.containsMatchIn(prompt)
+    }
 
     fun isGradientRequestedByUser(prompt: String): Boolean {
         if (prompt.isBlank()) return false
@@ -1466,10 +1483,51 @@ object WorkspaceToolHelpers {
         return userGradientRequestRegex.containsMatchIn(stripped)
     }
 
+    internal fun countGarishMultiStopGradients(content: String): Int {
+        var count = tailwindViaGradientRegex.findAll(content).count()
+        cssGradientCallRegex.findAll(content).forEach { match ->
+            val rawCall = match.value
+            val inner = rawCall.substringAfter('(').substringBeforeLast(')')
+            // Split top-level comma arguments (skip commas inside rgb(...) / hsl(...))
+            var depth = 0
+            val args = mutableListOf<String>()
+            val cur = StringBuilder()
+            for (ch in inner) {
+                when (ch) {
+                    '(' -> { depth++; cur.append(ch) }
+                    ')' -> { if (depth > 0) depth--; cur.append(ch) }
+                    ',' -> if (depth == 0) {
+                        args.add(cur.toString().trim())
+                        cur.clear()
+                    } else cur.append(ch)
+                    else -> cur.append(ch)
+                }
+            }
+            if (cur.isNotBlank()) args.add(cur.toString().trim())
+            val firstLower = args.firstOrNull()?.lowercase().orEmpty()
+            val hasDirectionArg = firstLower.startsWith("to ") ||
+                firstLower.endsWith("deg") ||
+                firstLower.endsWith("rad") ||
+                firstLower.endsWith("turn") ||
+                firstLower.startsWith("at ") ||
+                firstLower.startsWith("circle") ||
+                firstLower.startsWith("ellipse") ||
+                firstLower.startsWith("from ")
+            val colorStopCount = if (hasDirectionArg) (args.size - 1).coerceAtLeast(0) else args.size
+            if (colorStopCount >= 3) count += 1
+        }
+        svgGradientBlockRegex.findAll(content).forEach { m ->
+            val stopCount = Regex("""<stop\b""", RegexOption.IGNORE_CASE).findAll(m.value).count()
+            if (stopCount >= 3) count += 1
+        }
+        return count
+    }
+
     fun verifyWorkspaceProject(
         files: Map<String, WorkspaceFile>,
         extraKnownPaths: Collection<String> = emptyList(),
-        allowGradients: Boolean = false,
+        allowGradients: Boolean = true,
+        forbidGradients: Boolean = false,
     ): Pair<Boolean, Map<String, Any>> {
         val paths = files.keys.toList()
         val issues = mutableListOf<String>()
@@ -1649,16 +1707,23 @@ object WorkspaceToolHelpers {
                 warnings.add("Terdeteksi `@keyframes` menganimasikan properti layout (`width`/`height`/`top`/`left`/`margin`) — ubah ke `transform` & `opacity` agar animasi 60fps bebas jank.")
             }
         }
-        if (!allowGradients) {
-            val nonTestUiFiles = files.entries.filter { (p, _) ->
-                (p.endsWith(".css", true) || p.endsWith(".scss", true) || p.endsWith(".html", true) ||
-                    p.endsWith(".tsx", true) || p.endsWith(".jsx", true)) &&
-                    !Regex("""(\.test\.|\.spec\.|/__tests__/)""", RegexOption.IGNORE_CASE).containsMatchIn(p)
-            }
+        val nonTestUiFiles = files.entries.filter { (p, _) ->
+            (p.endsWith(".css", true) || p.endsWith(".scss", true) || p.endsWith(".html", true) ||
+                p.endsWith(".tsx", true) || p.endsWith(".jsx", true)) &&
+                !Regex("""(\.test\.|\.spec\.|/__tests__/)""", RegexOption.IGNORE_CASE).containsMatchIn(p)
+        }
+        if (forbidGradients || !allowGradients) {
             for ((uiPath, uiFile) in nonTestUiFiles) {
                 val gradientHits = uiGradientUsageRegex.findAll(uiFile.content).count()
                 if (gradientHits > 0) {
-                    warnings.add("$uiPath menggunakan warna gradasi/gradient ($gradientHits×) — ganti seluruhnya ke warna solid modern yang bersih (surface layering + border 1px) kecuali user memintanya.")
+                    warnings.add("$uiPath menggunakan warna gradasi/gradient ($gradientHits×) — ganti seluruhnya ke warna solid modern yang bersih sesuai arahan user.")
+                }
+            }
+        } else {
+            for ((uiPath, uiFile) in nonTestUiFiles) {
+                val garishHits = countGarishMultiStopGradients(uiFile.content)
+                if (garishHits > 0) {
+                    warnings.add("$uiPath memakai gradasi norak/multi-stop (>=3 warna, $garishHits×) — batasi maksimal 2 warna harmonis antara light & dark mode.")
                 }
             }
         }

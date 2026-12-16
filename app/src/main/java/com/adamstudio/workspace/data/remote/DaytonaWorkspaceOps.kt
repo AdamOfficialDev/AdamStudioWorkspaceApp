@@ -1188,7 +1188,7 @@ for (const f of ['tsconfig.app.json','tsconfig.json']) {
     <meta name="description" content="${title.replace("\"", "&quot;")} — aplikasi web modern dengan UI presisi, UX responsif, dan performa tinggi." />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
     <title>${title.replace("<", "&lt;")}</title>
   </head>
   <body class="antialiased">
@@ -1199,11 +1199,8 @@ for (const f of ['tsconfig.app.json','tsconfig.json']) {
 """
         )
 
-        val modernTailwindB64 = toB64(
-            com.adamstudio.workspace.domain.modernTailwindConfigJs("'./index.html', './src/**/*.{js,ts,jsx,tsx}'"),
-        )
         val modernCssTwB64 = toB64(
-            com.adamstudio.workspace.domain.modernBaseStylesCss(includeTailwindDirectives = true),
+            com.adamstudio.workspace.domain.modernBaseStylesCss(includeTailwindDirectives = true, useTailwindV4 = true),
         )
         val modernCssPlainB64 = toB64(
             com.adamstudio.workspace.domain.modernBaseStylesCss(includeTailwindDirectives = false),
@@ -1277,10 +1274,10 @@ fi
         val script = when (normTemplate) {
             "vite-vanilla-ts" -> """
 $commonHeader
-npx --yes create-vite@5.5.5 "${'$'}STAGE_NAME" --template vanilla-ts </dev/null
+npx --yes create-vite@6 "${'$'}STAGE_NAME" --template vanilla-ts </dev/null
 if [ ! -d "${'$'}STAGE_DIR" ]; then echo "create-vite gagal membuat ${'$'}STAGE_DIR"; exit 1; fi
 cd "${'$'}STAGE_DIR"
-node --input-type=commonjs -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));pkg.scripts=Object.assign({},pkg.scripts,{dev:'vite --host 0.0.0.0 --port $safePort',build:'tsc --noEmit && vite build',preview:'vite preview --host 0.0.0.0 --port $safePort'});pkg.devDependencies=Object.assign({},pkg.devDependencies||{},{'@types/node':'^22.9.0'});fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
+node --input-type=commonjs -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));pkg.scripts=Object.assign({},pkg.scripts,{dev:'vite --host 0.0.0.0 --port $safePort',build:'tsc --noEmit && vite build',preview:'vite preview --host 0.0.0.0 --port $safePort'});pkg.devDependencies=Object.assign({},pkg.devDependencies||{},{'@types/node':'^22.10.0'});fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
 printf '%s' '$patchPkgB64' | base64 -d | node --input-type=commonjs -
 printf '%s' '$patchTsAliasB64' | base64 -d | node --input-type=commonjs -
 cat > vite.config.ts <<'EOF'
@@ -1324,19 +1321,13 @@ $finalizeStage
 
             "fullstack-vite-express" -> """
 $commonHeader
-npx --yes create-vite@5.5.5 "${'$'}STAGE_NAME" --template react-ts </dev/null
+npx --yes create-vite@6 "${'$'}STAGE_NAME" --template react-ts </dev/null
 if [ ! -d "${'$'}STAGE_DIR" ]; then echo "create-vite gagal membuat ${'$'}STAGE_DIR"; exit 1; fi
 cd "${'$'}STAGE_DIR"
-node --input-type=commonjs -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));pkg.scripts=Object.assign({},pkg.scripts,{dev:'concurrently -k -n api,web \"npm:dev:api\" \"npm:dev:web\"','dev:web':'vite --host 0.0.0.0 --port $safePort','dev:api':'tsx watch server/index.ts',build:'tsc -p tsconfig.app.json --noEmit && vite build'});pkg.dependencies=Object.assign({},pkg.dependencies||{},{'lucide-react':'^0.469.0',clsx:'^2.1.1','tailwind-merge':'^2.5.4',express:'^4.21.1',cors:'^2.8.5'});pkg.devDependencies=Object.assign({},pkg.devDependencies||{},{'@types/node':'^22.9.0','@types/express':'^5.0.0','@types/cors':'^2.8.17',concurrently:'^9.1.0',tsx:'^4.19.2',tailwindcss:'^3.4.15',postcss:'^8.4.49',autoprefixer:'^10.4.20'});fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
+node --input-type=commonjs -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));pkg.scripts=Object.assign({},pkg.scripts,{dev:'concurrently -k -n api,web \"npm:dev:api\" \"npm:dev:web\"','dev:web':'vite --host 0.0.0.0 --port $safePort','dev:api':'tsx watch server/index.ts',build:'tsc -p tsconfig.app.json --noEmit && vite build'});pkg.dependencies=Object.assign({},pkg.dependencies||{},{'lucide-react':'^0.475.0',clsx:'^2.1.1','tailwind-merge':'^2.6.0',express:'^4.21.1',cors:'^2.8.5'});pkg.devDependencies=Object.assign({},pkg.devDependencies||{},{'@tailwindcss/vite':'^4.1.0','@types/node':'^22.10.0','@types/express':'^5.0.0','@types/cors':'^2.8.17',concurrently:'^9.1.0',tsx:'^4.19.2',tailwindcss:'^4.1.0'});fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
 printf '%s' '$patchPkgB64' | base64 -d | node --input-type=commonjs -
 printf '%s' '$patchTsAliasB64' | base64 -d | node --input-type=commonjs -
 printf '%s' '$viteConfigProxyB64' | base64 -d > vite.config.ts
-printf '%s' '$modernTailwindB64' | base64 -d > tailwind.config.js
-cat > postcss.config.js <<'EOF'
-export default {
-  plugins: { tailwindcss: {}, autoprefixer: {} },
-};
-EOF
 printf '%s' '$modernCssTwB64' | base64 -d > src/index.css
 $writeUiKitSnippet
 mkdir -p server
@@ -1359,19 +1350,13 @@ $finalizeStage
 
             "fullstack-vite-sqlite" -> """
 $commonHeader
-npx --yes create-vite@5.5.5 "${'$'}STAGE_NAME" --template react-ts </dev/null
+npx --yes create-vite@6 "${'$'}STAGE_NAME" --template react-ts </dev/null
 if [ ! -d "${'$'}STAGE_DIR" ]; then echo "create-vite gagal membuat ${'$'}STAGE_DIR"; exit 1; fi
 cd "${'$'}STAGE_DIR"
-node --input-type=commonjs -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));pkg.scripts=Object.assign({},pkg.scripts,{dev:'concurrently -k -n api,web \"npm:dev:api\" \"npm:dev:web\"','dev:web':'vite --host 0.0.0.0 --port $safePort','dev:api':'tsx watch server/index.ts',test:'vitest run',build:'tsc -p tsconfig.app.json --noEmit && vite build'});pkg.dependencies=Object.assign({},pkg.dependencies||{},{'lucide-react':'^0.469.0',clsx:'^2.1.1','tailwind-merge':'^2.5.4',express:'^4.21.1',cors:'^2.8.5','better-sqlite3':'^11.7.0'});pkg.devDependencies=Object.assign({},pkg.devDependencies||{},{'@types/node':'^22.9.0','@types/express':'^5.0.0','@types/cors':'^2.8.17','@types/better-sqlite3':'^7.6.12',concurrently:'^9.1.0',tsx:'^4.19.2',vitest:'^2.1.8',tailwindcss:'^3.4.15',postcss:'^8.4.49',autoprefixer:'^10.4.20'});fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
+node --input-type=commonjs -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));pkg.scripts=Object.assign({},pkg.scripts,{dev:'concurrently -k -n api,web \"npm:dev:api\" \"npm:dev:web\"','dev:web':'vite --host 0.0.0.0 --port $safePort','dev:api':'tsx watch server/index.ts',test:'vitest run',build:'tsc -p tsconfig.app.json --noEmit && vite build'});pkg.dependencies=Object.assign({},pkg.dependencies||{},{'lucide-react':'^0.475.0',clsx:'^2.1.1','tailwind-merge':'^2.6.0',express:'^4.21.1',cors:'^2.8.5','better-sqlite3':'^11.7.0'});pkg.devDependencies=Object.assign({},pkg.devDependencies||{},{'@tailwindcss/vite':'^4.1.0','@types/node':'^22.10.0','@types/express':'^5.0.0','@types/cors':'^2.8.17','@types/better-sqlite3':'^7.6.12',concurrently:'^9.1.0',tsx:'^4.19.2',vitest:'^2.1.8',tailwindcss:'^4.1.0'});fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
 printf '%s' '$patchPkgB64' | base64 -d | node --input-type=commonjs -
 printf '%s' '$patchTsAliasB64' | base64 -d | node --input-type=commonjs -
 printf '%s' '$viteConfigProxyB64' | base64 -d > vite.config.ts
-printf '%s' '$modernTailwindB64' | base64 -d > tailwind.config.js
-cat > postcss.config.js <<'EOF'
-export default {
-  plugins: { tailwindcss: {}, autoprefixer: {} },
-};
-EOF
 printf '%s' '$modernCssTwB64' | base64 -d > src/index.css
 $writeUiKitSnippet
 mkdir -p server
@@ -1545,19 +1530,13 @@ $finalizeStage
 
             else -> """
 $commonHeader
-npx --yes create-vite@5.5.5 "${'$'}STAGE_NAME" --template react-ts </dev/null
+npx --yes create-vite@6 "${'$'}STAGE_NAME" --template react-ts </dev/null
 if [ ! -d "${'$'}STAGE_DIR" ]; then echo "create-vite gagal membuat ${'$'}STAGE_DIR"; exit 1; fi
 cd "${'$'}STAGE_DIR"
-node --input-type=commonjs -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));pkg.scripts=Object.assign({},pkg.scripts,{dev:'vite --host 0.0.0.0 --port $safePort',build:'tsc -p tsconfig.app.json --noEmit && vite build',preview:'vite preview --host 0.0.0.0 --port $safePort'});pkg.dependencies=Object.assign({},pkg.dependencies||{},{'lucide-react':'^0.469.0',clsx:'^2.1.1','tailwind-merge':'^2.5.4'});pkg.devDependencies=Object.assign({},pkg.devDependencies||{},{'@types/node':'^22.9.0',tailwindcss:'^3.4.15',postcss:'^8.4.49',autoprefixer:'^10.4.20'});fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
+node --input-type=commonjs -e "const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));pkg.scripts=Object.assign({},pkg.scripts,{dev:'vite --host 0.0.0.0 --port $safePort',build:'tsc -p tsconfig.app.json --noEmit && vite build',preview:'vite preview --host 0.0.0.0 --port $safePort'});pkg.dependencies=Object.assign({},pkg.dependencies||{},{'lucide-react':'^0.475.0',clsx:'^2.1.1','tailwind-merge':'^2.6.0'});pkg.devDependencies=Object.assign({},pkg.devDependencies||{},{'@tailwindcss/vite':'^4.1.0','@types/node':'^22.10.0',tailwindcss:'^4.1.0'});fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
 printf '%s' '$patchPkgB64' | base64 -d | node --input-type=commonjs -
 printf '%s' '$patchTsAliasB64' | base64 -d | node --input-type=commonjs -
 printf '%s' '$viteConfigReactB64' | base64 -d > vite.config.ts
-printf '%s' '$modernTailwindB64' | base64 -d > tailwind.config.js
-cat > postcss.config.js <<'EOF'
-export default {
-  plugins: { tailwindcss: {}, autoprefixer: {} },
-};
-EOF
 printf '%s' '$modernCssTwB64' | base64 -d > src/index.css
 $writeUiKitSnippet
 printf '%s' '$patchViteHtmlB64' | base64 -d > index.html

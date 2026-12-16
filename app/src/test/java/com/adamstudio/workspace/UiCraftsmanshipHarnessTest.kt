@@ -6,6 +6,7 @@ import com.adamstudio.workspace.data.model.ChatMessage
 import com.adamstudio.workspace.data.model.EmergentClarification
 import com.adamstudio.workspace.data.model.EmergentPlan
 import com.adamstudio.workspace.data.model.GroundingMetadataInfo
+import com.adamstudio.workspace.data.model.ModelCatalog
 import com.adamstudio.workspace.data.model.PersonaCatalog
 import com.adamstudio.workspace.data.model.TokenUsage
 import com.adamstudio.workspace.data.model.ToolTraceItem
@@ -24,6 +25,7 @@ import com.adamstudio.workspace.data.remote.JS_DOM_CONTRAST_AND_PLACEHOLDER
 import com.adamstudio.workspace.data.remote.KeyPoolCooldownManager
 import com.adamstudio.workspace.data.remote.buildDaytonaDeclarations
 import com.adamstudio.workspace.data.remote.buildSmartScreenshotRunnerJs
+import com.adamstudio.workspace.data.remote.executeWave2HarnessTool
 import com.adamstudio.workspace.data.remote.runIsolatedSubAgent
 import com.adamstudio.workspace.domain.WebAssetGenerator
 import com.adamstudio.workspace.domain.WorkspaceEngine
@@ -39,6 +41,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -72,7 +75,7 @@ class UiCraftsmanshipHarnessTest {
         // Check emergent persona includes The Smartest Web Builder UI & performance baseline
         val emergentPreset = PersonaCatalog.PRESETS.first { it.id == "emergent" }
         assertTrue(emergentPreset.systemInstruction.contains("The Smartest Web Builder"))
-        assertTrue(emergentPreset.systemInstruction.contains("custom popover"))
+        assertTrue(emergentPreset.systemInstruction.contains("bespoke custom components"))
         assertTrue(emergentPreset.systemInstruction.contains("custom thin scrollbar"))
     }
 
@@ -84,21 +87,30 @@ class UiCraftsmanshipHarnessTest {
             "Kopi Nusantara",
         )
         val indexCss = reactWs.files["src/index.css"]?.content.orEmpty()
-        val tailwindCfg = reactWs.files["tailwind.config.js"]?.content.orEmpty()
+        val viteCfg = reactWs.files["vite.config.ts"]?.content.orEmpty()
+        val pkgJson = reactWs.files["package.json"]?.content.orEmpty()
+        val tsconfig = reactWs.files["tsconfig.json"]?.content.orEmpty()
 
+        assertTrue(indexCss.contains("@import \"tailwindcss\";"))
+        assertTrue(indexCss.contains("@custom-variant dark"))
+        assertTrue(indexCss.contains("@theme"))
         assertTrue(indexCss.contains("@layer base"))
         assertTrue(indexCss.contains("scrollbar-width: thin"))
         assertTrue(indexCss.contains("::-webkit-scrollbar"))
         assertTrue(indexCss.contains("--scrollbar-thumb"))
         assertTrue(indexCss.contains("--surface-subtle"))
-        assertTrue(indexCss.contains("#4f46e5"))
-        assertTrue(indexCss.contains("Space Grotesk"))
+        assertTrue(indexCss.contains("--accent: #18181b"))
+        assertTrue(indexCss.contains("--accent-foreground"))
+        assertTrue(indexCss.contains(":root.dark"))
+        assertTrue(indexCss.contains("Plus Jakarta Sans"))
         assertTrue(indexCss.contains("JetBrains Mono"))
         assertTrue(indexCss.contains("prefers-reduced-motion: reduce"))
         assertTrue(indexCss.contains("@keyframes adamEnter"))
-        assertTrue(tailwindCfg.contains("enter: 'enter 200ms"))
-        assertTrue(tailwindCfg.contains("boxShadow"))
-        assertTrue(tailwindCfg.contains("display:"))
+        assertTrue(viteCfg.contains("@tailwindcss/vite"))
+        assertTrue(pkgJson.contains("\"react\": \"^19.0.0\""))
+        assertTrue(pkgJson.contains("\"vite\": \"^6.2.0\""))
+        assertTrue(pkgJson.contains("\"tailwindcss\": \"^4.1.0\""))
+        assertTrue(tsconfig.contains("\"strict\": true"))
         org.junit.Assert.assertEquals(65536, AppSettings().maxOutputTokens)
         assertFalse(AppSettings().autoFallbackOnOverload)
         assertFalse(AppSettings().enableTieredModelRouting)
@@ -108,7 +120,9 @@ class UiCraftsmanshipHarnessTest {
         assertTrue(reactWs.files.containsKey("src/components/ui/Input.tsx"))
         assertTrue(reactWs.files.containsKey("src/components/ui/Select.tsx"))
         assertTrue(reactWs.files.containsKey("src/components/ui/Tabs.tsx"))
-        assertTrue(reactWs.files["src/components/ui/Select.tsx"]!!.content.contains("role=\"listbox\""))
+        val selectCode = reactWs.files["src/components/ui/Select.tsx"]!!.content
+        assertTrue(selectCode.contains("role=\"listbox\""))
+        assertTrue(selectCode.contains("createPortal"))
         val reactReview = com.adamstudio.workspace.domain.WorkspaceSelfReviewEngine.analyze(reactWs)
         assertTrue("Pre-wired UI kit files must not trigger unwiredModules warnings: ${reactReview.unwiredModules}", reactReview.unwiredModules.isEmpty())
 
@@ -120,7 +134,7 @@ class UiCraftsmanshipHarnessTest {
         val vanillaCss = vanillaWs.files["src/style.css"]?.content.orEmpty()
         assertTrue(vanillaCss.contains("scrollbar-width: thin"))
         assertTrue(vanillaCss.contains("::-webkit-scrollbar"))
-        assertFalse(vanillaCss.contains("@tailwind base"))
+        assertFalse(vanillaCss.contains("@import \"tailwindcss\";"))
 
         val (staticWs, _) = WorkspaceEngine.initProjectTemplate(
             WorkspaceEngine.createEmptyWorkspace(),
@@ -131,7 +145,7 @@ class UiCraftsmanshipHarnessTest {
         assertTrue(staticCss.contains("scrollbar-width: thin"))
         assertTrue(staticCss.contains("prefers-reduced-motion: reduce"))
 
-        // Runnable fallback scaffolding must also inject modern CSS + Tailwind config
+        // Runnable fallback scaffolding must inject Tailwind v4 + React 19 + Vite 6 for greenfield apps
         val runnable = WorkspaceEngine.scaffoldRunnableProjectFiles(
             rawFiles = mapOf(
                 "src/App.tsx" to WorkspaceFile("src/App.tsx", "export default function App(){return <main>Hi</main>}", "tsx"),
@@ -139,8 +153,9 @@ class UiCraftsmanshipHarnessTest {
             projectTitle = "Demo",
         ).toMap()
         assertTrue(runnable["src/index.css"].orEmpty().contains("scrollbar-width: thin"))
-        assertTrue(runnable["src/index.css"].orEmpty().contains("@layer base"))
-        assertTrue(runnable["tailwind.config.js"].orEmpty().contains("pop: 'pop 160ms"))
+        assertTrue(runnable["src/index.css"].orEmpty().contains("@import \"tailwindcss\";"))
+        assertTrue(runnable["vite.config.ts"].orEmpty().contains("@tailwindcss/vite"))
+        assertFalse(runnable.containsKey("tailwind.config.js"))
     }
 
     @Test
@@ -202,7 +217,8 @@ class UiCraftsmanshipHarnessTest {
         )
 
         val rolePrompt = GeminiSubAgentRunner.buildRoleSystemPrompt("worker_implementer", listOf("src/components/FilterDropdown.tsx"))
-        assertTrue(rolePrompt.contains("custom popover/listbox"))
+        assertTrue(rolePrompt.contains("bespoke custom component"))
+        assertTrue(rolePrompt.contains("Portal untuk dropdown"))
         assertTrue(rolePrompt.contains("custom thin scrollbar"))
 
         val res = engine.runIsolatedSubAgent(
@@ -457,12 +473,12 @@ class UiCraftsmanshipHarnessTest {
 
         val capturedEmergentSystem = capturedSystems.lastOrNull().orEmpty()
         assertTrue("count=${capturedSystems.size}, err=$lastErrorMsg", capturedEmergentSystem.contains("AKTIF UNTUK SEMUA MODEL & SEMUA PERSONA"))
-        assertTrue(capturedEmergentSystem.contains("Proactive Library & Architecture Excellence"))
-        assertTrue(capturedEmergentSystem.contains("FREEHAND OWNERSHIP"))
-        assertTrue(capturedEmergentSystem.contains("FREEHAND LIBRARY UPGRADE"))
+        assertTrue(capturedEmergentSystem.contains("Fit-for-Purpose Package & Native Web API Excellence"))
+        assertTrue(capturedEmergentSystem.contains("ADAPTIVE FREEHAND OWNERSHIP"))
+        assertTrue(capturedEmergentSystem.contains("ADAPTIVE ECOSYSTEM ADOPTION"))
         assertTrue(capturedEmergentSystem.contains("FREEHAND PACKAGE INSTALLATION"))
         assertTrue(capturedEmergentSystem.contains("EVALUASI 2 LAPIS SAAT MELIHAT SCREENSHOT"))
-        assertTrue(capturedEmergentSystem.contains("FREEHAND PRODUCT OWNERSHIP & PROACTIVE LIBRARY ADOPTION"))
+        assertTrue(capturedEmergentSystem.contains("ADAPTIVE FREEHAND"))
         assertTrue(capturedEmergentSystem.contains("Scope Bedah vs Upgrade Freehand"))
 
         // Even with "Principal Engineer" persona in CHAT mode, UI prompt activates engine-level UI craftsmanship & library awareness
@@ -491,16 +507,16 @@ class UiCraftsmanshipHarnessTest {
 
         val capturedChatSystem = capturedSystems.lastOrNull().orEmpty()
         assertTrue(capturedChatSystem.contains("AKTIF UNTUK SEMUA MODEL & SEMUA PERSONA"))
-        assertTrue(capturedChatSystem.contains("Freehand Perfectionist UI/UX & Zero-Lag Craftsmanship"))
-        assertTrue(capturedChatSystem.contains("FREEHAND PERFECTIONIST STANDARD"))
+        assertTrue(capturedChatSystem.contains("Adaptive Freehand UI/UX & Modern Craftsmanship"))
+        assertTrue(capturedChatSystem.contains("The Smartest Web Builder"))
         assertTrue(capturedChatSystem.contains("ZERO RAW HTML CONTROLS"))
 
         // Tool declarations & sub-agent prompts also empower freehand library installation
         val daytonaDecls = buildDaytonaDeclarations()
         val installPkgDecl = daytonaDecls.first { it.optString("name") == "sandbox_install_packages" }
         assertTrue(installPkgDecl.optString("description").contains("tanpa whitelist kaku"))
-        assertTrue(installPkgDecl.optString("description").contains("DIHARUSKAN"))
-        assertTrue(capturedEmergentSystem.contains("ZERO-SHOT ANTI-TEMPLATE MANIFESTO"))
+        assertTrue(installPkgDecl.optString("description").contains("jangan memaksakan paket yang tidak perlu"))
+        assertTrue(capturedEmergentSystem.contains("ANTI-STAGNANT & ANTI-TEMPLATE MANIFESTO"))
         assertTrue(capturedEmergentSystem.contains("ZERO WHITELIST & ZERO BLACKLIST"))
         val ssDecl = daytonaDecls.first { it.optString("name") == "sandbox_capture_screenshot" }
         assertTrue(ssDecl.optString("description").contains("kritik estetika & UX perfeksionis"))
@@ -682,10 +698,10 @@ class UiCraftsmanshipHarnessTest {
             workspace = null,
             githubProject = null,
         )
-        assertTrue(emergentRoute.systemSection.contains("Domain-Aware UX & Motion Archetypes"))
-        assertTrue(emergentRoute.systemSection.contains("SaaS / Fintech / Dashboard Analytics"))
-        assertTrue(emergentRoute.systemSection.contains("Landing / UMKM / Editorial / Brand"))
-        assertTrue(emergentRoute.systemSection.contains("Interactive Tool / Kanban / Workspace"))
+        assertTrue(emergentRoute.systemSection.contains("ANTI-STAGNANT & ANTI-TEMPLATE MANIFESTO"))
+        assertTrue(emergentRoute.systemSection.contains("Editorial / Magazine / Creative Studio"))
+        assertTrue(emergentRoute.systemSection.contains("Precision SaaS / Developer / AI Product"))
+        assertTrue(emergentRoute.systemSection.contains("Warm Organic / UMKM / Culinary / Lifestyle"))
         assertTrue(emergentRoute.systemSection.contains("overflow-x: clip"))
         assertTrue(emergentRoute.systemSection.contains("manualChunks"))
         assertTrue(emergentRoute.systemSection.contains("src/lib/cn.ts"))
@@ -702,38 +718,39 @@ class UiCraftsmanshipHarnessTest {
     }
 
     @Test
-    fun e1HarnessAndVerifiers_enforceModernSolidColorsAndUniversalCustomUiControls() {
+    fun e1HarnessAndVerifiers_enforceTastefulTwoColorGradientsAdaptiveMotionAndCustomUiControls() {
         val emergentRoute = AgentSkillRouter.route(
             builderMode = BuilderMode.EMERGENT,
             latestUserPrompt = "Buatkan website SaaS analytics modern",
             workspace = null,
             githubProject = null,
         )
-        assertTrue(emergentRoute.systemSection.contains("SOLID COLORS ONLY"))
+        assertTrue(emergentRoute.systemSection.contains("ANTI-STAGNANT & ANTI-TEMPLATE MANIFESTO"))
+        assertTrue(emergentRoute.systemSection.contains("REFINED 2-COLOR GRADIENT"))
+        assertTrue(emergentRoute.systemSection.contains("VARIASI ANIMASI & TRANSISI LIGHT/DARK MODE"))
         assertTrue(emergentRoute.systemSection.contains("ZERO RAW HTML CONTROLS"))
-        assertFalse(emergentRoute.systemSection.contains("CSS gradient fallback"))
-        assertFalse(emergentRoute.systemSection.contains("<input type=\"date\">"))
-        assertFalse(emergentRoute.systemSection.contains("checkbox/radio"))
+        assertTrue(emergentRoute.systemSection.contains("createPortal"))
 
         val emergentPreset = PersonaCatalog.PRESETS.first { it.id == "emergent" }
-        assertTrue(emergentPreset.systemInstruction.contains("warna solid"))
-        assertTrue(emergentPreset.systemInstruction.contains("DILARANG warna gradasi"))
-        assertFalse(emergentPreset.systemInstruction.contains("SVG/gradient fallback"))
-        assertFalse(emergentPreset.systemInstruction.contains("<select>"))
+        assertTrue(emergentPreset.systemInstruction.contains("2-warna"))
+        assertTrue(
+            emergentPreset.systemInstruction.contains("gradien ramai 3+ warna") &&
+                emergentPreset.systemInstruction.contains("DILARANG"),
+        )
 
         val rolePrompt = GeminiSubAgentRunner.buildRoleSystemPrompt("worker_implementer", listOf("src/App.tsx"))
-        assertTrue(rolePrompt.contains("warna solid"))
-        assertTrue(rolePrompt.contains("DILARANG memakai warna gradasi"))
-        assertFalse(rolePrompt.contains("<select>"))
-        assertFalse(rolePrompt.contains("checkbox/radio"))
+        assertTrue(rolePrompt.contains("gradien 2-warna halus"))
+        assertTrue(rolePrompt.contains("DILARANG gradien ramai 3+ warna"))
+        assertTrue(rolePrompt.contains("DILARANG memakai HTML mentah browser"))
 
-        // User gradient request detection
-        assertFalse(WorkspaceToolHelpers.isGradientRequestedByUser("Buatkan landing page modern warna solid"))
-        assertFalse(WorkspaceToolHelpers.isGradientRequestedByUser("Buatkan dashboard tanpa gradien dan jangan pakai gradasi"))
+        // User gradient intent & negation detection
+        assertFalse(WorkspaceToolHelpers.isGradientForbiddenByUser("Buatkan landing page modern"))
+        assertTrue(WorkspaceToolHelpers.isGradientForbiddenByUser("Buatkan dashboard tanpa gradien dan jangan pakai gradasi"))
+        assertFalse(WorkspaceToolHelpers.isGradientRequestedByUser("Buatkan dashboard tanpa gradien"))
         assertTrue(WorkspaceToolHelpers.isGradientRequestedByUser("Tolong pakai warna gradien di hero section"))
         assertTrue(WorkspaceToolHelpers.isGradientRequestedByUser("Add a subtle gradient banner"))
 
-        // Generated SVG avoids gradients by default, allows them only when explicitly requested
+        // Generated SVG supports solid-only when disallowed and diverse multi-motif 2-color SVGs
         val solidSvg = WebAssetGenerator.buildBespokeSvg(
             kind = "hero",
             prompt = "Modern fintech dashboard illustration",
@@ -744,39 +761,66 @@ class UiCraftsmanshipHarnessTest {
         assertFalse(solidSvg.contains("radialGradient"))
         val gradientSvg = WebAssetGenerator.buildBespokeSvg(
             kind = "hero",
-            prompt = "Modern fintech dashboard illustration with gradient",
+            prompt = "Modern fintech dashboard telemetry analytics",
             title = "Hero",
             allowGradients = true,
         )
         assertTrue(gradientSvg.contains("linearGradient"))
 
-        // Static verifier & self-review flag unrequested gradients unless allowGradients = true
-        val gradientWs = VirtualWorkspace(
+        val editorialSvg = WebAssetGenerator.buildBespokeSvg(
+            kind = "hero",
+            prompt = "Editorial creative studio architecture magazine",
+            title = "Atelier",
+            allowGradients = true,
+        )
+        val organicSvg = WebAssetGenerator.buildBespokeSvg(
+            kind = "hero",
+            prompt = "Artisan botanical coffee craft wellness brand",
+            title = "Kopi Bumi",
+            allowGradients = true,
+        )
+        org.junit.Assert.assertNotEquals(editorialSvg, organicSvg)
+
+        // Static verifier allows 2-color tasteful gradients by default, flags garish >=3 stop gradients, and blocks all when forbidGradients=true
+        val subtleTwoColorWs = VirtualWorkspace(
             files = mapOf(
-                "package.json" to WorkspaceFile("package.json", """{"name":"grad-app","dependencies":{"react":"^18.3.1"}}""", "json"),
-                "index.html" to WorkspaceFile("index.html", """<!doctype html><html><head><meta name="description" content="Demo"><title>Demo</title></head><body><div id="root"></div></body></html>""", "html"),
+                "package.json" to WorkspaceFile("package.json", """{"name":"grad-app","dependencies":{"react":"^19.0.0"}}""", "json"),
+                "index.html" to WorkspaceFile("index.html", """<!doctype html><html lang="id"><head><meta name="description" content="Demo"><title>Kopi Atelier</title></head><body><div id="root"></div></body></html>""", "html"),
                 "src/index.css" to WorkspaceFile("src/index.css", "* { scrollbar-width: thin; }", "css"),
                 "src/App.tsx" to WorkspaceFile(
                     "src/App.tsx",
-                    """export default function App(){ return <div className="bg-gradient-to-r from-emerald-500 to-teal-700">Hi</div>; }""",
+                    """export default function App(){ return <div className="bg-linear-to-r from-zinc-900 to-zinc-700">Hi</div>; }""",
                     "tsx",
                 ),
             ),
         )
-        val (_, blockedMap) = WorkspaceToolHelpers.verifyWorkspaceProject(gradientWs.files, allowGradients = false)
+        val (_, subtleAllowedMap) = WorkspaceToolHelpers.verifyWorkspaceProject(subtleTwoColorWs.files, allowGradients = true, forbidGradients = false)
         @Suppress("UNCHECKED_CAST")
-        val blockedWarnings = blockedMap["warnings"] as List<String>
-        assertTrue(blockedWarnings.any { it.contains("gradasi", ignoreCase = true) })
+        val subtleWarnings = subtleAllowedMap["warnings"] as List<String>
+        assertFalse("2-color gradient must be allowed by default: $subtleWarnings", subtleWarnings.any { it.contains("gradasi", ignoreCase = true) })
 
-        val (_, allowedMap) = WorkspaceToolHelpers.verifyWorkspaceProject(gradientWs.files, allowGradients = true)
+        val (_, explicitForbidMap) = WorkspaceToolHelpers.verifyWorkspaceProject(subtleTwoColorWs.files, allowGradients = true, forbidGradients = true)
         @Suppress("UNCHECKED_CAST")
-        val allowedWarnings = allowedMap["warnings"] as List<String>
-        assertFalse(allowedWarnings.any { it.contains("gradasi", ignoreCase = true) })
+        val explicitForbidWarnings = explicitForbidMap["warnings"] as List<String>
+        assertTrue(explicitForbidWarnings.any { it.contains("gradasi", ignoreCase = true) })
 
-        // Browser DOM audit tracker flags unrequested gradientCount > 0 unless allowGradients = true
-        val trackerNoGrad = BehavioralVerificationTracker(allowGradients = false)
+        val garishRainbowWs = VirtualWorkspace(
+            files = subtleTwoColorWs.files + (
+                "src/App.tsx" to WorkspaceFile(
+                    "src/App.tsx",
+                    """export default function App(){ return <div className="bg-linear-to-r from-pink-500 via-purple-500 to-cyan-400">Loud</div>; }""",
+                    "tsx",
+                )
+            ),
+        )
+        val (_, garishBlockedMap) = WorkspaceToolHelpers.verifyWorkspaceProject(garishRainbowWs.files, allowGradients = true, forbidGradients = false)
+        @Suppress("UNCHECKED_CAST")
+        val garishWarnings = garishBlockedMap["warnings"] as List<String>
+        assertTrue("3+ stop rainbow gradient must be flagged: $garishWarnings", garishWarnings.any { it.contains("3 warna", ignoreCase = true) })
+
+        // Browser DOM audit tracker allows 2-color tasteful gradientCount>0 when garishGradientCount==0, flags garish >=3 color or stuckHiddenCount, and blocks all when allowGradients=false
         val mutating = setOf("workspace_write_file")
-        val gradPayload = JSONObject()
+        val subtleGradPayload = JSONObject()
             .put("ok", true)
             .put("phase", "check")
             .put(
@@ -790,27 +834,55 @@ class UiCraftsmanshipHarnessTest {
                         .put("clsScore", 0.0)
                         .put("rawHtmlControlCount", 0)
                         .put("gradientCount", 2)
+                        .put("garishGradientCount", 0)
+                        .put("stuckHiddenCount", 0)
                         .put("hasCustomScrollbar", true),
                 ),
             )
+        val trackerDefault = BehavioralVerificationTracker(allowGradients = true, allowMultiStopGradients = false)
+        trackerDefault.recordToolOutcome(
+            "sandbox_capture_screenshot",
+            JSONObject().put("phase", "check"),
+            AgentToolResult(true, subtleGradPayload),
+            mutating,
+        )
+        assertFalse(trackerDefault.visualIssuesPendingInRun)
+        assertTrue(trackerDefault.browserQaPassedInRun)
+
+        val trackerGarish = BehavioralVerificationTracker(allowGradients = true, allowMultiStopGradients = false)
+        val garishPayload = JSONObject(subtleGradPayload.toString()).apply {
+            getJSONArray("captures").getJSONObject(0).put("garishGradientCount", 1)
+        }
+        trackerGarish.recordToolOutcome(
+            "sandbox_capture_screenshot",
+            JSONObject().put("phase", "check"),
+            AgentToolResult(true, garishPayload),
+            mutating,
+        )
+        assertTrue(trackerGarish.visualIssuesPendingInRun)
+        assertFalse(trackerGarish.browserQaPassedInRun)
+
+        val trackerStuckHidden = BehavioralVerificationTracker(allowGradients = true, allowMultiStopGradients = false)
+        val stuckPayload = JSONObject(subtleGradPayload.toString()).apply {
+            getJSONArray("captures").getJSONObject(0).put("stuckHiddenCount", 1)
+        }
+        trackerStuckHidden.recordToolOutcome(
+            "sandbox_capture_screenshot",
+            JSONObject().put("phase", "check"),
+            AgentToolResult(true, stuckPayload),
+            mutating,
+        )
+        assertTrue(trackerStuckHidden.visualIssuesPendingInRun)
+
+        val trackerNoGrad = BehavioralVerificationTracker(allowGradients = false)
         trackerNoGrad.recordToolOutcome(
             "sandbox_capture_screenshot",
             JSONObject().put("phase", "check"),
-            AgentToolResult(true, gradPayload),
+            AgentToolResult(true, subtleGradPayload),
             mutating,
         )
         assertTrue(trackerNoGrad.visualIssuesPendingInRun)
         assertFalse(trackerNoGrad.browserQaPassedInRun)
-
-        val trackerGradAllowed = BehavioralVerificationTracker(allowGradients = true)
-        trackerGradAllowed.recordToolOutcome(
-            "sandbox_capture_screenshot",
-            JSONObject().put("phase", "check"),
-            AgentToolResult(true, gradPayload),
-            mutating,
-        )
-        assertFalse(trackerGradAllowed.visualIssuesPendingInRun)
-        assertTrue(trackerGradAllowed.browserQaPassedInRun)
     }
 
     @Test
@@ -993,7 +1065,7 @@ class UiCraftsmanshipHarnessTest {
         org.junit.Assert.assertEquals(65536, subGenCfg.getInt("maxOutputTokens"))
         org.junit.Assert.assertEquals("HIGH", subGenCfg.getJSONObject("thinkingConfig").getString("thinkingLevel"))
 
-        // 4. Daytona scaffolder parity: injects Space Grotesk + Plus Jakarta Sans + JetBrains Mono, manualChunks, and src/components/ui kit
+        // 4. Daytona scaffolder parity: Tailwind v4 + React 19 + Vite 6 + modern neutral fonts + manualChunks + portal Select kit
         val capturedScripts = mutableListOf<String>()
         val dtHttp = OkHttpClient.Builder()
             .addInterceptor { chain ->
@@ -1031,22 +1103,90 @@ class UiCraftsmanshipHarnessTest {
             apiKey = "dt_mock_parity",
         )
         assertTrue(dtRes.ok)
-        val initCmd = capturedScripts.firstOrNull { it.contains("create-vite@5.5.5") }.orEmpty()
+        val initCmd = capturedScripts.firstOrNull { it.contains("create-vite@6") }.orEmpty()
         assertTrue(initCmd.contains("src/lib src/components/ui"))
+        assertTrue(initCmd.contains("@tailwindcss/vite"))
         // Decode embedded base64 payloads inside the init command to verify fonts, manualChunks, and UI kit
         val b64Tokens = Regex("'([A-Za-z0-9+/=]{24,})'").findAll(initCmd).mapNotNull { m ->
             runCatching {
                 String(java.util.Base64.getDecoder().decode(m.groupValues[1]), java.nio.charset.StandardCharsets.UTF_8)
             }.getOrNull()
         }.toList()
-        assertTrue("Daytona index.html must load Space Grotesk + JetBrains Mono + Plus Jakarta Sans", b64Tokens.any {
-            it.contains("Space+Grotesk") && it.contains("JetBrains+Mono") && it.contains("Plus+Jakarta+Sans")
+        assertTrue("Daytona index.html must load Inter + JetBrains Mono + Plus Jakarta Sans", b64Tokens.any {
+            it.contains("Inter:") && it.contains("JetBrains+Mono") && it.contains("Plus+Jakarta+Sans")
         })
-        assertTrue("Daytona vite.config.ts must include manualChunks code-splitting", b64Tokens.any {
-            it.contains("manualChunks") && it.contains("chunkSizeWarningLimit")
+        assertTrue("Daytona vite.config.ts must include @tailwindcss/vite and manualChunks code-splitting", b64Tokens.any {
+            it.contains("@tailwindcss/vite") && it.contains("manualChunks") && it.contains("chunkSizeWarningLimit")
         })
-        assertTrue("Daytona template must materialize Select.tsx UI primitive", b64Tokens.any {
-            it.contains("role=\"listbox\"")
+        assertTrue("Daytona template must materialize Portal-backed Select.tsx UI primitive", b64Tokens.any {
+            it.contains("role=\"listbox\"") && it.contains("createPortal")
         })
+
+        // 5. Raster image generation routes to image-capable Gemini model, never chat-only text models
+        val imageEndpointHits = mutableListOf<String>()
+        val imgHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                imageEndpointHits.add(req.url.encodedPath)
+                val bodyJson = JSONObject().put(
+                    "candidates",
+                    JSONArray().put(
+                        JSONObject().put(
+                            "content",
+                            JSONObject().put(
+                                "parts",
+                                JSONArray().put(
+                                    JSONObject().put(
+                                        "inlineData",
+                                        JSONObject()
+                                            .put("mimeType", "image/png")
+                                            .put("data", "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="),
+                                    ),
+                                ),
+                            ),
+                        ),
+                    ),
+                ).toString()
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(bodyJson.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+        val imgEngine = GeminiEngine(
+            keyPoolManager = KeyPoolCooldownManager({ null }, {}, imgHttp),
+            gitHubClient = GitHubClient(imgHttp),
+            daytonaClient = DaytonaClient(imgHttp),
+            streamClient = imgHttp,
+            quickClient = imgHttp,
+        )
+        var imgWs = WorkspaceEngine.createEmptyWorkspace()
+        val imgToolRes = imgEngine.executeWave2HarnessTool(
+            name = "generate_web_asset",
+            args = JSONObject()
+                .put("kind", "hero")
+                .put("format", "raster")
+                .put("prompt", "Editorial architectural coffee studio"),
+            ws = imgWs,
+            githubProject = null,
+            attachmentFiles = emptyMap(),
+            settings = AppSettings(apiKey = "AIzaMockImgKey", demoMode = false),
+            latestUserPrompt = "Buatkan website kedai kopi",
+            preferredModel = ModelCatalog.DEFAULT_MODEL_ID,
+            checkpointStore = null,
+            onWorkspaceUpdate = { updated -> imgWs = updated },
+            onUsage = {},
+            onStatus = {},
+        )
+        assertNotNull(imgToolRes)
+        assertTrue(imgToolRes!!.ok)
+        assertTrue(
+            "Raster image tool must route to image-capable Gemini model (${imageEndpointHits.firstOrNull()})",
+            imageEndpointHits.any { it.contains(ModelCatalog.DEFAULT_IMAGE_MODEL_ID) } &&
+                imageEndpointHits.none { it.contains("gemini-4-hydrogen") || it.contains("gemini-3.8-flash") },
+        )
     }
 }

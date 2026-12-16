@@ -63,7 +63,8 @@ object WorkspaceSelfReviewEngine {
     fun analyze(
         ws: VirtualWorkspace,
         vmBuildPassed: Boolean = false,
-        allowGradients: Boolean = false,
+        allowGradients: Boolean = true,
+        forbidGradients: Boolean = false,
     ): SelfReviewReport {
         val files = ws.files
         if (files.isEmpty()) {
@@ -92,6 +93,7 @@ object WorkspaceSelfReviewEngine {
             files = files,
             extraKnownPaths = ws.vmFileTree,
             allowGradients = allowGradients,
+            forbidGradients = forbidGradients,
         )
         val rawStaticIssues = (staticMap["issues"] as? List<*>)?.mapNotNull { it?.toString()?.takeIf(String::isNotBlank) }.orEmpty()
         val rawStaticWarnings = (staticMap["warnings"] as? List<*>)?.mapNotNull { it?.toString()?.takeIf(String::isNotBlank) }.orEmpty()
@@ -371,11 +373,18 @@ object WorkspaceSelfReviewEngine {
                 suggestions.add("CSS memakai `overflow-x: hidden` bersama komponen `sticky` — ganti ke `overflow-x: clip` agar `position: sticky` berfungsi.")
                 score -= 2
             }
-            if (!allowGradients) {
+            if (forbidGradients || !allowGradients) {
                 val gradientHits = WorkspaceToolHelpers.uiGradientUsageRegex.findAll(allUiCorpus).count() +
                     WorkspaceToolHelpers.uiGradientUsageRegex.findAll(cssCorpus).count()
                 if (gradientHits > 0) {
-                    suggestions.add("Terdeteksi $gradientHits penggunaan warna gradasi/gradient — gunakan palet warna solid modern yang bersih tanpa gradasi (kecuali diminta user).")
+                    suggestions.add("Terdeteksi $gradientHits penggunaan warna gradasi/gradient — gunakan palet warna solid sesuai permintaan user.")
+                    score -= 3
+                }
+            } else {
+                val garishHits = WorkspaceToolHelpers.countGarishMultiStopGradients(allUiCorpus) +
+                    WorkspaceToolHelpers.countGarishMultiStopGradients(cssCorpus)
+                if (garishHits > 0) {
+                    suggestions.add("Terdeteksi $garishHits gradasi multi-stop (>=3 warna / via-*) yang terlalu ramai — ringkas ke gradien 2 warna yang elegan dan harmonis di light & dark mode.")
                     score -= 3
                 }
             }

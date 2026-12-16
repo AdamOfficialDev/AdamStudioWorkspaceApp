@@ -932,10 +932,13 @@ internal data class VisualCaptureIssueSnapshot(
     val smallTapTargetCount: Int = 0,
     val overlapIssueCount: Int = 0,
     val gradientCount: Int = 0,
+    val garishGradientCount: Int = 0,
+    val stuckHiddenCount: Int = 0,
 )
 
 internal class BehavioralVerificationTracker(
-    private val allowGradients: Boolean = false,
+    private val allowGradients: Boolean = true,
+    private val allowMultiStopGradients: Boolean = false,
 ) {
     var wroteFilesInRun: Boolean = false
         private set
@@ -989,6 +992,8 @@ internal class BehavioralVerificationTracker(
         var smallTaps = 0
         var overlaps = 0
         var gradients = 0
+        var garishGradients = 0
+        var stuckHidden = 0
         for (i in 0 until captures.length()) {
             val c = captures.optJSONObject(i) ?: continue
             wcag += c.optInt("wcagContrastIssueCount", 0)
@@ -1002,6 +1007,8 @@ internal class BehavioralVerificationTracker(
             smallTaps += c.optInt("smallTapTargetCount", 0)
             overlaps += c.optInt("overlapIssueCount", 0)
             gradients += c.optInt("gradientCount", 0)
+            garishGradients += c.optInt("garishGradientCount", 0)
+            stuckHidden += c.optInt("stuckHiddenCount", 0)
             if (c.has("hasCustomScrollbar") && !c.optBoolean("hasCustomScrollbar", true)) {
                 missingScrollbars += 1
             }
@@ -1019,6 +1026,8 @@ internal class BehavioralVerificationTracker(
             smallTapTargetCount = smallTaps,
             overlapIssueCount = overlaps,
             gradientCount = gradients,
+            garishGradientCount = garishGradients,
+            stuckHiddenCount = stuckHidden,
         )
     }
 
@@ -1292,7 +1301,9 @@ internal class BehavioralVerificationTracker(
                                     snap.distortedImageCount > 0 ||
                                     snap.overlapIssueCount > 0 ||
                                     snap.smallTapTargetCount >= 3 ||
-                                    (!allowGradients && snap.gradientCount > 0)
+                                    snap.stuckHiddenCount > 0 ||
+                                    (!allowGradients && snap.gradientCount > 0) ||
+                                    (!allowMultiStopGradients && snap.garishGradientCount > 0)
                             } else {
                                 snap.wcagContrastIssueCount > base.wcagContrastIssueCount ||
                                     snap.clippedElementCount > base.clippedElementCount ||
@@ -1305,7 +1316,9 @@ internal class BehavioralVerificationTracker(
                                     snap.distortedImageCount > base.distortedImageCount ||
                                     snap.overlapIssueCount > base.overlapIssueCount ||
                                     snap.smallTapTargetCount > base.smallTapTargetCount ||
-                                    (!allowGradients && snap.gradientCount > base.gradientCount)
+                                    snap.stuckHiddenCount > base.stuckHiddenCount ||
+                                    (!allowGradients && snap.gradientCount > base.gradientCount) ||
+                                    (!allowMultiStopGradients && snap.garishGradientCount > base.garishGradientCount)
                             }
                             severe || softRegressionOrNew
                         } else {

@@ -6,6 +6,7 @@ import android.os.Handler
 import android.os.Looper
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -35,6 +36,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AdsClick
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Key
@@ -66,8 +68,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.adamstudio.workspace.data.model.VirtualWorkspace
+import com.adamstudio.workspace.data.model.VisualTarget
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.ui.components.StudioInteractiveSurface
+import com.adamstudio.workspace.ui.sheets.dispatchArtifactBridgeMessage
 import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
 import kotlinx.coroutines.delay
@@ -100,6 +104,7 @@ fun WorkspacePreviewTab(
     onOpenDaytonaSettings: () -> Unit = {},
     onCloseSheet: () -> Unit,
     onFixWithAi: (String, String) -> Unit,
+    onAttachVisualTarget: (VisualTarget) -> Unit = {},
 ) {
     val colors = LocalStudioColors.current
     val context = LocalContext.current
@@ -112,6 +117,8 @@ fun WorkspacePreviewTab(
     var preferBundlePreview by remember(workspace.projectId) { mutableStateOf(true) }
     var showPortMenu by remember { mutableStateOf(false) }
     var viewport by remember { mutableStateOf(IdeViewport.FULL) }
+    var inspectorEnabled by remember(workspace.projectId) { mutableStateOf(false) }
+    var previewWebViewRef by remember { mutableStateOf<WebView?>(null) }
     var buildError by remember(workspace.updatedAt) { mutableStateOf(workspace.lastBuildError) }
     var reloadNonce by remember { mutableIntStateOf(0) }
     var showSandboxConsole by remember { mutableStateOf(false) }
@@ -119,6 +126,22 @@ fun WorkspacePreviewTab(
     val sandboxLogs = remember(workspace.projectId) { mutableStateListOf<WorkspaceConsoleEntry>() }
     val consoleListState = rememberLazyListState()
     var copiedPreviewUrl by remember { mutableStateOf(false) }
+    val latestInspectorEnabled by rememberUpdatedState(inspectorEnabled)
+    val latestOnAttachVisualTarget by rememberUpdatedState(onAttachVisualTarget)
+
+    LaunchedEffect(isTabVisible) {
+        if (!isTabVisible && inspectorEnabled) {
+            inspectorEnabled = false
+        }
+    }
+    LaunchedEffect(inspectorEnabled, previewWebViewRef) {
+        val wv = previewWebViewRef ?: return@LaunchedEffect
+        val flag = if (inspectorEnabled) "true" else "false"
+        wv.evaluateJavascript(
+            "$WORKSPACE_INSPECTOR_BOOTSTRAP_JS\nwindow.__setAdamInspector && window.__setAdamInspector($flag);",
+            null,
+        )
+    }
 
     LaunchedEffect(copiedPreviewUrl) {
         if (copiedPreviewUrl) {
@@ -165,12 +188,49 @@ fun WorkspacePreviewTab(
             onDeployPreview = onDeployPreview,
             onDeployPreviewWithMode = onDeployPreviewMode,
             onSelectViewport = { viewport = it },
+            inspectorEnabled = inspectorEnabled,
+            onToggleInspector = { inspectorEnabled = !inspectorEnabled },
             onToggleSandboxConsole = { showSandboxConsole = !showSandboxConsole },
             onReload = {
                 buildError = null
                 reloadNonce += 1
             },
         )
+
+        if (inspectorEnabled && cloudUrlWithToken != null) {
+            Surface(
+                color = colors.primary.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Filled.AdsClick, null, tint = colors.primary, modifier = Modifier.size(15.dp))
+                    Text(
+                        text = "Mode Target Aktif — ketuk elemen mana saja pada preview untuk ditandai ke chat AI.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.foreground,
+                        modifier = Modifier.weight(1f),
+                    )
+                    StudioInteractiveSurface(
+                        onClick = { inspectorEnabled = false },
+                        shape = RoundedCornerShape(7.dp),
+                        color = colors.secondary,
+                        borderColor = colors.border,
+                    ) {
+                        Text(
+                            text = "Batal",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.foreground,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+            }
+        }
 
         WorkspaceCloudUrlBar(
             visible = true,
@@ -548,6 +608,11 @@ fun WorkspacePreviewTab(
                                             mainHandler.post {
                                                 isWebViewLoading = false
                                                 webViewProgress = 100
+                                                val flag = if (latestInspectorEnabled) "true" else "false"
+                                                view?.evaluateJavascript(
+                                                    "$WORKSPACE_INSPECTOR_BOOTSTRAP_JS\nwindow.__setAdamInspector && window.__setAdamInspector($flag);",
+                                                    null,
+                                                )
                                             }
                                         }
 
@@ -702,11 +767,28 @@ fun WorkspacePreviewTab(
                                             }
                                         }
                                     }
+                                    addJavascriptInterface(
+                                        WorkspaceInspectorJsBridge { rawMsg ->
+                                            dispatchArtifactBridgeMessage(
+                                                raw = rawMsg,
+                                                mainHandler = mainHandler,
+                                                onConsole = { _, _ -> },
+                                                onError = {},
+                                                onElementSelected = { vt ->
+                                                    inspectorEnabled = false
+                                                    latestOnAttachVisualTarget(vt)
+                                                },
+                                            )
+                                        },
+                                        "AdamWorkspaceBridge",
+                                    )
                                     tag = targetTag
+                                    previewWebViewRef = this
                                     loadUrl(cloudUrlWithToken, previewHeaders)
                                 }
                             },
                             update = { wv ->
+                                previewWebViewRef = wv
                                 val nextVisibility = if (isTabVisible) android.view.View.VISIBLE else android.view.View.INVISIBLE
                                 if (wv.visibility != nextVisibility) {
                                     wv.visibility = nextVisibility
@@ -792,6 +874,92 @@ private fun daytonaHttpReasonPhrase(code: Int): String = when (code) {
     504 -> "Gateway Timeout"
     else -> "HTTP $code"
 }
+
+private class WorkspaceInspectorJsBridge(
+    private val onMessage: (String) -> Unit,
+) {
+    @JavascriptInterface
+    fun postMessage(raw: String) {
+        onMessage(raw)
+    }
+}
+
+internal const val WORKSPACE_INSPECTOR_BOOTSTRAP_JS: String = """
+(function() {
+  if (window.__adamWorkspaceInspectorInstalled) return;
+  window.__adamWorkspaceInspectorInstalled = true;
+  window.__adamInspectEnabled = false;
+  var boxEl = null;
+  var labelEl = null;
+  function ensureOverlay() {
+    if (boxEl) return;
+    boxEl = document.createElement('div');
+    boxEl.setAttribute('data-adam-inspector', 'true');
+    boxEl.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483646;border:2px solid #3b82f6;background:rgba(59,130,246,0.14);border-radius:6px;display:none;';
+    labelEl = document.createElement('div');
+    labelEl.setAttribute('data-adam-inspector', 'true');
+    labelEl.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483647;background:#3b82f6;color:#fff;font:600 10px/1.2 monospace;padding:3px 6px;border-radius:4px;display:none;';
+    document.documentElement.appendChild(boxEl);
+    document.documentElement.appendChild(labelEl);
+  }
+  function hideOverlay() {
+    if (boxEl) boxEl.style.display = 'none';
+    if (labelEl) labelEl.style.display = 'none';
+  }
+  function buildSelector(el) {
+    if (!el || !el.tagName) return 'element';
+    var sel = el.tagName.toLowerCase();
+    if (el.id) sel += '#' + el.id;
+    if (el.className && typeof el.className === 'string') {
+      var cls = el.className.trim().split(/\s+/).filter(Boolean).slice(0, 2);
+      if (cls.length) sel += '.' + cls.join('.');
+    }
+    return sel;
+  }
+  window.__setAdamInspector = function(enabled) {
+    window.__adamInspectEnabled = Boolean(enabled);
+    if (!enabled) hideOverlay();
+  };
+  document.addEventListener('click', function(e) {
+    if (!window.__adamInspectEnabled) return;
+    var target = e.target;
+    if (!target || (target.getAttribute && target.getAttribute('data-adam-inspector'))) return;
+    e.preventDefault();
+    e.stopPropagation();
+    ensureOverlay();
+    var rect = target.getBoundingClientRect();
+    boxEl.style.display = 'block';
+    boxEl.style.left = rect.left + 'px';
+    boxEl.style.top = rect.top + 'px';
+    boxEl.style.width = rect.width + 'px';
+    boxEl.style.height = rect.height + 'px';
+    labelEl.style.display = 'block';
+    labelEl.textContent = buildSelector(target);
+    labelEl.style.left = Math.max(4, rect.left) + 'px';
+    labelEl.style.top = (rect.top > 24 ? rect.top - 22 : rect.bottom + 4) + 'px';
+    setTimeout(function() {
+      hideOverlay();
+      window.__adamInspectEnabled = false;
+    }, 320);
+    var text = (target.innerText || target.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 60);
+    var htmlSnippet = (target.outerHTML || '').slice(0, 800);
+    var msg = JSON.stringify({
+      type: 'element-selected',
+      payload: {
+        tagName: target.tagName ? target.tagName.toLowerCase() : 'element',
+        selector: buildSelector(target),
+        textSnippet: text,
+        outerHtml: htmlSnippet
+      }
+    });
+    try {
+      if (window.AdamWorkspaceBridge && typeof window.AdamWorkspaceBridge.postMessage === 'function') {
+        window.AdamWorkspaceBridge.postMessage(msg);
+      }
+    } catch (_) {}
+  }, true);
+})();
+"""
 
 private class ResponseClosingInputStream(
     delegate: InputStream,

@@ -328,21 +328,21 @@ object WorkspaceEngine {
     "next": "^15.1.7",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "lucide-react": "^0.469.0"
+    "lucide-react": "^0.475.0"
   },
   "devDependencies": {
-    "@types/node": "^22.9.0",
+    "@tailwindcss/postcss": "^4.1.0",
+    "@types/node": "^22.10.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
-    "autoprefixer": "^10.4.20",
-    "postcss": "^8.4.49",
-    "tailwindcss": "^3.4.15",
-    "typescript": "^5.6.3"
+    "tailwindcss": "^4.1.0",
+    "typescript": "^5.7.2"
   }
 }
 """
             }
         } else if (hasReact && !isAstro) {
+            val useTailwindV4 = !pkgExists || !hasTailwindV3Deps
             if (!resultMap.containsKey("package.json")) {
                 resultMap["package.json"] = """
 {
@@ -356,36 +356,35 @@ object WorkspaceEngine {
     "preview": "vite preview --host 0.0.0.0 --port $safePort"
   },
   "dependencies": {
-    "react": "^18.3.1",
-    "react-dom": "^18.3.1",
-    "lucide-react": "^0.469.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "lucide-react": "^0.475.0",
     "clsx": "^2.1.1",
-    "tailwind-merge": "^2.5.4"
+    "tailwind-merge": "^2.6.0"
   },
   "devDependencies": {
-    "@types/node": "^22.9.0",
-    "@types/react": "^18.3.12",
-    "@types/react-dom": "^18.3.1",
+    "@tailwindcss/vite": "^4.1.0",
+    "@types/node": "^22.10.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^4.3.4",
-    "autoprefixer": "^10.4.20",
-    "postcss": "^8.4.49",
-    "tailwindcss": "^3.4.15",
-    "typescript": "^5.6.3",
-    "vite": "^5.4.14"
+    "tailwindcss": "^4.1.0",
+    "typescript": "^5.7.2",
+    "vite": "^6.2.0"
   }
 }
 """.trimIndent() + "\n"
             }
             val hasViteConfig = listOf("vite.config.ts", "vite.config.js", "vite.config.mts", "vite.config.mjs", "vite.config.cjs").any { resultMap.containsKey(it) }
             if (!hasViteConfig) {
-                resultMap["vite.config.ts"] = modernViteReactConfigTs(safePort)
+                resultMap["vite.config.ts"] = modernViteReactConfigTs(safePort, useTailwindVitePlugin = useTailwindV4)
             }
             if (!resultMap.containsKey("tsconfig.json") && !resultMap.containsKey("tsconfig.app.json")) {
                 resultMap["tsconfig.json"] = """{
   "compilerOptions": {
-    "target": "ES2020",
+    "target": "ES2022",
     "useDefineForClassFields": true,
-    "lib": ["ES2020", "DOM", "DOM.Iterable"],
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "module": "ESNext",
     "skipLibCheck": true,
     "moduleResolution": "bundler",
@@ -394,7 +393,7 @@ object WorkspaceEngine {
     "isolatedModules": true,
     "noEmit": true,
     "jsx": "react-jsx",
-    "strict": false,
+    "strict": true,
     "baseUrl": ".",
     "paths": {
       "@/*": ["./src/*"]
@@ -404,13 +403,13 @@ object WorkspaceEngine {
 }
 """
             }
-            val shouldScaffoldTailwind = !pkgExists || hasTailwindV3Deps
+            val shouldScaffoldTailwindV3 = hasTailwindV3Deps
             val hasTailwindConfig = listOf("tailwind.config.js", "tailwind.config.ts", "tailwind.config.mjs", "tailwind.config.cjs").any { resultMap.containsKey(it) }
-            if (shouldScaffoldTailwind && !hasTailwindConfig) {
+            if (shouldScaffoldTailwindV3 && !hasTailwindConfig) {
                 resultMap["tailwind.config.js"] = modernTailwindConfigJs("'./index.html', './*.{js,ts,jsx,tsx}', './src/**/*.{js,ts,jsx,tsx}'")
             }
             val hasPostcssConfig = listOf("postcss.config.js", "postcss.config.cjs", "postcss.config.mjs").any { resultMap.containsKey(it) }
-            if (shouldScaffoldTailwind && !hasPostcssConfig) {
+            if (shouldScaffoldTailwindV3 && !hasPostcssConfig) {
                 resultMap["postcss.config.js"] = """export default {
   plugins: {
     tailwindcss: {},
@@ -420,7 +419,7 @@ object WorkspaceEngine {
 """
             }
             if (!pkgExists && !resultMap.containsKey("src/index.css") && !resultMap.containsKey("src/styles.css") && !resultMap.containsKey("index.css")) {
-                resultMap["src/index.css"] = modernBaseStylesCss(includeTailwindDirectives = true)
+                resultMap["src/index.css"] = modernBaseStylesCss(includeTailwindDirectives = true, useTailwindV4 = useTailwindV4)
             }
             val canScaffoldCnHelper = (!pkgExists || ("clsx" in pkgDeps && "tailwind-merge" in pkgDeps)) &&
                 !resultMap.containsKey("src/lib/cn.ts") &&
@@ -438,7 +437,7 @@ object WorkspaceEngine {
     <meta name="description" content="$safeDesc" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
     <title>${projectTitle ?: "Emergent App"}</title>
   </head>
   <body class="antialiased">

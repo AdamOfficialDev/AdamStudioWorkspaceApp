@@ -265,7 +265,7 @@ function auditWcagAndPlaceholders() {
     const fontSize = parseFloat(st.fontSize) || 14;
     const weight = parseInt(st.fontWeight, 10) || 400;
     const isLarge = fontSize >= 24 || (fontSize >= 18.66 && weight >= 700);
-    const hardMin = isLarge ? 2.4 : 3.0;
+    const hardMin = isLarge ? 3.0 : 4.5;
     if (ratio < hardMin) {
       wcagContrastIssueCount += 1;
       if (wcagContrastDetails.length < 5) {
@@ -298,14 +298,45 @@ function auditWcagAndPlaceholders() {
     }
   }
 
+  function countCssGradientStops(gradCall) {
+    const openIdx = gradCall.indexOf('(');
+    const closeIdx = gradCall.lastIndexOf(')');
+    if (openIdx < 0 || closeIdx <= openIdx) return 0;
+    const inner = gradCall.slice(openIdx + 1, closeIdx);
+    const args = [];
+    let depth = 0;
+    let cur = '';
+    for (let i = 0; i < inner.length; i++) {
+      const ch = inner[i];
+      if (ch === '(') { depth++; cur += ch; }
+      else if (ch === ')') { if (depth > 0) depth--; cur += ch; }
+      else if (ch === ',' && depth === 0) {
+        if (cur.trim()) args.push(cur.trim());
+        cur = '';
+      } else {
+        cur += ch;
+      }
+    }
+    if (cur.trim()) args.push(cur.trim());
+    const first = (args[0] || '').toLowerCase();
+    const hasDir = first.startsWith('to ') || first.endsWith('deg') || first.endsWith('rad') || first.endsWith('turn') || first.startsWith('at ') || first.startsWith('circle') || first.startsWith('ellipse') || first.startsWith('from ');
+    return Math.max(0, args.length - (hasDir ? 1 : 0));
+  }
+
   let gradientCount = 0;
+  let garishGradientCount = 0;
   for (const gEl of Array.from(document.querySelectorAll('body,body *')).slice(0, 420)) {
     const st = window.getComputedStyle(gEl);
     if (st.display === 'none' || st.visibility === 'hidden') continue;
     const bgImg = String(st.backgroundImage || '');
     if (/(?:repeating-)?(?:linear|radial|conic)-gradient\s*\(/i.test(bgImg)) {
       const r = gEl.getBoundingClientRect();
-      if (r.width > 0 && r.height > 0) gradientCount += 1;
+      if (r.width > 0 && r.height > 0) {
+        gradientCount += 1;
+        if (countCssGradientStops(bgImg) >= 3) {
+          garishGradientCount += 1;
+        }
+      }
     }
   }
 
@@ -343,7 +374,7 @@ function auditWcagAndPlaceholders() {
 
   const bodyText = ((document.body && document.body.innerText) || '').replace(/\s+/g, ' ');
   const phMatches = bodyText.match(/(?:lorem ipsum|dolor sit amet|consectetur adipiscing|\[insert [a-z0-9 _-]{2,28}\])/gi) || [];
-  return { wcagContrastIssueCount, wcagContrastDetails, placeholderTextCount: phMatches.length, rawSelectCount, rawNativeControlCount, gradientCount, hasCustomScrollbar };
+  return { wcagContrastIssueCount, wcagContrastDetails, placeholderTextCount: phMatches.length, rawSelectCount, rawNativeControlCount, gradientCount, garishGradientCount, hasCustomScrollbar };
 }
 """
 

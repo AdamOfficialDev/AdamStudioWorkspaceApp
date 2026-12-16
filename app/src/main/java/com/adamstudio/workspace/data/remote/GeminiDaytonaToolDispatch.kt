@@ -18,7 +18,8 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
     settings: AppSettings,
     qaComparisonGroupOverride: String?,
     checkpointStore: WorkspaceCheckpointStore?,
-    allowGradients: Boolean = false,
+    allowGradients: Boolean = true,
+    allowMultiStopGradients: Boolean = false,
     onWorkspaceUpdate: (VirtualWorkspace) -> Unit,
     onScreenshotCaptured: (
         mimeType: String,
@@ -306,6 +307,7 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                 captureScope = captureScope,
                 actions = actionsList,
                 allowGradients = allowGradients,
+                allowMultiStopGradients = allowMultiStopGradients,
                 apiKey = settings.daytonaApiKey,
                 apiUrl = settings.daytonaApiUrl,
             )
@@ -375,13 +377,15 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                     if (cap.brokenImageCount > 0) issueBadges.add("Img rusak ${cap.brokenImageCount}")
                     if (cap.distortedImageCount > 0) issueBadges.add("Img distorsi ${cap.distortedImageCount}")
                     if (cap.overlapIssueCount > 0) issueBadges.add("Overlap ${cap.overlapIssueCount}")
-                    if (cap.smallTapTargetCount > 0) issueBadges.add("Tap<36px ${cap.smallTapTargetCount}")
+                    if (cap.smallTapTargetCount > 0) issueBadges.add("Tap<44px ${cap.smallTapTargetCount}")
                     if (cap.clippedElementCount > 0) issueBadges.add("Clip ${cap.clippedElementCount}")
                     if (cap.unloadedFontCount > 0) issueBadges.add("Font err ${cap.unloadedFontCount}")
                     if (cap.wcagContrastIssueCount > 0) issueBadges.add("WCAG ${cap.wcagContrastIssueCount}")
                     if (cap.placeholderTextCount > 0) issueBadges.add("Placeholder ${cap.placeholderTextCount}")
                     if (cap.rawHtmlControlCount > 0) issueBadges.add("RawHTML ${cap.rawHtmlControlCount}")
+                    if (cap.stuckHiddenCount > 0) issueBadges.add("StuckHidden ${cap.stuckHiddenCount}")
                     if (!allowGradients && cap.gradientCount > 0) issueBadges.add("Gradasi ${cap.gradientCount}")
+                    if (!allowMultiStopGradients && cap.garishGradientCount > 0) issueBadges.add("Gradasi>=3 ${cap.garishGradientCount}")
                     if (!cap.hasCustomScrollbar) issueBadges.add("OS-Scrollbar")
                     if (cap.maxLongTaskMs >= 200 || cap.longTaskCount >= 3) issueBadges.add("Jank ${cap.maxLongTaskMs}ms")
                     if (cap.consoleErrors.isNotEmpty() || cap.pageErrors.isNotEmpty()) {
@@ -461,6 +465,8 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                         .put("placeholderTextCount", cap.placeholderTextCount)
                         .put("rawHtmlControlCount", cap.rawHtmlControlCount)
                         .put("gradientCount", if (allowGradients) 0 else cap.gradientCount)
+                        .put("garishGradientCount", if (allowMultiStopGradients) 0 else cap.garishGradientCount)
+                        .put("stuckHiddenCount", cap.stuckHiddenCount)
                         .put("hasCustomScrollbar", cap.hasCustomScrollbar)
                         .put("clsScore", cap.clsScore)
                         .put("loadTimeMs", cap.loadTimeMs)
@@ -470,6 +476,7 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                         .put("domNodeCount", cap.domNodeCount)
                         .put("heavyAssetCount", cap.heavyAssetCount)
                         .put("interactiveProbeNote", cap.interactiveProbeNote ?: "")
+                        .put("themeProbeNote", cap.themeProbeNote ?: "")
                         .put("domAuditWarnings", JSONArray(cap.domAuditWarnings))
                         .put("qaMetricsSummary", qaMetricsBadge)
                         .put("consoleErrors", JSONArray(cap.consoleErrors))
@@ -497,6 +504,9 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                     it.wcagContrastIssueCount > 0 ||
                     it.placeholderTextCount > 0 ||
                     it.rawHtmlControlCount > 0 ||
+                    it.stuckHiddenCount > 0 ||
+                    (!allowGradients && it.gradientCount > 0) ||
+                    (!allowMultiStopGradients && it.garishGradientCount > 0) ||
                     !it.hasCustomScrollbar ||
                     it.clsScore > 0.25 ||
                     it.maxLongTaskMs >= 200 ||

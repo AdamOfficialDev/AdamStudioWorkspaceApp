@@ -93,7 +93,7 @@ object WebAssetGenerator {
             "favicon", "logo", "icon" -> buildEmblemSvg(w, h, c1, c2, bg, safeTitle, extractMonogram(title, prompt), uid, isFavicon = cleanKind == "favicon", allowGradients = allowGradients)
             "avatar" -> buildAvatarSvg(w, h, c1, c2, bg, safeTitle, uid, allowGradients = allowGradients)
             "pattern" -> buildPatternSvg(w, h, c1, c2, bg, safeTitle, uid, allowGradients = allowGradients)
-            else -> buildHeroOrIllustrationSvg(w, h, c1, c2, bg, safeTitle, uid, seed, allowGradients = allowGradients)
+            else -> buildHeroOrIllustrationSvg(w, h, c1, c2, bg, safeTitle, prompt, uid, seed, allowGradients = allowGradients)
         }
     }
 
@@ -241,6 +241,17 @@ object WebAssetGenerator {
 """.trimIndent() + "\n"
     }
 
+    private fun pickHeroMotif(prompt: String, seed: Int): String {
+        val low = prompt.lowercase()
+        return when {
+            Regex("""\b(editorial|journal|magazine|architecture|architect|fashion|studio|portfolio|minimal|gallery|serif)\b""").containsMatchIn(low) -> "editorial"
+            Regex("""\b(coffee|cafe|food|kuliner|umkm|wellness|spa|skincare|organic|nature|botanical|travel|craft)\b""").containsMatchIn(low) -> "organic"
+            Regex("""\b(store|shop|commerce|ecommerce|catalog|marketplace|product|bento|landing|saas)\b""").containsMatchIn(low) -> "bento"
+            Regex("""\b(analytics|dashboard|telemetry|fintech|chart|metric|cloud|monitoring|ai|ops)\b""").containsMatchIn(low) -> "telemetry"
+            else -> listOf("editorial", "organic", "bento", "telemetry")[seed % 4]
+        }
+    }
+
     private fun buildHeroOrIllustrationSvg(
         w: Int,
         h: Int,
@@ -248,85 +259,107 @@ object WebAssetGenerator {
         c2: String,
         bg: String,
         title: String,
+        prompt: String,
         uid: String,
         seed: Int,
         allowGradients: Boolean,
     ): String {
-        val bar1 = 42 + (seed % 34)
-        val bar2 = 58 + ((seed / 3) % 30)
-        val bar3 = 36 + ((seed / 7) % 48)
-        if (!allowGradients) {
-            return """
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 $w $h" width="$w" height="$h" role="img" aria-label="$title">
-  <title>$title</title>
-  <defs>
-    <pattern id="${uid}_dots" width="28" height="28" patternUnits="userSpaceOnUse">
-      <circle cx="2" cy="2" r="1.2" fill="#94A3B8" fill-opacity="0.2" />
-    </pattern>
-  </defs>
-  <rect width="$w" height="$h" rx="24" fill="$bg" />
-  <rect width="$w" height="$h" rx="24" fill="url(#${uid}_dots)" />
-  <circle cx="${(w * 0.20).toInt()}" cy="${(h * 0.24).toInt()}" r="${(h * 0.28).toInt()}" fill="$c1" fill-opacity="0.09" />
-  <circle cx="${(w * 0.82).toInt()}" cy="${(h * 0.74).toInt()}" r="${(h * 0.25).toInt()}" fill="$c2" fill-opacity="0.09" />
+        val motif = pickHeroMotif(prompt, seed)
+        val defs = buildString {
+            appendLine("""    <pattern id="${uid}_dots" width="28" height="28" patternUnits="userSpaceOnUse">""")
+            appendLine("""      <circle cx="2" cy="2" r="1.2" fill="#94A3B8" fill-opacity="0.18" />""")
+            appendLine("""    </pattern>""")
+            if (allowGradients) {
+                appendLine("""    <linearGradient id="${uid}_accent" x1="0%" y1="0%" x2="100%" y2="100%">""")
+                appendLine("""      <stop offset="0%" stop-color="$c1" />""")
+                appendLine("""      <stop offset="100%" stop-color="$c2" />""")
+                appendLine("""    </linearGradient>""")
+                appendLine("""    <radialGradient id="${uid}_orb" cx="50%" cy="50%" r="50%">""")
+                appendLine("""      <stop offset="0%" stop-color="$c1" stop-opacity="0.28" />""")
+                appendLine("""      <stop offset="100%" stop-color="$c1" stop-opacity="0" />""")
+                appendLine("""    </radialGradient>""")
+            }
+        }.trimEnd()
+        val accentFill = if (allowGradients) "url(#${uid}_accent)" else c1
+        val bodyMarkup = when (motif) {
+            "editorial" -> """
+  <circle cx="${(w * 0.72).toInt()}" cy="${(h * 0.42).toInt()}" r="${(h * 0.34).toInt()}" fill="${if (allowGradients) "url(#${uid}_orb)" else c1}" fill-opacity="${if (allowGradients) "1" else "0.14"}" />
+  <g stroke="#94A3B8" stroke-opacity="0.22" stroke-width="1.2" fill="none">
+    <line x1="${(w * 0.08).toInt()}" y1="${(h * 0.18).toInt()}" x2="${(w * 0.92).toInt()}" y2="${(h * 0.18).toInt()}" />
+    <line x1="${(w * 0.08).toInt()}" y1="${(h * 0.82).toInt()}" x2="${(w * 0.92).toInt()}" y2="${(h * 0.82).toInt()}" />
+    <line x1="${(w * 0.48).toInt()}" y1="${(h * 0.12).toInt()}" x2="${(w * 0.48).toInt()}" y2="${(h * 0.88).toInt()}" />
+  </g>
+  <rect x="${(w * 0.10).toInt()}" y="${(h * 0.25).toInt()}" width="${(w * 0.32).toInt()}" height="${(h * 0.50).toInt()}" rx="140" fill="none" stroke="$c1" stroke-width="2.5" stroke-opacity="0.72" />
+  <rect x="${(w * 0.16).toInt()}" y="${(h * 0.33).toInt()}" width="${(w * 0.20).toInt()}" height="${(h * 0.34).toInt()}" rx="90" fill="$accentFill" fill-opacity="0.86" />
+  <rect x="${(w * 0.54).toInt()}" y="${(h * 0.27).toInt()}" width="${(w * 0.34).toInt()}" height="18" rx="9" fill="#F8FAFC" fill-opacity="0.88" />
+  <rect x="${(w * 0.54).toInt()}" y="${(h * 0.35).toInt()}" width="${(w * 0.24).toInt()}" height="12" rx="6" fill="#94A3B8" fill-opacity="0.45" />
+  <rect x="${(w * 0.54).toInt()}" y="${(h * 0.48).toInt()}" width="${(w * 0.34).toInt()}" height="${(h * 0.26).toInt()}" rx="16" fill="#0F172A" fill-opacity="0.75" stroke="$c2" stroke-opacity="0.45" stroke-width="1.5" />
+  <circle cx="${(w * 0.62).toInt()}" cy="${(h * 0.61).toInt()}" r="24" fill="$c2" fill-opacity="0.85" />
+  <rect x="${(w * 0.69).toInt()}" y="${(h * 0.56).toInt()}" width="${(w * 0.15).toInt()}" height="10" rx="5" fill="#E2E8F0" fill-opacity="0.7" />
+  <rect x="${(w * 0.69).toInt()}" y="${(h * 0.63).toInt()}" width="${(w * 0.10).toInt()}" height="8" rx="4" fill="#94A3B8" fill-opacity="0.45" />
+""".trimIndent()
+            "organic" -> """
+  <circle cx="${(w * 0.24).toInt()}" cy="${(h * 0.30).toInt()}" r="${(h * 0.30).toInt()}" fill="$c1" fill-opacity="0.16" />
+  <circle cx="${(w * 0.78).toInt()}" cy="${(h * 0.68).toInt()}" r="${(h * 0.34).toInt()}" fill="$c2" fill-opacity="0.16" />
+  <path d="M 0 ${(h * 0.72).toInt()} C ${(w * 0.28).toInt()} ${(h * 0.48).toInt()}, ${(w * 0.60).toInt()} ${(h * 0.88).toInt()}, $w ${(h * 0.54).toInt()} L $w $h L 0 $h Z" fill="$accentFill" fill-opacity="0.24" />
+  <path d="M 0 ${(h * 0.80).toInt()} C ${(w * 0.34).toInt()} ${(h * 0.94).toInt()}, ${(w * 0.68).toInt()} ${(h * 0.58).toInt()}, $w ${(h * 0.76).toInt()}" fill="none" stroke="$c2" stroke-width="3" stroke-opacity="0.7" />
+  <g transform="translate(${(w * 0.18).toInt()}, ${(h * 0.20).toInt()})">
+    <rect width="${(w * 0.64).toInt()}" height="${(h * 0.58).toInt()}" rx="28" fill="#0F172A" fill-opacity="0.78" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.5" />
+    <circle cx="${(w * 0.20).toInt()}" cy="${(h * 0.29).toInt()}" r="${(h * 0.16).toInt()}" fill="$accentFill" fill-opacity="0.9" />
+    <circle cx="${(w * 0.26).toInt()}" cy="${(h * 0.26).toInt()}" r="${(h * 0.10).toInt()}" fill="#FFFFFF" fill-opacity="0.18" />
+    <rect x="${(w * 0.34).toInt()}" y="${(h * 0.18).toInt()}" width="${(w * 0.22).toInt()}" height="14" rx="7" fill="#F8FAFC" fill-opacity="0.86" />
+    <rect x="${(w * 0.34).toInt()}" y="${(h * 0.26).toInt()}" width="${(w * 0.17).toInt()}" height="10" rx="5" fill="#94A3B8" fill-opacity="0.45" />
+    <rect x="${(w * 0.34).toInt()}" y="${(h * 0.36).toInt()}" width="${(w * 0.12).toInt()}" height="26" rx="13" fill="$c2" fill-opacity="0.88" />
+  </g>
+""".trimIndent()
+            "bento" -> """
+  <circle cx="${(w * 0.18).toInt()}" cy="${(h * 0.22).toInt()}" r="${(h * 0.28).toInt()}" fill="$c1" fill-opacity="0.13" />
+  <circle cx="${(w * 0.84).toInt()}" cy="${(h * 0.76).toInt()}" r="${(h * 0.26).toInt()}" fill="$c2" fill-opacity="0.13" />
+  <g transform="translate(${(w * 0.10).toInt()}, ${(h * 0.14).toInt()})">
+    <rect x="0" y="0" width="${(w * 0.44).toInt()}" height="${(h * 0.72).toInt()}" rx="20" fill="#0F172A" fill-opacity="0.85" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.5" />
+    <rect x="24" y="24" width="${(w * 0.16).toInt()}" height="24" rx="12" fill="$accentFill" />
+    <rect x="24" y="68" width="${(w * 0.32).toInt()}" height="14" rx="7" fill="#F8FAFC" fill-opacity="0.88" />
+    <rect x="24" y="94" width="${(w * 0.24).toInt()}" height="10" rx="5" fill="#94A3B8" fill-opacity="0.42" />
+    <rect x="24" y="${(h * 0.34).toInt()}" width="${(w * 0.38).toInt()}" height="${(h * 0.28).toInt()}" rx="14" fill="#1E293B" stroke="$c1" stroke-opacity="0.4" />
+    <circle cx="${(w * 0.11).toInt()}" cy="${(h * 0.48).toInt()}" r="28" fill="$c2" fill-opacity="0.85" />
+    <rect x="${(w * 0.47).toInt()}" y="0" width="${(w * 0.33).toInt()}" height="${(h * 0.34).toInt()}" rx="20" fill="#0F172A" fill-opacity="0.85" stroke="$c2" stroke-opacity="0.35" stroke-width="1.5" />
+    <rect x="${(w * 0.50).toInt()}" y="26" width="${(w * 0.18).toInt()}" height="12" rx="6" fill="$c2" />
+    <rect x="${(w * 0.50).toInt()}" y="52" width="${(w * 0.25).toInt()}" height="10" rx="5" fill="#94A3B8" fill-opacity="0.45" />
+    <rect x="${(w * 0.47).toInt()}" y="${(h * 0.38).toInt()}" width="${(w * 0.33).toInt()}" height="${(h * 0.34).toInt()}" rx="20" fill="#0F172A" fill-opacity="0.85" stroke="$c1" stroke-opacity="0.35" stroke-width="1.5" />
+    <path d="M ${(w * 0.51).toInt()} ${(h * 0.62).toInt()} Q ${(w * 0.59).toInt()} ${(h * 0.48).toInt()}, ${(w * 0.66).toInt()} ${(h * 0.56).toInt()} T ${(w * 0.76).toInt()} ${(h * 0.46).toInt()}" fill="none" stroke="$accentFill" stroke-width="4" stroke-linecap="round" />
+  </g>
+""".trimIndent()
+            else -> {
+                val bar1 = 42 + (seed % 34)
+                val bar2 = 58 + ((seed / 3) % 30)
+                val bar3 = 36 + ((seed / 7) % 48)
+                """
+  <circle cx="${(w * 0.20).toInt()}" cy="${(h * 0.24).toInt()}" r="${(h * 0.28).toInt()}" fill="${if (allowGradients) "url(#${uid}_orb)" else c1}" fill-opacity="${if (allowGradients) "1" else "0.10"}" />
+  <circle cx="${(w * 0.82).toInt()}" cy="${(h * 0.74).toInt()}" r="${(h * 0.25).toInt()}" fill="$c2" fill-opacity="0.10" />
   <g transform="translate(${(w * 0.12).toInt()}, ${(h * 0.16).toInt()})">
-    <rect width="${(w * 0.76).toInt()}" height="${(h * 0.68).toInt()}" rx="20" fill="#0F172A" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.5" />
-    <circle cx="28" cy="24" r="5" fill="#F87171" />
-    <circle cx="46" cy="24" r="5" fill="#FBBF24" />
-    <circle cx="64" cy="24" r="5" fill="#34D399" />
-    <rect x="28" y="54" width="${(w * 0.28).toInt()}" height="14" rx="7" fill="$c1" />
+    <rect width="${(w * 0.76).toInt()}" height="${(h * 0.68).toInt()}" rx="20" fill="#0F172A" fill-opacity="0.86" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.5" />
+    <rect x="28" y="30" width="52" height="10" rx="5" fill="$c1" fill-opacity="0.7" />
+    <rect x="28" y="54" width="${(w * 0.28).toInt()}" height="14" rx="7" fill="$accentFill" />
     <rect x="28" y="80" width="${(w * 0.42).toInt()}" height="10" rx="5" fill="#94A3B8" fill-opacity="0.32" />
     <rect x="28" y="${(h * 0.28).toInt()}" width="${(w * 0.30).toInt()}" height="${(h * 0.30).toInt()}" rx="14" fill="#1E293B" stroke="$c1" stroke-opacity="0.4" />
-    <path d="M ${(w * 0.05).toInt()} ${(h * 0.52).toInt()} Q ${(w * 0.13).toInt()} ${(h * 0.36).toInt()}, ${(w * 0.20).toInt()} ${(h * 0.44).toInt()} T ${(w * 0.31).toInt()} ${(h * 0.33).toInt()}" fill="none" stroke="$c2" stroke-width="4" stroke-linecap="round" />
+    <path d="M ${(w * 0.05).toInt()} ${(h * 0.52).toInt()} Q ${(w * 0.13).toInt()} ${(h * 0.36).toInt()}, ${(w * 0.20).toInt()} ${(h * 0.44).toInt()} T ${(w * 0.31).toInt()} ${(h * 0.33).toInt()}" fill="none" stroke="$accentFill" stroke-width="4" stroke-linecap="round" />
     <rect x="${(w * 0.36).toInt()}" y="${(h * 0.28).toInt()}" width="${(w * 0.35).toInt()}" height="${(h * 0.30).toInt()}" rx="14" fill="#1E293B" stroke="#FFFFFF" stroke-opacity="0.1" />
     <rect x="${(w * 0.39).toInt()}" y="${(h * 0.34).toInt()}" width="${(w * 0.27 * bar1 / 100.0).toInt()}" height="10" rx="5" fill="$c1" />
     <rect x="${(w * 0.39).toInt()}" y="${(h * 0.41).toInt()}" width="${(w * 0.27 * bar2 / 100.0).toInt()}" height="10" rx="5" fill="$c2" />
-    <rect x="${(w * 0.39).toInt()}" y="${(h * 0.48).toInt()}" width="${(w * 0.27 * bar3 / 100.0).toInt()}" height="10" rx="5" fill="#38BDF8" fill-opacity="0.75" />
+    <rect x="${(w * 0.39).toInt()}" y="${(h * 0.48).toInt()}" width="${(w * 0.27 * bar3 / 100.0).toInt()}" height="10" rx="5" fill="$c1" fill-opacity="0.65" />
   </g>
-</svg>
-""".trimIndent() + "\n"
+""".trimIndent()
+            }
         }
         return """
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 $w $h" width="$w" height="$h" role="img" aria-label="$title">
   <title>$title</title>
   <defs>
-    <linearGradient id="${uid}_bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="$bg" />
-      <stop offset="100%" stop-color="#111827" />
-    </linearGradient>
-    <linearGradient id="${uid}_accent" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="$c1" />
-      <stop offset="100%" stop-color="$c2" />
-    </linearGradient>
-    <radialGradient id="${uid}_orb1" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="$c1" stop-opacity="0.34" />
-      <stop offset="100%" stop-color="$c1" stop-opacity="0" />
-    </radialGradient>
-    <radialGradient id="${uid}_orb2" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="$c2" stop-opacity="0.28" />
-      <stop offset="100%" stop-color="$c2" stop-opacity="0" />
-    </radialGradient>
-    <pattern id="${uid}_dots" width="28" height="28" patternUnits="userSpaceOnUse">
-      <circle cx="2" cy="2" r="1.2" fill="#94A3B8" fill-opacity="0.22" />
-    </pattern>
+$defs
   </defs>
-  <rect width="$w" height="$h" rx="24" fill="url(#${uid}_bg)" />
+  <rect width="$w" height="$h" rx="24" fill="$bg" />
   <rect width="$w" height="$h" rx="24" fill="url(#${uid}_dots)" />
-  <circle cx="${(w * 0.22).toInt()}" cy="${(h * 0.26).toInt()}" r="${(h * 0.48).toInt()}" fill="url(#${uid}_orb1)" />
-  <circle cx="${(w * 0.80).toInt()}" cy="${(h * 0.72).toInt()}" r="${(h * 0.44).toInt()}" fill="url(#${uid}_orb2)" />
-  <g transform="translate(${(w * 0.12).toInt()}, ${(h * 0.16).toInt()})">
-    <rect width="${(w * 0.76).toInt()}" height="${(h * 0.68).toInt()}" rx="20" fill="#0F172A" fill-opacity="0.82" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.5" />
-    <circle cx="28" cy="24" r="5" fill="#F87171" fill-opacity="0.85" />
-    <circle cx="46" cy="24" r="5" fill="#FBBF24" fill-opacity="0.85" />
-    <circle cx="64" cy="24" r="5" fill="#34D399" fill-opacity="0.85" />
-    <rect x="28" y="54" width="${(w * 0.28).toInt()}" height="14" rx="7" fill="url(#${uid}_accent)" />
-    <rect x="28" y="80" width="${(w * 0.42).toInt()}" height="10" rx="5" fill="#94A3B8" fill-opacity="0.32" />
-    <rect x="28" y="${(h * 0.28).toInt()}" width="${(w * 0.30).toInt()}" height="${(h * 0.30).toInt()}" rx="14" fill="#1E293B" stroke="$c1" stroke-opacity="0.35" />
-    <path d="M ${(w * 0.05).toInt()} ${(h * 0.52).toInt()} Q ${(w * 0.13).toInt()} ${(h * 0.36).toInt()}, ${(w * 0.20).toInt()} ${(h * 0.44).toInt()} T ${(w * 0.31).toInt()} ${(h * 0.33).toInt()}" fill="none" stroke="url(#${uid}_accent)" stroke-width="4" stroke-linecap="round" />
-    <rect x="${(w * 0.36).toInt()}" y="${(h * 0.28).toInt()}" width="${(w * 0.35).toInt()}" height="${(h * 0.30).toInt()}" rx="14" fill="#1E293B" stroke="#FFFFFF" stroke-opacity="0.1" />
-    <rect x="${(w * 0.39).toInt()}" y="${(h * 0.34).toInt()}" width="${(w * 0.27 * bar1 / 100.0).toInt()}" height="10" rx="5" fill="$c1" />
-    <rect x="${(w * 0.39).toInt()}" y="${(h * 0.41).toInt()}" width="${(w * 0.27 * bar2 / 100.0).toInt()}" height="10" rx="5" fill="$c2" />
-    <rect x="${(w * 0.39).toInt()}" y="${(h * 0.48).toInt()}" width="${(w * 0.27 * bar3 / 100.0).toInt()}" height="10" rx="5" fill="#38BDF8" fill-opacity="0.7" />
-  </g>
+$bodyMarkup
 </svg>
 """.trimIndent() + "\n"
     }

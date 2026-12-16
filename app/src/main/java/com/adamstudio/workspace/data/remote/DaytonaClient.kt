@@ -1005,7 +1005,8 @@ class DaytonaClient(
         scrollPercent: Int? = null,
         captureScope: String = "auto",
         actions: List<DaytonaScreenshotAction> = emptyList(),
-        allowGradients: Boolean = false,
+        allowGradients: Boolean = true,
+        allowMultiStopGradients: Boolean = false,
         apiKey: String,
         apiUrl: String? = null,
     ): DaytonaScreenshotResult = capturePreviewScreenshotsImpl(
@@ -1023,6 +1024,7 @@ class DaytonaClient(
         captureScope = captureScope,
         actions = actions,
         allowGradients = allowGradients,
+        allowMultiStopGradients = allowMultiStopGradients,
         apiKey = apiKey,
         apiUrl = apiUrl,
     )

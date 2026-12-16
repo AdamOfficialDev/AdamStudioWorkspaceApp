@@ -26,6 +26,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.AdsClick
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Description
@@ -44,6 +45,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -94,6 +96,8 @@ internal fun WorkspacePreviewControlsBar(
     onDeployPreview: (Int) -> Unit,
     onDeployPreviewWithMode: (Int, Boolean) -> Unit = { port, _ -> onDeployPreview(port) },
     onSelectViewport: (IdeViewport) -> Unit,
+    inspectorEnabled: Boolean = false,
+    onToggleInspector: () -> Unit = {},
     onToggleSandboxConsole: () -> Unit,
     onReload: () -> Unit,
 ) {
@@ -263,6 +267,51 @@ internal fun WorkspacePreviewControlsBar(
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                         color = if (active) colors.primary else colors.foreground,
+                    )
+                }
+            }
+        }
+
+        if (vmLive) {
+            val inspectBg by animateColorAsState(
+                targetValue = if (inspectorEnabled) colors.primary else colors.secondary,
+                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                label = "ws_inspect_bg",
+            )
+            val inspectBorder by animateColorAsState(
+                targetValue = if (inspectorEnabled) colors.primary else colors.border,
+                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                label = "ws_inspect_border",
+            )
+            StudioInteractiveSurface(
+                onClick = onToggleInspector,
+                shape = RoundedCornerShape(9.dp),
+                color = inspectBg,
+                borderColor = inspectBorder,
+                pressedScale = 0.94f,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("workspace_preview_inspector_toggle"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (inspectorEnabled) {
+                        PulsingStatusDot(color = colors.primaryForeground, size = 6.dp)
+                    }
+                    Icon(
+                        Icons.Filled.AdsClick,
+                        contentDescription = if (inspectorEnabled) "Matikan Target Elemen" else "Tandai Elemen UI untuk AI",
+                        modifier = Modifier.size(13.dp),
+                        tint = if (inspectorEnabled) colors.primaryForeground else colors.foreground,
+                    )
+                    Text(
+                        text = if (inspectorEnabled) "Target ON" else "Target",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (inspectorEnabled) colors.primaryForeground else colors.foreground,
                     )
                 }
             }
