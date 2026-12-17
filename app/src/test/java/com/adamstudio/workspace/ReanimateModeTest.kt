@@ -363,4 +363,113 @@ class ReanimateModeTest {
         assertEquals(1_250_000L, decoded.latestRemotionRender?.sizeBytes)
         assertEquals("/cache/remotion_renders/mainvideo.mp4", decoded.latestRemotionRender?.localFilePath)
     }
+
+    @Test
+    fun initTemplateInSandboxRemotionKeepsCommandsSmallAndSyncsBinaries() {
+        val capturedCommands = mutableListOf<String>()
+        val mockHttp = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                val bodyStr = when {
+                    path.endsWith("/toolbox-proxy-url") -> """{"url":"https://proxy.daytona.local/toolbox"}"""
+                    path.endsWith("/sandbox/sb-rem") -> """{"id":"sb-rem","state":"started"}"""
+                    path.endsWith("/process/execute") -> {
+                        val buf = okio.Buffer()
+                        req.body?.writeTo(buf)
+                        val cmd = org.json.JSONObject(buf.readUtf8()).optString("command")
+                        capturedCommands.add(cmd)
+                        val res = when {
+                            cmd.contains("__ADAM_BG_LAUNCHED__=") -> "__ADAM_BG_LAUNCHED__=rem:123"
+                            cmd.contains("__ADAM_DONE__") -> "__ADAM_DONE__=0\n__ADAM_TOTAL__=0\n__ADAM_OFFSET__=0\n__ADAM_NO_CHANGE__"
+                            cmd.contains("find ") -> "package.json\nsrc/remotion/MainVideo.tsx\npublic/audio/bgm-pulse.wav\n"
+                            else -> ""
+                        }
+                        org.json.JSONObject().put("exitCode", 0).put("result", res).toString()
+                    }
+                    else -> "{}"
+                }
+                okhttp3.Response.Builder()
+                    .request(req)
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(okhttp3.ResponseBody.Companion.run { bodyStr.toResponseBody(okhttp3.MediaType.Companion.run { "application/json".toMediaType() }) })
+                    .build()
+            }
+            .build()
+
+        val client = com.adamstudio.workspace.data.remote.DaytonaClient(mockHttp)
+        val res = kotlinx.coroutines.runBlocking {
+            client.initTemplateInSandbox(
+                sandboxId = "sb-rem",
+                projectId = "proj-rem",
+                template = "remotion",
+                projectTitle = "Evolusi AI",
+                installDeps = false,
+                overwrite = true,
+                apiKey = "dt_mock",
+            )
+        }
+
+        assertTrue("Expected Remotion scaffold to succeed: ${res.message}", res.ok)
+        assertTrue(capturedCommands.isNotEmpty())
+        assertTrue(
+            "Every /process/execute command must stay well below Linux MAX_ARG_STRLEN (131072 bytes), max was ${capturedCommands.maxOf { it.length }}",
+            capturedCommands.all { it.length < 90_000 },
+        )
+        assertTrue(res.files.any { it.first == "public/audio/bgm-pulse.wav" && it.second.startsWith("data:audio/wav;base64,") })
+    }
+
+    @Test
+    fun execCommandResilientChunksOversizedScriptsBelowLinuxArgMax() {
+        val capturedCommands = mutableListOf<String>()
+        val mockHttp = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                val bodyStr = when {
+                    path.endsWith("/toolbox-proxy-url") -> """{"url":"https://proxy.daytona.local/toolbox"}"""
+                    path.endsWith("/process/execute") -> {
+                        val buf = okio.Buffer()
+                        req.body?.writeTo(buf)
+                        val cmd = org.json.JSONObject(buf.readUtf8()).optString("command")
+                        capturedCommands.add(cmd)
+                        val res = when {
+                            cmd.contains("__ADAM_BG_LAUNCHED__=") -> "__ADAM_BG_LAUNCHED__=chunk:999"
+                            cmd.contains("__ADAM_DONE__") -> "__ADAM_DONE__=0\n__ADAM_TOTAL__=2\n__ADAM_OFFSET__=2\n__ADAM_LOG_DELTA__\nOK"
+                            else -> ""
+                        }
+                        org.json.JSONObject().put("exitCode", 0).put("result", res).toString()
+                    }
+                    else -> "{}"
+                }
+                okhttp3.Response.Builder()
+                    .request(req)
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(okhttp3.ResponseBody.Companion.run { bodyStr.toResponseBody(okhttp3.MediaType.Companion.run { "application/json".toMediaType() }) })
+                    .build()
+            }
+            .build()
+
+        val client = com.adamstudio.workspace.data.remote.DaytonaClient(mockHttp)
+        val hugeCommand = "echo '" + "Z".repeat(160_000) + "'"
+        val res = kotlinx.coroutines.runBlocking {
+            client.execCommandResilient(
+                sandboxId = "sb-chunk",
+                command = hugeCommand,
+                timeoutSec = 60,
+                apiKey = "dt_mock",
+            )
+        }
+
+        assertEquals(0, res.exitCode)
+        assertTrue(capturedCommands.count { it.contains(".b64") } >= 4)
+        assertTrue(
+            "Every chunked /process/execute command must stay well under Linux MAX_ARG_STRLEN, max was ${capturedCommands.maxOf { it.length }}",
+            capturedCommands.all { it.length < 40_000 },
+        )
+    }
 }

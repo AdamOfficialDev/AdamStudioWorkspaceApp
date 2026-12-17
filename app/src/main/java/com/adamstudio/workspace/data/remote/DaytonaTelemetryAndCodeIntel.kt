@@ -4,7 +4,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlin.coroutines.coroutineContext
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -1620,15 +1622,82 @@ internal suspend fun DaytonaClient.execCommandResilientImpl(
         command = command,
         cwd = cwd,
     )
-    val launchRes = execCommand(
-        sandboxId = sandboxId,
-        toolboxBaseUrl = toolboxBaseUrl,
-        command = launcherCmd,
-        cwd = null,
-        timeoutSec = 25,
-        apiKey = apiKey,
-        apiUrl = apiUrl,
-    )
+    val launchRes = if (launcherCmd.length <= 115_000) {
+        execCommand(
+            sandboxId = sandboxId,
+            toolboxBaseUrl = toolboxBaseUrl,
+            command = launcherCmd,
+            cwd = null,
+            timeoutSec = 25,
+            apiKey = apiKey,
+            apiUrl = apiUrl,
+        )
+    } else {
+        val innerScript = buildString {
+            if (!cwd.isNullOrBlank()) {
+                appendLine("mkdir -p \"$cwd\" && cd \"$cwd\" || exit 1")
+            }
+            appendLine("{")
+            appendLine(command)
+            appendLine("} >\"$logFile\" 2>&1")
+            appendLine("__EC=${'$'}?")
+            appendLine("printf '%s' \"${'$'}__EC\" > \"$ecFile\"")
+        }.trimEnd()
+        val innerB64 = Base64.getEncoder().encodeToString(innerScript.toByteArray(StandardCharsets.UTF_8))
+        val b64File = "${scriptFile}.b64"
+        var curTb = toolboxBaseUrl
+        val prepRes = execCommand(
+            sandboxId = sandboxId,
+            toolboxBaseUrl = curTb,
+            command = "rm -f \"$logFile\" \"$ecFile\" \"$pidFile\" \"$scriptFile\" \"$b64File\" && : > \"$b64File\"",
+            cwd = null,
+            timeoutSec = 20,
+            apiKey = apiKey,
+            apiUrl = apiUrl,
+        )
+        curTb = prepRes.toolboxBaseUrl
+        if (prepRes.exitCode != 0) {
+            return prepRes
+        }
+        var off = 0
+        while (off < innerB64.length) {
+            coroutineContext.ensureActive()
+            val chunk = innerB64.substring(off, minOf(innerB64.length, off + 24_000))
+            val appendRes = execCommand(
+                sandboxId = sandboxId,
+                toolboxBaseUrl = curTb,
+                command = "printf '%s' '$chunk' >> \"$b64File\"",
+                cwd = null,
+                timeoutSec = 20,
+                apiKey = apiKey,
+                apiUrl = apiUrl,
+            )
+            curTb = appendRes.toolboxBaseUrl
+            if (appendRes.exitCode != 0) {
+                runCatching {
+                    execCommand(sandboxId, curTb, "rm -f \"$b64File\"", timeoutSec = 10, apiKey = apiKey, apiUrl = apiUrl)
+                }
+                return appendRes
+            }
+            off += 24_000
+        }
+        val finalLaunch = """
+            base64 -d "$b64File" > "$scriptFile" && rm -f "$b64File"
+            nohup bash "$scriptFile" >/dev/null 2>&1 </dev/null &
+            __ADAM_BG_PID=${'$'}!
+            echo "${'$'}__ADAM_BG_PID" > "$pidFile"
+            echo "__ADAM_BG_LAUNCHED__=$runId:${'$'}__ADAM_BG_PID"
+        """.trimIndent()
+        execCommand(
+            sandboxId = sandboxId,
+            toolboxBaseUrl = curTb,
+            command = finalLaunch,
+            cwd = null,
+            timeoutSec = 25,
+            apiKey = apiKey,
+            apiUrl = apiUrl,
+        )
+    }
     // Preserve direct synchronous output (e.g. fast-fail or synchronous test mocks)
     if (!launchRes.output.contains("__ADAM_BG_LAUNCHED__=")) {
         return launchRes

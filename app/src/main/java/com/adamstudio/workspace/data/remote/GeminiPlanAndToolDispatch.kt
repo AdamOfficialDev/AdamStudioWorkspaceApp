@@ -900,12 +900,13 @@ internal suspend fun GeminiEngine.executeAgentTool(
                     }
                     return okRes(resp)
                 }
-                val errOutput = cliOut.output.orEmpty()
+                val errOutput = cliOut.output.orEmpty().ifBlank { cliOut.message.orEmpty() }
                 val errMsg = cliOut.message ?: "Scaffolding CLI di Daytona gagal"
                 val isPackageSpecFailure = extraDeps.isNotEmpty() && Regex(
                     """(E404|ETARGET|ERESOLVE|404 Not Found|No matching distribution|Could not find a version)""",
                     RegexOption.IGNORE_CASE,
                 ).containsMatchIn(errOutput + "\n" + errMsg)
+                val shortReason = errMsg.replace(Regex("""\s+"""), " ").trim().take(90)
                 return AgentToolResult(
                     false,
                     JSONObject()
@@ -924,9 +925,9 @@ internal suspend fun GeminiEngine.executeAgentTool(
                         .put(
                             "summary",
                             if (isPackageSpecFailure) {
-                                "Paket extraDependencies gagal dipasang"
+                                "Paket extraDependencies gagal dipasang: $shortReason"
                             } else {
-                                "Scaffolding Daytona VM gagal"
+                                "Scaffolding Daytona VM gagal: $shortReason"
                             },
                         ),
                 )

@@ -1608,28 +1608,16 @@ $finalizeStage
                     extraDependencies = safeExtraDeps,
                 )
                 val writeRemotionSnippet = buildString {
-                    remotionFiles.forEach { (relPath, content) ->
-                        val parentDir = relPath.substringBeforeLast('/', "")
-                        if (parentDir.isNotBlank()) {
-                            appendLine("mkdir -p \"$parentDir\"")
-                        }
-                        val b64 = if (isBinaryMediaDataUri(relPath, content)) {
-                            content.substringAfter(";base64,", "").replace(Regex("\\s+"), "")
-                        } else {
-                            toB64(content)
-                        }
-                        if (b64.length > 60_000) {
-                            appendLine("base64 -d <<'__ADAM_B64_EOF__' > \"$relPath\"")
-                            var off = 0
-                            while (off < b64.length) {
-                                appendLine(b64.substring(off, minOf(b64.length, off + 4096)))
-                                off += 4096
+                    remotionFiles
+                        .filterNot { (relPath, content) -> isBinaryMediaDataUri(relPath, content) }
+                        .forEach { (relPath, content) ->
+                            val parentDir = relPath.substringBeforeLast('/', "")
+                            if (parentDir.isNotBlank()) {
+                                appendLine("mkdir -p \"$parentDir\"")
                             }
-                            appendLine("__ADAM_B64_EOF__")
-                        } else {
+                            val b64 = toB64(content)
                             appendLine("printf '%s' '$b64' | base64 -d > \"$relPath\"")
                         }
-                    }
                 }.trimEnd()
                 """
 $commonHeader
@@ -1670,15 +1658,42 @@ $finalizeStage
                 output = execRes.output,
             )
         }
-        val (allPaths, pulledFiles) = pullTreeAndFiles(sbId, tb, maxFiles = 500, apiKey = apiKey, apiUrl = apiUrl).getOrThrow()
-        val finalFiles = if (normTemplate == "remotion") {
-            val binaryAudioEntries = com.adamstudio.workspace.domain.remotionTemplateFilesMap(
+        val binaryAudioEntries = if (normTemplate == "remotion") {
+            com.adamstudio.workspace.domain.remotionTemplateFilesMap(
                 projectTitle = title,
                 port = safePort,
                 designArchetype = preset.id,
                 htmlLang = safeLang,
                 extraDependencies = safeExtraDeps,
             ).filter { (p, c) -> isBinaryMediaDataUri(p, c) }
+        } else {
+            emptyMap()
+        }
+        if (binaryAudioEntries.isNotEmpty()) {
+            val existingTree = if (overwrite) {
+                emptySet()
+            } else {
+                val (paths, nextTb) = listTree(sbId, tb, apiKey = apiKey, apiUrl = apiUrl)
+                tb = nextTb
+                paths.toHashSet()
+            }
+            val binariesToPush = binaryAudioEntries.entries
+                .filter { (p, _) -> overwrite || p !in existingTree }
+                .map { it.key to it.value }
+            if (binariesToPush.isNotEmpty()) {
+                tb = syncFiles(
+                    sandboxId = sbId,
+                    toolboxBaseUrl = tb,
+                    files = binariesToPush,
+                    partialSync = true,
+                    projectId = projectId,
+                    apiKey = apiKey,
+                    apiUrl = apiUrl,
+                )
+            }
+        }
+        val (allPaths, pulledFiles) = pullTreeAndFiles(sbId, tb, maxFiles = 500, apiKey = apiKey, apiUrl = apiUrl).getOrThrow()
+        val finalFiles = if (binaryAudioEntries.isNotEmpty()) {
             val existing = pulledFiles.map { it.first }.toHashSet()
             pulledFiles + binaryAudioEntries.entries
                 .filter { (p, _) -> p !in existing }
