@@ -60,6 +60,19 @@ class DaytonaClient(
         return digest.joinToString("") { "%02x".format(it) }
     }
 
+    internal fun contentSha256HexForSync(path: String, content: String): String {
+        val clean = path.replace('\\', '/').trimStart('/')
+        if (isBinaryMediaDataUri(clean, content)) {
+            val rawB64 = content.substringAfter(";base64,", "").replace(Regex("\\s+"), "")
+            val decoded = runCatching { Base64.getMimeDecoder().decode(rawB64) }.getOrNull()
+            if (decoded != null) {
+                val digest = MessageDigest.getInstance("SHA-256").digest(decoded)
+                return digest.joinToString("") { "%02x".format(it) }
+            }
+        }
+        return contentSha256Hex(content)
+    }
+
     private fun isProtectedVmRuntimePath(cleanPath: String): Boolean {
         val name = cleanPath.substringAfterLast('/')
         return name == ".env" ||
@@ -82,7 +95,7 @@ class DaytonaClient(
             val clean = rawPath.replace('\\', '/').trimStart('/')
             if (clean.isBlank() || clean.contains("..")) continue
             normalizedFiles.add(clean to content)
-            nextHashes[clean] = contentSha256Hex(content)
+            nextHashes[clean] = contentSha256HexForSync(clean, content)
         }
         val explicitDeletes = deletedPaths
             .map { it.replace('\\', '/').trimStart('/') }
@@ -109,7 +122,7 @@ class DaytonaClient(
         for ((rawPath, content) in files) {
             val clean = rawPath.replace('\\', '/').trimStart('/')
             if (clean.isNotBlank() && !clean.contains("..")) {
-                hashes[clean] = contentSha256Hex(content)
+                hashes[clean] = contentSha256HexForSync(clean, content)
             }
         }
         syncedFileHashes[sandboxId] = projectId to hashes
@@ -124,7 +137,7 @@ class DaytonaClient(
         } else {
             LinkedHashMap()
         }
-        baseMap[clean] = contentSha256Hex(content)
+        baseMap[clean] = contentSha256HexForSync(clean, content)
         val effectivePid = projectId.ifBlank { existing?.first.orEmpty() }
         syncedFileHashes[sandboxId] = effectivePid to baseMap
     }

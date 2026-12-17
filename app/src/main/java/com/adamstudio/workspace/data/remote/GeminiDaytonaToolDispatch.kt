@@ -20,6 +20,7 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
     checkpointStore: WorkspaceCheckpointStore?,
     allowGradients: Boolean = true,
     allowMultiStopGradients: Boolean = false,
+    renderCacheDir: java.io.File? = null,
     onWorkspaceUpdate: (VirtualWorkspace) -> Unit,
     onScreenshotCaptured: (
         mimeType: String,
@@ -41,6 +42,16 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
         qaRoundLabel: String?,
         qaMetricsSummary: String?,
     ) -> Unit)?,
+    onMediaFileGenerated: ((
+        mimeType: String,
+        filePath: String,
+        fileName: String?,
+        badgeLabel: String?,
+        viewport: String?,
+        comparisonGroup: String?,
+        qaRoundLabel: String?,
+        qaMetricsSummary: String?,
+    ) -> String?)? = null,
     onStatus: (String) -> Unit,
 ): AgentToolResult? {
     return when (name) {
@@ -1286,43 +1297,81 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                 muted = muted,
                 frameRange = frameRange,
                 propsJson = propsObj,
+                outputLocalDir = renderCacheDir,
                 port = port,
                 apiKey = settings.daytonaApiKey,
                 apiUrl = settings.daytonaApiUrl,
                 onStatus = onStatus,
             )
 
-            if (!renderRes.sandboxId.isNullOrBlank() && renderRes.sandboxId != ws.daytonaSandboxId) {
-                onWorkspaceUpdate(ws.copy(daytonaSandboxId = renderRes.sandboxId, vmBacked = true))
-            }
+            var persistedLocalPath: String? = renderRes.localFilePath
+            var attachedToChat = false
+            val sizeLabel = com.adamstudio.workspace.domain.StudioFormatUtils.formatBytes(renderRes.sizeBytes)
+            val badge = if (renderRes.renderType == "still") "Remotion Still" else "Remotion ${renderRes.codec.uppercase()}"
+            val metrics = "$compId • $sizeLabel"
 
-            if (renderRes.ok && !renderRes.base64Data.isNullOrBlank()) {
-                val sizeLabel = com.adamstudio.workspace.domain.StudioFormatUtils.formatBytes(renderRes.sizeBytes)
-                val badge = if (renderRes.renderType == "still") "Remotion Still" else "Remotion ${renderRes.codec.uppercase()}"
-                val metrics = "$compId • $sizeLabel"
-                if (onScreenshotCapturedWithMeta != null) {
-                    onScreenshotCapturedWithMeta(
+            if (renderRes.ok) {
+                val localPath = renderRes.localFilePath?.takeIf { it.isNotBlank() }
+                if (localPath != null) {
+                    val savedPath = onMediaFileGenerated?.invoke(
                         renderRes.mimeType,
-                        renderRes.base64Data,
+                        localPath,
                         renderRes.fileName,
                         badge,
                         compId,
                         "remotion_render",
-                        null,
-                        compId,
                         if (renderRes.renderType == "still") "Still" else "Render",
                         metrics,
                     )
-                } else {
-                    onScreenshotCaptured(
-                        renderRes.mimeType,
-                        renderRes.base64Data,
-                        renderRes.fileName,
-                        badge,
-                        compId,
-                        "remotion_render",
-                    )
+                    if (!savedPath.isNullOrBlank()) {
+                        persistedLocalPath = savedPath
+                    }
+                    attachedToChat = true
+                } else if (!renderRes.base64Data.isNullOrBlank()) {
+                    if (onScreenshotCapturedWithMeta != null) {
+                        onScreenshotCapturedWithMeta(
+                            renderRes.mimeType,
+                            renderRes.base64Data,
+                            renderRes.fileName,
+                            badge,
+                            compId,
+                            "remotion_render",
+                            null,
+                            compId,
+                            if (renderRes.renderType == "still") "Still" else "Render",
+                            metrics,
+                        )
+                    } else {
+                        onScreenshotCaptured(
+                            renderRes.mimeType,
+                            renderRes.base64Data,
+                            renderRes.fileName,
+                            badge,
+                            compId,
+                            "remotion_render",
+                        )
+                    }
+                    attachedToChat = true
                 }
+
+                onWorkspaceUpdate(
+                    ws.copy(
+                        daytonaSandboxId = renderRes.sandboxId ?: ws.daytonaSandboxId,
+                        vmBacked = true,
+                        latestRemotionRender = com.adamstudio.workspace.data.model.RemotionRenderArtifact(
+                            fileName = renderRes.fileName,
+                            mimeType = renderRes.mimeType,
+                            compositionId = renderRes.compositionId,
+                            codec = renderRes.codec,
+                            renderType = renderRes.renderType,
+                            sizeBytes = renderRes.sizeBytes,
+                            localFilePath = persistedLocalPath,
+                            previewDownloadUrl = renderRes.previewDownloadUrl,
+                        ),
+                    ),
+                )
+            } else if (!renderRes.sandboxId.isNullOrBlank() && renderRes.sandboxId != ws.daytonaSandboxId) {
+                onWorkspaceUpdate(ws.copy(daytonaSandboxId = renderRes.sandboxId, vmBacked = true))
             }
 
             val jsonOut = JSONObject()
@@ -1338,16 +1387,32 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                 .put("outputPath", renderRes.outputPath)
                 .put("publicRenderPath", renderRes.publicRenderPath)
                 .put("sizeBytes", renderRes.sizeBytes)
-                .put("attachedToChat", !renderRes.base64Data.isNullOrBlank())
+                .put("attachedToChat", attachedToChat)
+                .put("localFilePath", persistedLocalPath.orEmpty())
                 .put("previewDownloadUrl", renderRes.previewDownloadUrl.orEmpty())
                 .put("summary", renderRes.message ?: "Remotion render")
+            if (!renderRes.downloadWarning.isNullOrBlank()) {
+                jsonOut.put("downloadWarning", renderRes.downloadWarning)
+            }
             if (!renderRes.output.isNullOrBlank()) {
                 jsonOut.put("output", renderRes.output)
             }
             if (!renderRes.ok) {
                 jsonOut.put("error", renderRes.message ?: "Render Remotion gagal")
             }
-            AgentToolResult(renderRes.ok, jsonOut)
+            val multimodalImages = buildList {
+                val thB64 = renderRes.thumbnailBase64?.takeIf { it.isNotBlank() }
+                if (thB64 != null) {
+                    add(
+                        AgentMultimodalImage(
+                            mimeType = "image/jpeg",
+                            base64Data = thB64,
+                            caption = "Keyframe render Remotion (${renderRes.compositionId})",
+                        ),
+                    )
+                }
+            }
+            AgentToolResult(renderRes.ok, jsonOut, multimodalImages = multimodalImages)
         }
 
         else -> null

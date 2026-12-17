@@ -8,6 +8,7 @@ import com.adamstudio.workspace.data.remote.AgentSkillDomain
 import com.adamstudio.workspace.data.remote.AgentSkillRouter
 import com.adamstudio.workspace.data.remote.GeminiSystemPrompts
 import com.adamstudio.workspace.data.remote.hasRemotionProjectManifest
+import com.adamstudio.workspace.data.remote.renderRemotionVideoInSandbox
 import com.adamstudio.workspace.domain.ArtifactEngine
 import com.adamstudio.workspace.domain.SidebarFilter
 import com.adamstudio.workspace.domain.StudioFormatUtils
@@ -237,5 +238,129 @@ class ReanimateModeTest {
         assertTrue(PersonaCatalog.SLASH_PROMPTS.any { it.command == "/reanimate" })
         assertTrue(PersonaCatalog.SLASH_PROMPTS.any { it.command == "/tiktok" })
         assertTrue(PersonaCatalog.STARTER_PROMPTS.any { it.builderMode == BuilderMode.REANIMATE })
+    }
+
+    @Test
+    fun daytonaBinarySyncHashesDecodedAudioBytesAndDetectsMediaDataUris() {
+        val bgm = com.adamstudio.workspace.domain.RemotionAudioGenerator.generateBgmTrack(
+            style = "tech-pulse",
+            durationSec = 1.5,
+        )
+        assertTrue(com.adamstudio.workspace.data.remote.isBinaryMediaDataUri(bgm.path, bgm.dataUri))
+        assertFalse(com.adamstudio.workspace.data.remote.isBinaryMediaDataUri("src/remotion/MainVideo.tsx", "export const x = 1;"))
+
+        val client = com.adamstudio.workspace.data.remote.DaytonaClient()
+        val syncHash = client.contentSha256HexForSync(bgm.path, bgm.dataUri)
+        val rawSha = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(bgm.wavBytes)
+            .joinToString("") { "%02x".format(it) }
+        assertEquals(rawSha, syncHash)
+    }
+
+    @Test
+    fun remotionVoiceoverCaptionsAndBgmWiringIntegrateWithTemplate() {
+        val (ws, _) = WorkspaceEngine.initProjectTemplate(
+            ws = WorkspaceEngine.createEmptyWorkspace(),
+            template = "remotion",
+            projectTitle = "Launch Promo",
+            port = 5173,
+        )
+        val mainVideo = ws.files["src/remotion/MainVideo.tsx"]?.content.orEmpty()
+        assertTrue(mainVideo.contains("VOICEOVER_AUDIO_PATH"))
+        assertTrue(mainVideo.contains("VOICEOVER_CAPTIONS"))
+        assertTrue(mainVideo.contains("CTA_SCENE_DURATION"))
+        assertTrue(mainVideo.contains("hasVoiceover ? rawBgmVol * 0.42 : rawBgmVol"))
+
+        val captionsTs = ws.files["src/remotion/captions.ts"]?.content.orEmpty()
+        assertTrue(captionsTs.contains("VOICEOVER_AUDIO_PATH"))
+        assertTrue(captionsTs.contains("VOICEOVER_DURATION_FRAMES"))
+
+        val cues = com.adamstudio.workspace.domain.RemotionAudioGenerator.buildWordCaptionCues(
+            text = "Cepat ringan dan otomatis",
+            durationSec = 4.0,
+        )
+        val updatedCaptions = com.adamstudio.workspace.domain.RemotionAudioGenerator.buildCaptionsTsFile(
+            cues = cues,
+            fps = 30,
+            audioPath = "public/audio/vo-launch.wav",
+            durationFrames = 120,
+        )
+        assertTrue(updatedCaptions.contains("export const VOICEOVER_AUDIO_PATH = \"audio/vo-launch.wav\";"))
+        assertTrue(updatedCaptions.contains("export const VOICEOVER_DURATION_FRAMES = 120;"))
+
+        val typesTs = ws.files["src/remotion/types.ts"]?.content.orEmpty()
+        val updatedTypes = com.adamstudio.workspace.domain.RemotionAudioGenerator.updateBgmPathInTypesTs(
+            typesTsContent = typesTs,
+            bgmStaticFileArg = "audio/bgm-lofi-chill.wav",
+        )
+        assertTrue(updatedTypes.contains("bgmPath: 'audio/bgm-lofi-chill.wav'"))
+    }
+
+    @Test
+    fun verifyWorkspaceProjectValidatesRemotionStaticFilesAndSkipsWebSeoNoise() {
+        val (ws, _) = WorkspaceEngine.initProjectTemplate(
+            ws = WorkspaceEngine.createEmptyWorkspace(),
+            template = "remotion",
+            projectTitle = "Audio Verify",
+            port = 5173,
+        )
+        val (okClean, reportClean) = com.adamstudio.workspace.domain.WorkspaceToolHelpers.verifyWorkspaceProject(ws.files)
+        assertTrue(okClean)
+        val cleanWarnings = reportClean["warnings"] as? List<*> ?: emptyList<Any>()
+        assertFalse(cleanWarnings.any { it.toString().contains("SEO") })
+
+        val brokenFiles = ws.files.toMutableMap().apply {
+            val prev = get("src/remotion/MainVideo.tsx")!!
+            put(
+                "src/remotion/MainVideo.tsx",
+                prev.copy(content = prev.content + "\nconst broken = staticFile('audio/missing-track.wav');"),
+            )
+        }
+        val (okBroken, reportBroken) = com.adamstudio.workspace.domain.WorkspaceToolHelpers.verifyWorkspaceProject(brokenFiles)
+        assertFalse(okBroken)
+        val issues = reportBroken["issues"] as? List<*> ?: emptyList<Any>()
+        assertTrue(issues.any { it.toString().contains("audio/missing-track.wav") })
+    }
+
+    @Test
+    fun renderRemotionVideoRejectsReversedFrameRangeImmediately() {
+        val (ws, _) = WorkspaceEngine.initProjectTemplate(
+            ws = WorkspaceEngine.createEmptyWorkspace(),
+            template = "remotion",
+            projectTitle = "Range Check",
+            port = 5173,
+        )
+        val client = com.adamstudio.workspace.data.remote.DaytonaClient()
+        val result = kotlinx.coroutines.runBlocking {
+            client.renderRemotionVideoInSandbox(
+                workspace = ws,
+                apiKey = "dummy-key",
+                frameRange = "90-10",
+            )
+        }
+        assertFalse(result.ok)
+        assertTrue(result.message.orEmpty().contains("frameRange"))
+    }
+
+    @Test
+    fun virtualWorkspaceLatestRemotionRenderArtifactSerializesCleanly() {
+        val base = WorkspaceEngine.createEmptyWorkspace().copy(
+            latestRemotionRender = com.adamstudio.workspace.data.model.RemotionRenderArtifact(
+                fileName = "mainvideo.mp4",
+                mimeType = "video/mp4",
+                compositionId = "MainVideo",
+                codec = "h264",
+                renderType = "video",
+                sizeBytes = 1_250_000L,
+                localFilePath = "/cache/remotion_renders/mainvideo.mp4",
+                previewDownloadUrl = "https://preview.example/renders/mainvideo.mp4",
+                renderedAt = 1730000000000L,
+            ),
+        )
+        val encoded = json.encodeToString(base)
+        val decoded = json.decodeFromString<com.adamstudio.workspace.data.model.VirtualWorkspace>(encoded)
+        assertEquals("mainvideo.mp4", decoded.latestRemotionRender?.fileName)
+        assertEquals(1_250_000L, decoded.latestRemotionRender?.sizeBytes)
+        assertEquals("/cache/remotion_renders/mainvideo.mp4", decoded.latestRemotionRender?.localFilePath)
     }
 }

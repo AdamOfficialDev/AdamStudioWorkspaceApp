@@ -892,39 +892,96 @@ $bridgeScript
     var ref = React.useRef(null);
     var frame = useCurrentFrame();
     var cfg = useVideoConfig();
+    var lastFrameRef = React.useRef(frame);
     React.useEffect(function() {
       var el = ref.current;
       if (!el) return;
       var vol = typeof props.volume === 'function' ? props.volume(frame) : (props.volume !== undefined ? props.volume : 1);
       el.volume = Math.max(0, Math.min(1, Number(vol) || 0));
       el.muted = Boolean(state.muted || props.muted);
+    }, [frame, state.muted, props.muted]);
+    React.useEffect(function() {
+      var el = ref.current;
+      if (!el || !el.src) return;
       el.playbackRate = state.speed || 1;
-      if (state.playing && el.paused && el.src) {
+      if (state.playing) {
         var targetTime = frame / Math.max(1, cfg.fps || 30);
-        if (Math.abs((el.currentTime || 0) - targetTime) > 0.35) {
+        if (Math.abs((el.currentTime || 0) - targetTime) > 0.45) {
           try { el.currentTime = targetTime; } catch(_) {}
         }
-        el.play().catch(function(){});
-      } else if (!state.playing && !el.paused) {
+        if (el.paused) el.play().catch(function(){});
+      } else if (!el.paused) {
         el.pause();
       }
-    }, [frame, state.playing, state.muted, state.speed]);
+    }, [state.playing, state.speed]);
+    React.useEffect(function() {
+      var el = ref.current;
+      if (!el || !el.src) return;
+      if (Math.abs(frame - lastFrameRef.current) > 4) {
+        var targetTime = frame / Math.max(1, cfg.fps || 30);
+        try { el.currentTime = targetTime; } catch(_) {}
+      }
+      lastFrameRef.current = frame;
+    }, [frame, cfg.fps]);
     return React.createElement('audio', { ref: ref, src: props.src, loop: Boolean(props.loop), preload: 'auto', style: { display: 'none' } });
+  }
+  function TransitionSequenceWrapper(props) {
+    var frame = useCurrentFrame();
+    var style = {};
+    var dur = props.durationInFrames || 60;
+    if (props.inTrans && props.inDur > 0 && frame < props.inDur) {
+      var pIn = Math.max(0, Math.min(1, frame / props.inDur));
+      if (props.inTrans.type === 'slide') {
+        style.transform = 'translateX(' + Math.round((1 - pIn) * 100) + '%)';
+      } else if (props.inTrans.type === 'wipe') {
+        style.clipPath = 'inset(0 ' + Math.round((1 - pIn) * 100) + '% 0 0)';
+      } else {
+        style.opacity = pIn;
+      }
+    } else if (props.outTrans && props.outDur > 0 && frame > dur - props.outDur) {
+      var pOut = Math.max(0, Math.min(1, (dur - frame) / props.outDur));
+      if (props.outTrans.type === 'slide') {
+        style.transform = 'translateX(' + Math.round(-(1 - pOut) * 100) + '%)';
+      } else if (props.outTrans.type === 'wipe') {
+        style.clipPath = 'inset(0 0 0 ' + Math.round((1 - pOut) * 100) + '%)';
+      } else {
+        style.opacity = pOut;
+      }
+    }
+    return React.createElement(AbsoluteFill, { style: style }, props.children);
   }
   function TransitionSeries(props) {
     var offset = 0;
-    var items = [];
+    var entries = [];
     React.Children.forEach(props.children, function(child, idx) {
       if (!React.isValidElement(child)) return;
       if (child.props && child.props.durationInFrames !== undefined) {
         var d = child.props.durationInFrames || 60;
-        items.push(React.createElement(Sequence, { key: 'ts_' + idx, from: offset, durationInFrames: d }, child.props.children));
+        entries.push({ key: 'ts_' + idx, from: offset, durationInFrames: d, children: child.props.children, inTrans: null, inDur: 0, outTrans: null, outDur: 0 });
         offset += d;
       } else if (child.props && child.props.timing && child.props.timing.durationInFrames) {
-        offset = Math.max(0, offset - child.props.timing.durationInFrames);
+        var tDur = child.props.timing.durationInFrames;
+        var pres = child.props.presentation || { type: 'fade' };
+        if (entries.length > 0) {
+          entries[entries.length - 1].outTrans = pres;
+          entries[entries.length - 1].outDur = tDur;
+        }
+        offset = Math.max(0, offset - tDur);
+        entries._pendingIn = { trans: pres, dur: tDur };
+      }
+      if (entries.length > 0 && entries._pendingIn && child.props && child.props.durationInFrames !== undefined) {
+        entries[entries.length - 1].inTrans = entries._pendingIn.trans;
+        entries[entries.length - 1].inDur = entries._pendingIn.dur;
+        entries._pendingIn = null;
       }
     });
-    return React.createElement(React.Fragment, null, items);
+    return React.createElement(React.Fragment, null, entries.map(function(e) {
+      return React.createElement(
+        Sequence,
+        { key: e.key, from: e.from, durationInFrames: e.durationInFrames },
+        React.createElement(TransitionSequenceWrapper, e, e.children)
+      );
+    }));
   }
   TransitionSeries.Sequence = function(props) { return props.children; };
   TransitionSeries.Transition = function() { return null; };
@@ -942,6 +999,19 @@ $bridgeScript
     if (typeof RootComp === 'function') {
       registeredComp = registeredComp || { component: RootComp };
     }
+  }
+
+  function makeShapeStub(tag) {
+    return function ShapeStub(props) {
+      var p = props || {};
+      var w = p.width || (p.radius ? p.radius * 2 : 120);
+      var h = p.height || (p.radius ? p.radius * 2 : 120);
+      return React.createElement('svg', { width: w, height: h, viewBox: '0 0 ' + w + ' ' + h, style: p.style },
+        tag === 'circle'
+          ? React.createElement('circle', { cx: w / 2, cy: h / 2, r: Math.min(w, h) / 2, fill: p.fill || '#8b5cf6', stroke: p.stroke, strokeWidth: p.strokeWidth || 0 })
+          : React.createElement('rect', { x: 0, y: 0, width: w, height: h, rx: p.cornerRadius || 0, fill: p.fill || '#8b5cf6', stroke: p.stroke, strokeWidth: p.strokeWidth || 0 })
+      );
+    };
   }
 
   var RemotionModule = {
@@ -968,7 +1038,23 @@ $bridgeScript
     Easing: Easing,
     random: random,
     Composition: Composition,
-    registerRoot: registerRoot
+    registerRoot: registerRoot,
+    Rect: makeShapeStub('rect'),
+    Circle: makeShapeStub('circle'),
+    Triangle: makeShapeStub('rect'),
+    Star: makeShapeStub('circle'),
+    Polygon: makeShapeStub('rect'),
+    Ellipse: makeShapeStub('circle'),
+    Pie: makeShapeStub('circle'),
+    getAudioData: function() { return Promise.resolve({ channelWaveforms: [new Float32Array(64)], durationInSeconds: 5, numberOfChannels: 1, sampleRate: 44100 }); },
+    visualizeAudio: function(opts) {
+      var n = (opts && opts.numberOfSamples) || 32;
+      var f = (opts && opts.frame) || 0;
+      var out = [];
+      for (var i = 0; i < n; i++) out.push(0.2 + 0.5 * Math.abs(Math.sin(f * 0.25 + i * 0.6)));
+      return out;
+    },
+    useWindowedAudioData: function() { return { audioData: null, dataOffsetInSeconds: 0 }; }
   };
 
   var LucideProxy = new Proxy({}, {
@@ -986,6 +1072,7 @@ $bridgeScript
     }
   });
 
+  var missingLocalImports = [];
   function compileRemotionModule(source) {
     var rewritten = source
       .replace(/^\s*import\s+['"][^'"]+['"]\s*;?/gm, '')
@@ -1005,6 +1092,18 @@ $bridgeScript
       if (id === 'react-dom') return ReactDOM;
       if (id === 'remotion' || id.indexOf('@remotion/') === 0) return RemotionModule;
       if (id === 'lucide-react') return LucideProxy;
+      if (typeof id === 'string' && id.indexOf('.') === 0) {
+        missingLocalImports.push(id);
+        return new Proxy({}, {
+          get: function(_, prop) {
+            if (prop === '__esModule') return true;
+            if (typeof prop === 'string' && /^[A-Z]/.test(prop)) {
+              return function PlaceholderLocalComponent() { return null; };
+            }
+            return [];
+          }
+        });
+      }
       return {};
     }
     var fn = new Function('require', 'module', 'exports', 'React', transformed);
@@ -1014,7 +1113,7 @@ $bridgeScript
 
   try {
     var mod = compileRemotionModule(RAW_CODE);
-    var Comp = mod.MainComposition || mod.MyComposition || mod.Video || mod.default;
+    var Comp = mod.MainVideo || mod.MainComposition || mod.MyComposition || mod.Video || mod.default;
     if (!Comp) {
       var keys = Object.keys(mod);
       for (var k = 0; k < keys.length; k++) {
@@ -1037,10 +1136,18 @@ $bridgeScript
       syncHud();
     }
     if (!Comp) {
-      showError('Komponen Remotion (MainComposition / export default) tidak ditemukan.');
+      var multiHint = missingLocalImports.length
+        ? '\n\nProyek multi-file terdeteksi (' + missingLocalImports.join(', ') + '). Buka Workspace Preview (Daytona) atau Render MP4 untuk bundle penuh.'
+        : '';
+      showError('Komponen Remotion (MainComposition / MainVideo / export default) tidak ditemukan.' + multiHint);
       return;
     }
 
+    var defaultProps = Object.assign(
+      {},
+      (registeredComp && registeredComp.defaultProps) || {},
+      mod.DEFAULT_VIDEO_PROPS || mod.defaultProps || {}
+    );
     var root = ReactDOM.createRoot(compMount);
     window.__renderFrame = function(frameNum) {
       var dim = ASPECTS[state.aspect] || ASPECTS['9:16'];
@@ -1058,7 +1165,7 @@ $bridgeScript
           React.createElement(
             FrameCtx.Provider,
             { value: Math.floor(frameNum) },
-            React.createElement(Comp, null)
+            React.createElement(Comp, defaultProps)
           )
         )
       );
@@ -1088,9 +1195,16 @@ $bridgeScript
 
     window.__renderFrame(0);
     requestAnimationFrame(tick);
-    flashBanner('Remotion Player siap • ' + state.fps + 'fps');
+    if (missingLocalImports.length > 0) {
+      flashBanner('Preview parsial (proyek multi-file) • Gunakan Render MP4 di Workspace untuk hasil penuh');
+    } else {
+      flashBanner('Remotion Player siap • ' + state.fps + 'fps');
+    }
   } catch (err) {
-    showError('Remotion Compile Error:\n' + (err && err.stack ? err.stack : String(err)));
+    var errMultiHint = missingLocalImports.length
+      ? '\n\nCatatan: file ini mengimpor modul lokal (' + missingLocalImports.join(', ') + '). Buka tab Preview di Workspace Panel atau Render MP4 via Daytona untuk menjalankan seluruh proyek.'
+      : '';
+    showError('Remotion Compile Error:\n' + (err && err.stack ? err.stack : String(err)) + errMultiHint);
   }
 })();
 </script>

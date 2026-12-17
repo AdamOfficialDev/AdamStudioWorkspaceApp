@@ -391,6 +391,11 @@ class StudioRepository(
         sourceFile: File,
         mimeType: String,
         explicitFileName: String? = null,
+        badgeLabel: String? = null,
+        viewport: String? = null,
+        comparisonGroup: String? = null,
+        qaRoundLabel: String? = null,
+        qaMetricsSummary: String? = null,
     ): Attachment? {
         if (!sourceFile.exists() || !sourceFile.isFile) return null
         val sizeBytes = sourceFile.length()
@@ -425,6 +430,11 @@ class StudioRepository(
             previewUri = savedPath,
             tokenCount = null,
             tokenExact = false,
+            badgeLabel = badgeLabel,
+            viewport = viewport,
+            comparisonGroup = comparisonGroup,
+            qaRoundLabel = qaRoundLabel,
+            qaMetricsSummary = qaMetricsSummary,
         )
     }
 

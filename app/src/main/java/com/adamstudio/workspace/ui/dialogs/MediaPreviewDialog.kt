@@ -34,6 +34,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
@@ -75,6 +76,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
@@ -100,6 +102,7 @@ fun MediaPreviewDialog(
     var mediaUri by remember(dataBase64, filePath, mimeType) { mutableStateOf<Uri?>(null) }
     var tempFileToClean by remember(dataBase64, filePath, mimeType) { mutableStateOf<File?>(null) }
     var loadError by remember(dataBase64, filePath, mimeType) { mutableStateOf<String?>(null) }
+    var playerError by remember(dataBase64, filePath, mimeType) { mutableStateOf<String?>(null) }
     var isSavingMedia by remember { mutableStateOf(false) }
 
     val resolvedMime = remember(mimeType, isVideo) {
@@ -195,8 +198,13 @@ fun MediaPreviewDialog(
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubPosMs by remember { mutableLongStateOf(0L) }
 
-    LaunchedEffect(mediaUri) {
+    LaunchedEffect(mediaUri, resolvedMime) {
         val uri = mediaUri ?: return@LaunchedEffect
+        playerError = null
+        if (resolvedMime.contains("gif", ignoreCase = true) || suggestedFileName.endsWith(".gif", ignoreCase = true)) {
+            playerError = "Pratinjau GIF animasi tidak diputar di pemutar video, tetapi file utuh siap disimpan atau dibagikan."
+            return@LaunchedEffect
+        }
         exoPlayer.setMediaItem(MediaItem.fromUri(uri))
         exoPlayer.prepare()
         exoPlayer.playWhenReady = true
@@ -214,6 +222,11 @@ fun MediaPreviewDialog(
                 if (playbackState == Player.STATE_ENDED) {
                     isPlaying = false
                 }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                isPlaying = false
+                playerError = "Pemutar tidak mendukung codec/format ini (${error.errorCodeName}). Kamu tetap dapat menekan Simpan atau Bagikan."
             }
         }
         exoPlayer.addListener(listener)
@@ -345,6 +358,21 @@ fun MediaPreviewDialog(
                             CircularProgressIndicator(modifier = Modifier.size(32.dp))
                         }
                     }
+                    playerError != null -> {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = playerError.orEmpty(),
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(14.dp),
+                            )
+                        }
+                    }
                     isVideo -> {
                         Box(
                             modifier = Modifier
@@ -472,7 +500,7 @@ fun MediaPreviewDialog(
                 if (mediaUri != null) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         OutlinedButton(
@@ -481,7 +509,7 @@ fun MediaPreviewDialog(
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                                     scope.launch {
                                         isSavingMedia = true
-                                        val saved = withContext(Dispatchers.IO) {
+                                        val savedPath = withContext(Dispatchers.IO) {
                                             saveMediaToMediaStore(
                                                 context = context,
                                                 sourceUri = src,
@@ -491,11 +519,20 @@ fun MediaPreviewDialog(
                                             )
                                         }
                                         isSavingMedia = false
-                                        Toast.makeText(
-                                            context,
-                                            if (saved) "Disimpan ke perangkat ($suggestedFileName)" else "Gagal menyimpan ke perangkat",
-                                            Toast.LENGTH_SHORT,
-                                        ).show()
+                                        if (savedPath != null) {
+                                            Toast.makeText(
+                                                context,
+                                                "Tersimpan ke $savedPath",
+                                                Toast.LENGTH_LONG,
+                                            ).show()
+                                        } else {
+                                            Toast.makeText(
+                                                context,
+                                                "Pilih lokasi penyimpanan manual…",
+                                                Toast.LENGTH_SHORT,
+                                            ).show()
+                                            createDocumentLauncher.launch(suggestedFileName)
+                                        }
                                     }
                                 } else {
                                     createDocumentLauncher.launch(suggestedFileName)
@@ -514,6 +551,20 @@ fun MediaPreviewDialog(
                             )
                             Spacer(Modifier.width(6.dp))
                             Text(if (isSavingMedia) "Menyimpan…" else "Simpan")
+                        }
+
+                        IconButton(
+                            onClick = { createDocumentLauncher.launch(suggestedFileName) },
+                            enabled = !isSavingMedia,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("media_preview_save_as_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.FolderOpen,
+                                contentDescription = "Simpan ke folder pilihan",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
 
                         FilledTonalButton(
@@ -573,8 +624,8 @@ private fun saveMediaToMediaStore(
     fileName: String,
     mimeType: String,
     isVideo: Boolean,
-): Boolean {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+): String? {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
     return runCatching {
         val resolver = context.contentResolver
         val isAudio = !isVideo && mimeType.startsWith("audio/", ignoreCase = true)
@@ -597,7 +648,7 @@ private fun saveMediaToMediaStore(
             put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
-        val itemUri = resolver.insert(collection, values) ?: return false
+        val itemUri = resolver.insert(collection, values) ?: return null
         try {
             resolver.openOutputStream(itemUri)?.use { out ->
                 openMediaInputStream(context, sourceUri)?.use { inp ->
@@ -607,12 +658,12 @@ private fun saveMediaToMediaStore(
             values.clear()
             values.put(MediaStore.MediaColumns.IS_PENDING, 0)
             resolver.update(itemUri, values, null, null)
-            true
+            "$relPath/$fileName"
         } catch (t: Throwable) {
             runCatching { resolver.delete(itemUri, null, null) }
             throw t
         }
-    }.getOrDefault(false)
+    }.getOrNull()
 }
 
 private fun resolveShareableUri(context: Context, sourceUri: Uri, fileName: String): Uri? {

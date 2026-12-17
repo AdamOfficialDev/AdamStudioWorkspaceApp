@@ -392,8 +392,15 @@ object RemotionAudioGenerator {
     fun captionsToJsonArray(cues: List<RemotionCaptionCue>, fps: Int = 30): JSONArray =
         JSONArray().apply { cues.forEach { put(it.toJson(fps)) } }
 
-    fun buildCaptionsTsFile(cues: List<RemotionCaptionCue>, fps: Int = 30): String {
+    fun buildCaptionsTsFile(
+        cues: List<RemotionCaptionCue>,
+        fps: Int = 30,
+        audioPath: String = "",
+        durationFrames: Int = 0,
+    ): String {
         val arr = captionsToJsonArray(cues, fps).toString(2)
+        val cleanAudioArg = toStaticFileArg(audioPath)
+        val safeFrames = durationFrames.coerceAtLeast(0)
         return """export interface WordCaptionCue {
   text: string;
   startMs: number;
@@ -402,7 +409,28 @@ object RemotionAudioGenerator {
   endFrame: number;
 }
 
+export const VOICEOVER_AUDIO_PATH = ${JSONObject.quote(cleanAudioArg)};
+export const VOICEOVER_DURATION_FRAMES = $safeFrames;
 export const VOICEOVER_CAPTIONS: WordCaptionCue[] = $arr;
 """
+    }
+
+    fun updateBgmPathInTypesTs(typesTsContent: String, bgmStaticFileArg: String): String {
+        val cleanArg = toStaticFileArg(bgmStaticFileArg)
+        if (cleanArg.isBlank()) return typesTsContent
+        val rx = Regex("""(\bbgmPath\s*:\s*)(["'])([^"']*)(["'])""")
+        return if (rx.containsMatchIn(typesTsContent)) {
+            var replaced = false
+            rx.replace(typesTsContent) { mr ->
+                if (!replaced) {
+                    replaced = true
+                    "${mr.groupValues[1]}'$cleanArg'"
+                } else {
+                    mr.value
+                }
+            }
+        } else {
+            typesTsContent
+        }
     }
 }

@@ -824,6 +824,11 @@ internal fun StudioViewModel.startAssistantGeneration(
                     githubProject = workingConv.githubProject,
                     sessionSystemInstruction = workingConv.sessionSystemInstruction,
                     continueFrom = continueTextSnapshot,
+                    remotionRenderCacheDir = java.io.File(getApplication<android.app.Application>().cacheDir, "remotion_renders"),
+                    offlineTtsFallback = { script ->
+                        val ttsCacheDir = java.io.File(getApplication<android.app.Application>().cacheDir, "remotion_tts").apply { mkdirs() }
+                        ttsController.synthesizeToWavBytes(ttsCacheDir, script)
+                    },
                     callbacks = object : GeminiStreamCallbacks {
                         override fun onRoundStarted(roundIndex: Int) {
                             synchronized(streamLock) {
@@ -977,6 +982,41 @@ internal fun StudioViewModel.startAssistantGeneration(
                             }
                             requestSnapshotEmit(immediate = true, status = imgStatus)
                             scheduleCheckpointSave(urgent = true)
+                        }
+
+                        override fun onGeneratedMediaFile(
+                            mimeType: String,
+                            filePath: String,
+                            fileName: String?,
+                            badgeLabel: String?,
+                            viewport: String?,
+                            comparisonGroup: String?,
+                            qaRoundLabel: String?,
+                            qaMetricsSummary: String?,
+                        ): String? {
+                            val srcFile = java.io.File(filePath)
+                            val savedAtt = repository.saveGeneratedFileAttachment(
+                                sourceFile = srcFile,
+                                mimeType = mimeType,
+                                explicitFileName = fileName,
+                                badgeLabel = badgeLabel,
+                                viewport = viewport,
+                                comparisonGroup = comparisonGroup,
+                                qaRoundLabel = qaRoundLabel,
+                                qaMetricsSummary = qaMetricsSummary,
+                            ) ?: return null
+                            if (savedAtt.previewUri != srcFile.absolutePath) {
+                                runCatching { srcFile.delete() }
+                            }
+                            synchronized(streamLock) {
+                                if (firstTokenAt == null) firstTokenAt = System.currentTimeMillis()
+                                generatedAttachments = generatedAttachments + savedAtt
+                                stateVersion += 1
+                            }
+                            val mediaStatus = "Video ${savedAtt.name} siap diputar & diunduh"
+                            requestSnapshotEmit(immediate = true, status = mediaStatus)
+                            scheduleCheckpointSave(urgent = true)
+                            return savedAtt.previewUri
                         }
 
                         override fun onIncomplete(reason: String, retryable: Boolean) {

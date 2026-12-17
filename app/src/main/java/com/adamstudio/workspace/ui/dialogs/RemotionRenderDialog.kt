@@ -18,9 +18,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Audiotrack
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -42,9 +44,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.adamstudio.workspace.data.model.RemotionRenderArtifact
 import com.adamstudio.workspace.data.model.VirtualWorkspace
 import com.adamstudio.workspace.data.remote.listRemotionAudioTracks
 import com.adamstudio.workspace.data.remote.parseRemotionCompositions
+import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.ui.components.StudioAnimatedDialogShell
 import com.adamstudio.workspace.ui.components.StudioDialogHeader
 import com.adamstudio.workspace.ui.components.StudioInputField
@@ -53,7 +57,10 @@ import com.adamstudio.workspace.ui.components.StudioPrimaryButton
 import com.adamstudio.workspace.ui.components.StudioSecondaryButton
 import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
+import org.json.JSONObject
 import java.util.Locale
+
+private val DIALOG_FRAME_RANGE_RX = Regex("""^\d{1,7}(?:-\d{1,7})?$""")
 
 @Composable
 fun RemotionRenderDialog(
@@ -66,6 +73,7 @@ fun RemotionRenderDialog(
         scale: Double,
         muted: Boolean,
         frameRange: String?,
+        propsJson: JSONObject?,
     ) -> Unit,
     onQuickGenerateAudio: (
         kind: String,
@@ -74,6 +82,7 @@ fun RemotionRenderDialog(
         voiceName: String,
         durationSec: Double,
     ) -> Unit,
+    onOpenRenderedMedia: (RemotionRenderArtifact) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val colors = LocalStudioColors.current
@@ -85,8 +94,9 @@ fun RemotionRenderDialog(
     var selectedRenderType by remember { mutableStateOf("video") } // "video" | "still"
     var selectedCodec by remember { mutableStateOf("h264") } // h264 | vp8 | gif | png
     var selectedScale by remember { mutableDoubleStateOf(1.0) }
-    var includeAudio by remember(audioTracks) { mutableStateOf(true) }
+    var includeAudio by remember(audioTracks) { mutableStateOf(audioTracks.isNotEmpty()) }
     var frameRangeInput by remember { mutableStateOf("") }
+    var propsJsonInput by remember { mutableStateOf("") }
 
     // Audio Studio state
     var audioKind by remember { mutableStateOf("bgm") } // bgm | sfx | voiceover
@@ -96,6 +106,31 @@ fun RemotionRenderDialog(
     var selectedVoiceName by remember { mutableStateOf("Kore") }
 
     val selectedComp = compositions.find { it.id == selectedCompId } ?: compositions.first()
+    val trimmedRange = frameRangeInput.trim()
+    val rangeError = remember(trimmedRange) {
+        if (trimmedRange.isEmpty()) {
+            null
+        } else if (!DIALOG_FRAME_RANGE_RX.matches(trimmedRange)) {
+            "Format harus angka (mis. 45) atau rentang start-end (mis. 0-180)"
+        } else if (trimmedRange.contains('-')) {
+            val s = trimmedRange.substringBefore('-').toIntOrNull() ?: 0
+            val e = trimmedRange.substringAfter('-').toIntOrNull() ?: 0
+            if (e < s) "Frame akhir ($e) harus >= frame awal ($s)" else null
+        } else {
+            null
+        }
+    }
+    val parsedPropsResult = remember(propsJsonInput) {
+        val raw = propsJsonInput.trim()
+        if (raw.isEmpty()) {
+            null to null
+        } else {
+            runCatching { JSONObject(raw) }.fold(
+                onSuccess = { obj -> obj to null },
+                onFailure = { err -> null to ("JSON props tidak valid: ${err.message ?: "periksa sintaks"}") },
+            )
+        }
+    }
 
     StudioAnimatedDialogShell(
         onDismiss = onDismiss,
@@ -169,6 +204,72 @@ fun RemotionRenderDialog(
                 .padding(horizontal = 16.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            val latestRender = workspace.latestRemotionRender
+            if (latestRender != null) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.emerald.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, colors.emerald.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Download,
+                            contentDescription = "Hasil render terakhir siap diunduh",
+                            tint = colors.emerald,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = latestRender.fileName,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.foreground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "${latestRender.compositionId} • ${StudioFormatUtils.formatBytes(latestRender.sizeBytes)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.emerald,
+                            )
+                        }
+                        StudioInteractiveSurface(
+                            onClick = { onOpenRenderedMedia(latestRender) },
+                            shape = RoundedCornerShape(9.dp),
+                            color = colors.emerald.copy(alpha = 0.2f),
+                            borderColor = colors.emerald.copy(alpha = 0.55f),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("remotion_open_latest_render_button"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.PlayArrow,
+                                    contentDescription = "Putar atau unduh video terakhir",
+                                    tint = colors.emerald,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = "Putar / Unduh",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.emerald,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             if (activeSection == 0) {
                 // Composition picker
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -350,7 +451,7 @@ fun RemotionRenderDialog(
                     }
                 }
 
-                // Optional Frame Range
+                // Optional Frame Range + Input Props JSON
                 StudioInputField(
                     value = frameRangeInput,
                     onValueChange = { frameRangeInput = it },
@@ -361,6 +462,30 @@ fun RemotionRenderDialog(
                     singleLine = true,
                     accent = colors.violet,
                 )
+                if (rangeError != null) {
+                    Text(
+                        text = rangeError,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+
+                StudioInputField(
+                    value = propsJsonInput,
+                    onValueChange = { propsJsonInput = it },
+                    label = "Input Props JSON Override (opsional)",
+                    placeholder = """{"title": "Judul Baru", "ctaLabel": "Coba Sekarang"}""",
+                    monospace = true,
+                    singleLine = false,
+                    accent = colors.primary,
+                )
+                parsedPropsResult.second?.let { propsErr ->
+                    Text(
+                        text = propsErr,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
             } else {
                 // Audio Studio Tab
                 Row(
@@ -603,7 +728,7 @@ fun RemotionRenderDialog(
                 text = if (selectedRenderType == "still") "Render PNG" else "Render Video",
                 icon = if (selectedRenderType == "still") Icons.Filled.PhotoCamera else Icons.Filled.MovieCreation,
                 accent = colors.violet,
-                enabled = !daytonaBusy,
+                enabled = !daytonaBusy && rangeError == null && parsedPropsResult.second == null,
                 onClick = {
                     onRender(
                         selectedCompId,
@@ -611,7 +736,8 @@ fun RemotionRenderDialog(
                         selectedRenderType,
                         selectedScale,
                         !includeAudio,
-                        frameRangeInput.trim().takeIf { it.isNotBlank() },
+                        trimmedRange.takeIf { it.isNotBlank() },
+                        parsedPropsResult.first,
                     )
                     onDismiss()
                 },

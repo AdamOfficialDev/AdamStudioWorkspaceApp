@@ -158,7 +158,16 @@ export default defineConfig({
     )
     out["src/lib/cn.ts"] = modernCnHelperTs()
 
-    out["src/remotion/types.ts"] = """export type AspectPreset = '9:16' | '16:9' | '1:1' | '4:5';
+    out["src/remotion/captions.ts"] = RemotionAudioGenerator.buildCaptionsTsFile(
+        cues = emptyList(),
+        fps = 30,
+        audioPath = "",
+        durationFrames = 0,
+    )
+
+    out["src/remotion/types.ts"] = """import { VOICEOVER_AUDIO_PATH, VOICEOVER_DURATION_FRAMES } from './captions';
+
+export type AspectPreset = '9:16' | '16:9' | '1:1' | '4:5';
 
 export interface SceneMarker {
   name: string;
@@ -177,6 +186,9 @@ export interface MainVideoProps {
   bgmPath: string;
   bgmVolume: number;
   sfxVolume: number;
+  voiceoverPath: string;
+  voiceoverVolume: number;
+  showCaptions: boolean;
   muted: boolean;
   showWaveform: boolean;
 }
@@ -199,14 +211,22 @@ export const DEFAULT_VIDEO_PROPS: MainVideoProps = {
   bgmPath: 'audio/bgm-pulse.wav',
   bgmVolume: 0.42,
   sfxVolume: 0.55,
+  voiceoverPath: VOICEOVER_AUDIO_PATH,
+  voiceoverVolume: 0.96,
+  showCaptions: true,
   muted: false,
   showWaveform: true,
 };
 
+export const CTA_SCENE_DURATION = Math.max(
+  60,
+  VOICEOVER_DURATION_FRAMES > 0 ? VOICEOVER_DURATION_FRAMES + 20 - 120 : 60,
+);
+
 export const VIDEO_SCENES: SceneMarker[] = [
   { name: 'Hook', from: 0, durationInFrames: 65 },
   { name: 'Showcase', from: 55, durationInFrames: 75 },
-  { name: 'CTA', from: 120, durationInFrames: 60 },
+  { name: 'CTA', from: 120, durationInFrames: CTA_SCENE_DURATION },
 ];
 
 export const TOTAL_VIDEO_FRAMES = VIDEO_SCENES.reduce(
@@ -583,6 +603,8 @@ import { linearTiming, TransitionSeries } from '@remotion/transitions';
 import { fade } from '@remotion/transitions/fade';
 import { slide } from '@remotion/transitions/slide';
 import type { MainVideoProps } from './types';
+import { CTA_SCENE_DURATION } from './types';
+import { VOICEOVER_AUDIO_PATH, VOICEOVER_CAPTIONS } from './captions';
 import { HookScene } from './scenes/HookScene';
 import { ShowcaseScene } from './scenes/ShowcaseScene';
 import { CtaScene } from './scenes/CtaScene';
@@ -592,9 +614,21 @@ export const MainVideo: React.FC<MainVideoProps> = (props) => {
   const { durationInFrames, fps, width, height } = useVideoConfig();
   const progress = Math.min(1, Math.max(0, frame / Math.max(1, durationInFrames - 1)));
   const glowShift = interpolate(frame, [0, durationInFrames], [0, 35]);
-  const bgmVol = props.muted ? 0 : Math.max(0, Math.min(1, props.bgmVolume ?? 0.42));
+  const voPath = (props.voiceoverPath ?? VOICEOVER_AUDIO_PATH).trim();
+  const hasVoiceover = voPath.length > 0;
+  const rawBgmVol = props.muted ? 0 : Math.max(0, Math.min(1, props.bgmVolume ?? 0.42));
+  const bgmVol = hasVoiceover ? rawBgmVol * 0.42 : rawBgmVol;
+  const voVol = props.muted ? 0 : Math.max(0, Math.min(1, props.voiceoverVolume ?? 0.96));
   const sfxVol = props.muted ? 0 : Math.max(0, Math.min(1, props.sfxVolume ?? 0.55));
   const beatPhase = ((frame / Math.max(1, fps)) * 2.0) % 1;
+  const baseUnit = Math.min(width, height);
+  const activeCueIdx = VOICEOVER_CAPTIONS.findIndex(
+    (c) => frame >= c.startFrame && frame <= c.endFrame,
+  );
+  const captionGroupStart = activeCueIdx >= 0 ? Math.floor(activeCueIdx / 3) * 3 : -1;
+  const captionWindow = captionGroupStart >= 0
+    ? VOICEOVER_CAPTIONS.slice(captionGroupStart, captionGroupStart + 3)
+    : [];
 
   return (
     <AbsoluteFill
@@ -606,6 +640,11 @@ export const MainVideo: React.FC<MainVideoProps> = (props) => {
     >
       {props.bgmPath ? (
         <Audio src={staticFile(props.bgmPath)} volume={bgmVol} loop />
+      ) : null}
+      {hasVoiceover ? (
+        <Sequence from={0}>
+          <Audio src={staticFile(voPath)} volume={voVol} />
+        </Sequence>
       ) : null}
       <Sequence from={6} durationInFrames={16}>
         <Audio src={staticFile('audio/sfx-pop.wav')} volume={sfxVol * 0.8} />
@@ -626,7 +665,7 @@ export const MainVideo: React.FC<MainVideoProps> = (props) => {
         style={{
           backgroundImage:
             'linear-gradient(rgba(148,163,184,0.06) 1px, transparent 1px), linear-gradient(90deg, rgba(148,163,184,0.06) 1px, transparent 1px)',
-          backgroundSize: `${'$'}{Math.round(Math.min(width, height) / 12)}px ${'$'}{Math.round(Math.min(width, height) / 12)}px`,
+          backgroundSize: `${'$'}{Math.round(baseUnit / 12)}px ${'$'}{Math.round(baseUnit / 12)}px`,
         }}
       />
 
@@ -645,10 +684,58 @@ export const MainVideo: React.FC<MainVideoProps> = (props) => {
           presentation={fade()}
           timing={linearTiming({ durationInFrames: 10 })}
         />
-        <TransitionSeries.Sequence durationInFrames={60}>
+        <TransitionSeries.Sequence durationInFrames={CTA_SCENE_DURATION}>
           <CtaScene {...props} />
         </TransitionSeries.Sequence>
       </TransitionSeries>
+
+      {props.showCaptions !== false && captionWindow.length > 0 && (
+        <div
+          style={{
+            position: 'absolute',
+            left: baseUnit * 0.08,
+            right: height >= width ? baseUnit * 0.14 : baseUnit * 0.08,
+            bottom: Math.round(baseUnit * 0.095),
+            display: 'flex',
+            justifyContent: 'center',
+            pointerEvents: 'none',
+          }}
+        >
+          <div
+            style={{
+              display: 'inline-flex',
+              flexWrap: 'wrap',
+              justifyContent: 'center',
+              gap: Math.round(baseUnit * 0.014),
+              padding: `${'$'}{Math.round(baseUnit * 0.014)}px ${'$'}{Math.round(baseUnit * 0.028)}px`,
+              borderRadius: Math.round(baseUnit * 0.022),
+              backgroundColor: 'rgba(7, 8, 15, 0.78)',
+              border: `1.5px solid ${'$'}{props.accentHex}66`,
+              boxShadow: '0 12px 30px rgba(0,0,0,0.45)',
+            }}
+          >
+            {captionWindow.map((cue, idx) => {
+              const globalIdx = captionGroupStart + idx;
+              const isActive = globalIdx === activeCueIdx;
+              return (
+                <span
+                  key={`${'$'}{cue.startFrame}-${'$'}{idx}`}
+                  style={{
+                    fontSize: Math.round(baseUnit * 0.04),
+                    fontWeight: 800,
+                    letterSpacing: '-0.02em',
+                    color: isActive ? '#ffffff' : '#94a3b8',
+                    textShadow: isActive ? `0 0 18px ${'$'}{props.accentHex}` : 'none',
+                    transform: isActive ? 'scale(1.06)' : 'scale(1)',
+                  }}
+                >
+                  {cue.text}
+                </span>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {props.showWaveform !== false && (
         <div

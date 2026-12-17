@@ -58,6 +58,16 @@ interface GeminiStreamCallbacks {
         qaRoundLabel: String? = null,
         qaMetricsSummary: String? = null,
     ) {}
+    fun onGeneratedMediaFile(
+        mimeType: String,
+        filePath: String,
+        fileName: String? = null,
+        badgeLabel: String? = null,
+        viewport: String? = null,
+        comparisonGroup: String? = null,
+        qaRoundLabel: String? = null,
+        qaMetricsSummary: String? = null,
+    ): String? = null
     fun onIncomplete(reason: String, retryable: Boolean) {}
     fun onRoundStarted(roundIndex: Int) {}
     fun onRoundCommitted(
@@ -108,6 +118,8 @@ class GeminiEngine(
         callbacks: GeminiStreamCallbacks,
         steeringMessageDrain: (() -> List<String>)? = null,
         initialRunJournal: PersistedAgentRunJournal? = null,
+        remotionRenderCacheDir: java.io.File? = null,
+        offlineTtsFallback: (suspend (String) -> ByteArray?)? = null,
     ) = withContext(Dispatchers.IO) {
         if (settings.demoMode) {
             runDemoSseStream(
@@ -1246,6 +1258,20 @@ class GeminiEngine(
                                     checkpointStore = checkpointStore,
                                     vmBuildPassed = verificationTracker.vmBuildPassedInRun,
                                     deferVmSync = shouldDeferVmSync,
+                                    renderCacheDir = remotionRenderCacheDir,
+                                    offlineTtsFallback = offlineTtsFallback,
+                                    onMediaFileGenerated = { mime, filePath, fileName, badge, viewport, group, qaRoundLabel, qaMetricsSummary ->
+                                        callbacks.onGeneratedMediaFile(
+                                            mimeType = mime,
+                                            filePath = filePath,
+                                            fileName = fileName,
+                                            badgeLabel = badge,
+                                            viewport = viewport,
+                                            comparisonGroup = group,
+                                            qaRoundLabel = qaRoundLabel,
+                                            qaMetricsSummary = qaMetricsSummary,
+                                        )
+                                    },
                                     onUsage = ::recordFinalizedSubUsage,
                                     onWorkspaceUpdate = { nextWs ->
                                         val synced = syncCheckpointsToWorkspace(nextWs) ?: nextWs

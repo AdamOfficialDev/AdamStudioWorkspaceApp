@@ -297,6 +297,19 @@ data class PersistedWorkspaceCheckpoint(
 )
 
 @Serializable
+data class RemotionRenderArtifact(
+    val fileName: String,
+    val mimeType: String = "video/mp4",
+    val compositionId: String = "MainVideo",
+    val codec: String = "h264",
+    val renderType: String = "video",
+    val sizeBytes: Long = 0L,
+    val localFilePath: String? = null,
+    val previewDownloadUrl: String? = null,
+    val renderedAt: Long = System.currentTimeMillis(),
+)
+
+@Serializable
 data class VirtualWorkspace(
     val projectId: String? = null,
     val files: Map<String, WorkspaceFile> = emptyMap(),
@@ -319,6 +332,7 @@ data class VirtualWorkspace(
     val hostingTunnelUrl: String? = null,
     val hostingTunnelProvider: String? = null,
     val persistedCheckpoints: List<PersistedWorkspaceCheckpoint> = emptyList(),
+    val latestRemotionRender: RemotionRenderArtifact? = null,
     val updatedAt: Long = System.currentTimeMillis(),
 )
 

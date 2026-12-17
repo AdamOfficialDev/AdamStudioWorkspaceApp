@@ -38,8 +38,10 @@ internal data class DaytonaRemotionRenderResult(
     val publicRenderPath: String = "public/renders/video.mp4",
     val sizeBytes: Long = 0L,
     val base64Data: String? = null,
+    val thumbnailBase64: String? = null,
     val localFilePath: String? = null,
     val previewDownloadUrl: String? = null,
+    val downloadWarning: String? = null,
     val message: String? = null,
     val output: String? = null,
 )
@@ -175,12 +177,25 @@ internal suspend fun DaytonaClient.renderRemotionVideoInSandbox(
         }
     }
     val cleanRange = frameRange?.trim()?.takeIf { it.isNotBlank() }
-    if (cleanRange != null && !SAFE_FRAME_RANGE_RX.matches(cleanRange)) {
-        return DaytonaRemotionRenderResult(
-            ok = false,
-            sandboxId = workspace.daytonaSandboxId,
-            message = "frameRange harus berformat 'start-end' (mis. '0-90') atau nomor frame (mis. '30' untuk still).",
-        )
+    if (cleanRange != null) {
+        if (!SAFE_FRAME_RANGE_RX.matches(cleanRange)) {
+            return DaytonaRemotionRenderResult(
+                ok = false,
+                sandboxId = workspace.daytonaSandboxId,
+                message = "frameRange harus berformat 'start-end' (mis. '0-90') atau nomor frame (mis. '30' untuk still).",
+            )
+        }
+        if (cleanRange.contains('-')) {
+            val sFrame = cleanRange.substringBefore('-').toIntOrNull() ?: 0
+            val eFrame = cleanRange.substringAfter('-').toIntOrNull() ?: 0
+            if (eFrame < sFrame) {
+                return DaytonaRemotionRenderResult(
+                    ok = false,
+                    sandboxId = workspace.daytonaSandboxId,
+                    message = "frameRange tidak valid ($cleanRange): frame akhir ($eFrame) lebih kecil dari frame awal ($sFrame).",
+                )
+            }
+        }
     }
     val finalFileName = sanitizeRemotionFileName(outputFileName, cleanComp.lowercase(), ext)
     val outRelPath = "out/$finalFileName"
@@ -238,7 +253,13 @@ internal suspend fun DaytonaClient.renderRemotionVideoInSandbox(
                 if (range.contains('-')) "--frames=$range" else "--frames=0-$range"
             }.orEmpty()
             val mutedFlag = if (muted || cleanCodec == "gif") "--muted" else ""
-            "npx remotion render \"\${ENTRY_FILE}\" \"\${COMP_ID}\" \"out/\${OUT_FILE}\" --codec=$cleanCodec --overwrite $framesFlag $scaleFlag $mutedFlag \${PROPS_ARG} 2>&1"
+            "npx remotion render \"\${ENTRY_FILE}\" \"\${COMP_ID}\" \"out/\${OUT_FILE}\" --codec=$cleanCodec --overwrite $framesFlag $scaleFlag $mutedFlag \${PROPS_ARG} 2>&1 || (echo 'Retrying Remotion render with --concurrency=1…' && npx remotion browser ensure 2>&1 || true && npx remotion render \"\${ENTRY_FILE}\" \"\${COMP_ID}\" \"out/\${OUT_FILE}\" --codec=$cleanCodec --concurrency=1 --overwrite $framesFlag $scaleFlag $mutedFlag \${PROPS_ARG} 2>&1)"
+        }
+        val thumbFrame = cleanRange?.substringBefore('-')?.toIntOrNull()?.coerceAtLeast(0)?.plus(15) ?: 24
+        val thumbStillCmd = if (cleanRenderType == "still") {
+            ""
+        } else {
+            "(npx remotion still \"\${ENTRY_FILE}\" \"\${COMP_ID}\" \"out/_adam_thumb.jpg\" --image-format=jpeg --frame=$thumbFrame --scale=0.5 --overwrite \${PROPS_ARG} >/dev/null 2>&1 || npx remotion still \"\${ENTRY_FILE}\" \"\${COMP_ID}\" \"out/_adam_thumb.jpg\" --image-format=jpeg --frame=0 --scale=0.5 --overwrite \${PROPS_ARG} >/dev/null 2>&1 || true)"
         }
 
         val renderScript = """
@@ -266,6 +287,9 @@ fi
 if command -v apt-get >/dev/null 2>&1; then
   MISSING_SYS=0
   if ! command -v ffmpeg >/dev/null 2>&1; then MISSING_SYS=1; fi
+  if ! ldconfig -p 2>/dev/null | grep -q "libnss3\.so"; then MISSING_SYS=1; fi
+  if ! ldconfig -p 2>/dev/null | grep -q "libgbm\.so"; then MISSING_SYS=1; fi
+  if ! ldconfig -p 2>/dev/null | grep -q "libasound\.so"; then MISSING_SYS=1; fi
   if [ "${'$'}MISSING_SYS" = "1" ]; then
     if [ "${'$'}(id -u)" = "0" ]; then
       apt-get update -qq >/dev/null 2>&1 && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ffmpeg libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2 >/dev/null 2>&1 || true
@@ -288,6 +312,7 @@ if [ -n "$propsB64" ]; then
 fi
 
 $remotionCliCmd
+$thumbStillCmd
 
 cp -f "out/${'$'}OUT_FILE" "public/renders/${'$'}OUT_FILE"
 node --input-type=commonjs -e "
@@ -310,10 +335,18 @@ const latest={
 };
 fs.writeFileSync('public/renders/latest.json', JSON.stringify(latest, null, 2));
 console.log('__ADAM_REMOTION_META__=' + JSON.stringify(latest));
-if (st.size > 0 && st.size <= 10485760) {
+if (rtype === 'still' && st.size > 0 && st.size <= 1572864) {
   console.log('__ADAM_REMOTION_B64_START__');
   console.log(fs.readFileSync('out/'+outFile).toString('base64'));
   console.log('__ADAM_REMOTION_B64_END__');
+}
+if (fs.existsSync('out/_adam_thumb.jpg')) {
+  const thSt = fs.statSync('out/_adam_thumb.jpg');
+  if (thSt.size > 0 && thSt.size <= 460800) {
+    console.log('__ADAM_REMOTION_THUMB_START__');
+    console.log(fs.readFileSync('out/_adam_thumb.jpg').toString('base64'));
+    console.log('__ADAM_REMOTION_THUMB_END__');
+  }
 }
 " "${'$'}OUT_FILE" "${'$'}COMP_ID" "$cleanCodec" "$mimeType" "$cleanRenderType"
 """.trimIndent()
@@ -348,8 +381,14 @@ if (st.size > 0 && st.size <= 10485760) {
         ).find(exec.output)
         val rawB64 = b64Match?.groupValues?.getOrNull(1)?.replace(Regex("\\s+"), "")?.takeIf { it.isNotBlank() }
 
+        val thumbMatch = Regex(
+            """__ADAM_REMOTION_THUMB_START__\s*([A-Za-z0-9+/=\r\n]+)\s*__ADAM_REMOTION_THUMB_END__""",
+        ).find(exec.output)
+        val thumbB64 = thumbMatch?.groupValues?.getOrNull(1)?.replace(Regex("\\s+"), "")?.takeIf { it.isNotBlank() }
+
         val cleanConsoleLog = exec.output
             .replace(Regex("""__ADAM_REMOTION_B64_START__[\s\S]*?__ADAM_REMOTION_B64_END__"""), "[Media binary attached]")
+            .replace(Regex("""__ADAM_REMOTION_THUMB_START__[\s\S]*?__ADAM_REMOTION_THUMB_END__"""), "[Thumbnail attached]")
             .trim()
 
         if (exec.exitCode != 0 || sizeBytes <= 0L) {
@@ -372,10 +411,11 @@ if (st.size > 0 && st.size <= 10485760) {
             )
         }
 
-        // Download large files (>10 MB) in safe binary chunks so local playback & export still work!
+        // Download rendered video/GIF/large still in safe binary chunks so local playback & export always work cleanly!
         var localFilePath: String? = null
-        if (rawB64 == null && outputLocalDir != null && sizeBytes in 1L..104_857_600L) {
-            runCatching {
+        var downloadWarning: String? = null
+        if (rawB64 == null && outputLocalDir != null && sizeBytes in 1L..157_286_400L) {
+            val dlAttempt = runCatching {
                 if (!outputLocalDir.exists()) outputLocalDir.mkdirs()
                 val targetFile = File(outputLocalDir, "remotion_${System.currentTimeMillis()}_$finalFileName")
                 val downloadedOk = downloadRemotionFileInChunks(
@@ -391,12 +431,20 @@ if (st.size > 0 && st.size <= 10485760) {
                         onStatus("Mengunduh $finalFileName ($pct% • ${StudioFormatUtils.formatBytes(done)}/${StudioFormatUtils.formatBytes(total)})…")
                     },
                 )
-                if (downloadedOk && targetFile.exists() && targetFile.length() > 0L) {
-                    localFilePath = targetFile.absolutePath
+                if (downloadedOk && targetFile.exists() && targetFile.length() == sizeBytes) {
+                    targetFile.absolutePath
                 } else {
+                    val actualLen = if (targetFile.exists()) targetFile.length() else 0L
                     runCatching { targetFile.delete() }
+                    error("Unduhan chunked tidak lengkap ($actualLen/$sizeBytes byte)")
                 }
             }
+            dlAttempt.onSuccess { localFilePath = it }
+            dlAttempt.onFailure { err ->
+                downloadWarning = "Video berhasil dirender di VM, namun gagal diunduh ke cache lokal: ${err.message ?: "error jaringan"}."
+            }
+        } else if (rawB64 == null && sizeBytes > 157_286_400L) {
+            downloadWarning = "Ukuran hasil render melebihi batas transfer otomatis (150 MB). Gunakan tautan Preview URL untuk mengunduh."
         }
 
         val previewPair = runCatching { getPreviewUrl(sbId, safePort, apiKey, apiUrl) }.getOrNull()
@@ -420,8 +468,10 @@ if (st.size > 0 && st.size <= 10485760) {
             publicRenderPath = publicRelPath,
             sizeBytes = sizeBytes,
             base64Data = rawB64,
+            thumbnailBase64 = thumbB64,
             localFilePath = localFilePath,
             previewDownloadUrl = previewDownloadUrl,
+            downloadWarning = downloadWarning,
             message = "Berhasil merender $finalFileName ($sizeLabel) untuk komposisi '$cleanComp'.",
             output = cleanConsoleLog.takeLast(2500),
         )
@@ -474,19 +524,35 @@ private suspend fun DaytonaClient.downloadRemotionFileInChunks(
                 console.log('__CHUNK_B64__'+buf.subarray(0,read).toString('base64')+'__CHUNK_END__');
                 "
             """.trimIndent()
-            val res = execCommand(
-                sandboxId = sandboxId,
-                toolboxBaseUrl = tb,
-                command = cmd,
-                timeoutSec = 60,
-                apiKey = apiKey,
-                apiUrl = apiUrl,
-            )
-            tb = res.toolboxBaseUrl
-            if (res.exitCode != 0) return false
-            val match = Regex("""__CHUNK_B64__([A-Za-z0-9+/=\r\n]+)__CHUNK_END__""").find(res.output)
-                ?: return false
-            val decoded = Base64.getDecoder().decode(match.groupValues[1].replace(Regex("\\s+"), ""))
+            var decoded: ByteArray? = null
+            var attempt = 0
+            while (attempt < 3 && decoded == null) {
+                attempt++
+                val res = runCatching {
+                    execCommand(
+                        sandboxId = sandboxId,
+                        toolboxBaseUrl = tb,
+                        command = cmd,
+                        timeoutSec = 60,
+                        apiKey = apiKey,
+                        apiUrl = apiUrl,
+                    )
+                }.getOrNull()
+                if (res != null) {
+                    tb = res.toolboxBaseUrl
+                    if (res.exitCode == 0) {
+                        val match = Regex("""__CHUNK_B64__([A-Za-z0-9+/=\r\n]+)__CHUNK_END__""").find(res.output)
+                        val b64 = match?.groupValues?.getOrNull(1)?.replace(Regex("\\s+"), "")
+                        if (!b64.isNullOrBlank()) {
+                            decoded = runCatching { Base64.getDecoder().decode(b64) }.getOrNull()
+                        }
+                    }
+                }
+                if (decoded == null && attempt < 3) {
+                    kotlinx.coroutines.delay(500L * attempt)
+                }
+            }
+            if (decoded == null) return false
             if (decoded.isEmpty()) break
             fos.write(decoded)
             offset += decoded.size
@@ -494,5 +560,5 @@ private suspend fun DaytonaClient.downloadRemotionFileInChunks(
         }
         fos.flush()
     }
-    return offset >= totalBytes
+    return offset >= totalBytes && targetFile.length() == totalBytes
 }

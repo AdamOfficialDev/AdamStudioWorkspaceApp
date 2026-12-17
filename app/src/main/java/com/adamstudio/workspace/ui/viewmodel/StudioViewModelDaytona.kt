@@ -2,6 +2,7 @@ package com.adamstudio.workspace.ui.viewmodel
 
 import android.app.Application
 import androidx.lifecycle.viewModelScope
+import com.adamstudio.workspace.data.model.ChatMessage
 import com.adamstudio.workspace.data.model.WorkspaceFile
 import com.adamstudio.workspace.data.remote.DaytonaCreateSandboxRequest
 import com.adamstudio.workspace.data.remote.DaytonaHostingHealth
@@ -738,11 +739,18 @@ internal fun StudioViewModel.renderRemotionVideoImpl(
             )
             if (res.ok) {
                 val localFile = res.localFilePath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+                val sizeLabel = StudioFormatUtils.formatBytes(res.sizeBytes)
+                val badge = if (res.renderType == "still") "Remotion Still" else "Remotion ${res.codec.uppercase()}"
                 val savedAtt = when {
                     localFile != null -> repository.saveGeneratedFileAttachment(
                         sourceFile = localFile,
                         mimeType = res.mimeType,
                         explicitFileName = res.fileName,
+                        badgeLabel = badge,
+                        viewport = res.compositionId,
+                        comparisonGroup = "remotion_render",
+                        qaRoundLabel = if (res.renderType == "still") "Still" else "Render",
+                        qaMetricsSummary = "${res.compositionId} • $sizeLabel",
                     ).also {
                         runCatching { localFile.delete() }
                     }
@@ -751,20 +759,58 @@ internal fun StudioViewModel.renderRemotionVideoImpl(
                         base64Data = res.base64Data,
                         namePrefix = "remotion_render",
                         explicitFileName = res.fileName,
+                        badgeLabel = badge,
+                        viewport = res.compositionId,
+                        comparisonGroup = "remotion_render",
+                        qaRoundLabel = if (res.renderType == "still") "Still" else "Render",
+                        qaMetricsSummary = "${res.compositionId} • $sizeLabel",
                     )
                     else -> null
                 }
+                val resolvedPath = savedAtt?.previewUri ?: res.localFilePath
+                val renderArtifact = com.adamstudio.workspace.data.model.RemotionRenderArtifact(
+                    fileName = res.fileName,
+                    mimeType = res.mimeType,
+                    compositionId = res.compositionId,
+                    codec = res.codec,
+                    renderType = res.renderType,
+                    sizeBytes = res.sizeBytes,
+                    localFilePath = resolvedPath,
+                    previewDownloadUrl = res.previewDownloadUrl,
+                )
                 updateConversationById(targetConvId, fallback = conv) { latest ->
                     val latestWs = latest.workspace ?: ws
+                    val nextMsgs = if (savedAtt != null) {
+                        val msgs = latest.messages
+                        val lastMsg = msgs.lastOrNull()
+                        if (lastMsg != null && lastMsg.role == "assistant" && !lastMsg.isStreaming) {
+                            val updatedLast = lastMsg.copy(
+                                attachments = (lastMsg.attachments.orEmpty() + savedAtt),
+                            )
+                            msgs.dropLast(1) + updatedLast
+                        } else {
+                            msgs + ChatMessage(
+                                id = StudioFormatUtils.generateId(),
+                                role = "assistant",
+                                content = "Render Remotion selesai: **${res.fileName}** (`${res.compositionId}` • $sizeLabel).",
+                                attachments = listOf(savedAtt),
+                                model = latest.model,
+                            )
+                        }
+                    } else {
+                        latest.messages
+                    }
                     latest.copy(
+                        messages = nextMsgs,
                         workspace = latestWs.copy(
                             daytonaSandboxId = res.sandboxId ?: latestWs.daytonaSandboxId,
                             deployNonce = latestWs.deployNonce + 1,
                             vmBacked = true,
+                            latestRemotionRender = renderArtifact,
                         ),
+                        updatedAt = System.currentTimeMillis(),
                     )
                 }
-                val resolvedPath = savedAtt?.previewUri ?: res.localFilePath
                 if (res.renderType == "still" && (!res.base64Data.isNullOrBlank() || !resolvedPath.isNullOrBlank())) {
                     openDialog(
                         StudioDialog.ImagePreview(
@@ -787,9 +833,9 @@ internal fun StudioViewModel.renderRemotionVideoImpl(
                             isVideo = true,
                         )
                     )
-                    showToast("Video ${res.fileName} siap diputar!")
+                    showToast("Video ${res.fileName} siap diputar & diunduh!")
                 } else {
-                    showToast(res.message ?: "Render selesai (${res.fileName})! Cek URL preview.")
+                    showToast(res.downloadWarning ?: res.message ?: "Render selesai (${res.fileName})! Cek URL preview.")
                 }
             } else {
                 showToast(res.message ?: "Gagal merender Remotion di Daytona VM")
@@ -866,6 +912,7 @@ internal fun StudioViewModel.generateQuickRemotionAudioImpl(
                 }
             }
             var captionsCreated = false
+            val audioDurationFrames = kotlin.math.ceil(generated.durationSec * 30.0).toInt().coerceAtLeast(15)
             updateConversationById(targetConvId, fallback = conv) { latest ->
                 var nextWs = WorkspaceEngine.upsertWorkspaceFile(
                     latest.workspace ?: WorkspaceEngine.createEmptyWorkspace(),
@@ -873,9 +920,25 @@ internal fun StudioViewModel.generateQuickRemotionAudioImpl(
                     generated.dataUri,
                 )
                 if (generated.captions.isNotEmpty()) {
-                    val capTs = com.adamstudio.workspace.domain.RemotionAudioGenerator.buildCaptionsTsFile(generated.captions, fps = 30)
+                    val capTs = com.adamstudio.workspace.domain.RemotionAudioGenerator.buildCaptionsTsFile(
+                        cues = generated.captions,
+                        fps = 30,
+                        audioPath = generated.staticFileArg,
+                        durationFrames = audioDurationFrames,
+                    )
                     nextWs = WorkspaceEngine.upsertWorkspaceFile(nextWs, "src/remotion/captions.ts", capTs)
                     captionsCreated = true
+                } else if (cleanKind !in setOf("sfx", "voiceover", "tts", "narration")) {
+                    val existingTypes = nextWs.files["src/remotion/types.ts"]?.content
+                    if (existingTypes != null) {
+                        val updatedTypes = com.adamstudio.workspace.domain.RemotionAudioGenerator.updateBgmPathInTypesTs(
+                            typesTsContent = existingTypes,
+                            bgmStaticFileArg = generated.staticFileArg,
+                        )
+                        if (updatedTypes != existingTypes) {
+                            nextWs = WorkspaceEngine.upsertWorkspaceFile(nextWs, "src/remotion/types.ts", updatedTypes)
+                        }
+                    }
                 }
                 latest.copy(workspace = nextWs, updatedAt = System.currentTimeMillis())
             }

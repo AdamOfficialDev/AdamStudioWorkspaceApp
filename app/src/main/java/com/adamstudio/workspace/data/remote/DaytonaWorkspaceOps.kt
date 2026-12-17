@@ -196,7 +196,7 @@ internal suspend fun DaytonaClient.syncFilesImpl(
     apiUrl = apiUrl,
 ).toolboxBaseUrl
 
-private fun isBinaryMediaDataUri(cleanPath: String, content: String): Boolean {
+internal fun isBinaryMediaDataUri(cleanPath: String, content: String): Boolean {
     val ext = cleanPath.substringAfterLast('.', "").lowercase()
     val isImg = ext in setOf("png", "jpg", "jpeg", "webp", "gif", "avif", "ico") &&
         content.startsWith("data:image/", ignoreCase = true)
@@ -1613,8 +1613,22 @@ $finalizeStage
                         if (parentDir.isNotBlank()) {
                             appendLine("mkdir -p \"$parentDir\"")
                         }
-                        val b64 = toB64(content)
-                        appendLine("printf '%s' '$b64' | base64 -d > \"$relPath\"")
+                        val b64 = if (isBinaryMediaDataUri(relPath, content)) {
+                            content.substringAfter(";base64,", "").replace(Regex("\\s+"), "")
+                        } else {
+                            toB64(content)
+                        }
+                        if (b64.length > 60_000) {
+                            appendLine("base64 -d <<'__ADAM_B64_EOF__' > \"$relPath\"")
+                            var off = 0
+                            while (off < b64.length) {
+                                appendLine(b64.substring(off, minOf(b64.length, off + 4096)))
+                                off += 4096
+                            }
+                            appendLine("__ADAM_B64_EOF__")
+                        } else {
+                            appendLine("printf '%s' '$b64' | base64 -d > \"$relPath\"")
+                        }
                     }
                 }.trimEnd()
                 """
@@ -1657,14 +1671,29 @@ $finalizeStage
             )
         }
         val (allPaths, pulledFiles) = pullTreeAndFiles(sbId, tb, maxFiles = 500, apiKey = apiKey, apiUrl = apiUrl).getOrThrow()
-        markSyncedFiles(sbId, projectId, pulledFiles)
+        val finalFiles = if (normTemplate == "remotion") {
+            val binaryAudioEntries = com.adamstudio.workspace.domain.remotionTemplateFilesMap(
+                projectTitle = title,
+                port = safePort,
+                designArchetype = preset.id,
+                htmlLang = safeLang,
+                extraDependencies = safeExtraDeps,
+            ).filter { (p, c) -> isBinaryMediaDataUri(p, c) }
+            val existing = pulledFiles.map { it.first }.toHashSet()
+            pulledFiles + binaryAudioEntries.entries
+                .filter { (p, _) -> p !in existing }
+                .map { it.key to it.value }
+        } else {
+            pulledFiles
+        }
+        markSyncedFiles(sbId, projectId, finalFiles)
         DaytonaCloneResult(
             ok = true,
             sandboxId = sbId,
-            files = pulledFiles,
+            files = finalFiles,
             allPaths = allPaths,
             totalFiles = allPaths.size,
-            message = "Scaffolded $normTemplate di Daytona (${pulledFiles.size} file tersinkron)",
+            message = "Scaffolded $normTemplate di Daytona (${finalFiles.size} file tersinkron)",
             output = execRes.output,
         )
     }.getOrElse { e ->

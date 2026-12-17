@@ -24,6 +24,7 @@ internal suspend fun GeminiEngine.executeWave2HarnessTool(
     vmBuildPassed: Boolean = false,
     deferVmSync: Boolean = false,
     isParallelWorker: Boolean = false,
+    offlineTtsFallback: (suspend (String) -> ByteArray?)? = null,
     onWorkspaceUpdate: (VirtualWorkspace) -> Unit,
     onUsage: (TokenUsage) -> Unit,
     onStatus: (String) -> Unit,
@@ -382,23 +383,35 @@ internal suspend fun GeminiEngine.executeWave2HarnessTool(
                     }
                     val voiceName = args.optString("voiceName", "Kore").trim().ifBlank { "Kore" }
                     onStatus("Menghasilkan voiceover AI ($voiceName)…")
-                    val ttsRes = generateVoiceoverWav(
-                        scriptText = scriptText,
-                        voiceName = voiceName,
-                        rawApiKeys = settings.apiKey,
-                        geminiBaseUrl = settings.geminiBaseUrl,
-                    )
-                    if (ttsRes.isFailure) {
-                        val errMsg = ttsRes.exceptionOrNull()?.message ?: "Gagal memanggil Gemini TTS."
-                        return AgentToolResult(
-                            false,
-                            JSONObject()
-                                .put("ok", false)
-                                .put("error", errMsg)
-                                .put("summary", "Voiceover TTS gagal: ${errMsg.take(80)}"),
+                    val ttsRes = if (settings.apiKey.isNotBlank() && !settings.demoMode) {
+                        generateVoiceoverWav(
+                            scriptText = scriptText,
+                            voiceName = voiceName,
+                            rawApiKeys = settings.apiKey,
+                            geminiBaseUrl = settings.geminiBaseUrl,
                         )
+                    } else {
+                        Result.failure(IllegalStateException("Gemini API key kosong atau mode demo."))
                     }
-                    val (wavBytes, wavMime) = ttsRes.getOrThrow()
+                    var usedSource = "gemini-tts:$voiceName"
+                    val (wavBytes, wavMime) = if (ttsRes.isSuccess) {
+                        ttsRes.getOrThrow()
+                    } else {
+                        val offlineBytes = offlineTtsFallback?.invoke(scriptText)?.takeIf { it.size > 44 }
+                        if (offlineBytes != null) {
+                            usedSource = "android-tts:offline"
+                            offlineBytes to "audio/wav"
+                        } else {
+                            val errMsg = ttsRes.exceptionOrNull()?.message ?: "Gagal memanggil Gemini TTS."
+                            return AgentToolResult(
+                                false,
+                                JSONObject()
+                                    .put("ok", false)
+                                    .put("error", errMsg)
+                                    .put("summary", "Voiceover TTS gagal: ${errMsg.take(80)}"),
+                            )
+                        }
+                    }
                     val path = com.adamstudio.workspace.domain.RemotionAudioGenerator.normalizeAudioPath(
                         rawPath = rawTarget,
                         kind = "voiceover",
@@ -422,7 +435,7 @@ internal suspend fun GeminiEngine.executeWave2HarnessTool(
                         dataUri = com.adamstudio.workspace.domain.RemotionAudioGenerator.buildAudioDataUri(wavBytes, wavMime.ifBlank { "audio/wav" }),
                         durationSec = estDuration,
                         sampleRate = 24_000,
-                        source = "gemini-tts:$voiceName",
+                        source = usedSource,
                         captions = cues,
                     )
                 }
@@ -448,15 +461,33 @@ internal suspend fun GeminiEngine.executeWave2HarnessTool(
                 generated.path,
                 generated.dataUri,
             )
+            val durationFrames = kotlin.math.ceil(generated.durationSec * fps).toInt().coerceAtLeast(15)
             var captionsPath: String? = null
             if (generated.captions.isNotEmpty() && generateCaptionsTs) {
                 val capPath = "src/remotion/captions.ts"
                 val capTs = com.adamstudio.workspace.domain.RemotionAudioGenerator.buildCaptionsTsFile(
                     cues = generated.captions,
                     fps = fps,
+                    audioPath = generated.staticFileArg,
+                    durationFrames = durationFrames,
                 )
                 rawNextWs = com.adamstudio.workspace.domain.WorkspaceEngine.upsertWorkspaceFile(rawNextWs, capPath, capTs)
                 captionsPath = capPath
+            } else if (kind !in setOf("sfx", "voiceover", "tts", "narration")) {
+                val existingTypes = rawNextWs.files["src/remotion/types.ts"]?.content
+                if (existingTypes != null) {
+                    val updatedTypes = com.adamstudio.workspace.domain.RemotionAudioGenerator.updateBgmPathInTypesTs(
+                        typesTsContent = existingTypes,
+                        bgmStaticFileArg = generated.staticFileArg,
+                    )
+                    if (updatedTypes != existingTypes) {
+                        rawNextWs = com.adamstudio.workspace.domain.WorkspaceEngine.upsertWorkspaceFile(
+                            rawNextWs,
+                            "src/remotion/types.ts",
+                            updatedTypes,
+                        )
+                    }
+                }
             }
             val (syncedWs, vmWarn) = if (deferVmSync) {
                 rawNextWs to null
@@ -468,7 +499,6 @@ internal suspend fun GeminiEngine.executeWave2HarnessTool(
                 )
             }
             onWorkspaceUpdate(syncedWs)
-            val durationFrames = kotlin.math.ceil(generated.durationSec * fps).toInt().coerceAtLeast(15)
             val out = JSONObject()
                 .put("ok", true)
                 .put("path", generated.path)

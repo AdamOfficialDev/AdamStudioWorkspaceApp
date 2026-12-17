@@ -1995,20 +1995,27 @@ object WorkspaceToolHelpers {
                 }
             }
 
-        // SEO & HTML head hygiene check
-        files["index.html"]?.content?.let { htmlContent ->
-            val isFullHtmlDoc = Regex("""<(?:!doctype|html|head)\b""", RegexOption.IGNORE_CASE).containsMatchIn(htmlContent)
-            if (isFullHtmlDoc) {
-                if (!Regex("""<html\b[^>]*\blang\s*=""", RegexOption.IGNORE_CASE).containsMatchIn(htmlContent)) {
-                    warnings.add("index.html belum menyertakan atribut `lang` pada `<html>` (penting untuk SEO & screen reader).")
-                }
-                if (!Regex("""<meta\b[^>]*\bname\s*=\s*["']description["']""", RegexOption.IGNORE_CASE).containsMatchIn(htmlContent)) {
-                    warnings.add("index.html belum memiliki `<meta name=\"description\">` untuk SEO.")
-                }
-                val titleMatch = Regex("""<title>([^<]*)</title>""", RegexOption.IGNORE_CASE).find(htmlContent)
-                val titleText = titleMatch?.groupValues?.getOrNull(1)?.trim().orEmpty()
-                if (titleText.isBlank() || titleText.lowercase() in setOf("vite app", "react app", "document", "vite + react + ts")) {
-                    warnings.add("index.html masih memakai `<title>` generik — sesuaikan dengan nama brand/website.")
+        val isRemotionProject = com.adamstudio.workspace.data.remote.hasRemotionProjectManifest(
+            files = files,
+            vmFileTree = extraKnownPaths.toList(),
+        )
+
+        // SEO & HTML head hygiene check (skip for Remotion internal player studio shell)
+        if (!isRemotionProject) {
+            files["index.html"]?.content?.let { htmlContent ->
+                val isFullHtmlDoc = Regex("""<(?:!doctype|html|head)\b""", RegexOption.IGNORE_CASE).containsMatchIn(htmlContent)
+                if (isFullHtmlDoc) {
+                    if (!Regex("""<html\b[^>]*\blang\s*=""", RegexOption.IGNORE_CASE).containsMatchIn(htmlContent)) {
+                        warnings.add("index.html belum menyertakan atribut `lang` pada `<html>` (penting untuk SEO & screen reader).")
+                    }
+                    if (!Regex("""<meta\b[^>]*\bname\s*=\s*["']description["']""", RegexOption.IGNORE_CASE).containsMatchIn(htmlContent)) {
+                        warnings.add("index.html belum memiliki `<meta name=\"description\">` untuk SEO.")
+                    }
+                    val titleMatch = Regex("""<title>([^<]*)</title>""", RegexOption.IGNORE_CASE).find(htmlContent)
+                    val titleText = titleMatch?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                    if (titleText.isBlank() || titleText.lowercase() in setOf("vite app", "react app", "document", "vite + react + ts")) {
+                        warnings.add("index.html masih memakai `<title>` generik — sesuaikan dengan nama brand/website.")
+                    }
                 }
             }
         }
@@ -2143,7 +2150,7 @@ object WorkspaceToolHelpers {
         }
 
         val cssEntries = files.entries.filter { (p, _) -> p.endsWith(".css", true) || p.endsWith(".scss", true) }
-        if (cssEntries.isNotEmpty() && uiCodeCount > 0) {
+        if (cssEntries.isNotEmpty() && uiCodeCount > 0 && !isRemotionProject) {
             val cssCorpus = cssEntries.joinToString("\n") { it.value.content }
             val hasCustomScrollbarCss = cssCorpus.contains("scrollbar-width", ignoreCase = true) ||
                 cssCorpus.contains("-webkit-scrollbar", ignoreCase = true)
@@ -2152,6 +2159,33 @@ object WorkspaceToolHelpers {
             }
             if (hasLayoutKeyframeInCss(cssCorpus)) {
                 warnings.add("Terdeteksi `@keyframes` menganimasikan properti layout (`width`/`height`/`top`/`left`/`margin`) — ubah ke `transform` & `opacity` agar animasi 60fps bebas jank.")
+            }
+        }
+
+        if (isRemotionProject) {
+            val remotionCodeFiles = files.entries.filter { (p, _) ->
+                Regex("""^src/.*\.(?:tsx?|jsx?)$""", RegexOption.IGNORE_CASE).containsMatchIn(p)
+            }
+            val remotionCorpus = remotionCodeFiles.joinToString("\n") { it.value.content }
+            if (!remotionCorpus.contains("registerRoot")) {
+                issues.add("Proyek Remotion belum memanggil `registerRoot(...)` di entry file (misalnya `src/remotion/index.ts`).")
+            }
+            if (!Regex("""<Composition\b|\bComposition\s*\(""").containsMatchIn(remotionCorpus)) {
+                issues.add("Proyek Remotion belum mendeklarasikan `<Composition ... />` di `src/remotion/Root.tsx`.")
+            }
+            val staticFileCallRegex = Regex("""staticFile\s*\(\s*["']([^"']+)["']\s*\)""")
+            remotionCodeFiles.forEach { (remPath, remFile) ->
+                staticFileCallRegex.findAll(remFile.content).forEach { m ->
+                    val rawRef = m.groupValues[1].trim().trimStart('/')
+                    if (rawRef.isBlank() || rawRef.startsWith("http://") || rawRef.startsWith("https://") || rawRef.startsWith("data:")) {
+                        return@forEach
+                    }
+                    val normalizedPublic = WorkspaceEngine.normalizeWorkspacePath("public/$rawRef")
+                    val normalizedDirect = WorkspaceEngine.normalizeWorkspacePath(rawRef)
+                    if (normalizedPublic !in fileKeys && normalizedDirect !in fileKeys) {
+                        issues.add("$remPath memanggil staticFile('$rawRef'), tetapi aset 'public/$rawRef' belum ada di workspace.")
+                    }
+                }
             }
         }
         val nonTestUiFiles = files.entries.filter { (p, _) ->

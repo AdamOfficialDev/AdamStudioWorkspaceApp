@@ -67,6 +67,7 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -109,6 +110,7 @@ fun WorkspacePreviewTab(
     onDeployPreview: (Int) -> Unit,
     onDeployPreviewMode: (Int, Boolean) -> Unit = { port, _ -> onDeployPreview(port) },
     onRenderRemotionMp4: () -> Unit = {},
+    onOpenRenderedMedia: (com.adamstudio.workspace.data.model.RemotionRenderArtifact) -> Unit = {},
     onFetchDevLogsAndOpenTerminal: () -> Unit,
     onOpenVmTab: () -> Unit,
     onOpenDaytonaSettings: () -> Unit = {},
@@ -289,6 +291,56 @@ fun WorkspacePreviewTab(
             hostingAlwaysOn = workspace.hostingAlwaysOn,
             hostingTunnelUrl = workspace.hostingTunnelUrl,
         )
+
+        val latestRenderArtifact = workspace.latestRemotionRender
+        if (isRemotionProject && latestRenderArtifact != null) {
+            Surface(
+                color = colors.emerald.copy(alpha = 0.11f),
+                border = BorderStroke(1.dp, colors.emerald.copy(alpha = 0.4f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Filled.MovieCreation, null, tint = colors.emerald, modifier = Modifier.size(16.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Hasil Render: ${latestRenderArtifact.fileName}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.foreground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "${latestRenderArtifact.compositionId} • ${StudioFormatUtils.formatBytes(latestRenderArtifact.sizeBytes)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 10.sp,
+                            color = colors.emerald,
+                        )
+                    }
+                    StudioInteractiveSurface(
+                        onClick = { onOpenRenderedMedia(latestRenderArtifact) },
+                        shape = RoundedCornerShape(8.dp),
+                        color = colors.emerald.copy(alpha = 0.2f),
+                        borderColor = colors.emerald.copy(alpha = 0.55f),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("workspace_preview_open_rendered_video"),
+                    ) {
+                        Text(
+                            text = "Putar & Unduh",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.emerald,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+            }
+        }
 
         WorkspaceBuildErrorBanner(
             buildError = buildError,

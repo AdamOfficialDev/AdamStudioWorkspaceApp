@@ -51,6 +51,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
@@ -274,6 +275,7 @@ private fun AdamStudioRootScreen(
     onPickBackupJsonForRestore: () -> Unit,
 ) {
     val colors = LocalStudioColors.current
+    val uriHandler = LocalUriHandler.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -678,7 +680,7 @@ private fun AdamStudioRootScreen(
                     onDeployPreview = { port -> viewModel.deployDaytonaPreview(port) },
                     onDeployPreviewMode = { port, preferBundle -> viewModel.deployDaytonaPreview(port, preferBundle) },
                     onRenderRemotionMp4 = { viewModel.renderRemotionVideo() },
-                    onRenderRemotionWithOptions = { compId, codec, renderType, scale, muted, frameRange ->
+                    onRenderRemotionWithOptions = { compId, codec, renderType, scale, muted, frameRange, propsJson ->
                         viewModel.renderRemotionVideo(
                             compositionId = compId,
                             codec = codec,
@@ -686,6 +688,7 @@ private fun AdamStudioRootScreen(
                             scale = scale,
                             muted = muted,
                             frameRange = frameRange,
+                            propsJson = propsJson,
                         )
                     },
                     onQuickGenerateRemotionAudio = { kind, style, voiceText, voiceName, durationSec ->
@@ -696,6 +699,44 @@ private fun AdamStudioRootScreen(
                             voiceName = voiceName,
                             durationSec = durationSec,
                         )
+                    },
+                    onOpenRenderedMedia = { render ->
+                        val localPath = render.localFilePath?.takeIf { java.io.File(it).exists() }
+                        when {
+                            localPath != null && render.renderType == "still" -> {
+                                viewModel.openDialog(
+                                    StudioDialog.ImagePreview(
+                                        dataBase64 = "",
+                                        mimeType = render.mimeType,
+                                        title = "${render.fileName} (${render.compositionId})",
+                                        filePath = localPath,
+                                        canSaveToWorkspace = false,
+                                        attachment = null,
+                                    ),
+                                )
+                            }
+                            localPath != null -> {
+                                viewModel.openDialog(
+                                    StudioDialog.MediaPreview(
+                                        dataBase64 = "",
+                                        mimeType = render.mimeType,
+                                        title = "${render.fileName} (${render.compositionId})",
+                                        filePath = localPath,
+                                        isVideo = true,
+                                    ),
+                                )
+                            }
+                            !render.previewDownloadUrl.isNullOrBlank() -> {
+                                runCatching {
+                                    uriHandler.openUri(render.previewDownloadUrl)
+                                }.onFailure {
+                                    viewModel.showToast("Tidak dapat membuka tautan unduhan")
+                                }
+                            }
+                            else -> {
+                                viewModel.showToast("File render lokal belum tersedia — silakan render ulang di VM")
+                            }
+                        }
                     },
                     onStopSandbox = viewModel::stopDaytonaSandbox,
                     onClearTerminal = viewModel::clearTerminal,
