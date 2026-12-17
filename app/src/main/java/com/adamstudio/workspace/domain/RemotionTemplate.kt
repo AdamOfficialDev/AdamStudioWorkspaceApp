@@ -474,6 +474,7 @@ export const ShowcaseScene: React.FC<MainVideoProps> = ({ accentHex, secondaryHe
               extrapolateLeft: 'clamp',
               extrapolateRight: 'clamp',
             });
+            const tone = item.useSecondary ? secondaryHex : accentHex;
             return (
               <div
                 key={item.tag}
@@ -481,14 +482,13 @@ export const ShowcaseScene: React.FC<MainVideoProps> = ({ accentHex, secondaryHe
                   flex: 1,
                   opacity: enter,
                   transform: `translateY(${'$'}{(1 - enter) * 36}px) scale(${'$'}{0.95 + enter * 0.05})`,
-                  background: 'rgba(17, 19, 30, 0.86)',
-                  border: `1.5px solid ${'$'}{item.tone}55`,
+                  background: 'rgba(17, 19, 30, 0.90)',
+                  border: `1.5px solid ${'$'}{tone}55`,
                   borderRadius: baseUnit * 0.024,
                   padding: baseUnit * 0.03,
                   display: 'flex',
                   flexDirection: 'column',
                   gap: baseUnit * 0.012,
-                  boxShadow: `0 18px 40px rgba(0,0,0,0.35)`,
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: baseUnit * 0.014 }}>
@@ -497,8 +497,8 @@ export const ShowcaseScene: React.FC<MainVideoProps> = ({ accentHex, secondaryHe
                       fontFamily: 'monospace',
                       fontSize: Math.round(baseUnit * 0.024),
                       fontWeight: 700,
-                      color: item.tone,
-                      background: `${'$'}{item.tone}22`,
+                      color: tone,
+                      background: `${'$'}{tone}22`,
                       padding: `${'$'}{baseUnit * 0.006}px ${'$'}{baseUnit * 0.012}px`,
                       borderRadius: 8,
                     }}

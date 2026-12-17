@@ -1712,7 +1712,7 @@ internal suspend fun DaytonaClient.execCommandResilientImpl(
 
     var tb = launchRes.toolboxBaseUrl
     val startedMs = System.currentTimeMillis()
-    val maxWaitMs = timeoutSec.coerceIn(30, 600) * 1000L
+    val maxWaitMs = timeoutSec.coerceIn(30, 1800) * 1000L
     var lastByteOffset = 0L
     val fullOutput = StringBuilder()
     var doneExitCode: Int? = null

@@ -532,5 +532,84 @@ class ReanimateModeTest {
         assertTrue("Template verification should succeed: $report", ok)
         val warnings = report["warnings"] as? List<*> ?: emptyList<Any>()
         assertFalse(warnings.any { it.toString().contains("gradasi", ignoreCase = true) })
+
+        val showcase = ws.files["src/remotion/scenes/ShowcaseScene.tsx"]?.content.orEmpty()
+        assertFalse("ShowcaseScene must not reference undefined item.tone", showcase.contains("item.tone"))
+    }
+
+    @Test
+    fun renderRemotionVideoUsesPreBundleSwangleVeryfastCrf18AndChunkedLongVideoSupport() {
+        val capturedCommands = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val mockHttp = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                val bodyStr = when {
+                    path.endsWith("/toolbox-proxy-url") -> """{"url":"https://proxy.daytona.local/toolbox"}"""
+                    path.endsWith("/sandbox/sb-rem-perf") -> """{"id":"sb-rem-perf","state":"started"}"""
+                    path.endsWith("/process/execute") -> {
+                        val buf = okio.Buffer()
+                        req.body?.writeTo(buf)
+                        val cmd = org.json.JSONObject(buf.readUtf8()).optString("command")
+                        capturedCommands.add(cmd)
+                        val res = when {
+                            cmd.contains("__ADAM_BG_LAUNCHED__=") -> "__ADAM_BG_LAUNCHED__=remp:777"
+                            cmd.contains("__ADAM_DONE__") ->
+                                "__ADAM_DONE__=0\n__ADAM_TOTAL__=48\n__ADAM_OFFSET__=48\n__ADAM_LOG_DELTA__\n" +
+                                    "__ADAM_REMOTION_META__={\"fileName\":\"mainvideo.mp4\",\"sizeBytes\":2500000}\n"
+                            else -> ""
+                        }
+                        org.json.JSONObject().put("exitCode", 0).put("result", res).toString()
+                    }
+                    else -> "{}"
+                }
+                okhttp3.Response.Builder()
+                    .request(req)
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(okhttp3.ResponseBody.Companion.run { bodyStr.toResponseBody(okhttp3.MediaType.Companion.run { "application/json".toMediaType() }) })
+                    .build()
+            }
+            .build()
+
+        val (ws, _) = WorkspaceEngine.initProjectTemplate(
+            ws = WorkspaceEngine.createEmptyWorkspace(),
+            template = "remotion",
+            projectTitle = "Long Reel",
+            port = 5173,
+        )
+        val syncedWs = ws.copy(
+            daytonaSandboxId = "sb-rem-perf",
+            vmBacked = true,
+            files = emptyMap(),
+        )
+
+        val client = com.adamstudio.workspace.data.remote.DaytonaClient(mockHttp)
+        val result = kotlinx.coroutines.runBlocking {
+            client.renderRemotionVideoInSandbox(
+                workspace = syncedWs,
+                compositionId = "MainVideo",
+                codec = "h264",
+                renderType = "video",
+                apiKey = "dt_mock",
+            )
+        }
+
+        assertTrue("Expected mock render result ok=true, got: ${result.message}", result.ok)
+        val launchCmd = capturedCommands.firstOrNull { it.contains("npx remotion") }
+            ?: error("Expected a launched Remotion render script in capturedCommands")
+        assertTrue(launchCmd.contains(".remotion/bundle"))
+        assertTrue(launchCmd.contains("npx remotion bundle"))
+        assertTrue(launchCmd.contains("--gl=swangle"))
+        assertTrue(launchCmd.contains("--enable-multi-process-on-linux"))
+        assertTrue(launchCmd.contains("--image-format=jpeg --jpeg-quality=95 --x264-preset=veryfast --crf=18"))
+        assertTrue(launchCmd.contains("CHUNK_SIZE=450"))
+        assertTrue(launchCmd.contains("--image-format=none"))
+        assertTrue(launchCmd.contains("ffmpeg -y -f concat"))
+
+        val skill = GeminiSystemPrompts.buildReanimateSkill()
+        assertTrue(skill.contains("backdropFilter"))
+        assertTrue(skill.contains("DILARANG keras"))
     }
 }

@@ -56,7 +56,7 @@ private val PROP_WIDTH_RX = Regex("""\bwidth\s*=\s*\{(\d+)\}""")
 private val PROP_HEIGHT_RX = Regex("""\bheight\s*=\s*\{(\d+)\}""")
 private val PROP_DURATION_RX = Regex("""\bdurationInFrames\s*=\s*\{(\d+)\}""")
 private val AUDIO_EXT_RX = Regex("""\.(?:wav|mp3|ogg|m4a|aac|flac|webm)$""", RegexOption.IGNORE_CASE)
-private val PROGRESS_LINE_RX = Regex("""(?:Rendered|Encoded|Muxing|Stitching|Bundling)[^\r\n]{0,80}""", RegexOption.IGNORE_CASE)
+private val PROGRESS_LINE_RX = Regex("""(?:Chunk\s+\d+/\d+[^\r\n]{0,60}|(?:Rendered|Encoded|Muxing|Stitching|Bundling)[^\r\n]{0,80})""", RegexOption.IGNORE_CASE)
 
 internal fun hasRemotionProjectManifest(
     files: Map<String, WorkspaceFile>,
@@ -233,6 +233,25 @@ internal suspend fun DaytonaClient.renderRemotionVideoInSandbox(
             )
         }
 
+        val compositions = parseRemotionCompositions(workspace.files)
+        val compInfo = compositions.firstOrNull { it.id == cleanComp } ?: compositions.first()
+        val explicitStartFrame = cleanRange?.substringBefore('-')?.toIntOrNull()?.coerceAtLeast(0)
+        val explicitEndFrame = cleanRange?.let { r ->
+            if (r.contains('-')) r.substringAfter('-').toIntOrNull()?.coerceAtLeast(0) else explicitStartFrame
+        }
+        val estFrames = if (cleanRenderType == "still") {
+            1
+        } else if (explicitStartFrame != null && explicitEndFrame != null) {
+            (explicitEndFrame - explicitStartFrame + 1).coerceAtLeast(1)
+        } else {
+            compInfo.durationInFrames.coerceAtLeast(1)
+        }
+        val dynamicTimeoutSec = when {
+            cleanRenderType == "still" -> 180
+            cleanRange == null -> maxOf(1200, (300 + (estFrames * 0.5).toInt())).coerceIn(1200, 1800)
+            else -> (300 + (estFrames * 0.5).toInt()).coerceIn(360, 1800)
+        }
+
         val propsB64 = propsJson?.toString()?.let {
             Base64.getEncoder().encodeToString(it.toByteArray(StandardCharsets.UTF_8))
         }.orEmpty()
@@ -245,21 +264,19 @@ internal suspend fun DaytonaClient.renderRemotionVideoInSandbox(
         } else {
             ""
         }
-        val remotionCliCmd = if (cleanRenderType == "still") {
-            val stillFrame = cleanRange?.substringBefore('-')?.toIntOrNull()?.coerceAtLeast(0) ?: 0
-            "npx remotion still \"\${ENTRY_FILE}\" \"\${COMP_ID}\" \"out/\${OUT_FILE}\" --image-format=$cleanCodec --frame=$stillFrame --overwrite $scaleFlag \${PROPS_ARG} 2>&1"
-        } else {
-            val framesFlag = cleanRange?.let { range ->
-                if (range.contains('-')) "--frames=$range" else "--frames=0-$range"
-            }.orEmpty()
-            val mutedFlag = if (muted || cleanCodec == "gif") "--muted" else ""
-            "npx remotion render \"\${ENTRY_FILE}\" \"\${COMP_ID}\" \"out/\${OUT_FILE}\" --codec=$cleanCodec --overwrite $framesFlag $scaleFlag $mutedFlag \${PROPS_ARG} 2>&1 || (echo 'Retrying Remotion render with --concurrency=1…' && npx remotion browser ensure 2>&1 || true && npx remotion render \"\${ENTRY_FILE}\" \"\${COMP_ID}\" \"out/\${OUT_FILE}\" --codec=$cleanCodec --concurrency=1 --overwrite $framesFlag $scaleFlag $mutedFlag \${PROPS_ARG} 2>&1)"
+        val encodePerfFlags = when (cleanCodec) {
+            "h264" -> "--image-format=jpeg --jpeg-quality=95 --x264-preset=veryfast --crf=18"
+            "vp8" -> "--image-format=jpeg --jpeg-quality=95"
+            else -> ""
         }
+        val explicitRangeArg = cleanRange ?: ""
+        val mutedFlag = if (muted || cleanCodec == "gif") "--muted" else ""
+        val stillFrame = cleanRange?.substringBefore('-')?.toIntOrNull()?.coerceAtLeast(0) ?: 0
         val thumbFrame = cleanRange?.substringBefore('-')?.toIntOrNull()?.coerceAtLeast(0)?.plus(15) ?: 24
         val thumbStillCmd = if (cleanRenderType == "still") {
             ""
         } else {
-            "(npx remotion still \"\${ENTRY_FILE}\" \"\${COMP_ID}\" \"out/_adam_thumb.jpg\" --image-format=jpeg --frame=$thumbFrame --scale=0.5 --overwrite \${PROPS_ARG} >/dev/null 2>&1 || npx remotion still \"\${ENTRY_FILE}\" \"\${COMP_ID}\" \"out/_adam_thumb.jpg\" --image-format=jpeg --frame=0 --scale=0.5 --overwrite \${PROPS_ARG} >/dev/null 2>&1 || true)"
+            "(npx remotion still \"\${RENDER_SRC}\" \"\${COMP_ID}\" \"out/_adam_thumb.jpg\" --image-format=jpeg --frame=$thumbFrame --scale=0.5 --gl=swangle --enable-multi-process-on-linux --overwrite \${PROPS_ARG} >/dev/null 2>&1 || npx remotion still \"\${RENDER_SRC}\" \"\${COMP_ID}\" \"out/_adam_thumb.jpg\" --image-format=jpeg --frame=0 --scale=0.5 --gl=swangle --enable-multi-process-on-linux --overwrite \${PROPS_ARG} >/dev/null 2>&1 || true)"
         }
 
         val renderScript = """
@@ -283,35 +300,188 @@ if [ ! -d node_modules/@remotion/cli ] && [ ! -f node_modules/.bin/remotion ]; t
   npm install --include=dev --no-audit --no-fund --prefer-offline 2>&1 || npm install --include=dev --no-audit --no-fund --legacy-peer-deps 2>&1
 fi
 
-# Pastikan dependencies sistem Chromium/ffmpeg bila diperlukan (best-effort)
-if command -v apt-get >/dev/null 2>&1; then
-  MISSING_SYS=0
-  if ! command -v ffmpeg >/dev/null 2>&1; then MISSING_SYS=1; fi
-  if ! ldconfig -p 2>/dev/null | grep -q "libnss3\.so"; then MISSING_SYS=1; fi
-  if ! ldconfig -p 2>/dev/null | grep -q "libgbm\.so"; then MISSING_SYS=1; fi
-  if ! ldconfig -p 2>/dev/null | grep -q "libasound\.so"; then MISSING_SYS=1; fi
-  if [ "${'$'}MISSING_SYS" = "1" ]; then
-    if [ "${'$'}(id -u)" = "0" ]; then
-      apt-get update -qq >/dev/null 2>&1 && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ffmpeg libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2 >/dev/null 2>&1 || true
-    elif command -v sudo >/dev/null 2>&1; then
-      sudo -n apt-get update -qq >/dev/null 2>&1 && sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ffmpeg libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2 >/dev/null 2>&1 || true
+# Pastikan dependencies sistem Chromium/ffmpeg bila belum tercache di VM
+SYS_MARKER="${'$'}HOME/.cache/adam-remotion-sys-ok"
+if [ ! -f "${'$'}SYS_MARKER" ] || ! command -v ffmpeg >/dev/null 2>&1; then
+  if command -v apt-get >/dev/null 2>&1; then
+    MISSING_SYS=0
+    if ! command -v ffmpeg >/dev/null 2>&1; then MISSING_SYS=1; fi
+    if ! ldconfig -p 2>/dev/null | grep -q "libnss3\.so"; then MISSING_SYS=1; fi
+    if ! ldconfig -p 2>/dev/null | grep -q "libgbm\.so"; then MISSING_SYS=1; fi
+    if ! ldconfig -p 2>/dev/null | grep -q "libasound\.so"; then MISSING_SYS=1; fi
+    if [ "${'$'}MISSING_SYS" = "1" ]; then
+      if [ "${'$'}(id -u)" = "0" ]; then
+        apt-get update -qq >/dev/null 2>&1 && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ffmpeg libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2 >/dev/null 2>&1 || true
+      elif command -v sudo >/dev/null 2>&1; then
+        sudo -n apt-get update -qq >/dev/null 2>&1 && sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ffmpeg libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2 >/dev/null 2>&1 || true
+      fi
     fi
+  fi
+  if command -v ffmpeg >/dev/null 2>&1; then
+    mkdir -p "${'$'}HOME/.cache" && : > "${'$'}SYS_MARKER"
   fi
 fi
 
 mkdir -p out public/renders
-npx remotion browser ensure >/dev/null 2>&1 || true
+
+# Skip browser ensure jika Chromium Headless Shell sudah tersedia di VM
+CHROME_BIN="${'$'}(find "${'$'}HOME/.cache/remotion" "node_modules/.remotion" -maxdepth 5 -type f \( -name "chrome-headless-shell" -o -name "chrome" \) 2>/dev/null | head -n 1 || true)"
+if [ -z "${'$'}CHROME_BIN" ]; then
+  npx remotion browser ensure >/dev/null 2>&1 || true
+fi
 
 COMP_ID="${'$'}(printf '%s' '$compB64' | base64 -d)"
 ENTRY_FILE="${'$'}(printf '%s' '$entryB64' | base64 -d)"
 OUT_FILE="${'$'}(printf '%s' '$outNameB64' | base64 -d)"
+PROPS_FILE=""
 PROPS_ARG=""
 if [ -n "$propsB64" ]; then
-  printf '%s' '$propsB64' | base64 -d > /tmp/adam_remotion_props.json
-  PROPS_ARG="--props=/tmp/adam_remotion_props.json"
+  PROPS_FILE="/tmp/adam_remotion_props.json"
+  printf '%s' '$propsB64' | base64 -d > "${'$'}PROPS_FILE"
+  PROPS_ARG="--props=${'$'}PROPS_FILE"
 fi
 
-$remotionCliCmd
+# Pre-bundle cache agar still/render tidak mengulang Webpack/Rspack bundle setiap kali dipanggil
+SRC_HASH="${'$'}(node --input-type=commonjs -e "
+const fs=require('fs'), path=require('path'), crypto=require('crypto');
+const h=crypto.createHash('sha256');
+function walk(p){
+  if(!fs.existsSync(p)) return;
+  const st=fs.statSync(p);
+  if(st.isDirectory()){
+    for(const name of fs.readdirSync(p).sort()){
+      if(name==='renders'||name==='node_modules'||name==='.git'||name==='.remotion'||name==='out'||name==='dist') continue;
+      walk(path.join(p,name));
+    }
+  } else {
+    h.update(p); h.update(':'); h.update(String(st.size)); h.update(':'); h.update(fs.readFileSync(p)); h.update('\n');
+  }
+}
+walk('package.json'); walk('remotion.config.ts'); walk('remotion.config.mjs'); walk('src'); walk('public');
+console.log(h.digest('hex'));
+" 2>/dev/null || echo "")"
+
+BUNDLE_DIR=".remotion/bundle"
+RENDER_SRC="${'$'}ENTRY_FILE"
+if [ -n "${'$'}SRC_HASH" ] && [ -f "${'$'}BUNDLE_DIR/index.html" ] && [ -f "${'$'}BUNDLE_DIR/.adam-hash" ] && [ "${'$'}(cat "${'$'}BUNDLE_DIR/.adam-hash" 2>/dev/null || true)" = "${'$'}SRC_HASH" ]; then
+  RENDER_SRC="${'$'}BUNDLE_DIR"
+else
+  echo "Bundling Remotion composition..."
+  rm -rf "${'$'}BUNDLE_DIR"
+  mkdir -p .remotion
+  if npx remotion bundle "${'$'}ENTRY_FILE" --out-dir="${'$'}BUNDLE_DIR" >/dev/null 2>&1 && [ -f "${'$'}BUNDLE_DIR/index.html" ]; then
+    if [ -n "${'$'}SRC_HASH" ]; then
+      printf '%s' "${'$'}SRC_HASH" > "${'$'}BUNDLE_DIR/.adam-hash"
+    fi
+    RENDER_SRC="${'$'}BUNDLE_DIR"
+  fi
+fi
+
+_NPROC="${'$'}(nproc 2>/dev/null || echo 2)"
+_CONC="${'$'}_NPROC"
+if [ "${'$'}_CONC" -gt 4 ]; then _CONC=4; fi
+if [ "${'$'}_CONC" -lt 2 ]; then _CONC=2; fi
+_COMMON_FLAGS="--gl=swangle --enable-multi-process-on-linux"
+
+if [ "$cleanRenderType" = "still" ]; then
+  npx remotion still "${'$'}RENDER_SRC" "${'$'}COMP_ID" "out/${'$'}OUT_FILE" --image-format=$cleanCodec --frame=$stillFrame ${'$'}_COMMON_FLAGS --overwrite $scaleFlag ${'$'}PROPS_ARG 2>&1
+else
+  EXPLICIT_RANGE="$explicitRangeArg"
+  START_F=""
+  END_F=""
+  if [ -n "${'$'}EXPLICIT_RANGE" ]; then
+    case "${'$'}EXPLICIT_RANGE" in
+      *-*)
+        START_F="${'$'}{EXPLICIT_RANGE%-*}"
+        END_F="${'$'}{EXPLICIT_RANGE#*-}"
+        ;;
+      *)
+        START_F="0"
+        END_F="${'$'}EXPLICIT_RANGE"
+        ;;
+    esac
+  else
+    COMP_FRAMES="${'$'}(_PROPS_FILE="${'$'}PROPS_FILE" node --input-type=commonjs -e "
+(async () => {
+  const { selectComposition } = require('@remotion/renderer');
+  const fs = require('fs');
+  const p = process.env._PROPS_FILE && fs.existsSync(process.env._PROPS_FILE) ? JSON.parse(fs.readFileSync(process.env._PROPS_FILE, 'utf8')) : {};
+  const c = await selectComposition({ serveUrl: process.argv[1], id: process.argv[2], inputProps: p });
+  if (c && Number.isFinite(c.durationInFrames) && c.durationInFrames > 0) console.log(c.durationInFrames);
+})().catch(() => {});
+" "${'$'}RENDER_SRC" "${'$'}COMP_ID" 2>/dev/null || true)"
+    if [ -z "${'$'}COMP_FRAMES" ]; then
+      COMP_FRAMES="${'$'}(npx remotion compositions "${'$'}RENDER_SRC" ${'$'}PROPS_ARG --quiet 2>/dev/null | grep -E "^[[:space:]]*${'$'}COMP_ID([[:space:]]|\$)" | grep -oE "[0-9]+[[:space:]]*frames" | head -n 1 | grep -oE "[0-9]+" || true)"
+    fi
+    if [ -n "${'$'}COMP_FRAMES" ] && [ "${'$'}COMP_FRAMES" -gt 0 ] 2>/dev/null; then
+      START_F="0"
+      END_F="${'$'}((COMP_FRAMES - 1))"
+    fi
+  fi
+
+  TOTAL_RANGE_FRAMES=0
+  if [ -n "${'$'}START_F" ] && [ -n "${'$'}END_F" ]; then
+    TOTAL_RANGE_FRAMES="${'$'}((END_F - START_F + 1))"
+  fi
+
+  if [ "$cleanCodec" = "h264" ] && [ "${'$'}TOTAL_RANGE_FRAMES" -gt 450 ] && command -v ffmpeg >/dev/null 2>&1; then
+    CHUNK_SIZE=450
+    TOTAL_CHUNKS="${'$'}(((TOTAL_RANGE_FRAMES + CHUNK_SIZE - 1) / CHUNK_SIZE))"
+    rm -f out/_seg_*.mp4 out/_adam_audio.m4a out/_adam_concat.txt
+    : > out/_adam_concat.txt
+    CHUNK_IDX=0
+    CUR_S="${'$'}START_F"
+    CHUNK_OK=1
+    while [ "${'$'}CUR_S" -le "${'$'}END_F" ]; do
+      CHUNK_IDX="${'$'}((CHUNK_IDX + 1))"
+      CUR_E="${'$'}((CUR_S + CHUNK_SIZE - 1))"
+      if [ "${'$'}CUR_E" -gt "${'$'}END_F" ]; then CUR_E="${'$'}END_F"; fi
+      SEG_FILE="out/_seg_${'$'}{CHUNK_IDX}.mp4"
+      echo "Chunk ${'$'}{CHUNK_IDX}/${'$'}{TOTAL_CHUNKS} (frames ${'$'}{CUR_S}-${'$'}{CUR_E})..."
+      if ! npx remotion render "${'$'}RENDER_SRC" "${'$'}COMP_ID" "${'$'}SEG_FILE" --codec=h264 --frames="${'$'}{CUR_S}-${'$'}{CUR_E}" --muted --concurrency="${'$'}_CONC" ${'$'}_COMMON_FLAGS $encodePerfFlags $scaleFlag --overwrite ${'$'}PROPS_ARG 2>&1; then
+        echo "Chunk ${'$'}{CHUNK_IDX}/${'$'}{TOTAL_CHUNKS} retrying..."
+        if ! npx remotion render "${'$'}RENDER_SRC" "${'$'}COMP_ID" "${'$'}SEG_FILE" --codec=h264 --frames="${'$'}{CUR_S}-${'$'}{CUR_E}" --muted --concurrency=2 ${'$'}_COMMON_FLAGS $encodePerfFlags $scaleFlag --overwrite ${'$'}PROPS_ARG 2>&1; then
+          CHUNK_OK=0
+          break
+        fi
+      fi
+      printf "file '%s/%s'\n" "${'$'}PWD" "${'$'}SEG_FILE" >> out/_adam_concat.txt
+      CUR_S="${'$'}((CUR_E + 1))"
+    done
+
+    if [ "${'$'}CHUNK_OK" = "1" ]; then
+      echo "Muxing chunks & audio..."
+      AUDIO_READY=0
+      if [ -z "$mutedFlag" ]; then
+        if npx remotion render "${'$'}RENDER_SRC" "${'$'}COMP_ID" "out/_adam_audio.m4a" --codec=aac --image-format=none --frames="${'$'}{START_F}-${'$'}{END_F}" --overwrite ${'$'}PROPS_ARG 2>&1 && [ -s "out/_adam_audio.m4a" ]; then
+          AUDIO_READY=1
+        fi
+      fi
+      if [ "${'$'}AUDIO_READY" = "1" ]; then
+        ffmpeg -y -f concat -safe 0 -i out/_adam_concat.txt -i out/_adam_audio.m4a -c:v copy -c:a copy -shortest -movflags +faststart "out/${'$'}OUT_FILE" 2>&1
+      else
+        ffmpeg -y -f concat -safe 0 -i out/_adam_concat.txt -c:v copy -movflags +faststart "out/${'$'}OUT_FILE" 2>&1
+      fi
+      rm -f out/_seg_*.mp4 out/_adam_audio.m4a out/_adam_concat.txt
+    else
+      rm -f out/_seg_*.mp4 out/_adam_audio.m4a out/_adam_concat.txt
+      echo "Chunked render fallback to single pass..."
+      npx remotion render "${'$'}RENDER_SRC" "${'$'}COMP_ID" "out/${'$'}OUT_FILE" --codec=$cleanCodec --frames="${'$'}{START_F}-${'$'}{END_F}" --concurrency=2 ${'$'}_COMMON_FLAGS $encodePerfFlags $scaleFlag $mutedFlag --overwrite ${'$'}PROPS_ARG 2>&1
+    fi
+  else
+    FRAMES_ARG=""
+    if [ -n "${'$'}EXPLICIT_RANGE" ]; then
+      case "${'$'}EXPLICIT_RANGE" in
+        *-*) FRAMES_ARG="--frames=${'$'}EXPLICIT_RANGE" ;;
+        *) FRAMES_ARG="--frames=0-${'$'}EXPLICIT_RANGE" ;;
+      esac
+    fi
+    if ! npx remotion render "${'$'}RENDER_SRC" "${'$'}COMP_ID" "out/${'$'}OUT_FILE" --codec=$cleanCodec --concurrency="${'$'}_CONC" ${'$'}_COMMON_FLAGS $encodePerfFlags $scaleFlag $mutedFlag --overwrite ${'$'}FRAMES_ARG ${'$'}PROPS_ARG 2>&1; then
+      echo "Retrying Remotion render with concurrency=2..."
+      npx remotion render "${'$'}RENDER_SRC" "${'$'}COMP_ID" "out/${'$'}OUT_FILE" --codec=$cleanCodec --concurrency=2 ${'$'}_COMMON_FLAGS $encodePerfFlags $scaleFlag $mutedFlag --overwrite ${'$'}FRAMES_ARG ${'$'}PROPS_ARG 2>&1
+    fi
+  fi
+fi
 $thumbStillCmd
 
 cp -f "out/${'$'}OUT_FILE" "public/renders/${'$'}OUT_FILE"
@@ -357,7 +527,7 @@ if (fs.existsSync('out/_adam_thumb.jpg')) {
             sandboxId = sbId,
             toolboxBaseUrl = tb,
             command = renderScript,
-            timeoutSec = 360,
+            timeoutSec = dynamicTimeoutSec,
             apiKey = apiKey,
             apiUrl = apiUrl,
             onProgressOutput = { chunk ->
