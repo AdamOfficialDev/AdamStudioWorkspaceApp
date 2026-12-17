@@ -218,7 +218,7 @@ object RemotionAudioGenerator {
             return ((noiseSeed shr 16).toInt() / 32768.0) - 1.0
         }
 
-        val fadeSamples = (0.04 * sampleRate).roundToInt().coerceAtLeast(1)
+        val fadeSamples = (0.06 * sampleRate).roundToInt().coerceAtLeast(1)
         for (i in 0 until totalSamples) {
             val t = i.toDouble() / sampleRate
             val barPos = (t / (beatSec * 4.0))
@@ -368,19 +368,75 @@ object RemotionAudioGenerator {
         )
     }
 
-    fun buildWordCaptionCues(text: String, durationSec: Double): List<RemotionCaptionCue> {
+    private fun detectSpeechWindowMs(wavBytes: ByteArray?, totalMs: Long): Pair<Long, Long> {
+        if (wavBytes == null || wavBytes.size <= 44 + 256 || String(wavBytes, 0, min(4, wavBytes.size)) != "RIFF") {
+            return 0L to totalMs
+        }
+        val hdr = ByteBuffer.wrap(wavBytes, 0, 44).order(ByteOrder.LITTLE_ENDIAN)
+        val sampleRate = hdr.getInt(24).coerceIn(8_000, 96_000)
+        val blockAlign = hdr.getShort(32).toInt().coerceIn(2, 8)
+        val pcmBytes = wavBytes.size - 44
+        val totalSamples = pcmBytes / blockAlign
+        val winSamples = max(1, (sampleRate * 0.02).roundToInt())
+        val winCount = totalSamples / winSamples
+        if (winCount < 4) return 0L to totalMs
+
+        val rms = DoubleArray(winCount)
+        var peak = 0.0
+        val pcmBuf = ByteBuffer.wrap(wavBytes).order(ByteOrder.LITTLE_ENDIAN)
+        for (w in 0 until winCount) {
+            var sumSq = 0.0
+            val baseByte = w * winSamples * blockAlign
+            for (s in 0 until winSamples) {
+                val sampleIdx = baseByte + s * blockAlign
+                if (sampleIdx + 1 >= pcmBytes) break
+                val v = pcmBuf.getShort(44 + sampleIdx).toDouble() / 32768.0
+                sumSq += v * v
+            }
+            val r = kotlin.math.sqrt(sumSq / winSamples.toDouble())
+            rms[w] = r
+            if (r > peak) peak = r
+        }
+        if (peak <= 0.001) return 0L to totalMs
+        val threshold = peak * 0.028
+        val firstActive = (0 until winCount).firstOrNull { rms[it] >= threshold } ?: 0
+        val lastActive = (winCount - 1 downTo firstActive).firstOrNull { rms[it] >= threshold } ?: (winCount - 1)
+        val startMs = ((firstActive * 20L) - 40L).coerceIn(0L, (totalMs * 0.35).toLong())
+        val endMs = ((lastActive + 1) * 20L + 60L).coerceIn(min(totalMs, startMs + 400L), totalMs)
+        return startMs to endMs
+    }
+
+    fun buildWordCaptionCues(
+        text: String,
+        durationSec: Double,
+        wavBytes: ByteArray? = null,
+    ): List<RemotionCaptionCue> {
         val words = text.trim().split(Regex("""\s+""")).filter { it.isNotBlank() }
         if (words.isEmpty()) return emptyList()
         val totalMs = max(500L, (durationSec * 1000.0).roundToInt().toLong())
-        val weights = words.map { w -> (w.length.coerceIn(2, 14) + 2).toDouble() }
+        val (speechStartMs, speechEndMs) = detectSpeechWindowMs(wavBytes, totalMs)
+        val activeMs = max(400L, speechEndMs - speechStartMs)
+
+        val shortConnectors = setOf("di", "ke", "dari", "dan", "yang", "atau", "in", "on", "at", "to", "of", "a", "an", "the")
+        val weights = words.map { raw ->
+            val cleanLower = raw.lowercase().replace(Regex("[^a-z0-9]"), "")
+            val base = cleanLower.length.coerceIn(2, 14).toDouble() + 1.8
+            val connectorAdj = if (cleanLower in shortConnectors) -0.55 else 0.0
+            val pauseBoost = when {
+                raw.endsWith(".") || raw.endsWith("!") || raw.endsWith("?") -> 3.4
+                raw.endsWith(",") || raw.endsWith(";") || raw.endsWith(":") -> 1.7
+                else -> 0.0
+            }
+            (base + connectorAdj + pauseBoost).coerceAtLeast(1.2)
+        }
         val totalWeight = weights.sum().coerceAtLeast(1.0)
-        var cursorMs = 0L
+        var cursorMs = speechStartMs
         val cues = ArrayList<RemotionCaptionCue>(words.size)
         words.forEachIndexed { idx, word ->
             val sliceMs = if (idx == words.lastIndex) {
-                (totalMs - cursorMs).coerceAtLeast(120L)
+                (speechEndMs - cursorMs).coerceAtLeast(120L)
             } else {
-                ((weights[idx] / totalWeight) * totalMs).roundToInt().toLong().coerceAtLeast(90L)
+                ((weights[idx] / totalWeight) * activeMs).roundToInt().toLong().coerceAtLeast(85L)
             }
             val endMs = min(totalMs, cursorMs + sliceMs)
             cues.add(RemotionCaptionCue(text = word, startMs = cursorMs, endMs = max(cursorMs + 80L, endMs)))

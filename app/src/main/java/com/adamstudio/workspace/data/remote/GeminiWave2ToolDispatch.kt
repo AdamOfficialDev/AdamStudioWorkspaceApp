@@ -427,6 +427,7 @@ internal suspend fun GeminiEngine.executeWave2HarnessTool(
                     val cues = com.adamstudio.workspace.domain.RemotionAudioGenerator.buildWordCaptionCues(
                         text = scriptText,
                         durationSec = estDuration,
+                        wavBytes = wavBytes,
                     )
                     com.adamstudio.workspace.domain.GeneratedRemotionAudio(
                         path = path,

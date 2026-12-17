@@ -487,23 +487,39 @@ $thumbStillCmd
 cp -f "out/${'$'}OUT_FILE" "public/renders/${'$'}OUT_FILE"
 node --input-type=commonjs -e "
 const fs=require('fs');
+const path=require('path');
 const outFile=process.argv[1];
 const comp=process.argv[2];
 const codec=process.argv[3];
 const mime=process.argv[4];
 const rtype=process.argv[5];
+const propsFile=process.argv[6] || '';
 const st=fs.statSync('out/'+outFile);
+const kb=st.size/1024;
+const sizeLabel=kb>=1024 ? (kb/1024).toFixed(2)+' MB' : Math.max(1,Math.round(kb))+' KB';
+let renderedProps=null;
+if (propsFile && fs.existsSync(propsFile)) {
+  try { renderedProps=JSON.parse(fs.readFileSync(propsFile,'utf8')); } catch {}
+}
 const latest={
   fileName: outFile,
-  publicUrl: '/renders/'+outFile,
+  publicUrl: '/renders/'+outFile+'?v='+Date.now(),
   sizeBytes: st.size,
+  sizeLabel: sizeLabel,
   compositionId: comp,
   codec: codec,
   renderType: rtype,
   mimeType: mime,
-  renderedAt: Date.now()
+  renderedAt: Date.now(),
+  renderedProps: renderedProps
 };
-fs.writeFileSync('public/renders/latest.json', JSON.stringify(latest, null, 2));
+const latestJson=JSON.stringify(latest, null, 2);
+fs.writeFileSync('public/renders/latest.json', latestJson);
+if (fs.existsSync('dist')) {
+  fs.mkdirSync(path.join('dist','renders'), { recursive: true });
+  fs.copyFileSync('out/'+outFile, path.join('dist','renders',outFile));
+  fs.writeFileSync(path.join('dist','renders','latest.json'), latestJson);
+}
 console.log('__ADAM_REMOTION_META__=' + JSON.stringify(latest));
 if (rtype === 'still' && st.size > 0 && st.size <= 1572864) {
   console.log('__ADAM_REMOTION_B64_START__');
@@ -518,7 +534,7 @@ if (fs.existsSync('out/_adam_thumb.jpg')) {
     console.log('__ADAM_REMOTION_THUMB_END__');
   }
 }
-" "${'$'}OUT_FILE" "${'$'}COMP_ID" "$cleanCodec" "$mimeType" "$cleanRenderType"
+" "${'$'}OUT_FILE" "${'$'}COMP_ID" "$cleanCodec" "$mimeType" "$cleanRenderType" "${'$'}PROPS_FILE"
 """.trimIndent()
 
         val labelMode = if (cleanRenderType == "still") "frame PNG" else "$cleanCodec"

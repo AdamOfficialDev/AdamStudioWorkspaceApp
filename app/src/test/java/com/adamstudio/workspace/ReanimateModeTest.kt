@@ -801,4 +801,95 @@ class ReanimateModeTest {
         val emergentSubUi = AgentSkillRouter.buildSubAgentUiGuidance(BuilderMode.EMERGENT)
         assertTrue(emergentSubUi.contains("ANTI-STAGNANT & ANTI-TEMPLATE MANIFESTO"))
     }
+
+    @Test
+    fun remotionUpgradeIncludesProMotionLibrariesAudioSequenceSyncAndWysiwygRenderBridge() {
+        val (ws, _) = WorkspaceEngine.initProjectTemplate(
+            ws = WorkspaceEngine.createEmptyWorkspace(),
+            template = "remotion",
+            projectTitle = "Pro Studio Upgrade",
+            port = 5173,
+        )
+        val pkg = ws.files["package.json"]?.content.orEmpty()
+        assertTrue(pkg.contains("\"@remotion/preload\""))
+        assertTrue(pkg.contains("\"@remotion/paths\""))
+        assertTrue(pkg.contains("\"@remotion/noise\""))
+        assertTrue(pkg.contains("\"@remotion/light-leaks\""))
+
+        val viteConfig = ws.files["vite.config.ts"]?.content.orEmpty()
+        assertTrue(viteConfig.contains("remotionRenderBridgePlugin"))
+        assertTrue(viteConfig.contains("/api/remotion-render"))
+        assertTrue(viteConfig.contains("/api/remotion-render/status"))
+        assertTrue(viteConfig.contains("renderedProps"))
+
+        val mainVideo = ws.files["src/remotion/MainVideo.tsx"]?.content.orEmpty()
+        assertTrue(mainVideo.contains("useAudioData"))
+        assertTrue(mainVideo.contains("visualizeAudio"))
+        assertTrue(mainVideo.contains("springTiming"))
+        assertTrue(mainVideo.contains("wipe("))
+        assertTrue(mainVideo.contains("noise2D"))
+        assertTrue(mainVideo.contains("VOICEOVER_AUDIO_PATH"))
+        assertTrue(mainVideo.contains("VOICEOVER_CAPTIONS"))
+        assertTrue(mainVideo.contains("CTA_SCENE_DURATION"))
+        assertTrue(mainVideo.contains("hasVoiceover ? rawBgmVol * 0.42 : rawBgmVol"))
+        assertFalse("MainVideo must avoid CPU-slowing backdropFilter", mainVideo.contains("backdropFilter"))
+        assertFalse("MainVideo must avoid CSS feGaussianBlur", mainVideo.contains("feGaussianBlur"))
+
+        val hookScene = ws.files["src/remotion/scenes/HookScene.tsx"]?.content.orEmpty()
+        val showcaseScene = ws.files["src/remotion/scenes/ShowcaseScene.tsx"]?.content.orEmpty()
+        val ctaScene = ws.files["src/remotion/scenes/CtaScene.tsx"]?.content.orEmpty()
+        assertTrue(hookScene.contains("evolvePath"))
+        assertTrue(hookScene.contains("noise2D"))
+        assertTrue(showcaseScene.contains("evolvePath"))
+        assertTrue(showcaseScene.contains("perspective(1100px)"))
+        assertTrue(ctaScene.contains("makeCircle"))
+        assertTrue(ctaScene.contains("makeStar"))
+
+        val appTsx = ws.files["src/App.tsx"]?.content.orEmpty()
+        assertTrue(appTsx.contains("preloadAudio"))
+        assertTrue(appTsx.contains("numberOfSharedAudioTags"))
+        assertTrue(appTsx.contains("/api/remotion-render"))
+        assertTrue(appTsx.contains("/api/remotion-render/status"))
+        assertTrue(appTsx.contains("isPreviewDirty"))
+        assertTrue(appTsx.contains("renderedProps"))
+        assertTrue(appTsx.contains("window.setTimeout"))
+        assertFalse("App.tsx must still avoid setInterval", appTsx.contains("setInterval"))
+    }
+
+    @Test
+    fun captionAlignmentDetectsSpeechEnergyWindowFromWavAndWeightsPunctuation() {
+        val sampleRate = 24_000
+        val totalSamples = sampleRate * 3 // 3.0s WAV: 0.6s silence + 1.6s speech + 0.8s silence
+        val pcm = ShortArray(totalSamples)
+        val speechStartSample = (sampleRate * 0.6).toInt()
+        val speechEndSample = (sampleRate * 2.2).toInt()
+        for (i in speechStartSample until speechEndSample) {
+            pcm[i] = (kotlin.math.sin(2.0 * Math.PI * 220.0 * i / sampleRate) * 16_000).toInt().toShort()
+        }
+        val wavBytes = com.adamstudio.workspace.domain.RemotionAudioGenerator.encodeWavHeaderAndPcm(
+            pcm16Mono = pcm,
+            sampleRate = sampleRate,
+        )
+        val cues = com.adamstudio.workspace.domain.RemotionAudioGenerator.buildWordCaptionCues(
+            text = "Satu, dua. Tiga empat",
+            durationSec = 3.0,
+            wavBytes = wavBytes,
+        )
+        assertEquals(4, cues.size)
+        assertTrue(
+            "Expected first caption to skip leading silence (>= 450ms), got ${cues.first().startMs}ms",
+            cues.first().startMs >= 450L,
+        )
+        assertTrue(
+            "Expected last caption to finish near active speech end (<= 2400ms), got ${cues.last().endMs}ms",
+            cues.last().endMs <= 2400L,
+        )
+        val sentenceBreakDur = cues[1].endMs - cues[1].startMs
+        val plainWordDur = cues[2].endMs - cues[2].startMs
+        assertTrue(
+            "Punctuated word 'dua.' ($sentenceBreakDur ms) should receive more duration/pause than 'Tiga' ($plainWordDur ms)",
+            sentenceBreakDur > plainWordDur,
+        )
+    }
 }
+

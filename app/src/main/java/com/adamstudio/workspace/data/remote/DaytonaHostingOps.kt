@@ -567,10 +567,18 @@ import http from 'node:http';
 import net from 'node:net';
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 
 const port = Number(process.env.HOST_PORT || process.env.PORT || 5173);
 const apiPort = process.env.API_PORT ? Number(process.env.API_PORT) : null;
 const distDir = path.resolve(process.env.DIST_DIR || 'dist');
+const appDir = (() => {
+  if (process.env.APP_DIR) return path.resolve(process.env.APP_DIR);
+  if (fs.existsSync(path.join(distDir, 'src/remotion/index.ts'))) return distDir;
+  const parent = path.dirname(distDir);
+  if (fs.existsSync(path.join(parent, 'src/remotion/index.ts')) || fs.existsSync(path.join(parent, 'package.json'))) return parent;
+  return process.cwd();
+})();
 const defaultPrefixes = ['/api', '/ws', '/socket.io', '/auth', '/graphql', '/health', '/webhooks', '/trpc', '/uploads'];
 const apiPrefixes = (process.env.API_PREFIXES || '')
   .split(',')
@@ -596,7 +604,215 @@ const mimeTypes = {
   '.ttf': 'font/ttf',
   '.txt': 'text/plain; charset=utf-8',
   '.map': 'application/json; charset=utf-8',
+  '.wav': 'audio/wav',
+  '.mp3': 'audio/mpeg',
+  '.m4a': 'audio/mp4',
+  '.ogg': 'audio/ogg',
+  '.aac': 'audio/aac',
+  '.flac': 'audio/flac',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+  '.mov': 'video/quicktime',
 };
+
+let renderJob = {
+  status: 'idle',
+  progress: 0,
+  stage: '',
+  error: null,
+  latest: null,
+  updatedAt: 0,
+};
+
+function sendJson(res, statusCode, data) {
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+  });
+  res.end(JSON.stringify(data));
+}
+
+function readJsonBody(req, maxBytes = 512 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        reject(new Error('Payload too large'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      try {
+        const raw = Buffer.concat(chunks).toString('utf8').trim();
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch (e) {
+        reject(e);
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function startRemotionRenderJob(payload) {
+  if (renderJob.status === 'rendering') {
+    return { started: false, alreadyRunning: true, job: renderJob };
+  }
+  const compId = String(payload?.compositionId || 'MainVideo').replace(/[^A-Za-z0-9_-]/g, '') || 'MainVideo';
+  const codecRaw = String(payload?.codec || 'h264').toLowerCase();
+  const codec = codecRaw === 'vp8' || codecRaw === 'webm' ? 'vp8' : 'h264';
+  const ext = codec === 'vp8' ? 'webm' : 'mp4';
+  const mime = codec === 'vp8' ? 'video/webm' : 'video/mp4';
+  const inputProps = (payload && typeof payload.props === 'object' && payload.props) ? payload.props : {};
+  const mutedFlag = Boolean(inputProps.muted);
+  const outName = `mainvideo-custom.${'$'}{ext}`;
+  const outDir = path.join(appDir, 'out');
+  const pubRendersDir = path.join(appDir, 'public', 'renders');
+  const distRendersDir = path.join(distDir, 'renders');
+  fs.mkdirSync(outDir, { recursive: true });
+  fs.mkdirSync(pubRendersDir, { recursive: true });
+
+  const propsPath = '/tmp/adam_web_preview_props.json';
+  fs.writeFileSync(propsPath, JSON.stringify(inputProps), 'utf8');
+
+  const bundleDir = path.join(appDir, '.remotion', 'bundle');
+  const entrySrc = fs.existsSync(path.join(bundleDir, 'index.html')) ? bundleDir : 'src/remotion/index.ts';
+  const outFile = path.join(outDir, outName);
+  const pubFile = path.join(pubRendersDir, outName);
+
+  const cliArgs = [
+    'remotion', 'render', entrySrc, compId, outFile,
+    `--codec=${'$'}{codec}`,
+    `--props=${'$'}{propsPath}`,
+    '--gl=swangle',
+    '--enable-multi-process-on-linux',
+    '--image-format=jpeg',
+    '--jpeg-quality=95',
+    '--overwrite',
+  ];
+  if (codec === 'h264') {
+    cliArgs.push('--x264-preset=veryfast', '--crf=18');
+  }
+  if (mutedFlag) {
+    cliArgs.push('--muted');
+  }
+
+  renderJob = {
+    status: 'rendering',
+    progress: 5,
+    stage: 'Menyiapkan render Remotion di VM…',
+    error: null,
+    latest: renderJob.latest,
+    updatedAt: Date.now(),
+  };
+
+  const child = spawn('npx', cliArgs, {
+    cwd: appDir,
+    env: { ...process.env, CI: 'true' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  const handleLog = (buf) => {
+    const txt = buf.toString('utf8');
+    const renderedMatch = /Rendered\s+(\d+)\s*\/\s*(\d+)/i.exec(txt);
+    const encodedMatch = /Encoded\s+(\d+)\s*\/\s*(\d+)/i.exec(txt);
+    if (renderedMatch) {
+      const done = Number(renderedMatch[1]) || 0;
+      const tot = Math.max(1, Number(renderedMatch[2]) || 1);
+      renderJob.progress = Math.min(82, 10 + Math.round((done / tot) * 72));
+      renderJob.stage = `Merender frame ${'$'}{done}/${'$'}{tot}…`;
+      renderJob.updatedAt = Date.now();
+    } else if (encodedMatch) {
+      const done = Number(encodedMatch[1]) || 0;
+      const tot = Math.max(1, Number(encodedMatch[2]) || 1);
+      renderJob.progress = Math.min(96, 82 + Math.round((done / tot) * 14));
+      renderJob.stage = `Encoding audio & video ${'$'}{done}/${'$'}{tot}…`;
+      renderJob.updatedAt = Date.now();
+    } else if (/Bundling/i.test(txt)) {
+      renderJob.stage = 'Bundling komposisi Remotion…';
+      renderJob.updatedAt = Date.now();
+    }
+  };
+
+  let tailErr = '';
+  child.stdout.on('data', handleLog);
+  child.stderr.on('data', (buf) => {
+    tailErr = (tailErr + buf.toString('utf8')).slice(-1500);
+    handleLog(buf);
+  });
+
+  child.on('error', (err) => {
+    renderJob = {
+      status: 'error',
+      progress: 0,
+      stage: 'Render gagal dijalankan',
+      error: err.message || 'Spawn error',
+      latest: renderJob.latest,
+      updatedAt: Date.now(),
+    };
+  });
+
+  child.on('close', (code) => {
+    if (code !== 0 || !fs.existsSync(outFile)) {
+      renderJob = {
+        status: 'error',
+        progress: 0,
+        stage: 'Render gagal',
+        error: tailErr.trim() || `npx remotion exited with code ${'$'}{code}`,
+        latest: renderJob.latest,
+        updatedAt: Date.now(),
+      };
+      return;
+    }
+    try {
+      fs.copyFileSync(outFile, pubFile);
+      const st = fs.statSync(pubFile);
+      const kb = st.size / 1024;
+      const sizeLabel = kb >= 1024 ? `${'$'}{(kb / 1024).toFixed(2)} MB` : `${'$'}{Math.max(1, Math.round(kb))} KB`;
+      const latest = {
+        fileName: outName,
+        publicUrl: `/renders/${'$'}{outName}?v=${'$'}{Date.now()}`,
+        sizeBytes: st.size,
+        sizeLabel,
+        compositionId: compId,
+        codec,
+        renderType: 'video',
+        mimeType: mime,
+        renderedAt: Date.now(),
+        renderedProps: inputProps,
+      };
+      const latestJson = JSON.stringify(latest, null, 2);
+      fs.writeFileSync(path.join(pubRendersDir, 'latest.json'), latestJson, 'utf8');
+      if (fs.existsSync(distDir)) {
+        fs.mkdirSync(distRendersDir, { recursive: true });
+        fs.copyFileSync(pubFile, path.join(distRendersDir, outName));
+        fs.writeFileSync(path.join(distRendersDir, 'latest.json'), latestJson, 'utf8');
+      }
+      renderJob = {
+        status: 'done',
+        progress: 100,
+        stage: 'Selesai',
+        error: null,
+        latest,
+        updatedAt: Date.now(),
+      };
+    } catch (err) {
+      renderJob = {
+        status: 'error',
+        progress: 0,
+        stage: 'Gagal menyimpan output render',
+        error: err.message || 'Write error',
+        latest: renderJob.latest,
+        updatedAt: Date.now(),
+      };
+    }
+  });
+
+  return { started: true, alreadyRunning: false, job: renderJob };
+}
 
 function isApiPath(urlPath) {
   if (!apiPort) return false;
@@ -655,6 +871,13 @@ function serveStatic(req, res) {
     res.end('Forbidden');
     return;
   }
+  if (cleanRel.startsWith('renders/')) {
+    const publicRenderCandidate = path.resolve(appDir, 'public', cleanRel);
+    const pubBase = path.resolve(appDir, 'public');
+    if (publicRenderCandidate.startsWith(pubBase + path.sep) && fs.existsSync(publicRenderCandidate) && fs.statSync(publicRenderCandidate).isFile()) {
+      target = publicRenderCandidate;
+    }
+  }
   if (fs.existsSync(target) && fs.statSync(target).isDirectory()) {
     target = path.join(target, 'index.html');
   }
@@ -681,11 +904,68 @@ function serveStatic(req, res) {
   }
   const ext = path.extname(target).toLowerCase();
   const ctype = mimeTypes[ext] || 'application/octet-stream';
+  const stat = fs.statSync(target);
+  const total = stat.size;
   const isHashed = /[.-][a-f0-9]{8,}\.[a-z0-9]+$/i.test(path.basename(target)) || /\/_next\/static\//.test(urlPath);
-  const cacheCtl = ext === '.html'
+  const cacheCtl = (ext === '.html' || cleanRel.startsWith('renders/'))
     ? 'no-cache, no-store, must-revalidate'
     : (isHashed ? 'public, max-age=31536000, immutable' : 'public, max-age=60, must-revalidate');
-  res.writeHead(200, { 'Content-Type': ctype, 'Cache-Control': cacheCtl });
+  const commonHeaders = {
+    'Content-Type': ctype,
+    'Cache-Control': cacheCtl,
+    'Accept-Ranges': 'bytes',
+  };
+
+  const rangeHeader = req.headers.range;
+  if (rangeHeader && typeof rangeHeader === 'string' && rangeHeader.startsWith('bytes=')) {
+    const m = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
+    if (!m) {
+      res.writeHead(416, { ...commonHeaders, 'Content-Range': `bytes */${'$'}{total}` });
+      res.end();
+      return;
+    }
+    let start = m[1] ? parseInt(m[1], 10) : 0;
+    let end = m[2] ? parseInt(m[2], 10) : total - 1;
+    if (!m[1] && m[2]) {
+      const suffix = parseInt(m[2], 10);
+      start = Math.max(0, total - suffix);
+      end = total - 1;
+    }
+    if (Number.isNaN(start) || Number.isNaN(end) || start > end || start >= total) {
+      res.writeHead(416, { ...commonHeaders, 'Content-Range': `bytes */${'$'}{total}` });
+      res.end();
+      return;
+    }
+    end = Math.min(end, total - 1);
+    const chunkLen = end - start + 1;
+    res.writeHead(206, {
+      ...commonHeaders,
+      'Content-Range': `bytes ${'$'}{start}-${'$'}{end}/${'$'}{total}`,
+      'Content-Length': String(chunkLen),
+    });
+    if (req.method === 'HEAD') {
+      res.end();
+      return;
+    }
+    const stream = fs.createReadStream(target, { start, end });
+    stream.on('error', (err) => {
+      if (!res.headersSent) {
+        res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Read Error');
+      } else if (!res.destroyed) {
+        res.destroy(err);
+      }
+    });
+    res.on('close', () => { if (!stream.destroyed) stream.destroy(); });
+    stream.pipe(res);
+    return;
+  }
+
+  res.writeHead(200, { ...commonHeaders, 'Content-Length': String(total) });
+  if (req.method === 'HEAD') {
+    res.end();
+    return;
+  }
   const stream = fs.createReadStream(target);
   stream.on('error', (err) => {
     if (!res.headersSent) {
@@ -699,8 +979,21 @@ function serveStatic(req, res) {
   stream.pipe(res);
 }
 
-const server = http.createServer((req, res) => {
+const server = http.createServer(async (req, res) => {
   res.on('error', () => {});
+  const urlPath = (req.url || '/').split('?')[0];
+  if (!apiPort && urlPath === '/api/remotion-render' && req.method === 'POST') {
+    try {
+      const payload = await readJsonBody(req);
+      const outcome = startRemotionRenderJob(payload);
+      return sendJson(res, outcome.alreadyRunning ? 202 : 202, outcome);
+    } catch (err) {
+      return sendJson(res, 400, { error: err?.message || 'Invalid JSON body' });
+    }
+  }
+  if (!apiPort && urlPath === '/api/remotion-render/status' && req.method === 'GET') {
+    return sendJson(res, 200, renderJob);
+  }
   if (isApiPath(req.url)) return proxyHttp(req, res);
   if (apiPort && !fs.existsSync(path.join(distDir, 'index.html'))) return proxyHttp(req, res);
   return serveStatic(req, res);

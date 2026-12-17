@@ -29,6 +29,10 @@ internal fun remotionTemplateFilesMap(
         .put("@remotion/shapes", REMOTION_VERSION)
         .put("@remotion/google-fonts", REMOTION_VERSION)
         .put("@remotion/media-utils", REMOTION_VERSION)
+        .put("@remotion/preload", REMOTION_VERSION)
+        .put("@remotion/paths", REMOTION_VERSION)
+        .put("@remotion/noise", REMOTION_VERSION)
+        .put("@remotion/light-leaks", REMOTION_VERSION)
         .put("lucide-react", "^0.475.0")
         .put("clsx", "^2.1.1")
         .put("tailwind-merge", "^3.0.1")
@@ -118,13 +122,302 @@ Config.setOverwriteOutput(true);
   "include": ["src", "remotion.config.ts"]
 }
 """
-    out["vite.config.ts"] = """import { defineConfig } from 'vite';
+    out["vite.config.ts"] = """import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import path from 'path';
+import fs from 'fs';
+import { spawn } from 'child_process';
+import type { IncomingMessage, ServerResponse } from 'http';
+
+interface RenderJobState {
+  status: 'idle' | 'rendering' | 'done' | 'error';
+  progress: number;
+  stage: string;
+  error: string | null;
+  latest: Record<string, unknown> | null;
+  updatedAt: number;
+}
+
+function remotionRenderBridgePlugin(): Plugin {
+  const rootDir = __dirname;
+  let job: RenderJobState = {
+    status: 'idle',
+    progress: 0,
+    stage: '',
+    error: null,
+    latest: null,
+    updatedAt: 0,
+  };
+
+  const sendJson = (res: ServerResponse, code: number, data: unknown) => {
+    res.writeHead(code, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+    });
+    res.end(JSON.stringify(data));
+  };
+
+  const readJson = (req: IncomingMessage): Promise<Record<string, unknown>> =>
+    new Promise((resolve, reject) => {
+      const chunks: Buffer[] = [];
+      let total = 0;
+      req.on('data', (chunk: Buffer) => {
+        total += chunk.length;
+        if (total > 512 * 1024) {
+          reject(new Error('Payload too large'));
+          req.destroy();
+          return;
+        }
+        chunks.push(chunk);
+      });
+      req.on('end', () => {
+        try {
+          const raw = Buffer.concat(chunks).toString('utf8').trim();
+          resolve(raw ? (JSON.parse(raw) as Record<string, unknown>) : {});
+        } catch (err) {
+          reject(err);
+        }
+      });
+      req.on('error', reject);
+    });
+
+  const startRender = (payload: Record<string, unknown>) => {
+    if (job.status === 'rendering') {
+      return { started: false, alreadyRunning: true, job };
+    }
+    const compId = String(payload?.compositionId || 'MainVideo').replace(/[^A-Za-z0-9_-]/g, '') || 'MainVideo';
+    const codecRaw = String(payload?.codec || 'h264').toLowerCase();
+    const codec = codecRaw === 'vp8' || codecRaw === 'webm' ? 'vp8' : 'h264';
+    const ext = codec === 'vp8' ? 'webm' : 'mp4';
+    const mime = codec === 'vp8' ? 'video/webm' : 'video/mp4';
+    const inputProps =
+      payload?.props && typeof payload.props === 'object'
+        ? (payload.props as Record<string, unknown>)
+        : {};
+    const outName = `mainvideo-custom.${'$'}{ext}`;
+    const outDir = path.join(rootDir, 'out');
+    const pubRendersDir = path.join(rootDir, 'public', 'renders');
+    const distDir = path.join(rootDir, 'dist');
+    const distRendersDir = path.join(distDir, 'renders');
+    fs.mkdirSync(outDir, { recursive: true });
+    fs.mkdirSync(pubRendersDir, { recursive: true });
+
+    const propsPath = '/tmp/adam_web_preview_props.json';
+    fs.writeFileSync(propsPath, JSON.stringify(inputProps), 'utf8');
+
+    const bundleDir = path.join(rootDir, '.remotion', 'bundle');
+    const entrySrc = fs.existsSync(path.join(bundleDir, 'index.html')) ? bundleDir : 'src/remotion/index.ts';
+    const outFile = path.join(outDir, outName);
+    const pubFile = path.join(pubRendersDir, outName);
+
+    const cliArgs = [
+      'remotion',
+      'render',
+      entrySrc,
+      compId,
+      outFile,
+      `--codec=${'$'}{codec}`,
+      `--props=${'$'}{propsPath}`,
+      '--gl=swangle',
+      '--enable-multi-process-on-linux',
+      '--image-format=jpeg',
+      '--jpeg-quality=95',
+      '--overwrite',
+    ];
+    if (codec === 'h264') {
+      cliArgs.push('--x264-preset=veryfast', '--crf=18');
+    }
+    if (Boolean(inputProps.muted)) {
+      cliArgs.push('--muted');
+    }
+
+    job = {
+      status: 'rendering',
+      progress: 5,
+      stage: 'Menyiapkan render sesuai setting Preview…',
+      error: null,
+      latest: job.latest,
+      updatedAt: Date.now(),
+    };
+
+    const child = spawn('npx', cliArgs, {
+      cwd: rootDir,
+      env: { ...process.env, CI: 'true' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    const handleLog = (buf: Buffer) => {
+      const txt = buf.toString('utf8');
+      const rMatch = /Rendered\s+(\d+)\s*\/\s*(\d+)/i.exec(txt);
+      const eMatch = /Encoded\s+(\d+)\s*\/\s*(\d+)/i.exec(txt);
+      if (rMatch) {
+        const done = Number(rMatch[1]) || 0;
+        const tot = Math.max(1, Number(rMatch[2]) || 1);
+        job.progress = Math.min(82, 10 + Math.round((done / tot) * 72));
+        job.stage = `Merender frame ${'$'}{done}/${'$'}{tot}…`;
+        job.updatedAt = Date.now();
+      } else if (eMatch) {
+        const done = Number(eMatch[1]) || 0;
+        const tot = Math.max(1, Number(eMatch[2]) || 1);
+        job.progress = Math.min(96, 82 + Math.round((done / tot) * 14));
+        job.stage = `Encoding audio & video ${'$'}{done}/${'$'}{tot}…`;
+        job.updatedAt = Date.now();
+      } else if (/Bundling/i.test(txt)) {
+        job.stage = 'Bundling komposisi Remotion…';
+        job.updatedAt = Date.now();
+      }
+    };
+
+    let tailErr = '';
+    child.stdout?.on('data', handleLog);
+    child.stderr?.on('data', (buf: Buffer) => {
+      tailErr = (tailErr + buf.toString('utf8')).slice(-1500);
+      handleLog(buf);
+    });
+
+    child.on('error', (err) => {
+      job = {
+        status: 'error',
+        progress: 0,
+        stage: 'Render gagal dijalankan',
+        error: err.message || 'Spawn error',
+        latest: job.latest,
+        updatedAt: Date.now(),
+      };
+    });
+
+    child.on('close', (code) => {
+      if (code !== 0 || !fs.existsSync(outFile)) {
+        job = {
+          status: 'error',
+          progress: 0,
+          stage: 'Render gagal',
+          error: tailErr.trim() || `npx remotion keluar dengan kode ${'$'}{code}`,
+          latest: job.latest,
+          updatedAt: Date.now(),
+        };
+        return;
+      }
+      try {
+        fs.copyFileSync(outFile, pubFile);
+        const st = fs.statSync(pubFile);
+        const kb = st.size / 1024;
+        const sizeLabel = kb >= 1024 ? `${'$'}{(kb / 1024).toFixed(2)} MB` : `${'$'}{Math.max(1, Math.round(kb))} KB`;
+        const latest = {
+          fileName: outName,
+          publicUrl: `/renders/${'$'}{outName}?v=${'$'}{Date.now()}`,
+          sizeBytes: st.size,
+          sizeLabel,
+          compositionId: compId,
+          codec,
+          renderType: 'video',
+          mimeType: mime,
+          renderedAt: Date.now(),
+          renderedProps: inputProps,
+        };
+        const latestJson = JSON.stringify(latest, null, 2);
+        fs.writeFileSync(path.join(pubRendersDir, 'latest.json'), latestJson, 'utf8');
+        if (fs.existsSync(distDir)) {
+          fs.mkdirSync(distRendersDir, { recursive: true });
+          fs.copyFileSync(pubFile, path.join(distRendersDir, outName));
+          fs.writeFileSync(path.join(distRendersDir, 'latest.json'), latestJson, 'utf8');
+        }
+        job = {
+          status: 'done',
+          progress: 100,
+          stage: 'Selesai',
+          error: null,
+          latest,
+          updatedAt: Date.now(),
+        };
+      } catch (err) {
+        job = {
+          status: 'error',
+          progress: 0,
+          stage: 'Gagal menyimpan output render',
+          error: err instanceof Error ? err.message : 'Write error',
+          latest: job.latest,
+          updatedAt: Date.now(),
+        };
+      }
+    });
+
+    return { started: true, alreadyRunning: false, job };
+  };
+
+  const attachApi = (middlewares: { use: (fn: (req: IncomingMessage, res: ServerResponse, next: () => void) => void) => void }, servePublicRenders: boolean) => {
+    middlewares.use(async (req, res, next) => {
+      const urlPath = (req.url || '/').split('?')[0];
+      if (urlPath === '/api/remotion-render' && req.method === 'POST') {
+        try {
+          const payload = await readJson(req);
+          const outcome = startRender(payload);
+          sendJson(res, 202, outcome);
+        } catch (err) {
+          sendJson(res, 400, { error: err instanceof Error ? err.message : 'Invalid JSON' });
+        }
+        return;
+      }
+      if (urlPath === '/api/remotion-render/status' && req.method === 'GET') {
+        sendJson(res, 200, job);
+        return;
+      }
+      if (servePublicRenders && urlPath.startsWith('/renders/')) {
+        const cleanRel = urlPath.replace(/^\/+/, '');
+        const pubBase = path.resolve(rootDir, 'public');
+        const target = path.resolve(pubBase, cleanRel);
+        if (target.startsWith(pubBase + path.sep) && fs.existsSync(target) && fs.statSync(target).isFile()) {
+          const ext = path.extname(target).toLowerCase();
+          const ctype = ext === '.json'
+            ? 'application/json; charset=utf-8'
+            : (ext === '.webm' ? 'video/webm' : (ext === '.mp4' ? 'video/mp4' : 'application/octet-stream'));
+          const st = fs.statSync(target);
+          const total = st.size;
+          const headers = {
+            'Content-Type': ctype,
+            'Cache-Control': 'no-cache, no-store, must-revalidate',
+            'Accept-Ranges': 'bytes',
+          };
+          const rangeHeader = req.headers.range;
+          if (rangeHeader && rangeHeader.startsWith('bytes=')) {
+            const m = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
+            if (m) {
+              const start = m[1] ? parseInt(m[1], 10) : 0;
+              const end = Math.min(m[2] ? parseInt(m[2], 10) : total - 1, total - 1);
+              if (start <= end && start < total) {
+                res.writeHead(206, {
+                  ...headers,
+                  'Content-Range': `bytes ${'$'}{start}-${'$'}{end}/${'$'}{total}`,
+                  'Content-Length': String(end - start + 1),
+                });
+                fs.createReadStream(target, { start, end }).pipe(res);
+                return;
+              }
+            }
+          }
+          res.writeHead(200, { ...headers, 'Content-Length': String(total) });
+          fs.createReadStream(target).pipe(res);
+          return;
+        }
+      }
+      next();
+    });
+  };
+
+  return {
+    name: 'adam-remotion-render-bridge',
+    configureServer(server) {
+      attachApi(server.middlewares, false);
+    },
+    configurePreviewServer(server) {
+      attachApi(server.middlewares, true);
+    },
+  };
+}
 
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), remotionRenderBridgePlugin()],
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),
@@ -283,6 +576,8 @@ export const TOTAL_VIDEO_FRAMES = VIDEO_SCENES.reduce(
 
     out["src/remotion/scenes/HookScene.tsx"] = """import React from 'react';
 import { AbsoluteFill, interpolate, spring, useCurrentFrame, useVideoConfig } from 'remotion';
+import { evolvePath } from '@remotion/paths';
+import { noise2D } from '@remotion/noise';
 import type { MainVideoProps } from '../types';
 
 export const HookScene: React.FC<MainVideoProps> = ({
@@ -297,24 +592,35 @@ export const HookScene: React.FC<MainVideoProps> = ({
   const isPortrait = height >= width;
   const baseUnit = Math.min(width, height);
 
+  const cameraScale = interpolate(frame, [0, 65], [1.045, 1], {
+    extrapolateLeft: 'clamp',
+    extrapolateRight: 'clamp',
+  });
+  const floatX = noise2D('hook-float-x', frame / 45, 0) * baseUnit * 0.008;
+  const floatY = noise2D('hook-float-y', 0, frame / 45) * baseUnit * 0.008;
+
   const badgeScale = spring({
     frame,
     fps,
     config: { damping: 14, stiffness: 170, mass: 0.85 },
   });
-  const titleSpring = spring({
-    frame: Math.max(0, frame - 6),
-    fps,
-    config: { damping: 15, stiffness: 150, mass: 0.9 },
-  });
   const subOpacity = interpolate(frame, [14, 28], [0, 1], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
-  const subY = interpolate(frame, [14, 28], [26, 0], {
+  const subY = interpolate(frame, [14, 28], [24, 0], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
+
+  const underlineProgress = interpolate(frame, [10, 42], [0, 1], {
+    extrapolateLeft: 'clamp',
+    extrapolateRight: 'clamp',
+  });
+  const accentCurve = 'M 6 10 Q 110 2 214 10';
+  const evolvedCurve = evolvePath(underlineProgress, accentCurve);
+
+  const words = (title || 'Remotion Studio').trim().split(/\s+/).slice(0, 10);
 
   return (
     <AbsoluteFill
@@ -324,6 +630,7 @@ export const HookScene: React.FC<MainVideoProps> = ({
         paddingLeft: baseUnit * 0.08,
         paddingRight: isPortrait ? baseUnit * 0.12 : baseUnit * 0.08,
         paddingBottom: isPortrait ? baseUnit * 0.14 : 0,
+        transform: `scale(${'$'}{cameraScale}) translate3d(${'$'}{floatX}px, ${'$'}{floatY}px, 0)`,
       }}
     >
       <div
@@ -357,16 +664,38 @@ export const HookScene: React.FC<MainVideoProps> = ({
         <h1
           style={{
             margin: 0,
-            fontSize: Math.round(baseUnit * (isPortrait ? 0.086 : 0.078)),
-            lineHeight: 1.04,
+            display: 'flex',
+            flexWrap: 'wrap',
+            justifyContent: 'center',
+            gap: `${'$'}{Math.round(baseUnit * 0.014)}px ${'$'}{Math.round(baseUnit * 0.022)}px`,
+            fontSize: Math.round(baseUnit * (isPortrait ? 0.084 : 0.076)),
+            lineHeight: 1.05,
             fontWeight: 800,
             letterSpacing: '-0.035em',
             color: '#ffffff',
-            transform: `translateY(${'$'}{(1 - titleSpring) * 48}px) scale(${'$'}{0.92 + titleSpring * 0.08})`,
-            opacity: titleSpring,
           }}
         >
-          {title}
+          {words.map((word, idx) => {
+            const wordSpring = spring({
+              frame: Math.max(0, frame - 4 - idx * 3),
+              fps,
+              config: { damping: 13, stiffness: 165, mass: 0.82 },
+            });
+            const isHighlightWord = idx === words.length - 1 && words.length > 1;
+            return (
+              <span
+                key={`${'$'}{word}-${'$'}{idx}`}
+                style={{
+                  display: 'inline-block',
+                  opacity: wordSpring,
+                  color: isHighlightWord ? secondaryHex : '#ffffff',
+                  transform: `translateY(${'$'}{(1 - wordSpring) * 34}px) scale(${'$'}{0.9 + wordSpring * 0.1})`,
+                }}
+              >
+                {word}
+              </span>
+            );
+          })}
         </h1>
 
         <p
@@ -384,18 +713,28 @@ export const HookScene: React.FC<MainVideoProps> = ({
           {subtitle}
         </p>
 
-        <div
-          style={{
-            marginTop: baseUnit * 0.016,
-            width: interpolate(frame, [10, 40], [0, baseUnit * 0.22], {
-              extrapolateLeft: 'clamp',
-              extrapolateRight: 'clamp',
-            }),
-            height: 4,
-            borderRadius: 999,
-            background: `linear-gradient(90deg, ${'$'}{accentHex}, ${'$'}{secondaryHex})`,
-          }}
-        />
+        <svg
+          width={Math.round(baseUnit * 0.28)}
+          height={16}
+          viewBox="0 0 220 14"
+          style={{ overflow: 'visible', marginTop: baseUnit * 0.008 }}
+        >
+          <defs>
+            <linearGradient id="hookUnderlineGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+              <stop offset="0%" stopColor={accentHex} />
+              <stop offset="100%" stopColor={secondaryHex} />
+            </linearGradient>
+          </defs>
+          <path
+            d={accentCurve}
+            fill="none"
+            stroke="url(#hookUnderlineGrad)"
+            strokeWidth={5}
+            strokeLinecap="round"
+            strokeDasharray={evolvedCurve.strokeDasharray}
+            strokeDashoffset={evolvedCurve.strokeDashoffset}
+          />
+        </svg>
       </div>
     </AbsoluteFill>
   );
@@ -404,12 +743,14 @@ export const HookScene: React.FC<MainVideoProps> = ({
 
     out["src/remotion/scenes/ShowcaseScene.tsx"] = """import React from 'react';
 import { AbsoluteFill, interpolate, spring, useCurrentFrame, useVideoConfig } from 'remotion';
+import { evolvePath } from '@remotion/paths';
+import { noise2D } from '@remotion/noise';
 import type { MainVideoProps } from '../types';
 
 const HIGHLIGHTS = [
-  { tag: '01', label: 'Spring Physics', detail: '60fps responsive motion curves', useSecondary: false },
-  { tag: '02', label: 'Multi-Scene Graph', detail: 'Modular TSX sequences & transitions', useSecondary: true },
-  { tag: '03', label: 'MP4 CLI Render', detail: 'Export HD langsung dari Daytona VM', useSecondary: false },
+  { tag: '01', label: 'Spring Physics', detail: 'Kurva gerak kinetik & 3D tilt presisi', useSecondary: false },
+  { tag: '02', label: 'Audio Reactive', detail: 'Waveform spektrum nyata per frame', useSecondary: true },
+  { tag: '03', label: 'WYSIWYG MP4', detail: 'Export HD sesuai setelan preview live', useSecondary: false },
 ];
 
 export const ShowcaseScene: React.FC<MainVideoProps> = ({ accentHex, secondaryHex }) => {
@@ -423,6 +764,11 @@ export const ShowcaseScene: React.FC<MainVideoProps> = ({ accentHex, secondaryHe
     fps,
     config: { damping: 16, stiffness: 165 },
   });
+  const traceProgress = interpolate(frame, [2, 34], [0, 1], {
+    extrapolateLeft: 'clamp',
+    extrapolateRight: 'clamp',
+  });
+  const traceLine = evolvePath(traceProgress, 'M 0 3 L 260 3');
 
   return (
     <AbsoluteFill
@@ -439,21 +785,33 @@ export const ShowcaseScene: React.FC<MainVideoProps> = ({ accentHex, secondaryHe
           width: isPortrait ? width * 0.84 : width * 0.78,
           display: 'flex',
           flexDirection: 'column',
-          gap: baseUnit * 0.026,
+          gap: baseUnit * 0.024,
         }}
       >
-        <div
-          style={{
-            opacity: headingIn,
-            transform: `translateY(${'$'}{(1 - headingIn) * 24}px)`,
-            fontSize: Math.round(baseUnit * 0.056),
-            fontWeight: 800,
-            letterSpacing: '-0.03em',
-            color: '#f8fafc',
-            marginBottom: baseUnit * 0.01,
-          }}
-        >
-          Engineered Frame by Frame
+        <div style={{ display: 'flex', flexDirection: 'column', gap: baseUnit * 0.01 }}>
+          <div
+            style={{
+              opacity: headingIn,
+              transform: `translateY(${'$'}{(1 - headingIn) * 24}px)`,
+              fontSize: Math.round(baseUnit * 0.056),
+              fontWeight: 800,
+              letterSpacing: '-0.03em',
+              color: '#f8fafc',
+            }}
+          >
+            Engineered Frame by Frame
+          </div>
+          <svg width={Math.round(baseUnit * 0.34)} height={6} viewBox="0 0 260 6">
+            <path
+              d="M 0 3 L 260 3"
+              fill="none"
+              stroke={secondaryHex}
+              strokeWidth={4}
+              strokeLinecap="round"
+              strokeDasharray={traceLine.strokeDasharray}
+              strokeDashoffset={traceLine.strokeDashoffset}
+            />
+          </svg>
         </div>
 
         <div
@@ -463,8 +821,8 @@ export const ShowcaseScene: React.FC<MainVideoProps> = ({ accentHex, secondaryHe
             gap: baseUnit * 0.022,
           }}
         >
-          {HIGHLIGHTS.map((item, idx) => {
-            const delay = idx * 8;
+          {HIGHLIGHTS.map((card, idx) => {
+            const delay = idx * 7;
             const enter = spring({
               frame: Math.max(0, frame - delay),
               fps,
@@ -474,16 +832,20 @@ export const ShowcaseScene: React.FC<MainVideoProps> = ({ accentHex, secondaryHe
               extrapolateLeft: 'clamp',
               extrapolateRight: 'clamp',
             });
-            const tone = item.useSecondary ? secondaryHex : accentHex;
+            const cardAccent = card.useSecondary ? secondaryHex : accentHex;
+            const bobY = noise2D('showcase-bob', idx * 2.7, frame / 48) * baseUnit * 0.004;
+            const tiltX = (1 - enter) * 10;
+            const tiltY = (1 - enter) * (idx === 0 ? -8 : idx === 2 ? 8 : 0);
+
             return (
               <div
-                key={item.tag}
+                key={card.tag}
                 style={{
                   flex: 1,
                   opacity: enter,
-                  transform: `translateY(${'$'}{(1 - enter) * 36}px) scale(${'$'}{0.95 + enter * 0.05})`,
-                  background: 'rgba(17, 19, 30, 0.90)',
-                  border: `1.5px solid ${'$'}{tone}55`,
+                  transform: `perspective(1100px) translateY(${'$'}{(1 - enter) * 34 + bobY}px) rotateX(${'$'}{tiltX}deg) rotateY(${'$'}{tiltY}deg) scale(${'$'}{0.94 + enter * 0.06})`,
+                  background: 'rgba(17, 19, 30, 0.92)',
+                  border: `1.5px solid ${'$'}{cardAccent}55`,
                   borderRadius: baseUnit * 0.024,
                   padding: baseUnit * 0.03,
                   display: 'flex',
@@ -497,13 +859,13 @@ export const ShowcaseScene: React.FC<MainVideoProps> = ({ accentHex, secondaryHe
                       fontFamily: 'monospace',
                       fontSize: Math.round(baseUnit * 0.024),
                       fontWeight: 700,
-                      color: tone,
-                      background: `${'$'}{tone}22`,
+                      color: cardAccent,
+                      background: `${'$'}{cardAccent}22`,
                       padding: `${'$'}{baseUnit * 0.006}px ${'$'}{baseUnit * 0.012}px`,
                       borderRadius: 8,
                     }}
                   >
-                    {item.tag}
+                    {card.tag}
                   </span>
                   <span
                     style={{
@@ -512,7 +874,7 @@ export const ShowcaseScene: React.FC<MainVideoProps> = ({ accentHex, secondaryHe
                       color: '#ffffff',
                     }}
                   >
-                    {item.label}
+                    {card.label}
                   </span>
                 </div>
                 <div
@@ -522,7 +884,7 @@ export const ShowcaseScene: React.FC<MainVideoProps> = ({ accentHex, secondaryHe
                     lineHeight: 1.35,
                   }}
                 >
-                  {item.detail}
+                  {card.detail}
                 </div>
                 <div
                   style={{
@@ -537,7 +899,7 @@ export const ShowcaseScene: React.FC<MainVideoProps> = ({ accentHex, secondaryHe
                     style={{
                       width: `${'$'}{barWidth}%`,
                       height: '100%',
-                      background: item.useSecondary ? secondaryHex : accentHex,
+                      background: cardAccent,
                       borderRadius: 999,
                     }}
                   />
@@ -554,7 +916,12 @@ export const ShowcaseScene: React.FC<MainVideoProps> = ({ accentHex, secondaryHe
 
     out["src/remotion/scenes/CtaScene.tsx"] = """import React from 'react';
 import { AbsoluteFill, interpolate, spring, useCurrentFrame, useVideoConfig } from 'remotion';
+import { evolvePath } from '@remotion/paths';
+import { makeCircle, makeStar } from '@remotion/shapes';
 import type { MainVideoProps } from '../types';
+
+const ORBIT_CIRCLE = makeCircle({ radius: 132 });
+const ACCENT_STAR = makeStar({ points: 4, innerRadius: 4, outerRadius: 11 });
 
 export const CtaScene: React.FC<MainVideoProps> = ({ ctaLabel, accentHex, secondaryHex }) => {
   const frame = useCurrentFrame();
@@ -568,11 +935,18 @@ export const CtaScene: React.FC<MainVideoProps> = ({ ctaLabel, accentHex, second
     config: { damping: 12, stiffness: 165 },
   });
   const counterVal = Math.round(
-    interpolate(frame, [0, 32], [0, 60], {
+    interpolate(frame, [0, 28], [0, 60], {
       extrapolateLeft: 'clamp',
       extrapolateRight: 'clamp',
     }),
   );
+  const ringProgress = interpolate(frame, [0, 36], [0, 1], {
+    extrapolateLeft: 'clamp',
+    extrapolateRight: 'clamp',
+  });
+  const evolvedOrbit = evolvePath(ringProgress, ORBIT_CIRCLE.path);
+  const orbitRotate = interpolate(frame, [0, 60], [0, 28]);
+  const pillPulse = 1 + Math.sin(frame * 0.16) * 0.02;
 
   return (
     <AbsoluteFill
@@ -586,6 +960,7 @@ export const CtaScene: React.FC<MainVideoProps> = ({ ctaLabel, accentHex, second
     >
       <div
         style={{
+          position: 'relative',
           display: 'flex',
           flexDirection: 'column',
           alignItems: 'center',
@@ -595,6 +970,34 @@ export const CtaScene: React.FC<MainVideoProps> = ({ ctaLabel, accentHex, second
           transform: `scale(${'$'}{0.88 + pop * 0.12})`,
         }}
       >
+        <svg
+          width={Math.round(baseUnit * 0.42)}
+          height={Math.round(baseUnit * 0.42)}
+          viewBox="0 0 280 280"
+          style={{
+            position: 'absolute',
+            top: '50%',
+            left: '50%',
+            transform: `translate(-50%, -56%) rotate(${'$'}{orbitRotate}deg)`,
+            opacity: 0.35,
+            pointerEvents: 'none',
+          }}
+        >
+          <g transform="translate(8, 8)">
+            <path
+              d={ORBIT_CIRCLE.path}
+              fill="none"
+              stroke={accentHex}
+              strokeWidth={2}
+              strokeDasharray={evolvedOrbit.strokeDasharray}
+              strokeDashoffset={evolvedOrbit.strokeDashoffset}
+            />
+          </g>
+          <g transform="translate(242, 46)">
+            <path d={ACCENT_STAR.path} fill={secondaryHex} />
+          </g>
+        </svg>
+
         <div
           style={{
             fontSize: Math.round(baseUnit * 0.16),
@@ -624,7 +1027,7 @@ export const CtaScene: React.FC<MainVideoProps> = ({ ctaLabel, accentHex, second
             color: '#ffffff',
             fontSize: Math.round(baseUnit * 0.032),
             fontWeight: 800,
-            boxShadow: `0 16px 36px ${'$'}{accentHex}44`,
+            transform: `scale(${'$'}{pillPulse})`,
           }}
         >
           {ctaLabel}
@@ -645,9 +1048,11 @@ import {
   useCurrentFrame,
   useVideoConfig,
 } from 'remotion';
-import { linearTiming, TransitionSeries } from '@remotion/transitions';
-import { fade } from '@remotion/transitions/fade';
+import { useAudioData, visualizeAudio } from '@remotion/media-utils';
+import { noise2D } from '@remotion/noise';
+import { springTiming, TransitionSeries } from '@remotion/transitions';
 import { slide } from '@remotion/transitions/slide';
+import { wipe } from '@remotion/transitions/wipe';
 import type { MainVideoProps } from './types';
 import { CTA_SCENE_DURATION } from './types';
 import { VOICEOVER_AUDIO_PATH, VOICEOVER_CAPTIONS } from './captions';
@@ -655,19 +1060,41 @@ import { HookScene } from './scenes/HookScene';
 import { ShowcaseScene } from './scenes/ShowcaseScene';
 import { CtaScene } from './scenes/CtaScene';
 
+const AMBIENT_PARTICLES = [
+  { id: 'p1', x: 0.16, y: 0.22, size: 6, speed: 46, sec: false },
+  { id: 'p2', x: 0.82, y: 0.26, size: 8, speed: 54, sec: true },
+  { id: 'p3', x: 0.24, y: 0.72, size: 5, speed: 42, sec: true },
+  { id: 'p4', x: 0.74, y: 0.68, size: 7, speed: 58, sec: false },
+  { id: 'p5', x: 0.5, y: 0.16, size: 5, speed: 50, sec: false },
+  { id: 'p6', x: 0.62, y: 0.82, size: 6, speed: 44, sec: true },
+];
+
 export const MainVideo: React.FC<MainVideoProps> = (props) => {
   const frame = useCurrentFrame();
   const { durationInFrames, fps, width, height } = useVideoConfig();
   const progress = Math.min(1, Math.max(0, frame / Math.max(1, durationInFrames - 1)));
   const glowShift = interpolate(frame, [0, durationInFrames], [0, 35]);
+
+  const bgmSrc = (props.bgmPath ?? '').trim();
   const voPath = (props.voiceoverPath ?? VOICEOVER_AUDIO_PATH).trim();
   const hasVoiceover = voPath.length > 0;
   const rawBgmVol = props.muted ? 0 : Math.max(0, Math.min(1, props.bgmVolume ?? 0.42));
   const bgmVol = hasVoiceover ? rawBgmVol * 0.42 : rawBgmVol;
   const voVol = props.muted ? 0 : Math.max(0, Math.min(1, props.voiceoverVolume ?? 0.96));
   const sfxVol = props.muted ? 0 : Math.max(0, Math.min(1, props.sfxVolume ?? 0.55));
-  const beatPhase = ((frame / Math.max(1, fps)) * 2.0) % 1;
   const baseUnit = Math.min(width, height);
+
+  const reactiveAudioPath = hasVoiceover ? voPath : bgmSrc || 'audio/bgm-pulse.wav';
+  const audioData = useAudioData(staticFile(reactiveAudioPath));
+  const rawSpectrum = audioData
+    ? visualizeAudio({
+        fps,
+        frame,
+        audioData,
+        numberOfSamples: 16,
+      })
+    : null;
+
   const activeCueIdx = VOICEOVER_CAPTIONS.findIndex(
     (c) => frame >= c.startFrame && frame <= c.endFrame,
   );
@@ -675,6 +1102,8 @@ export const MainVideo: React.FC<MainVideoProps> = (props) => {
   const captionWindow = captionGroupStart >= 0
     ? VOICEOVER_CAPTIONS.slice(captionGroupStart, captionGroupStart + 3)
     : [];
+
+  const sheenX = interpolate(frame % 90, [0, 90], [-width * 0.6, width * 1.4]);
 
   return (
     <AbsoluteFill
@@ -684,22 +1113,75 @@ export const MainVideo: React.FC<MainVideoProps> = (props) => {
         overflow: 'hidden',
       }}
     >
-      {props.bgmPath ? (
-        <Audio src={staticFile(props.bgmPath)} volume={bgmVol} loop />
+      {bgmSrc ? (
+        <Sequence from={0} durationInFrames={durationInFrames}>
+          <Audio
+            src={staticFile(bgmSrc)}
+            loop
+            volume={(f) =>
+              bgmVol *
+              interpolate(
+                f,
+                [0, 8, Math.max(9, durationInFrames - 10), durationInFrames],
+                [0, 1, 1, 0.05],
+                { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' },
+              )
+            }
+          />
+        </Sequence>
       ) : null}
       {hasVoiceover ? (
-        <Sequence from={0}>
-          <Audio src={staticFile(voPath)} volume={voVol} />
+        <Sequence from={0} durationInFrames={durationInFrames}>
+          <Audio
+            src={staticFile(voPath)}
+            volume={(f) =>
+              voVol *
+              interpolate(
+                f,
+                [0, 4, Math.max(5, durationInFrames - 6), durationInFrames],
+                [0, 1, 1, 0],
+                { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' },
+              )
+            }
+          />
         </Sequence>
       ) : null}
       <Sequence from={6} durationInFrames={16}>
-        <Audio src={staticFile('audio/sfx-pop.wav')} volume={sfxVol * 0.8} />
+        <Audio
+          src={staticFile('audio/sfx-pop.wav')}
+          volume={(f) =>
+            sfxVol *
+            0.8 *
+            interpolate(f, [0, 2, 12, 16], [0, 1, 1, 0], {
+              extrapolateLeft: 'clamp',
+              extrapolateRight: 'clamp',
+            })
+          }
+        />
       </Sequence>
       <Sequence from={55} durationInFrames={20}>
-        <Audio src={staticFile('audio/sfx-whoosh.wav')} volume={sfxVol} />
+        <Audio
+          src={staticFile('audio/sfx-whoosh.wav')}
+          volume={(f) =>
+            sfxVol *
+            interpolate(f, [0, 2, 15, 20], [0, 1, 1, 0], {
+              extrapolateLeft: 'clamp',
+              extrapolateRight: 'clamp',
+            })
+          }
+        />
       </Sequence>
       <Sequence from={120} durationInFrames={20}>
-        <Audio src={staticFile('audio/sfx-whoosh.wav')} volume={sfxVol} />
+        <Audio
+          src={staticFile('audio/sfx-whoosh.wav')}
+          volume={(f) =>
+            sfxVol *
+            interpolate(f, [0, 2, 15, 20], [0, 1, 1, 0], {
+              extrapolateLeft: 'clamp',
+              extrapolateRight: 'clamp',
+            })
+          }
+        />
       </Sequence>
 
       <AbsoluteFill
@@ -715,20 +1197,56 @@ export const MainVideo: React.FC<MainVideoProps> = (props) => {
         }}
       />
 
+      <div
+        style={{
+          position: 'absolute',
+          top: -height * 0.15,
+          bottom: -height * 0.15,
+          width: width * 0.28,
+          transform: `translate3d(${'$'}{sheenX}px, 0, 0) rotate(18deg)`,
+          background: `linear-gradient(90deg, transparent, ${'$'}{props.secondaryHex}18)`,
+          pointerEvents: 'none',
+        }}
+      />
+
+      <AbsoluteFill style={{ pointerEvents: 'none' }}>
+        {AMBIENT_PARTICLES.map((pt, idx) => {
+          const dx = noise2D(`${'$'}{pt.id}-x`, frame / pt.speed, idx) * baseUnit * 0.035;
+          const dy = noise2D(`${'$'}{pt.id}-y`, idx, frame / pt.speed) * baseUnit * 0.035;
+          const dotOpacity = 0.22 + (Math.sin(frame * 0.08 + idx) + 1) * 0.16;
+          return (
+            <div
+              key={pt.id}
+              style={{
+                position: 'absolute',
+                left: `${'$'}{pt.x * 100}%`,
+                top: `${'$'}{pt.y * 100}%`,
+                width: pt.size,
+                height: pt.size,
+                borderRadius: 999,
+                backgroundColor: pt.sec ? props.secondaryHex : props.accentHex,
+                opacity: dotOpacity,
+                transform: `translate3d(${'$'}{dx}px, ${'$'}{dy}px, 0)`,
+              }}
+            />
+          );
+        })}
+      </AbsoluteFill>
+
       <TransitionSeries>
         <TransitionSeries.Sequence durationInFrames={65}>
           <HookScene {...props} />
         </TransitionSeries.Sequence>
         <TransitionSeries.Transition
-          presentation={slide({ direction: 'from-bottom' })}
-          timing={linearTiming({ durationInFrames: 10 })}
+          presentation={wipe({ direction: 'from-left' })}
+          timing={springTiming({ config: { damping: 200 }, durationInFrames: 10 })}
         />
         <TransitionSeries.Sequence durationInFrames={75}>
           <ShowcaseScene {...props} />
         </TransitionSeries.Sequence>
         <TransitionSeries.Transition
-          presentation={fade()}
-          timing={linearTiming({ durationInFrames: 10 })}
+          presentation={slide({ direction: 'from-right' })}
+          timing={springTiming({ config: { damping: 200 }, durationInFrames: 10 })}
         />
         <TransitionSeries.Sequence durationInFrames={CTA_SCENE_DURATION}>
           <CtaScene {...props} />
@@ -755,9 +1273,8 @@ export const MainVideo: React.FC<MainVideoProps> = (props) => {
               gap: Math.round(baseUnit * 0.014),
               padding: `${'$'}{Math.round(baseUnit * 0.014)}px ${'$'}{Math.round(baseUnit * 0.028)}px`,
               borderRadius: Math.round(baseUnit * 0.022),
-              backgroundColor: 'rgba(7, 8, 15, 0.78)',
-              border: `1.5px solid ${'$'}{props.accentHex}66`,
-              boxShadow: '0 12px 30px rgba(0,0,0,0.45)',
+              backgroundColor: 'rgba(7, 8, 15, 0.84)',
+              border: `1.5px solid ${'$'}{props.accentHex}77`,
             }}
           >
             {captionWindow.map((cue, idx) => {
@@ -771,8 +1288,7 @@ export const MainVideo: React.FC<MainVideoProps> = (props) => {
                     fontWeight: 800,
                     letterSpacing: '-0.02em',
                     color: isActive ? '#ffffff' : '#94a3b8',
-                    textShadow: isActive ? `0 0 18px ${'$'}{props.accentHex}` : 'none',
-                    transform: isActive ? 'scale(1.06)' : 'scale(1)',
+                    transform: isActive ? 'scale(1.08)' : 'scale(1)',
                   }}
                 >
                   {cue.text}
@@ -792,13 +1308,15 @@ export const MainVideo: React.FC<MainVideoProps> = (props) => {
             display: 'flex',
             alignItems: 'flex-end',
             gap: 4,
-            height: 22,
-            opacity: props.muted ? 0.25 : 0.85,
+            height: 26,
+            opacity: props.muted ? 0.25 : 0.9,
           }}
         >
-          {Array.from({ length: 12 }).map((_, idx) => {
-            const wave = Math.abs(Math.sin(beatPhase * Math.PI * 2 + idx * 0.65));
-            const hPx = Math.round(5 + wave * 16);
+          {Array.from({ length: 16 }).map((_, idx) => {
+            const sample = rawSpectrum
+              ? Math.min(1, Math.pow(Math.max(0, rawSpectrum[idx] ?? 0) * 6.5, 0.65))
+              : Math.abs(Math.sin((frame / Math.max(1, fps)) * Math.PI * 3 + idx * 0.5)) * 0.55;
+            const hPx = Math.round(5 + sample * 21);
             return (
               <div
                 key={idx}
@@ -882,16 +1400,21 @@ registerRoot(RemotionRoot);
 """
 
     out["src/App.tsx"] = """import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { staticFile } from 'remotion';
+import { preloadAudio } from '@remotion/preload';
 import { Player, type PlayerRef } from '@remotion/player';
 import {
   Activity,
+  CheckCircle2,
   Download,
   Film,
   Layers,
+  Loader2,
   Moon,
   Palette,
   Pause,
   Play,
+  RefreshCw,
   RotateCcw,
   Shield,
   SlidersHorizontal,
@@ -916,6 +1439,16 @@ interface LatestRenderMeta {
   publicUrl: string;
   sizeLabel?: string;
   compositionId?: string;
+  renderedProps?: Partial<MainVideoProps> | null;
+}
+
+interface RenderJobState {
+  status: 'idle' | 'rendering' | 'done' | 'error';
+  progress?: number;
+  stage?: string;
+  message?: string;
+  error?: string | null;
+  output?: LatestRenderMeta | null;
 }
 
 type InspectorTab = 'style' | 'controls' | 'scenes';
@@ -944,6 +1477,37 @@ function getSceneIndexForFrame(frame: number): number {
     }
   }
   return idx;
+}
+
+function serializeComparableProps(p: Partial<MainVideoProps> | null | undefined): string {
+  const merged = { ...DEFAULT_VIDEO_PROPS, ...(p ?? {}) };
+  return JSON.stringify({
+    title: merged.title,
+    subtitle: merged.subtitle,
+    badgeText: merged.badgeText,
+    ctaLabel: merged.ctaLabel,
+    accentHex: (merged.accentHex || '').toLowerCase(),
+    secondaryHex: (merged.secondaryHex || '').toLowerCase(),
+    aspect: merged.aspect,
+    bgmPath: merged.bgmPath,
+    bgmVolume: Number(merged.bgmVolume ?? 0.42).toFixed(2),
+    sfxVolume: Number(merged.sfxVolume ?? 0.55).toFixed(2),
+    voiceoverPath: merged.voiceoverPath,
+    voiceoverVolume: Number(merged.voiceoverVolume ?? 0.96).toFixed(2),
+    showCaptions: merged.showCaptions !== false,
+    muted: Boolean(merged.muted),
+    showWaveform: merged.showWaveform !== false,
+  });
+}
+
+function triggerFileDownload(meta: LatestRenderMeta) {
+  if (typeof document === 'undefined' || !meta.publicUrl) return;
+  const link = document.createElement('a');
+  link.href = meta.publicUrl;
+  link.download = meta.fileName || 'video.mp4';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
 }
 
 const ThemeToggleButton = memo(function ThemeToggleButton() {
@@ -1007,7 +1571,7 @@ const StudioPlayerCanvas = memo(function StudioPlayerCanvas({
       fps={FPS}
       controls
       loop
-      autoPlay
+      numberOfSharedAudioTags={6}
       style={{ width: '100%', height: '100%' }}
     />
   );
@@ -1022,11 +1586,11 @@ const PlaybackControlsAndScenes = memo(function PlaybackControlsAndScenes({
   accentHex: string;
   secondaryHex: string;
 }) {
-  const [isPlaying, setIsPlaying] = useState(true);
+  const [isPlaying, setIsPlaying] = useState(false);
   const [activeSceneIdx, setActiveSceneIdx] = useState(0);
   const activeSceneIdxRef = useRef(0);
-  const timeReadoutRef = useRef<HTMLSpanElement>(null);
-  const frameReadoutRef = useRef<HTMLSpanElement>(null);
+  const timeReadoutRef = useRef<HTMLDivElement>(null);
+  const frameReadoutRef = useRef<HTMLDivElement>(null);
   const progressBarRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -1191,12 +1755,15 @@ const PlaybackControlsAndScenes = memo(function PlaybackControlsAndScenes({
 
 export default function App() {
   const playerRef = useRef<PlayerRef>(null);
+  const pollTimeoutRef = useRef<number | null>(null);
   const [aspect, setAspect] = useState<AspectPreset>(DEFAULT_VIDEO_PROPS.aspect ?? '9:16');
   const [safeZone, setSafeZone] = useState(false);
   const [muted, setMuted] = useState(Boolean(DEFAULT_VIDEO_PROPS.muted));
   const [activeTab, setActiveTab] = useState<InspectorTab>('style');
   const [editableProps, setEditableProps] = useState<MainVideoProps>(DEFAULT_VIDEO_PROPS);
   const [latestRender, setLatestRender] = useState<LatestRenderMeta | null>(null);
+  const [audioReady, setAudioReady] = useState(false);
+  const [renderJob, setRenderJob] = useState<RenderJobState>({ status: 'idle' });
 
   const dims = ASPECT_DIMENSIONS[aspect] ?? ASPECT_DIMENSIONS['9:16'];
   const isPortrait = dims.height >= dims.width;
@@ -1216,6 +1783,11 @@ export default function App() {
     }),
     [editableProps, aspect, muted],
   );
+
+  const isPreviewDirty = useMemo(() => {
+    const baseline = latestRender?.renderedProps ?? DEFAULT_VIDEO_PROPS;
+    return serializeComparableProps(inputProps) !== serializeComparableProps(baseline);
+  }, [inputProps, latestRender]);
 
   const paletteOptions = useMemo(() => {
     const defAccent = (DEFAULT_VIDEO_PROPS.accentHex || '#6366f1').toLowerCase();
@@ -1237,6 +1809,35 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
+    const rawPaths = [
+      editableProps.bgmPath,
+      editableProps.voiceoverPath,
+      'audio/sfx-pop.wav',
+      'audio/sfx-whoosh.wav',
+    ]
+      .map((p) => (p || '').trim())
+      .filter(Boolean);
+    const uniquePaths = Array.from(new Set(rawPaths));
+    const resolvedUrls = uniquePaths.map((p) => staticFile(p));
+    const cleanups = resolvedUrls.map((url) => preloadAudio(url));
+
+    setAudioReady(false);
+    Promise.all(
+      resolvedUrls.map((url) =>
+        fetch(url, { headers: { Range: 'bytes=0-1' } }).catch(() => null),
+      ),
+    ).then(() => {
+      if (active) setAudioReady(true);
+    });
+
+    return () => {
+      active = false;
+      cleanups.forEach((fn) => fn());
+    };
+  }, [editableProps.bgmPath, editableProps.voiceoverPath]);
+
+  useEffect(() => {
+    let active = true;
     fetch('/renders/latest.json')
       .then((res) => (res.ok ? res.json() : null))
       .then((data: LatestRenderMeta | null) => {
@@ -1246,6 +1847,101 @@ export default function App() {
     return () => {
       active = false;
     };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (pollTimeoutRef.current !== null) {
+        window.clearTimeout(pollTimeoutRef.current);
+      }
+    };
+  }, []);
+
+  const scheduleStatusPoll = useCallback((autoDownloadOnFinish: boolean) => {
+    if (pollTimeoutRef.current !== null) {
+      window.clearTimeout(pollTimeoutRef.current);
+    }
+    const tick = async () => {
+      try {
+        const res = await fetch('/api/remotion-render/status');
+        if (!res.ok) throw new Error(`HTTP ${'$'}{res.status}`);
+        const data = (await res.json()) as RenderJobState;
+        setRenderJob(data);
+        if (data.status === 'rendering') {
+          pollTimeoutRef.current = window.setTimeout(tick, 900);
+          return;
+        }
+        if (data.status === 'done' && data.output?.publicUrl) {
+          setLatestRender(data.output);
+          if (autoDownloadOnFinish) {
+            triggerFileDownload(data.output);
+          }
+        }
+      } catch (err) {
+        setRenderJob({
+          status: 'error',
+          error: err instanceof Error ? err.message : 'Gagal memantau status render',
+        });
+      }
+    };
+    pollTimeoutRef.current = window.setTimeout(tick, 700);
+  }, []);
+
+  const handleRenderAndDownload = useCallback(async () => {
+    if (!isPreviewDirty && latestRender?.publicUrl) {
+      triggerFileDownload(latestRender);
+      return;
+    }
+    setRenderJob({
+      status: 'rendering',
+      progress: 5,
+      stage: 'Mengirim setelan preview…',
+      message: 'Merender MP4 sesuai setelan preview…',
+    });
+    try {
+      const res = await fetch('/api/remotion-render', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          compositionId: 'MainVideo',
+          codec: 'h264',
+          props: inputProps,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as RenderJobState & { ok?: boolean };
+      if (!res.ok) {
+        setRenderJob({
+          status: 'error',
+          error: data.error || `Gagal memulai render (HTTP ${'$'}{res.status})`,
+        });
+        return;
+      }
+      setRenderJob({
+        status: data.status || 'rendering',
+        progress: data.progress ?? 8,
+        stage: data.stage || 'Rendering H.264 + Audio…',
+        message: data.message,
+      });
+      scheduleStatusPoll(true);
+    } catch (err) {
+      setRenderJob({
+        status: 'error',
+        error: err instanceof Error ? err.message : 'Koneksi ke endpoint render gagal',
+      });
+    }
+  }, [inputProps, isPreviewDirty, latestRender, scheduleStatusPoll]);
+
+  const handleAspectChange = useCallback((nextAspect: AspectPreset) => {
+    const player = playerRef.current;
+    const savedFrame = player?.getCurrentFrame() ?? 0;
+    const wasPlaying = player?.isPlaying() ?? false;
+    setAspect(nextAspect);
+    window.requestAnimationFrame(() => {
+      const p = playerRef.current;
+      if (!p) return;
+      p.seekTo(savedFrame);
+      if (wasPlaying) p.play();
+    });
   }, []);
 
   const handleResetProps = useCallback(() => {
@@ -1263,6 +1959,8 @@ export default function App() {
     [accentHex, secondaryHex],
   );
 
+  const isRendering = renderJob.status === 'rendering';
+
   return (
     <div style={rootStyle} className="min-h-dvh bg-[var(--bg)] text-[var(--ink)] flex flex-col">
       <header className="sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--surface)] px-3 sm:px-5 lg:px-6 h-14 flex items-center justify-between gap-2">
@@ -1279,6 +1977,10 @@ export default function App() {
               <span className="hidden sm:inline-flex px-1.5 py-0.5 rounded-md bg-[var(--surface-elevated)] border border-[var(--border)] text-[var(--ink-muted)] font-mono text-[10px] shrink-0">
                 {aspect}
               </span>
+              <span className="hidden md:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[var(--surface-elevated)] border border-[var(--border)] text-[10px] font-medium text-[var(--ink-muted)] shrink-0">
+                <CheckCircle2 className={`w-3 h-3 ${'$'}{audioReady ? 'text-emerald-400' : 'text-amber-400'}`} />
+                <span>{audioReady ? 'Audio Siap' : 'Memuat Audio…'}</span>
+              </span>
             </div>
             <div className="text-[11px] text-[var(--ink-muted)] font-mono tabular-nums truncate">
               {dims.width}×{dims.height} • {FPS}fps • {(TOTAL_VIDEO_FRAMES / FPS).toFixed(1)}s
@@ -1287,18 +1989,35 @@ export default function App() {
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {latestRender && (
-            <a
-              href={latestRender.publicUrl}
-              download={latestRender.fileName}
-              style={{ background: twoColorGradient }}
-              className="min-h-[44px] px-3 rounded-xl text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm active:scale-[0.98]"
-              aria-label={`Download ${'$'}{latestRender.fileName}`}
-            >
+          <button
+            type="button"
+            onClick={handleRenderAndDownload}
+            disabled={isRendering}
+            style={{ background: twoColorGradient }}
+            className="min-h-[44px] px-3 rounded-xl text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm active:scale-[0.98] disabled:opacity-75"
+            aria-label={
+              isRendering
+                ? 'Sedang merender MP4'
+                : isPreviewDirty || !latestRender
+                  ? 'Render & Download MP4 sesuai preview'
+                  : `Download ${'$'}{latestRender.fileName}`
+            }
+          >
+            {isRendering ? (
+              <Loader2 className="w-4 h-4 shrink-0 animate-spin" />
+            ) : isPreviewDirty || !latestRender ? (
+              <RefreshCw className="w-4 h-4 shrink-0" />
+            ) : (
               <Download className="w-4 h-4 shrink-0" />
-              <span className="hidden sm:inline">Download MP4</span>
-            </a>
-          )}
+            )}
+            <span className="hidden sm:inline">
+              {isRendering
+                ? `Render ${'$'}{renderJob.progress ?? 0}%`
+                : isPreviewDirty || !latestRender
+                  ? 'Render & Download'
+                  : 'Download MP4'}
+            </span>
+          </button>
           <button
             type="button"
             onClick={handleResetProps}
@@ -1322,7 +2041,7 @@ export default function App() {
                   <button
                     key={ratio}
                     type="button"
-                    onClick={() => setAspect(ratio)}
+                    onClick={() => handleAspectChange(ratio)}
                     style={active ? { background: twoColorGradient } : undefined}
                     className={`min-h-[44px] sm:min-h-[36px] px-3 rounded-xl text-xs font-semibold border active:scale-[0.98] ${'$'}{
                       active
@@ -1405,37 +2124,69 @@ export default function App() {
             />
           </div>
 
-          {latestRender && (
-            <a
-              href={latestRender.publicUrl}
-              download={latestRender.fileName}
-              className="studio-panel rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 flex items-center justify-between gap-3 shadow-soft hover:bg-[var(--surface-elevated)] active:scale-[0.99]"
-            >
+          <div className="studio-panel rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 flex flex-col gap-2.5 shadow-soft">
+            <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
                 <div
                   style={{ background: twoColorGradient }}
                   className="w-9 h-9 rounded-xl text-white flex items-center justify-center shrink-0"
                 >
-                  <Sparkles className="w-4 h-4" />
+                  {isRendering ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
                 </div>
                 <div className="min-w-0">
                   <div className="text-xs font-bold text-[var(--ink)] truncate">
-                    Video MP4 Siap Download ({latestRender.fileName})
+                    {isRendering
+                      ? `Merender MP4 Sesuai Preview (${'$'}{renderJob.progress ?? 0}%)`
+                      : isPreviewDirty || !latestRender
+                        ? 'Setelan Preview Berubah — Render MP4 Baru'
+                        : `Video MP4 Sinkron (${'$'}{latestRender.fileName})`}
                   </div>
                   <div className="text-[11px] text-[var(--ink-muted)] truncate">
-                    {latestRender.sizeLabel ? `${'$'}{latestRender.sizeLabel} • ` : ''}Komposisi {latestRender.compositionId || 'MainVideo'} • H.264 + Audio
+                    {isRendering
+                      ? (renderJob.stage || 'Menjalankan Remotion CLI…')
+                      : renderJob.status === 'error'
+                        ? (renderJob.error || 'Render gagal, coba lagi.')
+                        : isPreviewDirty || !latestRender
+                          ? `Warna ${'$'}{accentHex}, rasio ${'$'}{aspect}, waveform ${'$'}{inputProps.showWaveform ? 'on' : 'off'}, caption ${'$'}{inputProps.showCaptions ? 'on' : 'off'}`
+                          : `${'$'}{latestRender.sizeLabel ? `${'$'}{latestRender.sizeLabel} • ` : ''}Komposisi ${'$'}{latestRender.compositionId || 'MainVideo'} • H.264 + Audio`}
                   </div>
                 </div>
               </div>
-              <span
+              <button
+                type="button"
+                onClick={handleRenderAndDownload}
+                disabled={isRendering}
                 style={{ background: twoColorGradient }}
-                className="shrink-0 min-h-[38px] px-3 rounded-xl text-white text-xs font-semibold flex items-center gap-1.5"
+                className="shrink-0 min-h-[44px] sm:min-h-[38px] px-3.5 rounded-xl text-white text-xs font-semibold flex items-center gap-1.5 active:scale-[0.98] disabled:opacity-75"
               >
-                <Download className="w-3.5 h-3.5" />
-                <span>Simpan</span>
-              </span>
-            </a>
-          )}
+                {isRendering ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : isPreviewDirty || !latestRender ? (
+                  <RefreshCw className="w-3.5 h-3.5" />
+                ) : (
+                  <Download className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {isRendering
+                    ? 'Merender…'
+                    : isPreviewDirty || !latestRender
+                      ? 'Render & Unduh'
+                      : 'Simpan MP4'}
+                </span>
+              </button>
+            </div>
+            {isRendering && (
+              <div className="w-full h-1.5 rounded-full bg-[var(--surface-subtle)] overflow-hidden">
+                <div
+                  style={{
+                    width: `${'$'}{Math.max(4, Math.min(100, renderJob.progress ?? 5))}%`,
+                    background: twoColorGradient,
+                  }}
+                  className="h-full rounded-full"
+                />
+              </div>
+            )}
+          </div>
         </section>
 
         <aside className="flex flex-col gap-3 lg:sticky lg:top-20 min-w-0">

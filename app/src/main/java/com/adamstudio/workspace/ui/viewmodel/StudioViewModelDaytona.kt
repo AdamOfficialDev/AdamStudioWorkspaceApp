@@ -893,7 +893,7 @@ internal fun StudioViewModel.generateQuickRemotionAudioImpl(
                             ext = "wav",
                         )
                         val dur = com.adamstudio.workspace.domain.RemotionAudioGenerator.estimateWavDurationSec(wavBytes, 24_000)
-                        val cues = com.adamstudio.workspace.domain.RemotionAudioGenerator.buildWordCaptionCues(script, dur)
+                        val cues = com.adamstudio.workspace.domain.RemotionAudioGenerator.buildWordCaptionCues(script, dur, wavBytes)
                         com.adamstudio.workspace.domain.GeneratedRemotionAudio(
                             path = path,
                             publicUrl = "/" + path.removePrefix("public/"),

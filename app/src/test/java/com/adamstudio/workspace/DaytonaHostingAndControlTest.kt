@@ -712,6 +712,13 @@ class DaytonaHostingAndControlTest {
         assertTrue(proxyJs.contains("API_PREFIXES"))
         assertTrue(proxyJs.contains("prefersJsonOnly"))
         assertTrue(proxyJs.contains("ipv6Only: false"))
+        assertTrue(proxyJs.contains("Accept-Ranges"))
+        assertTrue(proxyJs.contains("Content-Range"))
+        assertTrue(proxyJs.contains(".wav"))
+        assertTrue(proxyJs.contains(".mp4"))
+        assertTrue(proxyJs.contains("/api/remotion-render"))
+        assertTrue(proxyJs.contains("/api/remotion-render/status"))
+        assertTrue(proxyJs.contains("adam_web_preview_props.json"))
 
         val supervisorSh = decodeB64File("supervisor.sh")
         assertTrue(supervisorSh.contains("RAPID_CRASHES"))
