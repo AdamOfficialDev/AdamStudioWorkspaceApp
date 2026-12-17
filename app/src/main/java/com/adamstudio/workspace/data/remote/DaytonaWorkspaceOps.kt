@@ -1609,7 +1609,11 @@ $finalizeStage
                 )
                 val writeRemotionSnippet = buildString {
                     remotionFiles
-                        .filterNot { (relPath, content) -> isBinaryMediaDataUri(relPath, content) }
+                        .filter { (relPath, content) ->
+                            !isBinaryMediaDataUri(relPath, content) &&
+                                !relPath.startsWith("src/") &&
+                                !relPath.startsWith("public/")
+                        }
                         .forEach { (relPath, content) ->
                             val parentDir = relPath.substringBeforeLast('/', "")
                             if (parentDir.isNotBlank()) {
@@ -1658,18 +1662,20 @@ $finalizeStage
                 output = execRes.output,
             )
         }
-        val binaryAudioEntries = if (normTemplate == "remotion") {
+        val remotionSyncEntries = if (normTemplate == "remotion") {
             com.adamstudio.workspace.domain.remotionTemplateFilesMap(
                 projectTitle = title,
                 port = safePort,
                 designArchetype = preset.id,
                 htmlLang = safeLang,
                 extraDependencies = safeExtraDeps,
-            ).filter { (p, c) -> isBinaryMediaDataUri(p, c) }
+            ).filter { (p, c) ->
+                isBinaryMediaDataUri(p, c) || p.startsWith("src/") || p.startsWith("public/")
+            }
         } else {
             emptyMap()
         }
-        if (binaryAudioEntries.isNotEmpty()) {
+        if (remotionSyncEntries.isNotEmpty()) {
             val existingTree = if (overwrite) {
                 emptySet()
             } else {
@@ -1677,14 +1683,14 @@ $finalizeStage
                 tb = nextTb
                 paths.toHashSet()
             }
-            val binariesToPush = binaryAudioEntries.entries
+            val entriesToPush = remotionSyncEntries.entries
                 .filter { (p, _) -> overwrite || p !in existingTree }
                 .map { it.key to it.value }
-            if (binariesToPush.isNotEmpty()) {
+            if (entriesToPush.isNotEmpty()) {
                 tb = syncFiles(
                     sandboxId = sbId,
                     toolboxBaseUrl = tb,
-                    files = binariesToPush,
+                    files = entriesToPush,
                     partialSync = true,
                     projectId = projectId,
                     apiKey = apiKey,
@@ -1693,6 +1699,7 @@ $finalizeStage
             }
         }
         val (allPaths, pulledFiles) = pullTreeAndFiles(sbId, tb, maxFiles = 500, apiKey = apiKey, apiUrl = apiUrl).getOrThrow()
+        val binaryAudioEntries = remotionSyncEntries.filter { (p, c) -> isBinaryMediaDataUri(p, c) }
         val finalFiles = if (binaryAudioEntries.isNotEmpty()) {
             val existing = pulledFiles.map { it.first }.toHashSet()
             pulledFiles + binaryAudioEntries.entries

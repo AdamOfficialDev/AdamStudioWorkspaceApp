@@ -402,8 +402,8 @@ class GeminiEngine(
         )
 
         val sysPrompt = listOfNotNull(
-            GeminiSystemPrompts.buildUniversalMasterSkill(includeUiCraft = includeUiPrompts),
-            if (isEmergent) GeminiSystemPrompts.buildEmergentAgentSkill(includeUiDesignWorkflow = includeUiPrompts && !isPureQuestionOnlyTurn) else null,
+            GeminiSystemPrompts.buildUniversalMasterSkill(includeUiCraft = includeUiPrompts && !isReanimate),
+            if (isEmergent) GeminiSystemPrompts.buildEmergentAgentSkill(includeUiDesignWorkflow = includeUiPrompts && !isReanimate && !isPureQuestionOnlyTurn) else null,
             if (isReanimate) GeminiSystemPrompts.buildReanimateSkill() else null,
             skillRouting.systemSection.ifBlank { null },
             projectMemorySection.ifBlank { null },

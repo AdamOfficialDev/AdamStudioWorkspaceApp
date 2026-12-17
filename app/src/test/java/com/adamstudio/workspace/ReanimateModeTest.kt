@@ -472,4 +472,65 @@ class ReanimateModeTest {
             capturedCommands.all { it.length < 40_000 },
         )
     }
+
+    @Test
+    fun reanimateRouterLocksStudioShellAndExcludesWebsiteRedesignManifesto() {
+        val routing = AgentSkillRouter.route(
+            builderMode = BuilderMode.REANIMATE,
+            latestUserPrompt = "Buatkan video TikTok 9:16 tentang AI agent masa depan dengan voiceover",
+            workspace = null,
+            githubProject = null,
+        )
+        assertTrue(AgentSkillDomain.UI_DESIGN in routing.activeDomains)
+        assertTrue(AgentSkillDomain.FRONTEND_MODULAR in routing.activeDomains)
+        assertTrue(routing.systemSection.contains("STUDIO TEMPLATE TERKUNCI"))
+        assertTrue(routing.systemSection.contains("src/remotion/"))
+        assertFalse(
+            "Reanimate mode must NOT receive generic website ANTI-STAGNANT redesign manifesto",
+            routing.systemSection.contains("ANTI-STAGNANT & ANTI-TEMPLATE MANIFESTO"),
+        )
+        assertFalse(
+            "Reanimate mode must NOT instruct adding react-router-dom web pages",
+            routing.systemSection.contains("react-router-dom"),
+        )
+
+        val skill = GeminiSystemPrompts.buildReanimateSkill()
+        assertTrue(skill.contains("TEMPLATE STUDIO PERMANEN TERKUNCI"))
+        assertTrue(skill.contains("src/remotion/types.ts"))
+    }
+
+    @Test
+    fun remotionStudioTemplateIsMobileFirstZeroLag60fpsAndTwoColorClean() {
+        val (ws, _) = WorkspaceEngine.initProjectTemplate(
+            ws = WorkspaceEngine.createEmptyWorkspace(),
+            template = "remotion",
+            projectTitle = "Studio Template Check",
+            port = 5173,
+        )
+        val appTsx = ws.files["src/App.tsx"]?.content.orEmpty()
+        val indexCss = ws.files["src/index.css"]?.content.orEmpty()
+
+        // Zero-lag 60fps architecture checks
+        assertFalse("App.tsx must NOT use root setInterval frame polling", appTsx.contains("setInterval"))
+        assertFalse("App.tsx must NOT use backdrop-blur over video canvas", appTsx.contains("backdrop-blur"))
+        assertFalse("App.tsx must NOT use transition-all during theme switch", appTsx.contains("transition-all"))
+        assertTrue(appTsx.contains("addEventListener('frameupdate'"))
+        assertTrue(appTsx.contains("ThemeToggleButton"))
+        assertTrue(appTsx.contains("data-theme"))
+        assertTrue(appTsx.contains("React, { memo"))
+
+        // Mobile-first responsive + touch target + max-2-color gradient checks
+        assertTrue(appTsx.contains("min-h-[44px]"))
+        assertTrue(appTsx.contains("lg:grid-cols-"))
+        assertTrue(appTsx.contains("role=\"tablist\""))
+        assertTrue(appTsx.contains("STUDIO_PALETTES"))
+        assertTrue(indexCss.contains("studio-range"))
+        assertTrue(indexCss.contains("contain: layout style"))
+
+        // Workspace verification must pass with zero garish gradient or CSS/TS warnings
+        val (ok, report) = com.adamstudio.workspace.domain.WorkspaceToolHelpers.verifyWorkspaceProject(ws.files)
+        assertTrue("Template verification should succeed: $report", ok)
+        val warnings = report["warnings"] as? List<*> ?: emptyList<Any>()
+        assertFalse(warnings.any { it.toString().contains("gradasi", ignoreCase = true) })
+    }
 }

@@ -118,7 +118,7 @@ internal object AgentSkillRouter {
             sections += buildUiDesignSkill(builderMode)
         }
         if (AgentSkillDomain.FRONTEND_MODULAR in domains) {
-            sections += buildFrontendModularitySkill()
+            sections += buildFrontendModularitySkill(builderMode)
         }
         if (AgentSkillDomain.BACKEND_SECURITY in domains) {
             sections += buildBackendSecuritySkill()
@@ -139,16 +139,23 @@ internal object AgentSkillRouter {
     internal fun buildSubAgentUiGuidance(): String =
         listOf(
             buildUiDesignSkill(BuilderMode.EMERGENT),
-            buildFrontendModularitySkill(),
+            buildFrontendModularitySkill(BuilderMode.EMERGENT),
         ).joinToString("\n\n")
 
     private fun buildUiDesignSkill(builderMode: BuilderMode): String {
+        if (builderMode == BuilderMode.REANIMATE) {
+            return listOf(
+                "## SKILL: MOTION DESIGN CRAFTSMANSHIP & LOCKED REMOTION STUDIO SHELL",
+                "- STUDIO TEMPLATE TERKUNCI (DILARANG MENULIS ULANG `src/App.tsx`): Template web player di `src/App.tsx`, `src/main.tsx`, `src/index.css`, dan `index.html` sudah dibangun permanen (modern mobile-first, 60fps zero-lag, Light/Dark mode instan, kontrol rasio, Safe Zone, palet 2-warna, mixer audio/caption, timeline scene, & download MP4). **DILARANG keras menulis ulang, merombak, atau mendesain ulang `src/App.tsx` atau `src/index.css` untuk video baru** (kecuali user secara eksplisit meminta modifikasi UI halaman web player-nya). Fokuskan 100% kode dan waktu eksekusi pada video Remotion di `src/remotion/*`, audio, dan `sandbox_render_remotion`!",
+                "- ESTETIKA VIDEO REMOTION BERKELAS (MAKS. 2 WARNA GRADASI HARMONIS): Gunakan fondasi visual bersih ber-kontras tinggi, tipografi kinetik tegas (`tabular-nums` untuk angka/statistik), dan gradien maksimal **2 warna harmonis** (`accentHex` → `secondaryHex`). DILARANG keras gradien 3+ warna/pelangi yang ramai atau merusak keterbacaan.",
+                "- FISIKA GERAK 60FPS & SAFE ZONE: Gunakan `spring({ damping: 14, stiffness: 160, mass: 0.9 })` + `interpolate(..., { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' })`, animasi properti GPU (`transform`, `opacity`), desain responsif terhadap `width`/`height` dari `useVideoConfig()`, dan jaga jarak aman TikTok/Reels Safe-Zone di bagian kanan & bawah canvas 9:16.",
+                "- DESAIN AUDIO & SUBTITLE TERPADU: Buat BGM, SFX, & Voiceover nyata via `generate_remotion_audio`, pasang `<Audio src={staticFile(...)} />`, serta sinkronkan caption per-kata dari `src/remotion/captions.ts`.",
+            ).joinToString("\n")
+        }
         val chatArtifactNote = when (builderMode) {
             BuilderMode.CHAT ->
                 "- MODE CHAT HTML ARTIFACT CANVAS: Bila diminta membuat UI/prototype di Mode Chat, bungkus solusi lengkap siap jalan dalam satu blok ```html (HTML + CSS + JS) dengan gaya visual khas domain (jangan selalu sama), custom popover dropdown, custom thin scrollbar, scroll-reveal berbasis `IntersectionObserver` atau CSS `view()` (menghormati `prefers-reduced-motion: reduce`), `touch-action: manipulation` + `-webkit-tap-highlight-color: transparent`, seluruh komponen memakai bespoke custom component ter-styling penuh (tanpa HTML mentah browser), warna Light/Dark harmonis dengan opsional gradien maksimal 2-warna halus (anti-norak), serta inline SVG tajam."
-            BuilderMode.REANIMATE ->
-                "- MODE REANIMATE × REMOTION STUDIO + AUDIO (UNIFIED EMERGENT VM): Gunakan template proyek `workspace_init_project(template=\"remotion\")` di Daytona VM. Buat BGM, SFX, dan Voiceover AI + captions via `generate_remotion_audio`, pisahkan adegan ke `src/remotion/scenes/*.tsx`, pasang `<Audio src={staticFile(...)} />`, daftarkan komposisi di `src/remotion/Root.tsx` & `src/remotion/index.ts`, hubungkan ke `@remotion/player` di `src/App.tsx`, lalu render MP4 bersuara via `sandbox_render_remotion`."
-            BuilderMode.EMERGENT ->
+            BuilderMode.EMERGENT, BuilderMode.REANIMATE ->
                 "- ADAPTIVE FREEHAND OWNERSHIP (BEBAS BERKREASI & ANTI-KAKU): Pemilik proyek memberi hak akses penuh (freehand) agar hasil build PERTAMA kali langsung menjadi website modern kekinian yang autentik—TIDAK kaku dan TIDAK pernah terasa seragam dengan proyek lain! Kamu bebas memilih kombinasi stack/library npm & pip terbaik APA SAJA dari jutaan paket ekosistem (`workspace_init_project(extraDependencies=...)` atau `sandbox_install_packages`) ATAU merancang komponen custom handmade sendiri + Web API modern (`@starting-style`, CSS Scroll-Driven Animations, View Transitions API, Popover API) bila itu membuat produk lebih ramping dan khas. Riset API library terbaru via `web_research` atau `npm view` sebelum memakai API baru. Kustomisasi total palet Light & Dark Mode (`--bg`, `--surface`, `--surface-elevated`, `--ink`, `--ink-muted`, `--accent`, `--accent-soft`, `--border`, `--ring`), pairing Google Fonts yang unik, serta pilih ikon set yang sesuai karakter brand (`lucide-react`, `@phosphor-icons/react`, `@tabler/icons-react`, `hugeicons-react`, atau SVG custom) lalu kunci keputusan kreatifnya di `designContract` pada `emergent_plan(action=\"set\")`."
         }
         return listOf(
@@ -171,12 +178,22 @@ internal object AgentSkillRouter {
         ).joinToString("\n")
     }
 
-    private fun buildFrontendModularitySkill(): String = listOf(
-        "## SKILL: FRONTEND MODULARITY, SMART BUNDLE SPLITTING & ZERO-LAG RUNTIME",
-        "- Arsitektur Modular & Code-Splitting: Pecah kode secara bersih ke `src/types/`, `src/data/` atau `src/api/`, `src/hooks/`, `src/lib/cn.ts`, dan `src/components/`. Jangan biarkan ratusan baris JSX menumpuk di `src/App.tsx`. Pasang `react-router-dom` atau `@tanstack/react-router` (atau Next App Router) bila website butuh multi-halaman nyata. Untuk modul sekunder/chart/3D/editor berat, bungkus dengan `React.lazy` + `Suspense` dan manfaatkan `manualChunks` di `vite.config.ts` agar initial entry chunk tetap ringan (<450 KB).",
-        "- Aksesibilitas & Semantik: Gunakan landmark semantik (`header`, `nav`, `main`, `section`, `footer`), `<label>` terhubung pada input, `alt` deskriptif pada `<img>`, `aria-label` / `aria-expanded` / `aria-selected` untuk tombol ikon & custom dropdown/tabs, serta `focus-visible` ring yang jelas.",
-        "- Performa State & Render: Hindari efek samping di body render, isi dependency array `useEffect` secara akurat, debounce input pencarian/filter (`150–250ms`), gunakan `useMemo`/`useCallback` atau paginasi untuk daftar panjang, dan pisahkan seed data ke modul terpisah.",
-    ).joinToString("\n")
+    private fun buildFrontendModularitySkill(builderMode: BuilderMode = BuilderMode.EMERGENT): String {
+        if (builderMode == BuilderMode.REANIMATE) {
+            return listOf(
+                "## SKILL: REMOTION COMPOSITION MODULARITY & TEMPLATE CONTRACT",
+                "- Pertahankan Halaman Studio Terkunci: Jangan mengubah/menulis ulang `src/App.tsx`, `src/index.css`, `src/main.tsx`, atau `index.html` kecuali user meminta modifikasi web player.",
+                "- Modularitas Adegan Video (`src/remotion/`): Pecah setiap adegan video secara bersih ke `src/remotion/scenes/*.tsx`, orkestrasi timeline + audio + subtitle di `src/remotion/MainVideo.tsx`, simpan timing narasi di `src/remotion/captions.ts`, serta registrasi di `src/remotion/Root.tsx` & `src/remotion/index.ts`.",
+                "- Jaga Kontrak Ekspor `src/remotion/types.ts`: Pastikan `AspectPreset`, `MainVideoProps`, `ASPECT_DIMENSIONS`, `DEFAULT_VIDEO_PROPS` (minimal `title`, `subtitle`, `badgeText`, `ctaLabel`, `accentHex`, `secondaryHex`, `aspect`, `bgmPath`, `bgmVolume`, `sfxVolume`, `voiceoverPath`, `voiceoverVolume`, `showCaptions`, `muted`, `showWaveform`), `VIDEO_SCENES`, dan `TOTAL_VIDEO_FRAMES` tetap diekspor valid agar template `src/App.tsx` langsung terhubung tanpa perlu diubah.",
+            ).joinToString("\n")
+        }
+        return listOf(
+            "## SKILL: FRONTEND MODULARITY, SMART BUNDLE SPLITTING & ZERO-LAG RUNTIME",
+            "- Arsitektur Modular & Code-Splitting: Pecah kode secara bersih ke `src/types/`, `src/data/` atau `src/api/`, `src/hooks/`, `src/lib/cn.ts`, dan `src/components/`. Jangan biarkan ratusan baris JSX menumpuk di `src/App.tsx`. Pasang `react-router-dom` atau `@tanstack/react-router` (atau Next App Router) bila website butuh multi-halaman nyata. Untuk modul sekunder/chart/3D/editor berat, bungkus dengan `React.lazy` + `Suspense` dan manfaatkan `manualChunks` di `vite.config.ts` agar initial entry chunk tetap ringan (<450 KB).",
+            "- Aksesibilitas & Semantik: Gunakan landmark semantik (`header`, `nav`, `main`, `section`, `footer`), `<label>` terhubung pada input, `alt` deskriptif pada `<img>`, `aria-label` / `aria-expanded` / `aria-selected` untuk tombol ikon & custom dropdown/tabs, serta `focus-visible` ring yang jelas.",
+            "- Performa State & Render: Hindari efek samping di body render, isi dependency array `useEffect` secara akurat, debounce input pencarian/filter (`150–250ms`), gunakan `useMemo`/`useCallback` atau paginasi untuk daftar panjang, dan pisahkan seed data ke modul terpisah.",
+        ).joinToString("\n")
+    }
 
     private fun buildBackendSecuritySkill(): String = listOf(
         "## SKILL: BACKEND, API & SECURITY",
