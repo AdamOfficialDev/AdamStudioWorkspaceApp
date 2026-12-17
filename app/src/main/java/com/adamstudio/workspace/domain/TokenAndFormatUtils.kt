@@ -17,6 +17,7 @@ enum class SidebarFilter(val id: String, val label: String) {
     ALL("all", "Semua"),
     PINNED("pinned", "Pin"),
     EMERGENT("emergent", "Emergent"),
+    REANIMATE("reanimate", "Reanimate"),
     GITHUB("github", "GitHub"),
     CANVAS("canvas", "Canvas"),
 }
@@ -187,7 +188,7 @@ object StudioFormatUtils {
     }
 
     fun convHasCanvas(conv: Conversation): Boolean {
-        val regex = Regex("```(?:html|htm|svg|mermaid|[a-z]+\\n[\\s\\S]{150,})", RegexOption.IGNORE_CASE)
+        val regex = Regex("```(?:html|htm|svg|mermaid|reanimate|remotion|[a-z]+\\n[\\s\\S]{150,})", RegexOption.IGNORE_CASE)
         return conv.messages.any { it.role == "assistant" && regex.containsMatchIn(it.content) }
     }
 
@@ -195,6 +196,8 @@ object StudioFormatUtils {
         return conv.builderMode == BuilderMode.EMERGENT ||
             (conv.workspace?.files?.isNotEmpty() == true)
     }
+
+    fun convIsReanimate(conv: Conversation): Boolean = conv.builderMode == BuilderMode.REANIMATE
 
     fun convHasGitHub(conv: Conversation): Boolean = conv.githubProject != null
 

@@ -183,8 +183,8 @@ internal fun MarkdownCodeFenceCard(
     val canOpenArtifact = remember(language, code) {
         ArtifactEngine.isArtifactCandidate(language, code)
     }
-    val kind = remember(language) { ArtifactEngine.detectArtifactKind(language) }
-    val previewable = kind == "html" || kind == "svg" || kind == "mermaid" || kind == "markdown"
+    val kind = remember(language, code) { ArtifactEngine.detectArtifactKind(language, code) }
+    val previewable = kind == "reanimate" || kind == "html" || kind == "svg" || kind == "mermaid" || kind == "markdown"
 
     IdeCodeBlockCard(
         language = language,
@@ -196,6 +196,7 @@ internal fun MarkdownCodeFenceCard(
                 ArtifactItem(
                     id = "$messageId-artifact-$index",
                     title = when (kind) {
+                        "reanimate" -> "Reanimate Reel #$index"
                         "html" -> "HTML Preview #$index"
                         "svg" -> "SVG Graphic #$index"
                         "mermaid" -> "Mermaid Diagram #$index"

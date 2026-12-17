@@ -55,6 +55,11 @@ internal fun summarizeToolArgs(name: String, a: JSONObject): String = when {
         val cnt = a.optJSONArray("paths")?.length() ?: 0
         if (cnt > 0) "$dir ($cnt path)" else dir
     }
+    name == "sandbox_render_remotion" -> {
+        val comp = a.optString("compositionId", "MainVideo").ifBlank { "MainVideo" }
+        val codec = a.optString("codec", "h264").ifBlank { "h264" }
+        "$comp ($codec)"
+    }
     name == "web_research" -> {
         val act = a.optString("action").trim().lowercase().ifBlank {
             if (a.optString("url").isNotBlank()) "fetch" else "search"
@@ -243,8 +248,8 @@ internal fun buildWorkspaceDeclarations(
     includeInit: Boolean = true,
     includeAssets: Boolean = true,
 ): List<JSONObject> {
-    val initTemplateEnum = """["vite-react-ts","vite-vanilla-ts","nextjs-app","fullstack-vite-express","fullstack-vite-sqlite","node-express-api","python-fastapi","static-html"]"""
-    val initDesc = "Scaffold proyek baru sekaligus dalam 1 langkah via CLI resmi di Daytona VM (npm/pip) atau template HTML yang disinkronkan ke Daytona VM. Mendukung SPA (`vite-react-ts`, `vite-vanilla-ts`, `static-html`), SSR (`nextjs-app`), fullstack (`fullstack-vite-express`, `fullstack-vite-sqlite` dengan DB SQLite persisten + Vitest), dan backend API (`node-express-api`, `python-fastapi`). Gunakan ini daripada menulis package.json/vite.config/tsconfig/requirements.txt satu per satu."
+    val initTemplateEnum = """["vite-react-ts","vite-vanilla-ts","remotion","nextjs-app","fullstack-vite-express","fullstack-vite-sqlite","node-express-api","python-fastapi","static-html"]"""
+    val initDesc = "Scaffold proyek baru sekaligus dalam 1 langkah via CLI resmi di Daytona VM (npm/pip) atau template HTML yang disinkronkan ke Daytona VM. Mendukung SPA (`vite-react-ts`, `vite-vanilla-ts`, `static-html`), Video Motion Graphics Remotion 4 (`remotion` dengan `@remotion/cli`, `@remotion/player`, `@remotion/transitions`, & `npx remotion render`), SSR (`nextjs-app`), fullstack (`fullstack-vite-express`, `fullstack-vite-sqlite` dengan DB SQLite persisten + Vitest), dan backend API (`node-express-api`, `python-fastapi`). Gunakan ini daripada menulis package.json/vite.config/tsconfig/requirements.txt satu per satu."
     return buildList {
         add(
             toolDecl(
@@ -327,6 +332,7 @@ internal fun buildDaytonaDeclarations(
     includeGit: Boolean = true,
     includeDb: Boolean = true,
     includeSyncVm: Boolean = true,
+    includeRemotionRender: Boolean = false,
 ): List<JSONObject> = buildList {
     if (!alreadyCloned) {
         add(
@@ -400,6 +406,15 @@ internal fun buildDaytonaDeclarations(
                 "sandbox_sync_vm",
                 "Sinkronisasi dua arah eksplisit antara Daytona VM dan Virtual Workspace (`pull` menarik tree VM + path tertentu yang melampaui batas 500 file; `push` mengirim perubahan lokal ke VM).",
                 """{"type":"OBJECT","properties":{"direction":{"type":"STRING","enum":["pull","push"]},"paths":{"type":"ARRAY","items":{"type":"STRING"},"description":"Opsional untuk 'pull': daftar path spesifik di VM untuk ditarik langsung bahkan jika repo >500 file."},"dir":{"type":"STRING","description":"Opsional: filter subfolder saat pull."},"force":{"type":"BOOLEAN","description":"Untuk 'push': paksa sinkronisasi penuh."}},"required":["direction"]}""",
+            ),
+        )
+    }
+    if (includeRemotionRender) {
+        add(
+            toolDecl(
+                "sandbox_render_remotion",
+                "Render komposisi Remotion (`npx remotion render`) di Daytona Cloud VM menjadi file video nyata (`.mp4`, `.webm`, atau `.gif`), salin ke `public/renders/` agar bisa diunduh lewat Live Preview, serta kirim video hasil render langsung ke chat Adam Studio untuk diputar di Media Player.",
+                """{"type":"OBJECT","properties":{"compositionId":{"type":"STRING","description":"ID <Composition> Remotion yang akan dirender (default 'MainVideo')."},"entryPoint":{"type":"STRING","description":"File entry registerRoot Remotion (default 'src/remotion/index.ts')."},"outputFileName":{"type":"STRING","description":"Nama file output di out/ dan public/renders/ (mis. 'reel.mp4')."},"codec":{"type":"STRING","enum":["h264","vp8","gif"],"description":"Codec render Remotion CLI: 'h264' (MP4, default), 'vp8' (WebM), atau 'gif'."},"props":{"type":"OBJECT","description":"Opsional: JSON inputProps override yang dikirim ke --props=... saat render."},"frameRange":{"type":"STRING","description":"Opsional: rentang frame 'start-end' (mis. '0-90')."},"port":{"type":"INTEGER","description":"Port Vite preview untuk menyusun URL unduhan langsung (default 5173)."}},"required":[]}""",
             ),
         )
     }

@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material3.HorizontalDivider
@@ -93,7 +94,12 @@ internal fun SidebarConversationRow(
         if (searchQuery.isBlank()) null else StudioFormatUtils.extractSearchSnippet(conv, searchQuery)
     }
     val isEmergent = remember(conv) { StudioFormatUtils.convIsEmergent(conv) }
-    val rowAccent = if (isEmergent) colors.emerald else colors.primary
+    val isReanimate = remember(conv) { StudioFormatUtils.convIsReanimate(conv) }
+    val rowAccent = when {
+        isEmergent -> colors.emerald
+        isReanimate -> colors.violet
+        else -> colors.primary
+    }
     val fileCount = conv.workspace?.files?.size ?: 0
 
     val interaction = remember { MutableInteractionSource() }
@@ -196,6 +202,7 @@ internal fun SidebarConversationRow(
                             Icon(
                                 imageVector = when {
                                     isEmergent -> Icons.Filled.RocketLaunch
+                                    isReanimate -> Icons.Filled.MovieCreation
                                     conv.githubProject != null -> Icons.Filled.Code
                                     else -> Icons.Filled.ChatBubbleOutline
                                 },
@@ -359,6 +366,22 @@ internal fun SidebarConversationRow(
                                         fontSize = 9.5.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = colors.emerald,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
+                                    )
+                                }
+                            } else if (isReanimate) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = colors.violet.copy(alpha = 0.14f),
+                                    border = BorderStroke(1.dp, colors.violet.copy(alpha = 0.30f)),
+                                ) {
+                                    Text(
+                                        text = "REM",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.violet,
                                         modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
                                     )
                                 }

@@ -677,6 +677,7 @@ private fun AdamStudioRootScreen(
                     onRunCommand = viewModel::runDaytonaCommand,
                     onDeployPreview = { port -> viewModel.deployDaytonaPreview(port) },
                     onDeployPreviewMode = { port, preferBundle -> viewModel.deployDaytonaPreview(port, preferBundle) },
+                    onRenderRemotionMp4 = { viewModel.renderRemotionVideo() },
                     onStopSandbox = viewModel::stopDaytonaSandbox,
                     onClearTerminal = viewModel::clearTerminal,
                     onFixWithAi = { errMsg, ctxTitle -> viewModel.fixErrorWithAi(errMsg, ctxTitle, wsConvId) },

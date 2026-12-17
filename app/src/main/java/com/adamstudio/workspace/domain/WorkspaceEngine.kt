@@ -549,6 +549,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
         initProjectTemplateImpl(ws, template, projectTitle, port, extraDependencies, overwrite, designArchetype, htmlLang)
 
     internal fun normalizeTemplateId(raw: String): String = when (raw.trim().lowercase()) {
+        "remotion", "remotion-video", "remotion-studio", "reanimate", "remotion-app" -> "remotion"
         "vite-vanilla-ts", "vite-ts", "vanilla-ts" -> "vite-vanilla-ts"
         "nextjs-app", "nextjs", "next", "next-app" -> "nextjs-app"
         "fullstack-vite-sqlite", "fullstack-sqlite", "sqlite-fullstack", "vite-express-sqlite" -> "fullstack-vite-sqlite"

@@ -84,6 +84,16 @@ internal object AgentSkillRouter {
             if (domains.isEmpty()) {
                 domains += if (asksDebug) AgentSkillDomain.SURGICAL_DEBUG else AgentSkillDomain.FRONTEND_MODULAR
             }
+        } else if (builderMode == BuilderMode.REANIMATE) {
+            if (!isPureQuestion) {
+                domains += AgentSkillDomain.UI_DESIGN
+                domains += AgentSkillDomain.FRONTEND_MODULAR
+            }
+            if (asksDebug && (allPaths.isNotEmpty() || workspace?.lastBuildError != null)) {
+                domains += AgentSkillDomain.SURGICAL_DEBUG
+            } else if (asksDebug && domains.isEmpty()) {
+                domains += AgentSkillDomain.SURGICAL_DEBUG
+            }
         } else {
             // CHAT mode: inject concise specialized guidance only when clearly relevant
             if (asksUi && !isPureQuestion) {
@@ -133,10 +143,13 @@ internal object AgentSkillRouter {
         ).joinToString("\n\n")
 
     private fun buildUiDesignSkill(builderMode: BuilderMode): String {
-        val chatArtifactNote = if (builderMode == BuilderMode.CHAT) {
-            "- MODE CHAT HTML ARTIFACT CANVAS: Bila diminta membuat UI/prototype di Mode Chat, bungkus solusi lengkap siap jalan dalam satu blok ```html (HTML + CSS + JS) dengan gaya visual khas domain (jangan selalu sama), custom popover dropdown, custom thin scrollbar, scroll-reveal berbasis `IntersectionObserver` atau CSS `view()` (menghormati `prefers-reduced-motion: reduce`), `touch-action: manipulation` + `-webkit-tap-highlight-color: transparent`, seluruh komponen memakai bespoke custom component ter-styling penuh (tanpa HTML mentah browser), warna Light/Dark harmonis dengan opsional gradien maksimal 2-warna halus (anti-norak), serta inline SVG tajam."
-        } else {
-            "- ADAPTIVE FREEHAND OWNERSHIP (BEBAS BERKREASI & ANTI-KAKU): Pemilik proyek memberi hak akses penuh (freehand) agar hasil build PERTAMA kali langsung menjadi website modern kekinian yang autentik—TIDAK kaku dan TIDAK pernah terasa seragam dengan proyek lain! Kamu bebas memilih kombinasi stack/library npm & pip terbaik APA SAJA dari jutaan paket ekosistem (`workspace_init_project(extraDependencies=...)` atau `sandbox_install_packages`) ATAU merancang komponen custom handmade sendiri + Web API modern (`@starting-style`, CSS Scroll-Driven Animations, View Transitions API, Popover API) bila itu membuat produk lebih ramping dan khas. Riset API library terbaru via `web_research` atau `npm view` sebelum memakai API baru. Kustomisasi total palet Light & Dark Mode (`--bg`, `--surface`, `--surface-elevated`, `--ink`, `--ink-muted`, `--accent`, `--accent-soft`, `--border`, `--ring`), pairing Google Fonts yang unik, serta pilih ikon set yang sesuai karakter brand (`lucide-react`, `@phosphor-icons/react`, `@tabler/icons-react`, `hugeicons-react`, atau SVG custom) lalu kunci keputusan kreatifnya di `designContract` pada `emergent_plan(action=\"set\")`."
+        val chatArtifactNote = when (builderMode) {
+            BuilderMode.CHAT ->
+                "- MODE CHAT HTML ARTIFACT CANVAS: Bila diminta membuat UI/prototype di Mode Chat, bungkus solusi lengkap siap jalan dalam satu blok ```html (HTML + CSS + JS) dengan gaya visual khas domain (jangan selalu sama), custom popover dropdown, custom thin scrollbar, scroll-reveal berbasis `IntersectionObserver` atau CSS `view()` (menghormati `prefers-reduced-motion: reduce`), `touch-action: manipulation` + `-webkit-tap-highlight-color: transparent`, seluruh komponen memakai bespoke custom component ter-styling penuh (tanpa HTML mentah browser), warna Light/Dark harmonis dengan opsional gradien maksimal 2-warna halus (anti-norak), serta inline SVG tajam."
+            BuilderMode.REANIMATE ->
+                "- MODE REANIMATE × REMOTION STUDIO (UNIFIED EMERGENT VM): Gunakan template proyek `workspace_init_project(template=\"remotion\")` di Daytona VM. Pisahkan adegan ke `src/remotion/scenes/*.tsx`, daftarkan komposisi di `src/remotion/Root.tsx` & `src/remotion/index.ts` (`registerRoot`), hubungkan ke `@remotion/player` di `src/App.tsx`, dan gunakan `sandbox_render_remotion` untuk merender MP4 nyata via `npx remotion render`."
+            BuilderMode.EMERGENT ->
+                "- ADAPTIVE FREEHAND OWNERSHIP (BEBAS BERKREASI & ANTI-KAKU): Pemilik proyek memberi hak akses penuh (freehand) agar hasil build PERTAMA kali langsung menjadi website modern kekinian yang autentik—TIDAK kaku dan TIDAK pernah terasa seragam dengan proyek lain! Kamu bebas memilih kombinasi stack/library npm & pip terbaik APA SAJA dari jutaan paket ekosistem (`workspace_init_project(extraDependencies=...)` atau `sandbox_install_packages`) ATAU merancang komponen custom handmade sendiri + Web API modern (`@starting-style`, CSS Scroll-Driven Animations, View Transitions API, Popover API) bila itu membuat produk lebih ramping dan khas. Riset API library terbaru via `web_research` atau `npm view` sebelum memakai API baru. Kustomisasi total palet Light & Dark Mode (`--bg`, `--surface`, `--surface-elevated`, `--ink`, `--ink-muted`, `--accent`, `--accent-soft`, `--border`, `--ring`), pairing Google Fonts yang unik, serta pilih ikon set yang sesuai karakter brand (`lucide-react`, `@phosphor-icons/react`, `@tabler/icons-react`, `hugeicons-react`, atau SVG custom) lalu kunci keputusan kreatifnya di `designContract` pada `emergent_plan(action=\"set\")`."
         }
         return listOf(
             "## SKILL: UI & DESIGN CRAFTSMANSHIP (THE SMARTEST WEB BUILDER — ADAPTIVE MODERN STANDARD)",

@@ -746,6 +746,382 @@ body {
         )
         callbacks.onUsage(TokenUsage(promptTokenCount = 410, candidatesTokenCount = 620, thoughtsTokenCount = 140, totalTokenCount = 1170))
         callbacks.onFinish(activeModel, "STOP")
+    } else if (builderMode == BuilderMode.REANIMATE) {
+        var ws = workspaceInitial ?: WorkspaceEngine.createEmptyWorkspace()
+        if (settings.includeThoughts && settings.thinkingLevel != ThinkingLevel.OFF) {
+            streamChunkedText(
+                "Merancang proyek Remotion 4 × Emergent Workspace untuk \"$shortTopic\" (9:16, 30fps, 180 frame). " +
+                    "Menyusun struktur modular `src/remotion/index.ts`, `Root.tsx`, `MainVideo.tsx`, scenes, serta `@remotion/player` di `src/App.tsx`.\n",
+                isThought = true,
+            )
+        }
+
+        suspend fun runRemotionDemoTool(
+            name: String,
+            argsSummary: String,
+            delayMs: Long,
+            block: suspend () -> String,
+        ) {
+            if (!coroutineContext.isActive) throw CancellationException()
+            val toolId = StudioFormatUtils.generateId()
+            val start = System.currentTimeMillis()
+            callbacks.onToolEvent(
+                ToolTraceItem(
+                    id = toolId,
+                    name = name,
+                    argsSummary = argsSummary,
+                    status = "running",
+                    startedAt = start,
+                ),
+            )
+            delay(delayMs)
+            val resultSummary = block()
+            callbacks.onToolEvent(
+                ToolTraceItem(
+                    id = toolId,
+                    name = name,
+                    argsSummary = argsSummary,
+                    status = "done",
+                    resultSummary = resultSummary,
+                    startedAt = start,
+                    durationMs = System.currentTimeMillis() - start,
+                ),
+            )
+        }
+
+        val projectTitle = shortTopic.replaceFirstChar { it.uppercase() }.take(36)
+        var plan = EmergentPlan(
+            title = "Remotion: $projectTitle",
+            summary = "Komposisi video Remotion 4 modular dengan @remotion/player & siap render MP4.",
+            stack = listOf("Remotion 4", "@remotion/player", "@remotion/transitions", "React 18", "Tailwind v4"),
+            filesContract = listOf(
+                "package.json",
+                "remotion.config.ts",
+                "src/remotion/index.ts",
+                "src/remotion/Root.tsx",
+                "src/remotion/MainVideo.tsx",
+                "src/remotion/scenes/HookScene.tsx",
+                "src/App.tsx",
+            ),
+            tasks = listOf(
+                EmergentPlanTask("task-1", "Init proyek Remotion 4 (`template=remotion`)", "in_progress"),
+                EmergentPlanTask("task-2", "Susun Hook, Showcase & CTA Scenes", "pending"),
+                EmergentPlanTask("task-3", "Verifikasi TypeScript & preview player", "pending"),
+            ),
+            status = "building",
+        )
+        callbacks.onPlan(plan)
+        ws = WorkspaceEngine.updateWorkspacePlan(ws, plan)
+        callbacks.onWorkspaceChanged(ws)
+
+        runRemotionDemoTool("workspace_init_project", "remotion", 260L) {
+            val (nextWs, added) = WorkspaceEngine.initProjectTemplate(
+                ws = ws,
+                template = "remotion",
+                projectTitle = projectTitle,
+                overwrite = ws.files.isEmpty(),
+            )
+            ws = nextWs
+            callbacks.onWorkspaceChanged(ws)
+            "Scaffolded remotion (${added.size} file + @remotion/cli + @remotion/player)"
+        }
+
+        plan = plan.copy(
+            tasks = plan.tasks.map {
+                when (it.id) {
+                    "task-1" -> it.copy(status = "completed", detail = "Remotion v4 siap")
+                    "task-2" -> it.copy(status = "completed", detail = "Hook/Showcase/CTA modular")
+                    "task-3" -> it.copy(status = "in_progress")
+                    else -> it
+                }
+            },
+            status = "verifying",
+            updatedAt = System.currentTimeMillis(),
+        )
+        callbacks.onPlan(plan)
+        ws = WorkspaceEngine.updateWorkspacePlan(ws, plan)
+        callbacks.onWorkspaceChanged(ws)
+
+        runRemotionDemoTool("workspace_verify_project", "all", 220L) {
+            val (ok, _) = WorkspaceToolHelpers.verifyWorkspaceProject(ws.files)
+            plan = plan.copy(
+                tasks = plan.tasks.map { it.copy(status = "completed") },
+                status = if (ok) "ready" else "verifying",
+                updatedAt = System.currentTimeMillis(),
+            )
+            callbacks.onPlan(plan)
+            ws = WorkspaceEngine.updateWorkspacePlan(ws, plan)
+            callbacks.onWorkspaceChanged(ws)
+            "Verifikasi workspace Remotion selesai (${ws.files.size} file)"
+        }
+
+        callbacks.onRoundCommitted(
+            roundIndex = 0,
+            roundText = "Membangun proyek Remotion 4 ($projectTitle) di Emergent Workspace.",
+            isIntermediate = true,
+            reason = "demo_remotion_build",
+        )
+        callbacks.onRoundStarted(1)
+
+        val safeTopicHtml = shortTopic
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\"", "&quot;")
+        val safeTopicJs = org.json.JSONObject.quote(shortTopic)
+        val demoReanimateReply = buildString {
+            append("### Remotion 4 × Emergent Studio (Demo Mode)\n\n")
+            append("Proyek multi-file **Remotion 4** untuk **$safeTopicHtml** sudah dibuat di **Emergent Workspace** (`src/remotion/index.ts`, `Root.tsx`, `MainVideo.tsx`, `scenes/*`, dan `@remotion/player` di `src/App.tsx`).\n\n")
+            append("- Buka **IDE / Workspace** untuk melihat seluruh struktur repo Remotion dan menjalankan **Run in Daytona** / **Render MP4** (`npx remotion render`) saat API key Gemini & Daytona terpasang.\n")
+            append("- Di bawah ini juga tersedia **Preview Instan Offline** untuk mengecek storyboard 9:16 secara cepat:\n\n")
+            append(
+                """```reanimate
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #09090d; color: #f8fafc; font-family: -apple-system, BlinkMacSystemFont, "Inter", sans-serif; }
+  .root { display: flex; flex-direction: column; width: 100%; height: 100%; background: radial-gradient(circle at 50% 20%, rgba(139,92,246,.16), transparent 60%), #09090d; }
+  .hud { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 8px 10px; background: #12121a; border-bottom: 1px solid rgba(255,255,255,.1); overflow-x: auto; flex-shrink: 0; }
+  .grp { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
+  .pill { border: 1px solid rgba(255,255,255,.12); background: transparent; color: #94a3b8; border-radius: 999px; padding: 5px 9px; font-size: 11px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+  .pill.active { background: rgba(139,92,246,.18); border-color: rgba(139,92,246,.7); color: #c4b5fd; }
+  .stage { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 10px; position: relative; background-image: radial-gradient(rgba(148,163,184,.14) 1px, transparent 1px); background-size: 18px 18px; }
+  .frame { position: relative; overflow: hidden; border-radius: 18px; background: #07070c; box-shadow: 0 20px 50px rgba(0,0,0,.5), 0 0 0 1px rgba(255,255,255,.14); }
+  canvas { width: 100%; height: 100%; display: block; }
+  .sz { position: absolute; inset: 0; pointer-events: none; display: none; }
+  .sz.on { display: block; }
+  .sz-r { position: absolute; right: 10px; bottom: 84px; display: flex; flex-direction: column; gap: 10px; opacity: .78; }
+  .sz-b { width: 28px; height: 28px; border-radius: 999px; border: 1px solid rgba(255,255,255,.28); background: rgba(15,23,42,.55); display: grid; place-items: center; font-size: 12px; color: #fff; }
+  .sz-cap { position: absolute; left: 10px; right: 52px; bottom: 12px; padding: 8px; border-radius: 10px; border: 1px dashed rgba(244,63,94,.6); background: rgba(0,0,0,.32); color: rgba(255,255,255,.85); font-size: 10px; }
+  .bar { background: #12121a; border-top: 1px solid rgba(255,255,255,.1); padding: 8px 10px 10px; display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; }
+  .scenes { display: flex; gap: 5px; overflow-x: auto; }
+  .sc { border: 1px solid rgba(255,255,255,.12); background: rgba(139,92,246,.08); color: #e2e8f0; border-radius: 8px; padding: 3px 8px; font-size: 10px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+  .sc.active { background: #8b5cf6; border-color: #8b5cf6; color: #fff; }
+  .ctrl { display: flex; align-items: center; gap: 8px; }
+  .play { width: 34px; height: 34px; border-radius: 999px; border: 0; background: #8b5cf6; color: #fff; font-weight: 700; cursor: pointer; flex-shrink: 0; }
+  .mini { height: 30px; padding: 0 8px; border-radius: 8px; border: 1px solid rgba(255,255,255,.12); background: transparent; color: #f8fafc; font-size: 11px; font-weight: 600; cursor: pointer; flex-shrink: 0; }
+  .mini.active { background: rgba(139,92,246,.18); border-color: #8b5cf6; color: #c4b5fd; }
+  input[type=range] { flex: 1; min-width: 60px; accent-color: #8b5cf6; }
+  .read { font-family: monospace; font-size: 10.5px; color: #94a3b8; white-space: nowrap; }
+</style>
+</head>
+<body>
+<div class="root">
+  <div class="hud">
+    <div class="grp">
+      <span class="pill active">Remotion Demo</span>
+      <button class="pill active" data-r="9:16">9:16</button>
+      <button class="pill" data-r="16:9">16:9</button>
+      <button class="pill" data-r="1:1">1:1</button>
+      <button class="pill" data-r="4:5">4:5</button>
+    </div>
+    <button class="pill" id="btnSz">Safe Zone</button>
+  </div>
+  <div class="stage" id="stage">
+    <div class="frame" id="frameBox">
+      <canvas id="cv"></canvas>
+      <div class="sz" id="szOverlay">
+        <div class="sz-r"><div class="sz-b">&#9829;</div><div class="sz-b">&#9993;</div><div class="sz-b">&#8618;</div></div>
+        <div class="sz-cap">TikTok / Reels Safe-Zone Overlay</div>
+      </div>
+    </div>
+  </div>
+  <div class="bar">
+    <div class="scenes" id="sceneBtns"></div>
+    <div class="ctrl">
+      <button class="play" id="btnPlay">&#10074;&#10074;</button>
+      <input type="range" id="scrub" min="0" max="179" value="0" />
+      <span class="read" id="read">F 000/180</span>
+      <button class="mini" id="btnSpd">1x</button>
+      <button class="mini active" id="btnLoop">Loop</button>
+    </div>
+  </div>
+</div>
+<script>
+(function(){
+  var TOPIC = $safeTopicJs;
+  var cv = document.getElementById('cv');
+  var ctx = cv.getContext('2d');
+  var stage = document.getElementById('stage');
+  var frameBox = document.getElementById('frameBox');
+  var scrub = document.getElementById('scrub');
+  var read = document.getElementById('read');
+  var btnPlay = document.getElementById('btnPlay');
+  var btnSpd = document.getElementById('btnSpd');
+  var btnLoop = document.getElementById('btnLoop');
+  var btnSz = document.getElementById('btnSz');
+  var szOverlay = document.getElementById('szOverlay');
+  var sceneBtns = document.getElementById('sceneBtns');
+
+  var RATIOS = { '9:16':[720,1280], '16:9':[1280,720], '1:1':[960,960], '4:5':[864,1080] };
+  var SCENES = [ { name:'Hook', from:0 }, { name:'Showcase', from:55 }, { name:'CTA', from:125 } ];
+  var st = { frame:0, total:180, fps:30, playing:true, loop:true, speed:1, ratio:'9:16' };
+
+  function clamp(v,a,b){ return Math.max(a, Math.min(b, v)); }
+  function easeOutBack(t){ var c1=1.70158, c3=c1+1; return 1 + c3*Math.pow(t-1,3) + c1*Math.pow(t-1,2); }
+  function prog(f, s, d){ return clamp((f - s) / d, 0, 1); }
+
+  function layout(){
+    var r = stage.getBoundingClientRect();
+    var dim = RATIOS[st.ratio] || RATIOS['9:16'];
+    var sc = Math.min(Math.max(120, r.width-18)/dim[0], Math.max(160, r.height-18)/dim[1]);
+    frameBox.style.width = Math.round(dim[0]*sc) + 'px';
+    frameBox.style.height = Math.round(dim[1]*sc) + 'px';
+    cv.width = dim[0]; cv.height = dim[1];
+  }
+
+  function roundRect(x,y,w,h,r){
+    ctx.beginPath();
+    ctx.moveTo(x+r,y); ctx.arcTo(x+w,y,x+w,y+h,r); ctx.arcTo(x+w,y+h,x,y+h,r);
+    ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r); ctx.closePath();
+  }
+
+  function render(f){
+    var W = cv.width, H = cv.height;
+    var g = ctx.createRadialGradient(W*0.5, H*0.25, 20, W*0.5, H*0.35, Math.max(W,H)*0.75);
+    g.addColorStop(0, '#2e1065');
+    g.addColorStop(0.55, '#0f0a1e');
+    g.addColorStop(1, '#06060b');
+    ctx.fillStyle = g; ctx.fillRect(0,0,W,H);
+
+    ctx.strokeStyle = 'rgba(167,139,250,0.08)';
+    ctx.lineWidth = 1;
+    var step = Math.round(W/10);
+    for (var x=0; x<W; x+=step){ ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,H); ctx.stroke(); }
+    for (var y=0; y<H; y+=step){ ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(W,y); ctx.stroke(); }
+
+    var cx = W/2, cy = H/2;
+    if (f < 55) {
+      var p1 = easeOutBack(prog(f, 0, 18));
+      var p2 = easeOutBack(prog(f, 10, 18));
+      ctx.save();
+      ctx.globalAlpha = prog(f, 0, 10);
+      ctx.fillStyle = 'rgba(139,92,246,0.22)';
+      roundRect(cx - 140, cy - 170 - (1-p1)*30, 280, 44, 22); ctx.fill();
+      ctx.fillStyle = '#c4b5fd'; ctx.font = '700 ' + Math.round(W*0.032) + 'px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('REMOTION STUDIO 4', cx, cy - 141 - (1-p1)*30);
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '800 ' + Math.round(W*0.088) + 'px sans-serif';
+      ctx.fillText('MOTION', cx, cy - 30 + (1-p1)*45);
+      ctx.fillStyle = '#a78bfa';
+      ctx.fillText('IN SECONDS', cx, cy + 56 + (1-p2)*45);
+
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '500 ' + Math.round(W*0.036) + 'px sans-serif';
+      ctx.fillText(TOPIC.slice(0, 34), cx, cy + 128);
+      ctx.restore();
+    } else if (f < 125) {
+      var lf = f - 55;
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = '800 ' + Math.round(W*0.062) + 'px sans-serif';
+      ctx.fillText('Modular Remotion Scenes', cx, H*0.24);
+      var cards = [
+        ['Spring Physics', 'src/remotion/scenes/HookScene.tsx', '#8b5cf6'],
+        ['Transitions Series', 'fade + slide @remotion/transitions', '#10b981'],
+        ['Real MP4 CLI Render', 'npx remotion render MainVideo', '#38bdf8']
+      ];
+      cards.forEach(function(c, i){
+        var p = easeOutBack(prog(lf, i*9, 18));
+        var cw = Math.min(W*0.82, 560), ch = 104;
+        var bx = cx - cw/2, by = H*0.34 + i*124 + (1-p)*40;
+        ctx.save(); ctx.globalAlpha = prog(lf, i*9, 12);
+        ctx.fillStyle = 'rgba(24,24,36,0.92)';
+        roundRect(bx, by, cw, ch, 22); ctx.fill();
+        ctx.strokeStyle = c[2]; ctx.lineWidth = 2; roundRect(bx, by, cw, ch, 22); ctx.stroke();
+        ctx.fillStyle = c[2]; roundRect(bx+18, by+28, 12, 48, 6); ctx.fill();
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#ffffff'; ctx.font = '700 26px sans-serif'; ctx.fillText(c[0], bx+48, by+48);
+        ctx.fillStyle = '#94a3b8'; ctx.font = '500 18px sans-serif'; ctx.fillText(c[1], bx+48, by+80);
+        ctx.restore();
+      });
+    } else {
+      var lf3 = f - 125;
+      var p3 = easeOutBack(prog(lf3, 0, 20));
+      var pct = Math.round(prog(lf3, 4, 30) * 60);
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#a78bfa'; ctx.font = '800 ' + Math.round(W*0.16) + 'px sans-serif';
+      ctx.fillText(pct + ' FPS', cx, cy - 20 + (1-p3)*30);
+      ctx.fillStyle = '#f8fafc'; ctx.font = '700 ' + Math.round(W*0.052) + 'px sans-serif';
+      ctx.fillText('Siap Render MP4 di Daytona VM', cx, cy + 56);
+      var bw = 320, bh = 64;
+      ctx.fillStyle = '#8b5cf6';
+      roundRect(cx - bw/2, cy + 100, bw, bh, 32); ctx.fill();
+      ctx.fillStyle = '#ffffff'; ctx.font = '700 24px sans-serif';
+      ctx.fillText('Buka IDE & Render MP4', cx, cy + 140);
+    }
+
+    ctx.fillStyle = 'rgba(255,255,255,0.16)';
+    ctx.fillRect(28, H - 22, W - 56, 5);
+    ctx.fillStyle = '#8b5cf6';
+    ctx.fillRect(28, H - 22, (W - 56) * (f / Math.max(1, st.total - 1)), 5);
+  }
+
+  function sync(){
+    scrub.value = String(Math.floor(st.frame));
+    var fs = String(Math.floor(st.frame)).padStart(3, '0');
+    read.textContent = 'F ' + fs + '/180 (' + (st.frame/st.fps).toFixed(1) + 's)';
+    btnPlay.innerHTML = st.playing ? '&#10074;&#10074;' : '&#9654;';
+    var chips = sceneBtns.querySelectorAll('.sc');
+    var act = 0; SCENES.forEach(function(s,i){ if (st.frame >= s.from) act = i; });
+    chips.forEach(function(ch,i){ ch.classList.toggle('active', i===act); });
+  }
+
+  SCENES.forEach(function(s){
+    var b = document.createElement('button'); b.className='sc'; b.textContent = s.name + ' ('+s.from+'f)';
+    b.onclick = function(){ st.frame = s.from; sync(); render(st.frame); };
+    sceneBtns.appendChild(b);
+  });
+  document.querySelectorAll('[data-r]').forEach(function(b){
+    b.onclick = function(){
+      st.ratio = b.getAttribute('data-r');
+      document.querySelectorAll('[data-r]').forEach(function(x){ x.classList.toggle('active', x===b); });
+      layout(); render(st.frame);
+    };
+  });
+  btnSz.onclick = function(){ var on = szOverlay.classList.toggle('on'); btnSz.classList.toggle('active', on); };
+  btnPlay.onclick = function(){ st.playing = !st.playing; sync(); };
+  btnLoop.onclick = function(){ st.loop = !st.loop; btnLoop.classList.toggle('active', st.loop); };
+  var spds = [1, 1.5, 2, 0.5], si = 0;
+  btnSpd.onclick = function(){ si = (si+1)%spds.length; st.speed = spds[si]; btnSpd.textContent = st.speed+'x'; };
+  scrub.oninput = function(){ st.playing = false; st.frame = Number(scrub.value)||0; sync(); render(st.frame); };
+
+  layout(); sync(); render(0);
+  window.addEventListener('resize', function(){ layout(); render(st.frame); });
+  var last = performance.now();
+  function loop(now){
+    var dt = Math.min(0.1, (now - last)/1000); last = now;
+    if (st.playing){
+      var nx = st.frame + dt * st.fps * st.speed;
+      if (nx >= st.total) { if (st.loop) st.frame = nx % st.total; else { st.frame = st.total-1; st.playing = false; } }
+      else st.frame = nx;
+      sync(); render(st.frame);
+    }
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
+```"""
+            )
+        }
+        streamChunkedText(demoReanimateReply, isThought = false)
+        callbacks.onRoundCommitted(
+            roundIndex = 1,
+            roundText = demoReanimateReply,
+            isIntermediate = false,
+            reason = null,
+        )
+        callbacks.onUsage(TokenUsage(promptTokenCount = 340, candidatesTokenCount = 580, thoughtsTokenCount = 120, totalTokenCount = 1040))
+        callbacks.onFinish(activeModel, "STOP")
     } else {
         if (settings.includeThoughts && settings.thinkingLevel != ThinkingLevel.OFF) {
             streamChunkedText(

@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -97,6 +98,8 @@ internal fun WorkspacePreviewControlsBar(
     onTogglePreferBundle: (Boolean) -> Unit = {},
     onDeployPreview: (Int) -> Unit,
     onDeployPreviewWithMode: (Int, Boolean) -> Unit = { port, _ -> onDeployPreview(port) },
+    isRemotionProject: Boolean = false,
+    onRenderRemotionMp4: () -> Unit = {},
     onSelectViewport: (IdeViewport) -> Unit,
     inspectorEnabled: Boolean = false,
     onToggleInspector: () -> Unit = {},
@@ -228,6 +231,39 @@ internal fun WorkspacePreviewControlsBar(
                         fontWeight = FontWeight.SemiBold,
                         color = colors.primary,
                     )
+                }
+            }
+
+            if (isRemotionProject) {
+                StudioInteractiveSurface(
+                    onClick = onRenderRemotionMp4,
+                    enabled = !daytonaBusy && workspace.files.isNotEmpty(),
+                    shape = RoundedCornerShape(9.dp),
+                    color = colors.violet.copy(alpha = 0.16f),
+                    borderColor = colors.violet.copy(alpha = 0.5f),
+                    pressedScale = 0.94f,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("workspace_render_remotion_mp4_button"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            Icons.Filled.MovieCreation,
+                            contentDescription = "Render Video MP4 dengan Remotion CLI",
+                            modifier = Modifier.size(13.dp),
+                            tint = colors.violet,
+                        )
+                        Text(
+                            text = "Render MP4",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.violet,
+                        )
+                    }
                 }
             }
         }

@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -59,7 +60,11 @@ internal fun ComposerModeSelectorDialog(
     onSelectMode: (BuilderMode) -> Unit,
 ) {
     val colors = LocalStudioColors.current
-    val accent = if (currentMode == BuilderMode.EMERGENT) colors.emerald else colors.primary
+    val accent = when (currentMode) {
+        BuilderMode.EMERGENT -> colors.emerald
+        BuilderMode.REANIMATE -> colors.violet
+        BuilderMode.CHAT -> colors.primary
+    }
     val enterAnim = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
         enterAnim.animateTo(
@@ -159,6 +164,16 @@ internal fun ComposerModeSelectorDialog(
                                 accent = colors.emerald,
                                 selected = currentMode == BuilderMode.EMERGENT,
                                 onClick = { onSelectMode(BuilderMode.EMERGENT) },
+                            )
+
+                            ComposerOptionCard(
+                                icon = Icons.Filled.MovieCreation,
+                                title = "Reanimate",
+                                badge = "Remotion Video",
+                                description = "Buat & edit video animasi TikTok, Reels, & kinetic motion berbasis Remotion TSX.",
+                                accent = colors.violet,
+                                selected = currentMode == BuilderMode.REANIMATE,
+                                onClick = { onSelectMode(BuilderMode.REANIMATE) },
                             )
                         }
                     }

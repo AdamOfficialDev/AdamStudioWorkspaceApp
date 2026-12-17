@@ -362,16 +362,17 @@ class StudioRepository(
             null
         }
         val resolvedMime = mimeType.ifBlank { "image/png" }
+        val resolvedKind = if (resolvedMime.startsWith("video/", ignoreCase = true)) "video" else "image"
         return Attachment(
             id = id,
-            kind = "image",
+            kind = resolvedKind,
             name = fileName,
             mimeType = resolvedMime,
             size = bytes.size.toLong(),
             data = if (savedPath == null && bytes.size <= 900_000) cleanB64 else null,
             previewUri = savedPath,
-            tokenCount = 258,
-            tokenExact = true,
+            tokenCount = if (resolvedKind == "video") null else 258,
+            tokenExact = resolvedKind != "video",
             badgeLabel = badgeLabel,
             viewport = viewport,
             comparisonGroup = comparisonGroup,
@@ -665,6 +666,7 @@ class StudioRepository(
                 "audio/mp4", "audio/m4a" -> "m4a"
                 "audio/mpeg" -> "mp3"
                 "video/mp4" -> "mp4"
+                "video/webm" -> "webm"
                 else -> "bin"
             }
         }

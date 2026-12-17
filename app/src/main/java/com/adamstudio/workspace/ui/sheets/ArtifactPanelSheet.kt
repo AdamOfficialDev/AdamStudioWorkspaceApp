@@ -107,7 +107,7 @@ fun ArtifactPanelSheet(
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
     val isPreviewable = remember(artifact.kind) {
-        artifact.kind in setOf("html", "svg", "markdown", "mermaid")
+        artifact.kind in setOf("reanimate", "html", "svg", "markdown", "mermaid")
     }
 
     var selectedTab by remember(artifact.id) { mutableIntStateOf(if (isPreviewable) 0 else 1) }

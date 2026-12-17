@@ -127,11 +127,16 @@ class GeminiEngine(
             return@withContext
         }
 
-        val isEmergent = builderMode == BuilderMode.EMERGENT
+        val isReanimate = builderMode == BuilderMode.REANIMATE
+        val isEmergent = builderMode.usesEmergentHarness
         val daytonaActive = !settings.daytonaApiKey.isBlank()
         if (isEmergent && !daytonaActive) {
             callbacks.onError(
-                "Mode Emergent E1 berjalan eksklusif di Daytona Cloud VM. Isi DAYTONA_API_KEY di Settings > Koneksi terlebih dahulu.",
+                if (isReanimate) {
+                    "Mode Reanimate (Remotion Studio) menggunakan Emergent VM. Isi DAYTONA_API_KEY di Settings > Koneksi terlebih dahulu."
+                } else {
+                    "Mode Emergent E1 berjalan eksklusif di Daytona Cloud VM. Isi DAYTONA_API_KEY di Settings > Koneksi terlebih dahulu."
+                },
                 false,
             )
             return@withContext
@@ -348,6 +353,7 @@ class GeminiEngine(
                 isPureBackendTask = isPureBackendTask,
                 latestUserPrompt = latestUserPrompt,
                 extraPromptHint = extraPromptHint,
+                isReanimate = isReanimate,
             )
         val initialDeclarations = computeActiveDeclarations()
 
@@ -386,6 +392,7 @@ class GeminiEngine(
         val sysPrompt = listOfNotNull(
             GeminiSystemPrompts.buildUniversalMasterSkill(includeUiCraft = includeUiPrompts),
             if (isEmergent) GeminiSystemPrompts.buildEmergentAgentSkill(includeUiDesignWorkflow = includeUiPrompts && !isPureQuestionOnlyTurn) else null,
+            if (isReanimate) GeminiSystemPrompts.buildReanimateSkill() else null,
             skillRouting.systemSection.ifBlank { null },
             projectMemorySection.ifBlank { null },
             activePlanHint.ifBlank { null },

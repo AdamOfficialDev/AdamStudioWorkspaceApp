@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material.icons.filled.Search
@@ -286,6 +287,14 @@ fun CommandPaletteDialog(
             Icons.Filled.RocketLaunch,
         ) {
             onToggleBuilderMode(if (builderMode == BuilderMode.EMERGENT) BuilderMode.CHAT else BuilderMode.EMERGENT)
+            onDismiss()
+        },
+        CmdAction(
+            "mode_reanimate",
+            if (builderMode == BuilderMode.REANIMATE) "Ganti ke Chat Mode (Keluar Reanimate)" else "Buka Reanimate Mode (Remotion Video)",
+            Icons.Filled.MovieCreation,
+        ) {
+            onToggleBuilderMode(if (builderMode == BuilderMode.REANIMATE) BuilderMode.CHAT else BuilderMode.REANIMATE)
             onDismiss()
         },
         CmdAction("model", "Pilih Model Gemini", Icons.Filled.AutoAwesome) { onOpenDialog(StudioDialog.ModelSelector) },

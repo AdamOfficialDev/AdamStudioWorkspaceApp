@@ -66,6 +66,7 @@ import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.RocketLaunch
@@ -208,7 +209,8 @@ fun StudioHeader(
             val isStreamActiveForHeader = streamState.isStreaming &&
                 (activeConversation == null || streamState.conversationId == activeConversation.id)
             // Smart auto-shrink rules so right telemetry & actions never clip the session capsule
-            val showIdeBadgeInsideCapsule = activeConversation?.builderMode == BuilderMode.EMERGENT &&
+            val headerBuilderMode = activeConversation?.builderMode
+            val showIdeBadgeInsideCapsule = (headerBuilderMode == BuilderMode.EMERGENT || headerBuilderMode == BuilderMode.REANIMATE) &&
                 (!isTight || (workspaceFilesCount == 0 && !isStreamActiveForHeader))
             val showContextNumber = !isTight || (!isStreamActiveForHeader && workspaceFilesCount == 0 && artifactsCount == 0)
             val showStreamTps = !isTight && workspaceFilesCount == 0 && artifactsCount == 0
@@ -243,10 +245,12 @@ fun StudioHeader(
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     val isEmergent = activeConversation?.builderMode == BuilderMode.EMERGENT
+                    val isReanimate = activeConversation?.builderMode == BuilderMode.REANIMATE
                     val isPinned = activeConversation?.pinned == true
                     val capsuleAccent = when {
                         isPinned -> colors.amber
                         isEmergent -> colors.emerald
+                        isReanimate -> colors.violet
                         else -> colors.primary
                     }
                     val capsuleInteraction = remember { MutableInteractionSource() }
@@ -269,6 +273,7 @@ fun StudioHeader(
                             showSessionMenu -> capsuleAccent.copy(alpha = 0.72f)
                             isStreamActiveForHeader -> capsuleAccent.copy(alpha = 0.45f)
                             isEmergent -> colors.emerald.copy(alpha = 0.34f)
+                            isReanimate -> colors.violet.copy(alpha = 0.36f)
                             else -> colors.border
                         },
                         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
@@ -278,6 +283,7 @@ fun StudioHeader(
                         targetValue = when {
                             showSessionMenu -> lerp(colors.card, capsuleAccent, 0.12f)
                             isEmergent -> lerp(colors.card, colors.emerald, 0.06f)
+                            isReanimate -> lerp(colors.card, colors.violet, 0.07f)
                             else -> colors.card
                         },
                         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
@@ -322,6 +328,7 @@ fun StudioHeader(
                                     imageVector = when {
                                         isPinned -> Icons.Filled.PushPin
                                         isEmergent -> Icons.Filled.RocketLaunch
+                                        isReanimate -> Icons.Filled.MovieCreation
                                         else -> Icons.Filled.AutoAwesome
                                     },
                                     contentDescription = null,
@@ -365,17 +372,19 @@ fun StudioHeader(
                                 }
                             }
                             if (showIdeBadgeInsideCapsule) {
+                                val modeTagColor = if (isReanimate) colors.violet else colors.emerald
+                                val modeTagText = if (isReanimate) "REM" else "E1"
                                 Surface(
                                     shape = RoundedCornerShape(50),
-                                    color = colors.emerald.copy(alpha = 0.15f),
-                                    border = BorderStroke(1.dp, colors.emerald.copy(alpha = 0.36f)),
+                                    color = modeTagColor.copy(alpha = 0.15f),
+                                    border = BorderStroke(1.dp, modeTagColor.copy(alpha = 0.36f)),
                                 ) {
                                     Text(
-                                        text = "E1",
+                                        text = modeTagText,
                                         style = MaterialTheme.typography.labelSmall,
                                         fontSize = 9.5.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = colors.emerald,
+                                        color = modeTagColor,
                                         fontFamily = JetBrainsMonoFontFamily,
                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
                                     )
@@ -588,7 +597,11 @@ fun StudioHeader(
             (activeConversation == null || streamState.conversationId == activeConversation.id)
         if (showBottomShimmer) {
             HeaderStreamingShimmerBar(
-                accent = if (activeConversation?.builderMode == BuilderMode.EMERGENT) colors.emerald else colors.primary,
+                accent = when (activeConversation?.builderMode) {
+                    BuilderMode.EMERGENT -> colors.emerald
+                    BuilderMode.REANIMATE -> colors.violet
+                    else -> colors.primary
+                },
                 trackColor = colors.border.copy(alpha = 0.45f),
             )
         } else if (activeConversation != null) {
@@ -695,7 +708,11 @@ fun StudioHeader(
     }
 
     if (showRenameDialog && activeConversation != null) {
-        val accent = if (activeConversation.builderMode == BuilderMode.EMERGENT) colors.emerald else colors.primary
+        val accent = when (activeConversation.builderMode) {
+            BuilderMode.EMERGENT -> colors.emerald
+            BuilderMode.REANIMATE -> colors.violet
+            BuilderMode.CHAT -> colors.primary
+        }
         StudioAnimatedDialogShell(
             onDismiss = { showRenameDialog = false },
             maxWidth = 440.dp,
@@ -706,7 +723,11 @@ fun StudioHeader(
                 icon = Icons.Filled.Edit,
                 title = "Ubah Judul Sesi",
                 subtitle = "Berikan nama ringkas agar sesi mudah dikenali di header & sidebar.",
-                badgeText = if (activeConversation.builderMode == BuilderMode.EMERGENT) "E1" else "CHAT",
+                badgeText = when (activeConversation.builderMode) {
+                    BuilderMode.EMERGENT -> "E1"
+                    BuilderMode.REANIMATE -> "REM"
+                    BuilderMode.CHAT -> "CHAT"
+                },
                 accent = accent,
                 onDismiss = { showRenameDialog = false },
             )

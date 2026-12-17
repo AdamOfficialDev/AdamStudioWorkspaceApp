@@ -1601,6 +1601,34 @@ $finalizeStage
 """.trimIndent()
             }
 
+            "remotion" -> {
+                val remotionFiles = com.adamstudio.workspace.domain.remotionTemplateFilesMap(
+                    projectTitle = title,
+                    port = safePort,
+                    designArchetype = preset.id,
+                    htmlLang = safeLang,
+                    extraDependencies = safeExtraDeps,
+                )
+                val writeRemotionSnippet = buildString {
+                    remotionFiles.forEach { (relPath, content) ->
+                        val parentDir = relPath.substringBeforeLast('/', "")
+                        if (parentDir.isNotBlank()) {
+                            appendLine("mkdir -p \"$parentDir\"")
+                        }
+                        val b64 = toB64(content)
+                        appendLine("printf '%s' '$b64' | base64 -d > \"$relPath\"")
+                    }
+                }.trimEnd()
+                """
+$commonHeader
+mkdir -p "${'$'}STAGE_DIR"
+cd "${'$'}STAGE_DIR"
+$writeRemotionSnippet
+$npmInstallSnippet
+$finalizeStage
+""".trimIndent()
+            }
+
             else -> """
 $commonHeader
 npx --yes create-vite@6 "${'$'}STAGE_NAME" --template react-ts </dev/null

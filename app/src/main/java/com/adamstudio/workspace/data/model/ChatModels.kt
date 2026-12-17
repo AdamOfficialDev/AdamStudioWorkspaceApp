@@ -34,6 +34,12 @@ enum class BuilderMode(val id: String) {
 
     @SerialName("emergent")
     EMERGENT("emergent"),
+
+    @SerialName("reanimate")
+    REANIMATE("reanimate");
+
+    val usesEmergentHarness: Boolean
+        get() = this == EMERGENT || this == REANIMATE
 }
 
 @Serializable

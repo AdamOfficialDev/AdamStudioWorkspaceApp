@@ -75,6 +75,7 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Public
@@ -212,12 +213,17 @@ fun ChatComposer(
     }
 
     // Animated focus & mode border/glow micro-interactions
-    val targetAccent = if (builderMode == BuilderMode.EMERGENT) colors.emerald else colors.primary
+    val targetAccent = when (builderMode) {
+        BuilderMode.EMERGENT -> colors.emerald
+        BuilderMode.REANIMATE -> colors.violet
+        BuilderMode.CHAT -> colors.primary
+    }
     val borderColor by animateColorAsState(
         targetValue = when {
             isRecordingAudio -> colors.destructive.copy(alpha = 0.75f)
             isFocused -> targetAccent.copy(alpha = 0.65f)
             builderMode == BuilderMode.EMERGENT -> colors.emerald.copy(alpha = 0.42f)
+            builderMode == BuilderMode.REANIMATE -> colors.violet.copy(alpha = 0.45f)
             else -> colors.border
         },
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
@@ -320,7 +326,7 @@ fun ChatComposer(
             ) {
                 // Subtle top focus accent hairline
                 AnimatedVisibility(
-                    visible = isFocused || builderMode == BuilderMode.EMERGENT,
+                    visible = isFocused || builderMode.usesEmergentHarness,
                     enter = fadeIn(tween(200)),
                     exit = fadeOut(tween(200)),
                 ) {
@@ -618,6 +624,7 @@ fun ChatComposer(
                                     text = when {
                                         isStreaming -> "Kirim arahan tambahan ke agen (live steering)…"
                                         builderMode == BuilderMode.EMERGENT -> "Jelaskan aplikasi yang ingin dibangun Emergent E1…"
+                                        builderMode == BuilderMode.REANIMATE -> "Deskripsikan video animasi TikTok/Reels atau Remotion…"
                                         else -> "Tanya $modelId…"
                                     },
                                     style = MaterialTheme.typography.bodyLarge,
@@ -792,17 +799,17 @@ fun ChatComposer(
 
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = if (builderMode == BuilderMode.EMERGENT) {
-                                    colors.emerald.copy(alpha = 0.14f)
-                                } else {
-                                    colors.secondary.copy(alpha = 0.85f)
+                                color = when (builderMode) {
+                                    BuilderMode.EMERGENT -> colors.emerald.copy(alpha = 0.14f)
+                                    BuilderMode.REANIMATE -> colors.violet.copy(alpha = 0.15f)
+                                    BuilderMode.CHAT -> colors.secondary.copy(alpha = 0.85f)
                                 },
                                 border = BorderStroke(
                                     1.dp,
-                                    if (builderMode == BuilderMode.EMERGENT) {
-                                        colors.emerald.copy(alpha = 0.55f)
-                                    } else {
-                                        colors.border
+                                    when (builderMode) {
+                                        BuilderMode.EMERGENT -> colors.emerald.copy(alpha = 0.55f)
+                                        BuilderMode.REANIMATE -> colors.violet.copy(alpha = 0.55f)
+                                        BuilderMode.CHAT -> colors.border
                                     },
                                 ),
                                 modifier = Modifier
@@ -832,25 +839,37 @@ fun ChatComposer(
                                         },
                                         label = "composer_mode_content",
                                     ) { mode ->
+                                        val modeTint = when (mode) {
+                                            BuilderMode.EMERGENT -> colors.emerald
+                                            BuilderMode.REANIMATE -> colors.violet
+                                            BuilderMode.CHAT -> colors.foreground
+                                        }
+                                        val modeIcon = when (mode) {
+                                            BuilderMode.EMERGENT -> Icons.Filled.RocketLaunch
+                                            BuilderMode.REANIMATE -> Icons.Filled.MovieCreation
+                                            BuilderMode.CHAT -> Icons.Filled.ChatBubbleOutline
+                                        }
+                                        val modeLabel = when (mode) {
+                                            BuilderMode.EMERGENT -> "E1"
+                                            BuilderMode.REANIMATE -> "Reanimate"
+                                            BuilderMode.CHAT -> "Chat"
+                                        }
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                                         ) {
                                             Icon(
-                                                imageVector = if (mode == BuilderMode.EMERGENT) {
-                                                    Icons.Filled.RocketLaunch
-                                                } else {
-                                                    Icons.Filled.ChatBubbleOutline
-                                                },
+                                                imageVector = modeIcon,
                                                 contentDescription = "Switch mode",
-                                                tint = if (mode == BuilderMode.EMERGENT) colors.emerald else colors.foreground,
+                                                tint = modeTint,
                                                 modifier = Modifier.size(15.dp),
                                             )
                                             Text(
-                                                text = if (mode == BuilderMode.EMERGENT) "E1" else "Chat",
+                                                text = modeLabel,
                                                 style = MaterialTheme.typography.labelMedium,
                                                 fontWeight = FontWeight.SemiBold,
-                                                color = if (mode == BuilderMode.EMERGENT) colors.emerald else colors.foreground,
+                                                color = modeTint,
+                                                maxLines = 1,
                                             )
                                         }
                                     }

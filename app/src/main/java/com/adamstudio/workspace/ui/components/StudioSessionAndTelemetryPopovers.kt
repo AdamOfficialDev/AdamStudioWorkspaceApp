@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material.icons.filled.Terminal
@@ -87,9 +88,11 @@ internal fun ActiveSessionPopoverDialog(
     val colors = LocalStudioColors.current
     val haptic = LocalHapticFeedback.current
     val isEmergent = conversation.builderMode == BuilderMode.EMERGENT
+    val isReanimate = conversation.builderMode == BuilderMode.REANIMATE
     val accent = when {
         conversation.pinned -> colors.amber
         isEmergent -> colors.emerald
+        isReanimate -> colors.violet
         else -> colors.primary
     }
     val totalPrompt = remember(conversation.messages) {
@@ -218,6 +221,7 @@ internal fun ActiveSessionPopoverDialog(
                                             imageVector = when {
                                                 conversation.pinned -> Icons.Filled.PushPin
                                                 isEmergent -> Icons.Filled.RocketLaunch
+                                                isReanimate -> Icons.Filled.MovieCreation
                                                 else -> Icons.Filled.AutoAwesome
                                             },
                                             contentDescription = null,
@@ -247,7 +251,11 @@ internal fun ActiveSessionPopoverDialog(
                                                 border = BorderStroke(1.dp, accent.copy(alpha = 0.32f)),
                                             ) {
                                                 Text(
-                                                    text = if (isEmergent) "EMERGENT E1" else "AI CHAT",
+                                                    text = when {
+                                                        isEmergent -> "EMERGENT E1"
+                                                        isReanimate -> "REANIMATE"
+                                                        else -> "AI CHAT"
+                                                    },
                                                     style = MaterialTheme.typography.labelSmall,
                                                     fontFamily = JetBrainsMonoFontFamily,
                                                     fontSize = 9.5.sp,

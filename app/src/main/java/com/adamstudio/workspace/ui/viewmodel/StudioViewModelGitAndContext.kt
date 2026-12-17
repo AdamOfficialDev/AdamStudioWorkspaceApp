@@ -48,7 +48,7 @@ internal suspend fun StudioViewModel.connectGitHubRepoImpl(
                 model = activeModelId.value,
                 personaId = settings.value.activePersonaId,
                 builderMode = originComposer.builderMode,
-                workspace = if (originComposer.builderMode == BuilderMode.EMERGENT) WorkspaceEngine.createEmptyWorkspace() else null,
+                workspace = if (originComposer.builderMode.usesEmergentHarness) WorkspaceEngine.createEmptyWorkspace() else null,
                 githubProject = ctx,
                 updatedAt = System.currentTimeMillis(),
             )
@@ -64,7 +64,7 @@ internal suspend fun StudioViewModel.connectGitHubRepoImpl(
         }
 
         val repoChanged = prevGh?.owner != ctx.owner || prevGh.repo != ctx.repo || prevGh.branch != ctx.branch
-        if (targetConv.builderMode == BuilderMode.EMERGENT &&
+        if (targetConv.builderMode.usesEmergentHarness &&
             (repoChanged || targetConv.workspace?.files.isNullOrEmpty())
         ) {
             cloneGitHubRepoIntoEmergentWorkspaceImpl(
@@ -177,7 +177,7 @@ internal fun StudioViewModel.cloneGitHubRepoIntoEmergentWorkspaceImpl(
                             vmTotalFiles = vmCloneOut.totalFiles,
                         )
                         latest.copy(
-                            builderMode = BuilderMode.EMERGENT,
+                            builderMode = if (latest.builderMode == BuilderMode.REANIMATE) BuilderMode.REANIMATE else BuilderMode.EMERGENT,
                             workspace = mergedWs,
                             updatedAt = System.currentTimeMillis(),
                         )
@@ -232,7 +232,7 @@ internal fun StudioViewModel.cloneGitHubRepoIntoEmergentWorkspaceImpl(
                         replaceProjectFiles = true,
                     ).copy(vmBacked = false)
                     latest.copy(
-                        builderMode = BuilderMode.EMERGENT,
+                        builderMode = if (latest.builderMode == BuilderMode.REANIMATE) BuilderMode.REANIMATE else BuilderMode.EMERGENT,
                         workspace = mergedWs,
                         updatedAt = System.currentTimeMillis(),
                     )

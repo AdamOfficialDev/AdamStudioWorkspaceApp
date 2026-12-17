@@ -17,7 +17,7 @@ data class SlashPrompt(
 
 data class StarterPromptItem(
     val id: String,
-    val category: String, // build | coding | design | agentic
+    val category: String, // build | coding | design | agentic | reanimate
     val title: String,
     val description: String,
     val prompt: String,
@@ -66,6 +66,13 @@ object PersonaCatalog {
             recommendedThinkingLevel = ThinkingLevel.LOW,
             systemInstruction = "Jawab secara super padat, akurat, dan terstruktur dengan bullet points singkat langsung ke solusi tanpa pengantar bertele-tele.",
         ),
+        PersonaPreset(
+            id = "reanimate",
+            name = "Reanimate Director",
+            tagline = "Motion Graphics, TikTok/Reels Kinetic & Remotion Video Creator",
+            recommendedThinkingLevel = ThinkingLevel.MEDIUM,
+            systemInstruction = "Kamu adalah Gemini Reanimate & Remotion Motion Director. Buat video animasi pendek 9:16 TikTok/Reels/Shorts, SaaS launch reel, atau kinetic typography berbasis Remotion (`tsx` dengan `AbsoluteFill`, `Sequence`, `useCurrentFrame`, `useVideoConfig`, `spring`, `interpolate`, `Easing`) yang langsung bisa diputar interaktif di Reanimate Studio Player Adam Studio.",
+        ),
     )
 
     val SLASH_PROMPTS: List<SlashPrompt> = listOf(
@@ -80,6 +87,18 @@ object PersonaCatalog {
             title = "Interactive UI Artifact",
             description = "Prototype HTML/CSS/JS siap render di Artifact Canvas",
             template = "Buatkan prototype UI interaktif modern dalam satu blok ```html lengkap (HTML + CSS + JS) dengan gaya visual khas domain yang tidak norak (warna harmonis Light/Dark dengan gradien maksimal 2-warna bila cocok, custom components untuk semua kontrol UI tanpa HTML mentah browser, custom scrollbar, micro-interaction variatif GPU-friendly) untuk: ",
+        ),
+        SlashPrompt(
+            command = "/reanimate",
+            title = "Remotion Kinetic Video",
+            description = "Video animasi Remotion TSX 9:16 / 16:9 siap putar & edit frame-by-frame",
+            template = "Buatkan video animasi bergaya viral TikTok/Reels menggunakan Remotion TSX (`AbsoluteFill`, `Sequence`, `useCurrentFrame`, `spring`, `interpolate`) dengan 3–4 scene dinamis, kinetic typography, spring physics mulus, & safe-zone TikTok 9:16 untuk topik: ",
+        ),
+        SlashPrompt(
+            command = "/tiktok",
+            title = "TikTok Viral Hook Reel",
+            description = "Reels/Shorts 9:16 dengan hook cepat 1.5 detik & CTA akhir",
+            template = "Buatkan video pendek vertikal 9:16 (30fps, 180 frame / 6 detik) ala Gemini Reanimate Remotion: Scene 1 hook visual cepat 1.5 detik, Scene 2 demo/data animasi, Scene 3 punchline & CTA. Topik: ",
         ),
         SlashPrompt(
             command = "/diagram",
@@ -157,6 +176,33 @@ object PersonaCatalog {
             prompt = "Rancang arsitektur sistem Event-Driven Payment & Notification yang tahan fault (idempotency, outbox pattern, DLQ) lengkap dengan diagram ```mermaid dan skema database.",
             builderMode = BuilderMode.CHAT,
             badge = "Mermaid",
+        ),
+        StarterPromptItem(
+            id = "reanimate-tiktok-hook",
+            category = "reanimate",
+            title = "TikTok Kinetic Hook Reel (9:16)",
+            description = "Video vertikal 6 detik dengan beat typography, spring bounce, & TikTok safe-zone",
+            prompt = "Buatkan video animasi 9:16 bergaya TikTok viral memakai Remotion TSX: Scene 1 hook teks besar \"STOP SCROLLING\" dengan spring bounce, Scene 2 showcase 3 fitur AI dengan kartu meluncur & counter angka animasi, Scene 3 CTA glowing pulse.",
+            builderMode = BuilderMode.REANIMATE,
+            badge = "Remotion 9:16",
+        ),
+        StarterPromptItem(
+            id = "reanimate-saas-launch",
+            category = "reanimate",
+            title = "SaaS Product Launch Teaser",
+            description = "Trailer peluncuran aplikasi modern dengan UI mockup bergerak & transisi halus",
+            prompt = "Buatkan teaser video launch produk SaaS AI (180 frame, 30fps) menggunakan Remotion TSX dengan scene intro editorial, mockup dashboard bergerak memakai `interpolate` + `spring`, highlight metrik kecepatan 10x, dan outro logo tajam.",
+            builderMode = BuilderMode.REANIMATE,
+            badge = "Remotion",
+        ),
+        StarterPromptItem(
+            id = "reanimate-data-story",
+            category = "reanimate",
+            title = "Animated Metric & Story Card",
+            description = "Infografis bergerak bar chart & counter angka yang naik mulus per frame",
+            prompt = "Buatkan video infografis data story 9:16 dengan Remotion TSX: animasikan grafik batang SVG, progress ring, dan counter pertumbuhan user dari 0% ke 340% menggunakan `spring` physics & `Sequence` berurutan.",
+            builderMode = BuilderMode.REANIMATE,
+            badge = "Data Reel",
         ),
         StarterPromptItem(
             id = "coding-sql",

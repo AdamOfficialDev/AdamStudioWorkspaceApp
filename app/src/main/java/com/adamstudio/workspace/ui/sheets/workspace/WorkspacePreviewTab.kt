@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.AdsClick
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -74,6 +75,7 @@ import androidx.webkit.WebViewFeature
 import com.adamstudio.workspace.data.model.VirtualWorkspace
 import com.adamstudio.workspace.data.model.VisualTarget
 import com.adamstudio.workspace.data.model.WorkspaceFile
+import com.adamstudio.workspace.data.remote.hasRemotionProjectManifest
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.ui.components.StudioInteractiveSurface
 import com.adamstudio.workspace.ui.sheets.dispatchArtifactBridgeMessage
@@ -105,6 +107,7 @@ fun WorkspacePreviewTab(
     onSelectPort: (Int) -> Unit,
     onDeployPreview: (Int) -> Unit,
     onDeployPreviewMode: (Int, Boolean) -> Unit = { port, _ -> onDeployPreview(port) },
+    onRenderRemotionMp4: () -> Unit = {},
     onFetchDevLogsAndOpenTerminal: () -> Unit,
     onOpenVmTab: () -> Unit,
     onOpenDaytonaSettings: () -> Unit = {},
@@ -176,6 +179,9 @@ fun WorkspacePreviewTab(
                 p.endsWith(".jsx", ignoreCase = true)
         }
     }
+    val isRemotionProject = remember(workspace.files, workspace.vmFileTree) {
+        hasRemotionProjectManifest(workspace.files, workspace.vmFileTree)
+    }
     val canUseLocalPreview = cloudUrlWithToken == null && localPreviewHtml != null
     var useLocalPreview by remember(workspace.projectId) { mutableStateOf(false) }
     var desktopContainerWidthDp by remember { mutableFloatStateOf(400f) }
@@ -211,6 +217,8 @@ fun WorkspacePreviewTab(
             onTogglePreferBundle = { preferBundlePreview = it },
             onDeployPreview = onDeployPreview,
             onDeployPreviewWithMode = onDeployPreviewMode,
+            isRemotionProject = isRemotionProject,
+            onRenderRemotionMp4 = onRenderRemotionMp4,
             onSelectViewport = { viewport = it },
             inspectorEnabled = inspectorEnabled,
             onToggleInspector = { inspectorEnabled = !inspectorEnabled },
@@ -433,6 +441,33 @@ fun WorkspacePreviewTab(
                                                 style = MaterialTheme.typography.labelMedium,
                                                 color = colors.foreground,
                                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                                if (hasDaytonaKey && isRemotionProject && workspace.files.isNotEmpty()) {
+                                    StudioInteractiveSurface(
+                                        onClick = onRenderRemotionMp4,
+                                        enabled = !daytonaBusy,
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = colors.violet.copy(alpha = 0.16f),
+                                        borderColor = colors.violet.copy(alpha = 0.5f),
+                                        pressedScale = 0.95f,
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("workspace_render_mp4_empty_cta"),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Icon(Icons.Filled.MovieCreation, null, modifier = Modifier.size(15.dp), tint = colors.violet)
+                                            Text(
+                                                text = "Render MP4 (Remotion CLI)",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = colors.violet,
                                             )
                                         }
                                     }

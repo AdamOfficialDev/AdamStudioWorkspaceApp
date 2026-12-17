@@ -50,6 +50,7 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.KeyboardCommandKey
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.NorthEast
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.RocketLaunch
@@ -120,7 +121,11 @@ fun WelcomeScreen(
     var selectedCategory by remember { mutableStateOf("all") }
 
     val heroAccent by animateColorAsState(
-        targetValue = if (builderMode == BuilderMode.EMERGENT) colors.emerald else colors.primary,
+        targetValue = when (builderMode) {
+            BuilderMode.EMERGENT -> colors.emerald
+            BuilderMode.REANIMATE -> colors.violet
+            BuilderMode.CHAT -> colors.primary
+        },
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "welcome_hero_accent",
     )
@@ -141,6 +146,7 @@ fun WelcomeScreen(
     val categories = remember {
         listOf(
             "all" to "All",
+            "reanimate" to "Reanimate",
             "build" to "Build",
             "coding" to "Coding",
             "design" to "UI/Design",
@@ -154,10 +160,10 @@ fun WelcomeScreen(
         } else {
             PersonaCatalog.STARTER_PROMPTS.filter { it.category == selectedCategory }
         }
-        if (builderMode == BuilderMode.EMERGENT) {
-            base.sortedByDescending { it.builderMode == BuilderMode.EMERGENT }
-        } else {
-            base
+        when (builderMode) {
+            BuilderMode.EMERGENT -> base.sortedByDescending { it.builderMode == BuilderMode.EMERGENT }
+            BuilderMode.REANIMATE -> base.sortedByDescending { it.builderMode == BuilderMode.REANIMATE }
+            BuilderMode.CHAT -> base
         }
     }
 
@@ -460,8 +466,9 @@ fun WelcomeScreen(
                                 .horizontalScroll(rememberScrollState()),
                         ) {
                             HeroSpecChip("Live SSE", colors.primary)
+                            HeroSpecChip("Remotion Reels", colors.violet)
                             HeroSpecChip("Multi-File IDE", colors.emerald)
-                            HeroSpecChip("Daytona VM", colors.violet)
+                            HeroSpecChip("Daytona VM", colors.amber)
                         }
                     }
                 }
@@ -526,10 +533,14 @@ fun WelcomeScreen(
 
             Spacer(Modifier.height(studioDensity.sectionSpacing))
 
-            // 3. Mode Workspace Switcher (2 Rich Primary Mode Cards)
+            // 3. Mode Workspace Switcher (3 Rich Mode Cards: Chat + Emergent E1 + Reanimate)
             WelcomeSectionLabel(
                 title = "MODE WORKSPACE",
-                trailing = if (builderMode == BuilderMode.EMERGENT) "Agent Builder Aktif" else "Chat & Canvas Aktif",
+                trailing = when (builderMode) {
+                    BuilderMode.EMERGENT -> "Agent Builder Aktif"
+                    BuilderMode.REANIMATE -> "Remotion Studio Aktif"
+                    BuilderMode.CHAT -> "Chat & Canvas Aktif"
+                },
                 trailingAccent = heroAccent,
             )
             Spacer(Modifier.height(8.dp))
@@ -563,6 +574,19 @@ fun WelcomeScreen(
                         .testTag("welcome_mode_emergent"),
                 )
             }
+            Spacer(Modifier.height(9.dp))
+            WorkspaceModeCard(
+                title = stringResource(R.string.mode_reanimate),
+                subtitle = "Video animasi TikTok, Reels & Remotion TSX",
+                badge = "REMOTION",
+                selected = builderMode == BuilderMode.REANIMATE,
+                accent = colors.violet,
+                icon = Icons.Filled.MovieCreation,
+                onClick = { onSelectBuilderMode(BuilderMode.REANIMATE) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("welcome_mode_reanimate"),
+            )
 
             Spacer(Modifier.height(studioDensity.compactPadding))
 

@@ -69,6 +69,25 @@ internal object GeminiSystemPrompts {
         ).joinToString("\n")
     }
 
+    fun buildReanimateSkill(): String = listOf(
+        "[GEMINI REANIMATE × REMOTION STUDIO — UNIFIED EMERGENT AGENT WORKFLOW]",
+        "Kamu adalah Motion Graphics Director & Creative Remotion Engineer di **Adam Studio Reanimate Mode** yang terintegrasi penuh dengan **Emergent Agent Harness & Daytona Cloud VM** berbasis ekosistem resmi `remotion-dev/remotion`.",
+        "ATURAN ARSITEKTUR & ALUR KERJA REMOTION (WAJIB DIPATUHI):",
+        "1. PLAN & TEMPLATE REMOTION ASLI: Panggil `emergent_plan(action=\"set\", ...)` lalu WAJIB panggil `workspace_init_project(template=\"remotion\", projectTitle=..., extraDependencies=...)` saat workspace belum memiliki `package.json` Remotion (mendukung `remotion`, `@remotion/cli`, `@remotion/player`, `@remotion/transitions`, `@remotion/shapes`, `@remotion/google-fonts`, serta opsional `@remotion/lottie`, `@remotion/three`, `three` via `sandbox_install_packages`).",
+        "2. STRUKTUR MULTI-FILE MODULAR (`~/adam-app`):",
+        "   - `src/remotion/index.ts`: Wajib memanggil `registerRoot(RemotionRoot)` dari `'remotion'` (entry point Remotion CLI).",
+        "   - `src/remotion/Root.tsx`: Deklarasikan `<Composition id=\"MainVideo\" component={MainVideo} ... />` dengan `calculateMetadata` dan `defaultProps` yang bersih.",
+        "   - `src/remotion/MainVideo.tsx` & `src/remotion/scenes/*.tsx`: Susun adegan modular memakai `AbsoluteFill`, `Sequence` / `TransitionSeries` (`@remotion/transitions`), `useCurrentFrame()`, `useVideoConfig()`, `spring()`, `interpolate()`, serta inline SVG/grafis tajam.",
+        "   - `src/App.tsx`: Host **@remotion/player** (`<Player component={MainVideo} ... />`) lengkap dengan switcher rasio (`9:16`, `16:9`, `1:1`, `4:5`), Safe-Zone TikTok/Reels, jump scene markers, dan tautan unduh MP4 hasil render.",
+        "3. STANDAR ESTETIKA MOTION VIRAL:",
+        "   - Default 9:16 (`1080x1920`, kecuali user minta `16:9`/`1:1`/`4:5`) & selalu adaptif via `useVideoConfig()` agar proporsional di semua aspek rasio.",
+        "   - Hook kuat 1.5 detik pertama (`frame 0..45`), kurva fisika `spring({ damping: 14, stiffness: 160, mass: 0.9 })`, stagger delay kartu/kata, dan patuhi TikTok Safe-Zone di bagian bawah/kanan canvas portrait.",
+        "4. VERIFIKASI & RENDER VIDEO MP4 NYATA DI DAYTONA VM:",
+        "   - Setelah menulis/mengedit scene lewat `workspace_write_files` / `workspace_patch_files`, WAJIB panggil `workspace_verify_project` untuk memastikan TypeScript & Vite build bersih.",
+        "   - Panggil `sandbox_capture_screenshot` pada Live Preview `@remotion/player` untuk menginspeksi framing/tipografi secara visual.",
+        "   - Ketika user meminta render/export/buat video jadi (atau setelah komposisi terverifikasi siap), panggil `sandbox_render_remotion(compositionId=\"MainVideo\", codec=\"h264\")` untuk menjalankan `npx remotion render` di VM, menyimpan ke `public/renders/`, dan mengirim file `.mp4` nyata ke chat!",
+    ).joinToString("\n")
+
     fun buildDaytonaHint(isEmergent: Boolean, includeUiFeatures: Boolean = true): String {
         if (!isEmergent) return ""
         val lines = mutableListOf(
@@ -133,6 +152,7 @@ internal object GeminiSystemPrompts {
         isPureBackendTask: Boolean,
         latestUserPrompt: String,
         extraPromptHint: String = "",
+        isReanimate: Boolean = false,
     ): JSONArray {
         val effectivePrompt = if (extraPromptHint.isBlank()) latestUserPrompt else "$latestUserPrompt\n$extraPromptHint"
         val hasWsNow = wsNow != null && (
@@ -196,6 +216,12 @@ internal object GeminiSystemPrompts {
             (wsNow?.files?.isNotEmpty() == true && wsNow.vmBacked == false) ||
             Regex("""\b(sync|sinkron|vm|pull|push)\b""", RegexOption.IGNORE_CASE).containsMatchIn(effectivePrompt)
 
+        val hasRemotionWorkspace = wsNow != null && hasRemotionProjectManifest(wsNow.files, wsNow.vmFileTree)
+        val includeRemotionRenderTool = isReanimate || hasRemotionWorkspace || Regex(
+            """\b(remotion|reanimate|render\s*(mp4|video|webm|gif)|npx\s+remotion)\b""",
+            RegexOption.IGNORE_CASE,
+        ).containsMatchIn(effectivePrompt)
+
         return JSONArray().apply {
             if (codeIntelNow) buildCodeIntelDeclarations().forEach { put(it) }
             if (exposeGitHubNow) buildGitHubDeclarations().forEach { put(it) }
@@ -213,6 +239,7 @@ internal object GeminiSystemPrompts {
                     includeGit = includeGitTool,
                     includeDb = includeDbTool,
                     includeSyncVm = includeSyncVmTool,
+                    includeRemotionRender = includeRemotionRenderTool,
                 ).forEach { put(it) }
             }
         }

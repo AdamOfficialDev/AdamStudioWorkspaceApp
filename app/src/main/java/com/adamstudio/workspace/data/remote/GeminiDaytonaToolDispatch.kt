@@ -1260,6 +1260,87 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
             }
         }
 
+        "sandbox_render_remotion" -> {
+            if (settings.daytonaApiKey.isBlank()) {
+                return AgentToolResult(false, JSONObject().put("error", "DAYTONA_API_KEY belum diisi."))
+            }
+            val compId = args.optString("compositionId", "MainVideo").ifBlank { "MainVideo" }
+            val entryPoint = args.optString("entryPoint", "src/remotion/index.ts").ifBlank { "src/remotion/index.ts" }
+            val outName = args.optString("outputFileName").takeIf { it.isNotBlank() }
+            val codec = args.optString("codec", "h264").ifBlank { "h264" }
+            val frameRange = args.optString("frameRange").takeIf { it.isNotBlank() }
+            val propsObj = args.optJSONObject("props")
+            val port = args.optInt("port", ws.selectedPort).coerceIn(1024, 65535)
+
+            val renderRes = daytonaClient.renderRemotionVideoInSandbox(
+                workspace = ws,
+                compositionId = compId,
+                entryPoint = entryPoint,
+                outputFileName = outName,
+                codec = codec,
+                frameRange = frameRange,
+                propsJson = propsObj,
+                port = port,
+                apiKey = settings.daytonaApiKey,
+                apiUrl = settings.daytonaApiUrl,
+                onStatus = onStatus,
+            )
+
+            if (!renderRes.sandboxId.isNullOrBlank() && renderRes.sandboxId != ws.daytonaSandboxId) {
+                onWorkspaceUpdate(ws.copy(daytonaSandboxId = renderRes.sandboxId, vmBacked = true))
+            }
+
+            if (renderRes.ok && !renderRes.base64Data.isNullOrBlank()) {
+                val sizeLabel = com.adamstudio.workspace.domain.StudioFormatUtils.formatBytes(renderRes.sizeBytes)
+                val badge = "Remotion ${renderRes.codec.uppercase()}"
+                val metrics = "$compId • $sizeLabel"
+                if (onScreenshotCapturedWithMeta != null) {
+                    onScreenshotCapturedWithMeta(
+                        renderRes.mimeType,
+                        renderRes.base64Data,
+                        renderRes.fileName,
+                        badge,
+                        compId,
+                        "remotion_render",
+                        null,
+                        compId,
+                        "Render",
+                        metrics,
+                    )
+                } else {
+                    onScreenshotCaptured(
+                        renderRes.mimeType,
+                        renderRes.base64Data,
+                        renderRes.fileName,
+                        badge,
+                        compId,
+                        "remotion_render",
+                    )
+                }
+            }
+
+            val jsonOut = JSONObject()
+                .put("ok", renderRes.ok)
+                .put("sandboxId", renderRes.sandboxId.orEmpty())
+                .put("compositionId", renderRes.compositionId)
+                .put("codec", renderRes.codec)
+                .put("mimeType", renderRes.mimeType)
+                .put("fileName", renderRes.fileName)
+                .put("outputPath", renderRes.outputPath)
+                .put("publicRenderPath", renderRes.publicRenderPath)
+                .put("sizeBytes", renderRes.sizeBytes)
+                .put("attachedToChat", !renderRes.base64Data.isNullOrBlank())
+                .put("previewDownloadUrl", renderRes.previewDownloadUrl.orEmpty())
+                .put("summary", renderRes.message ?: "Remotion render")
+            if (!renderRes.output.isNullOrBlank()) {
+                jsonOut.put("output", renderRes.output)
+            }
+            if (!renderRes.ok) {
+                jsonOut.put("error", renderRes.message ?: "Render Remotion gagal")
+            }
+            AgentToolResult(renderRes.ok, jsonOut)
+        }
+
         else -> null
     }
 }

@@ -424,6 +424,7 @@ fun SidebarContent(
                     SidebarFilter.ALL -> telemetrySummary.totalSessions
                     SidebarFilter.PINNED -> telemetrySummary.pinnedCount
                     SidebarFilter.EMERGENT -> telemetrySummary.emergentCount
+                    SidebarFilter.REANIMATE -> telemetrySummary.reanimateCount
                     SidebarFilter.GITHUB -> telemetrySummary.githubCount
                     SidebarFilter.CANVAS -> telemetrySummary.canvasCount
                 }

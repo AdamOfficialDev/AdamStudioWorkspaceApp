@@ -139,7 +139,7 @@ internal fun ArtifactPreviewPane(
                         Icon(Icons.Filled.Code, null, tint = colors.primary, modifier = Modifier.size(24.dp))
                     }
                     Text(
-                        text = "Live Preview tersedia untuk HTML, SVG, Mermaid, dan Markdown.",
+                        text = "Live Preview tersedia untuk Reanimate/Remotion, HTML, SVG, Mermaid, dan Markdown.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.mutedForeground,
                     )

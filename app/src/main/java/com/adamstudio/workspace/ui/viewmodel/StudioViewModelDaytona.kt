@@ -8,7 +8,9 @@ import com.adamstudio.workspace.data.remote.DaytonaSandboxSummary
 import com.adamstudio.workspace.data.remote.DaytonaVmTelemetry
 import com.adamstudio.workspace.data.remote.detectWorkspaceTopology
 import com.adamstudio.workspace.data.remote.ensureCriticalVmFilesSynced
+import com.adamstudio.workspace.data.remote.hasRemotionProjectManifest
 import com.adamstudio.workspace.data.remote.isReadOnlySandboxCommand
+import com.adamstudio.workspace.data.remote.renderRemotionVideoInSandbox
 import com.adamstudio.workspace.data.remote.resumeHostingOnBootIfConfiguredImpl
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.domain.WorkspaceEngine
@@ -663,6 +665,101 @@ internal fun StudioViewModel.deployDaytonaPreviewImpl(port: Int = 5173, preferBu
                 }
                 showToast(res.message ?: "Gagal start Daytona Preview")
             }
+        } finally {
+            setDaytonaBusyFor(targetConvId, false)
+        }
+    }
+}
+
+internal fun StudioViewModel.renderRemotionVideoImpl(
+    compositionId: String = "MainVideo",
+    codec: String = "h264",
+) {
+    val cfg = settings.value
+    if (cfg.daytonaApiKey.isBlank()) {
+        showToast("DAYTONA_API_KEY belum diisi di Settings")
+        return
+    }
+    val conv = activeConversation.value ?: return
+    val targetConvId = conv.id
+    val ws = conv.workspace ?: return
+    if (!hasRemotionProjectManifest(ws.files, ws.vmFileTree)) {
+        showToast("Proyek Remotion belum terdeteksi (butuh package.json remotion)")
+        return
+    }
+    if (sessionRegistry.isDaytonaBusy(targetConvId)) {
+        showToast("Masih ada proses Daytona VM yang sedang berjalan…")
+        return
+    }
+    setDaytonaBusyFor(targetConvId, true, "Render Remotion ($codec)…")
+    viewModelScope.launch {
+        val started = System.currentTimeMillis()
+        try {
+            val res = daytonaClient.renderRemotionVideoInSandbox(
+                workspace = ws,
+                compositionId = compositionId,
+                codec = codec,
+                port = ws.selectedPort,
+                apiKey = cfg.daytonaApiKey,
+                apiUrl = cfg.daytonaApiUrl,
+                onStatus = { status ->
+                    setDaytonaBusyFor(targetConvId, true, status)
+                },
+            )
+            val duration = System.currentTimeMillis() - started
+            appendTerminalEntry(
+                TerminalEntry(
+                    id = StudioFormatUtils.generateId(),
+                    kind = if (res.ok) "success" else "error",
+                    command = "npx remotion render ${res.compositionId} --codec=${res.codec}",
+                    output = res.output?.ifBlank { res.message } ?: res.message.orEmpty(),
+                    durationMs = duration,
+                    exitCode = if (res.ok) 0 else 1,
+                ),
+                convId = targetConvId,
+            )
+            if (res.ok) {
+                val savedAtt = if (!res.base64Data.isNullOrBlank()) {
+                    repository.saveGeneratedImageAttachment(
+                        mimeType = res.mimeType,
+                        base64Data = res.base64Data,
+                        namePrefix = "remotion_render",
+                        explicitFileName = res.fileName,
+                    )
+                } else {
+                    null
+                }
+                updateConversationById(targetConvId, fallback = conv) { latest ->
+                    val latestWs = latest.workspace ?: ws
+                    latest.copy(
+                        workspace = latestWs.copy(
+                            daytonaSandboxId = res.sandboxId ?: latestWs.daytonaSandboxId,
+                            deployNonce = latestWs.deployNonce + 1,
+                            vmBacked = true,
+                        ),
+                    )
+                }
+                if (!res.base64Data.isNullOrBlank() || !savedAtt?.previewUri.isNullOrBlank()) {
+                    openDialog(
+                        StudioDialog.MediaPreview(
+                            dataBase64 = res.base64Data.orEmpty(),
+                            mimeType = res.mimeType,
+                            title = "${res.fileName} (${res.compositionId})",
+                            filePath = savedAtt?.previewUri,
+                            isVideo = true,
+                        )
+                    )
+                    showToast("Video ${res.fileName} siap diputar!")
+                } else {
+                    showToast(res.message ?: "Render MP4 selesai (${res.fileName})! Cek URL preview.")
+                }
+            } else {
+                showToast(res.message ?: "Gagal merender Remotion di Daytona VM")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            showToast(e.message ?: "Gagal merender Remotion")
         } finally {
             setDaytonaBusyFor(targetConvId, false)
         }

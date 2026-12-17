@@ -1138,6 +1138,18 @@ __pycache__/
             templateFiles[".gitignore"] = DEFAULT_NODE_GITIGNORE
         }
 
+        "remotion" -> {
+            templateFiles.putAll(
+                remotionTemplateFilesMap(
+                    projectTitle = title,
+                    port = safePort,
+                    designArchetype = preset.id,
+                    htmlLang = safeLang,
+                    extraDependencies = extraDependencies,
+                ),
+            )
+        }
+
         else -> {
             // Default: vite-react-ts with React 19, Vite 6, Tailwind CSS v4, Lucide, and @/* alias pre-wired
             val deps = org.json.JSONObject()

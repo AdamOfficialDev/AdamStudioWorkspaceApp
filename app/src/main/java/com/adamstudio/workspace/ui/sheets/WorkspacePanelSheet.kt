@@ -108,6 +108,7 @@ fun WorkspacePanelSheet(
     onRunCommand: (String) -> Unit,
     onDeployPreview: (Int) -> Unit,
     onDeployPreviewMode: (Int, Boolean) -> Unit = { port, _ -> onDeployPreview(port) },
+    onRenderRemotionMp4: () -> Unit = {},
     onStopSandbox: () -> Unit,
     onClearTerminal: () -> Unit,
     onFixWithAi: (String, String) -> Unit,
@@ -504,6 +505,7 @@ fun WorkspacePanelSheet(
                     },
                     onDeployPreview = onDeployPreview,
                     onDeployPreviewMode = onDeployPreviewMode,
+                    onRenderRemotionMp4 = onRenderRemotionMp4,
                     onFetchDevLogsAndOpenTerminal = {
                         selectedTab = 2
                         onFetchDevLogs()

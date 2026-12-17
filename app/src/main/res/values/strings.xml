@@ -3,6 +3,7 @@
     <string name="app_name">Adam Studio</string>
     <string name="mode_chat">AI Chat</string>
     <string name="mode_emergent">Emergent E1</string>
+    <string name="mode_reanimate">Reanimate</string>
     <string name="action_new_chat">New Chat</string>
     <string name="action_settings">Settings</string>
     <string name="action_send">Send message</string>

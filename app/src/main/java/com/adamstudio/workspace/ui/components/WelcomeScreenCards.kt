@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.NorthEast
 import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material3.Icon
@@ -302,16 +303,19 @@ internal fun StarterPromptCard(
     val haptic = LocalHapticFeedback.current
     val accent = when {
         item.builderMode == BuilderMode.EMERGENT -> colors.emerald
+        item.builderMode == BuilderMode.REANIMATE || item.category == "reanimate" -> colors.violet
         item.category == "design" -> colors.primary
         item.category == "agentic" -> colors.violet
         else -> colors.primary
     }
     val icon = when {
         item.builderMode == BuilderMode.EMERGENT -> Icons.Filled.RocketLaunch
+        item.builderMode == BuilderMode.REANIMATE || item.category == "reanimate" -> Icons.Filled.MovieCreation
         item.category == "design" -> Icons.Filled.Layers
         else -> Icons.Filled.Code
     }
     val categoryBadge = when (item.category) {
+        "reanimate" -> "Reanimate"
         "design" -> "UI/Design"
         "build" -> "Build"
         "coding" -> "Coding"

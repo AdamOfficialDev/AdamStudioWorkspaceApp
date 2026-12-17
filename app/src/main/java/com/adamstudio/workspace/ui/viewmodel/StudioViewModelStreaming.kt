@@ -137,7 +137,7 @@ internal fun StudioViewModel.sendMessageImpl(
         model = activeModelId.value,
         personaId = currentCfg.activePersonaId,
         builderMode = originComposer.builderMode,
-        workspace = if (originComposer.builderMode == BuilderMode.EMERGENT) WorkspaceEngine.createEmptyWorkspace() else null,
+        workspace = if (originComposer.builderMode.usesEmergentHarness) WorkspaceEngine.createEmptyWorkspace() else null,
         createdAt = now,
         updatedAt = now,
     )
@@ -325,7 +325,7 @@ internal fun StudioViewModel.startAssistantGeneration(
         var firstTokenAt: Long? = null
         val streamLock = Any()
         val checkpointMutex = Mutex()
-        val isBackgroundRunMode = baseConv.builderMode == BuilderMode.EMERGENT
+        val isBackgroundRunMode = baseConv.builderMode.usesEmergentHarness
         val resumeHasPriorContent = continueFromMsg != null && continueFromMsg.content.isNotBlank()
         val seededAttemptLogs = buildList {
             addAll(continueFromMsg?.attemptLogs.orEmpty())
@@ -731,7 +731,7 @@ internal fun StudioViewModel.startAssistantGeneration(
             }
 
             val initialWsFiles = baseConv.workspace?.files.orEmpty()
-            if (workingConv.builderMode == BuilderMode.EMERGENT && initialWsFiles.isNotEmpty()) {
+            if (workingConv.builderMode.usesEmergentHarness && initialWsFiles.isNotEmpty()) {
                 val promptPreview = workingConv.messages.lastOrNull { it.role == "user" }?.content.orEmpty()
                     .replace('\n', ' ').trim().take(42)
                 runCatching {
@@ -1126,7 +1126,7 @@ internal fun StudioViewModel.startAssistantGeneration(
             val workspaceChangedThisTurn = postWsFiles != baseConv.workspace?.files ||
                 postWsSnapshot?.deletedPaths?.isNotEmpty() == true ||
                 postWsSnapshot?.vmBacked == false
-            if (workingConv.builderMode == BuilderMode.EMERGENT &&
+            if (workingConv.builderMode.usesEmergentHarness &&
                 postWsFiles.isNotEmpty() &&
                 postWsFiles != baseConv.workspace?.files
             ) {
@@ -1147,7 +1147,7 @@ internal fun StudioViewModel.startAssistantGeneration(
                     }
                 }
             }
-            shouldAutoSyncToVmAfterStream = workingConv.builderMode == BuilderMode.EMERGENT &&
+            shouldAutoSyncToVmAfterStream = workingConv.builderMode.usesEmergentHarness &&
                 currentCfg.daytonaApiKey.isNotBlank() &&
                 postWsFiles.isNotEmpty() &&
                 workspaceChangedThisTurn

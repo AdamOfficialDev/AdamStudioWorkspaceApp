@@ -97,6 +97,7 @@ data class WorkspaceTelemetrySummary(
     val totalCostUsd: Double = 0.0,
     val pinnedCount: Int = 0,
     val emergentCount: Int = 0,
+    val reanimateCount: Int = 0,
     val githubCount: Int = 0,
     val canvasCount: Int = 0,
 )

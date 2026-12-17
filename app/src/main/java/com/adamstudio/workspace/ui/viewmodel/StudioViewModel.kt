@@ -175,6 +175,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 SidebarFilter.ALL -> true
                 SidebarFilter.PINNED -> conv.pinned
                 SidebarFilter.EMERGENT -> StudioFormatUtils.convIsEmergent(conv)
+                SidebarFilter.REANIMATE -> StudioFormatUtils.convIsReanimate(conv)
                 SidebarFilter.GITHUB -> StudioFormatUtils.convHasGitHub(conv)
                 SidebarFilter.CANVAS -> StudioFormatUtils.convHasCanvas(conv)
             }
@@ -241,6 +242,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val msgCount: Int,
         val pinned: Boolean,
         val isEmergent: Boolean,
+        val isReanimate: Boolean,
         val hasGithub: Boolean,
         val hasCanvas: Boolean,
         val tokens: Int,
@@ -256,6 +258,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             var totalCost = 0.0
             var pinnedCount = 0
             var emergentCount = 0
+            var reanimateCount = 0
             var githubCount = 0
             var canvasCount = 0
             val activeIds = HashSet<String>(list.size * 2)
@@ -287,6 +290,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         msgCount = conv.messages.size,
                         pinned = conv.pinned,
                         isEmergent = StudioFormatUtils.convIsEmergent(conv),
+                        isReanimate = StudioFormatUtils.convIsReanimate(conv),
                         hasGithub = StudioFormatUtils.convHasGitHub(conv),
                         hasCanvas = StudioFormatUtils.convHasCanvas(conv),
                         tokens = convTok,
@@ -299,6 +303,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 totalCost += entry.costUsd
                 if (entry.pinned) pinnedCount += 1
                 if (entry.isEmergent) emergentCount += 1
+                if (entry.isReanimate) reanimateCount += 1
                 if (entry.hasGithub) githubCount += 1
                 if (entry.hasCanvas) canvasCount += 1
             }
@@ -311,6 +316,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                 totalCostUsd = totalCost,
                 pinnedCount = pinnedCount,
                 emergentCount = emergentCount,
+                reanimateCount = reanimateCount,
                 githubCount = githubCount,
                 canvasCount = canvasCount,
             )
@@ -651,10 +657,10 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         if (count <= 1) {
             val single = activeStreams.firstOrNull()
             val conv = single?.let { s -> conversations.value.find { it.id == s.conversationId } }
-            val title = if (conv?.builderMode == BuilderMode.EMERGENT) {
-                "Emergent Agent • ${conv.title.take(28)}"
-            } else {
-                "Adam Studio AI • ${(conv?.title ?: "Sesi Aktif").take(28)}"
+            val title = when (conv?.builderMode) {
+                BuilderMode.EMERGENT -> "Emergent Agent • ${conv.title.take(28)}"
+                BuilderMode.REANIMATE -> "Reanimate Studio • ${conv.title.take(28)}"
+                else -> "Adam Studio AI • ${(conv?.title ?: "Sesi Aktif").take(28)}"
             }
             val detail = detailHint ?: single?.statusText?.takeIf { it.isNotBlank() }
                 ?: "Menyinkronkan respons & file workspace ke database lokal…"
@@ -797,7 +803,7 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val current = activeConversation.value?.takeIf { it.id == targetKey } ?: return
         viewModelScope.launch {
             updateConversationById(current.id, fallback = current) { latest ->
-                val updatedWs = if (mode == BuilderMode.EMERGENT && latest.workspace == null) {
+                val updatedWs = if (mode.usesEmergentHarness && latest.workspace == null) {
                     WorkspaceEngine.createEmptyWorkspace()
                 } else {
                     latest.workspace
@@ -1116,6 +1122,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun fetchDaytonaDevLogs() = fetchDaytonaDevLogsImpl()
     fun selectWorkspacePort(port: Int) = selectWorkspacePortImpl(port)
     fun deployDaytonaPreview(port: Int = 5173, preferBundle: Boolean = true) = deployDaytonaPreviewImpl(port, preferBundle)
+    fun renderRemotionVideo(compositionId: String = "MainVideo", codec: String = "h264") =
+        renderRemotionVideoImpl(compositionId, codec)
     fun stopDaytonaSandbox() = stopDaytonaSandboxImpl()
     fun attachDaytonaSandbox(sandboxId: String, port: Int = 5173) = attachDaytonaSandboxImpl(sandboxId, port)
     suspend fun deleteDaytonaSandbox(sandboxId: String): Boolean = deleteDaytonaSandboxImpl(sandboxId)
