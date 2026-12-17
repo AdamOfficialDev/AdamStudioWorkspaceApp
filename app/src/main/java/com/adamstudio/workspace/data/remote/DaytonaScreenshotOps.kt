@@ -76,6 +76,9 @@ echo "__HOST_MODE__=${'$'}HOST_MODE"
                     touchesBackendOrServerConfig(changedDeltaPaths, deletedPaths)
                 )
             )
+        var previewUrl: String? = null
+        var previewToken: String? = null
+        var effectiveHostMode: String = hostMode
         if (needRebuildRestart) {
             val deployRes = deployAndPreview(
                 sandboxId = sbId,
@@ -95,6 +98,13 @@ echo "__HOST_MODE__=${'$'}HOST_MODE"
                     output = deployRes.output,
                 )
             }
+            previewUrl = deployRes.previewUrl
+            previewToken = deployRes.previewToken
+            effectiveHostMode = "dev"
+        } else if (serverAlive) {
+            val fetched = runCatching { getPreviewUrl(sbId, safePort, apiKey, apiUrl) }.getOrNull()
+            previewUrl = fetched?.first
+            previewToken = fetched?.second
         }
 
         val requestedViewports = viewports
@@ -159,6 +169,9 @@ echo "__HOST_MODE__=${'$'}HOST_MODE"
             return DaytonaScreenshotResult(
                 ok = false,
                 sandboxId = sbId,
+                previewUrl = previewUrl,
+                previewToken = previewToken,
+                hostingMode = effectiveHostMode,
                 message = "Gagal menangkap screenshot di Daytona VM (Chromium/Playwright belum siap).",
                 output = execRes.output.takeLast(1200),
             )
@@ -174,6 +187,9 @@ echo "__HOST_MODE__=${'$'}HOST_MODE"
             return DaytonaScreenshotResult(
                 ok = false,
                 sandboxId = sbId,
+                previewUrl = previewUrl,
+                previewToken = previewToken,
+                hostingMode = effectiveHostMode,
                 message = errMsg.take(300),
                 output = execRes.output.takeLast(1200),
             )
@@ -252,6 +268,9 @@ echo "__HOST_MODE__=${'$'}HOST_MODE"
             DaytonaScreenshotResult(
                 ok = false,
                 sandboxId = sbId,
+                previewUrl = previewUrl,
+                previewToken = previewToken,
+                hostingMode = effectiveHostMode,
                 message = "Screenshot selesai tetapi hasil gambar kosong.",
                 output = execRes.output.takeLast(800),
             )
@@ -259,6 +278,9 @@ echo "__HOST_MODE__=${'$'}HOST_MODE"
             DaytonaScreenshotResult(
                 ok = true,
                 sandboxId = sbId,
+                previewUrl = previewUrl,
+                previewToken = previewToken,
+                hostingMode = effectiveHostMode,
                 captures = captures,
                 message = "Berhasil mengambil ${captures.size} screenshot dari Daytona VM.",
             )

@@ -1300,10 +1300,11 @@ internal fun mergeStreamingWorkspaceSnapshot(
 
     val liveHasNewerDeploy = liveWs.deployNonce > streamWs.deployNonce
     val streamMissingSandbox = streamWs.daytonaSandboxId.isNullOrBlank() && !liveWs.daytonaSandboxId.isNullOrBlank()
+    val streamMissingPreviewUrl = streamWs.daytonaPreviewUrl.isNullOrBlank() && !liveWs.daytonaPreviewUrl.isNullOrBlank()
     val sameSandboxLiveNewer = !streamWs.daytonaSandboxId.isNullOrBlank() &&
         streamWs.daytonaSandboxId == liveWs.daytonaSandboxId &&
         liveWs.updatedAt > streamWs.updatedAt
-    val adoptLiveVmFields = liveHasNewerDeploy || streamMissingSandbox || sameSandboxLiveNewer
+    val adoptLiveVmFields = liveHasNewerDeploy || streamMissingSandbox || streamMissingPreviewUrl || sameSandboxLiveNewer
 
     if (!adoptLiveVmFields) return streamWs
 

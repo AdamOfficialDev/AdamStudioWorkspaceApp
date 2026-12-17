@@ -75,7 +75,6 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.adamstudio.workspace.data.model.VirtualWorkspace
 import com.adamstudio.workspace.data.model.VisualTarget
-import com.adamstudio.workspace.data.model.WorkspaceFile
 import com.adamstudio.workspace.data.remote.hasRemotionProjectManifest
 import com.adamstudio.workspace.data.remote.listRemotionAudioTracks
 import com.adamstudio.workspace.domain.StudioFormatUtils
@@ -172,24 +171,12 @@ fun WorkspacePreviewTab(
             "${base}${sep}token=${URLEncoder.encode(token, "UTF-8")}"
         }
     }
-    val localPreviewHtml = remember(workspace.files, reloadNonce) {
-        buildLocalStaticPreviewHtml(workspace.files)
-    }
-    val isBundledSpaProject = remember(workspace.files) {
-        workspace.files.keys.any { p ->
-            p.endsWith(".tsx", ignoreCase = true) ||
-                p.endsWith(".ts", ignoreCase = true) ||
-                p.endsWith(".jsx", ignoreCase = true)
-        }
-    }
     val isRemotionProject = remember(workspace.files, workspace.vmFileTree) {
         hasRemotionProjectManifest(workspace.files, workspace.vmFileTree)
     }
     val remotionAudioCount = remember(workspace.files) {
         listRemotionAudioTracks(workspace.files).size
     }
-    val canUseLocalPreview = cloudUrlWithToken == null && localPreviewHtml != null
-    var useLocalPreview by remember(workspace.projectId) { mutableStateOf(false) }
     var desktopContainerWidthDp by remember { mutableFloatStateOf(400f) }
 
     LaunchedEffect(viewport, desktopContainerWidthDp, previewWebViewRef) {
@@ -229,13 +216,6 @@ fun WorkspacePreviewTab(
             onSelectViewport = { viewport = it },
             inspectorEnabled = inspectorEnabled,
             onToggleInspector = { inspectorEnabled = !inspectorEnabled },
-            canUseLocalPreview = canUseLocalPreview,
-            localPreviewActive = useLocalPreview && canUseLocalPreview,
-            onToggleLocalPreview = {
-                val next = !useLocalPreview
-                useLocalPreview = next
-                if (!next) inspectorEnabled = false
-            },
             onToggleSandboxConsole = { showSandboxConsole = !showSandboxConsole },
             onReload = {
                 buildError = null
@@ -243,7 +223,7 @@ fun WorkspacePreviewTab(
             },
         )
 
-        if (inspectorEnabled && (cloudUrlWithToken != null || (canUseLocalPreview && useLocalPreview))) {
+        if (inspectorEnabled && cloudUrlWithToken != null) {
             Surface(
                 color = colors.primary.copy(alpha = 0.12f),
                 border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.35f)),
@@ -370,9 +350,8 @@ fun WorkspacePreviewTab(
                 label = "workspace_vp_width",
             )
             val frameShape = if (viewport == IdeViewport.FULL) RoundedCornerShape(0.dp) else RoundedCornerShape(22.dp)
-            val showLocalFallbackWebView = canUseLocalPreview && useLocalPreview
 
-            if (cloudUrlWithToken == null && !showLocalFallbackWebView) {
+            if (cloudUrlWithToken == null) {
                 Surface(
                     shape = frameShape,
                     color = colors.card,
@@ -529,42 +508,17 @@ fun WorkspacePreviewTab(
                                         }
                                     }
                                 }
-                                if (canUseLocalPreview) {
-                                    StudioInteractiveSurface(
-                                        onClick = { useLocalPreview = true },
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = colors.emerald.copy(alpha = 0.14f),
-                                        borderColor = colors.emerald.copy(alpha = 0.45f),
-                                        pressedScale = 0.95f,
-                                        modifier = Modifier
-                                            .minimumInteractiveComponentSize()
-                                            .testTag("workspace_local_preview_button"),
-                                    ) {
-                                        Text(
-                                            text = if (isBundledSpaProject) "Preview Lokal (Shell HTML)" else "Preview Lokal (Offline)",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = colors.emerald,
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                                        )
-                                    }
-                                }
                             }
                         }
                     }
                 }
             } else {
-                val isLocalMode = cloudUrlWithToken == null && showLocalFallbackWebView
-                val targetTag = if (isLocalMode) {
-                    "local:${workspace.projectId}:${workspace.updatedAt}:$reloadNonce"
-                } else {
-                    "url:$cloudUrlWithToken:${workspace.deployNonce}:$reloadNonce"
-                }
+                val targetTag = "url:$cloudUrlWithToken:${workspace.deployNonce}:$reloadNonce"
                 var previewLoadError by remember(targetTag) { mutableStateOf<String?>(null) }
                 var isWebViewLoading by remember(targetTag) { mutableStateOf(true) }
                 var webViewProgress by remember(targetTag) { mutableIntStateOf(0) }
                 LaunchedEffect(targetTag, isWebViewLoading) {
-                    if (isWebViewLoading && !isLocalMode) {
+                    if (isWebViewLoading) {
                         delay(18_000)
                         if (isWebViewLoading) {
                             isWebViewLoading = false
@@ -586,27 +540,22 @@ fun WorkspacePreviewTab(
                 val latestSelectedPort by rememberUpdatedState(selectedPort)
                 val latestViewport by rememberUpdatedState(viewport)
                 val latestDesktopContainerWidthDp by rememberUpdatedState(desktopContainerWidthDp)
-                val latestIsLocalMode by rememberUpdatedState(isLocalMode)
                 val allowedCloudHost = remember(cloudUrlWithToken) {
                     runCatching { Uri.parse(cloudUrlWithToken).host?.lowercase() }.getOrNull()
                 }
                 val latestAllowedCloudHost by rememberUpdatedState(allowedCloudHost)
-                val allowedBridgeOrigin = remember(isLocalMode, cloudUrlWithToken) {
-                    if (isLocalMode) {
-                        "https://adam-local.invalid"
-                    } else {
-                        runCatching {
-                            val parsed = Uri.parse(cloudUrlWithToken)
-                            val scheme = parsed.scheme?.lowercase()
-                            val host = parsed.host?.lowercase()
-                            val port = parsed.port
-                            if (!scheme.isNullOrBlank() && !host.isNullOrBlank()) {
-                                if (port > 0) "$scheme://$host:$port" else "$scheme://$host"
-                            } else {
-                                null
-                            }
-                        }.getOrNull()
-                    }
+                val allowedBridgeOrigin = remember(cloudUrlWithToken) {
+                    runCatching {
+                        val parsed = Uri.parse(cloudUrlWithToken)
+                        val scheme = parsed.scheme?.lowercase()
+                        val host = parsed.host?.lowercase()
+                        val port = parsed.port
+                        if (!scheme.isNullOrBlank() && !host.isNullOrBlank()) {
+                            if (port > 0) "$scheme://$host:$port" else "$scheme://$host"
+                        } else {
+                            null
+                        }
+                    }.getOrNull()
                 }
                 val latestAllowedBridgeOrigin by rememberUpdatedState(allowedBridgeOrigin)
                 Surface(
@@ -643,31 +592,14 @@ fun WorkspacePreviewTab(
                                         .background(colors.border, CircleShape),
                                 )
                                 Text(
-                                    text = if (isLocalMode) "LOCAL OFFLINE" else "DAYTONA",
+                                    text = "DAYTONA",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontFamily = JetBrainsMonoFontFamily,
                                     fontSize = 9.sp,
-                                    color = if (isLocalMode) colors.emerald else colors.primary,
+                                    color = colors.primary,
                                 )
                             }
                             HorizontalDivider(color = colors.border)
-                        }
-                        if (isLocalMode && isBundledSpaProject) {
-                            Surface(
-                                color = colors.amber.copy(alpha = 0.12f),
-                                border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.35f)),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                                shape = RoundedCornerShape(10.dp),
-                            ) {
-                                Text(
-                                    text = "Mode Offline HTML Shell — proyek React/Vite/TypeScript membutuhkan Daytona VM untuk kompilasi modul penuh.",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.foreground,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                )
-                            }
                         }
                         if (previewLoadError != null) {
                             Surface(
@@ -823,9 +755,6 @@ fun WorkspacePreviewTab(
                                             }
                                             if (reqUri.toString() == "about:blank") return false
                                             val host = reqUri.host?.lowercase().orEmpty()
-                                            if (latestIsLocalMode) {
-                                                return !(scheme == "https" && host == "adam-local.invalid")
-                                            }
                                             val allowedHost = latestAllowedCloudHost
                                             val isLocalHttp = scheme == "http" && (host == "localhost" || host == "127.0.0.1" || (allowedHost != null && host == allowedHost))
                                             val isAllowedHttps = scheme == "https" && allowedHost != null && host == allowedHost
@@ -862,7 +791,7 @@ fun WorkspacePreviewTab(
                                             if (scheme != "https" && scheme != "http") return null
                                             val host = req.url?.host?.lowercase().orEmpty()
                                             val allowedHost = latestAllowedCloudHost
-                                            if (!shouldAttachPreviewTokenHeader(host, allowedHost, latestIsLocalMode)) return null
+                                            if (!shouldAttachPreviewTokenHeader(host, allowedHost)) return null
                                             val incomingHeaders = req.requestHeaders.orEmpty()
                                             if (incomingHeaders.keys.any { it.equals("Range", ignoreCase = true) }) return null
 
@@ -906,7 +835,7 @@ fun WorkspacePreviewTab(
                                                             )
                                                         if (nextHttpUrl != null &&
                                                             schemeSafe &&
-                                                            shouldAttachPreviewTokenHeader(nextHttpUrl.host, allowedHost, latestIsLocalMode)
+                                                            shouldAttachPreviewTokenHeader(nextHttpUrl.host, allowedHost)
                                                         ) {
                                                             response.close()
                                                             currentUrl = nextHttpUrl.toString()
@@ -1018,17 +947,7 @@ fun WorkspacePreviewTab(
                                     }
                                     tag = targetTag
                                     previewWebViewRef = this
-                                    if (isLocalMode) {
-                                        loadDataWithBaseURL(
-                                            "https://adam-local.invalid/",
-                                            localPreviewHtml.orEmpty(),
-                                            "text/html",
-                                            "utf-8",
-                                            null,
-                                        )
-                                    } else {
-                                        loadUrl(cloudUrlWithToken.orEmpty(), previewHeaders)
-                                    }
+                                    loadUrl(cloudUrlWithToken.orEmpty(), previewHeaders)
                                 }
                             },
                             update = { wv ->
@@ -1041,17 +960,7 @@ fun WorkspacePreviewTab(
                                     wv.tag = targetTag
                                     previewLoadError = null
                                     isWebViewLoading = true
-                                    if (isLocalMode) {
-                                        wv.loadDataWithBaseURL(
-                                            "https://adam-local.invalid/",
-                                            localPreviewHtml.orEmpty(),
-                                            "text/html",
-                                            "utf-8",
-                                            null,
-                                        )
-                                    } else {
-                                        wv.loadUrl(cloudUrlWithToken.orEmpty(), previewHeaders)
-                                    }
+                                    wv.loadUrl(cloudUrlWithToken.orEmpty(), previewHeaders)
                                 }
                             },
                             )
@@ -1117,9 +1026,7 @@ internal fun isDaytonaPreviewHost(host: String): Boolean {
 internal fun shouldAttachPreviewTokenHeader(
     requestHost: String,
     allowedHost: String?,
-    isLocalMode: Boolean,
 ): Boolean {
-    if (isLocalMode) return false
     val req = requestHost.trim().lowercase()
     val allowed = allowedHost?.trim()?.lowercase().orEmpty()
     return req.isNotEmpty() && allowed.isNotEmpty() && req == allowed
@@ -1311,75 +1218,3 @@ internal fun buildViewportScaleJs(viewport: IdeViewport, containerWidthDp: Float
     """.trimIndent()
 }
 
-internal fun buildLocalStaticPreviewHtml(files: Map<String, WorkspaceFile>): String? {
-    val indexEntry = files.entries.firstOrNull { (p, _) -> p.equals("index.html", ignoreCase = true) }
-        ?: return null
-    var html = indexEntry.value.content
-    if (html.isBlank()) return null
-
-    fun resolveLocalAsset(rawHref: String): WorkspaceFile? {
-        val clean = rawHref.trim()
-            .substringBefore('?')
-            .substringBefore('#')
-            .removePrefix("./")
-            .removePrefix("/")
-        if (clean.isBlank() || clean.startsWith("http://", true) || clean.startsWith("https://", true) || clean.startsWith("data:", true)) {
-            return null
-        }
-        return files[clean]
-            ?: files["public/$clean"]
-            ?: files.entries.firstOrNull { (k, _) -> k.equals(clean, ignoreCase = true) || k.equals("public/$clean", ignoreCase = true) }?.value
-    }
-
-    val linkCssRegex = Regex("""<link\b([^>]*\bhref\s*=\s*["']([^"']+\.css[^"']*)["'][^>]*)>""", RegexOption.IGNORE_CASE)
-    html = linkCssRegex.replace(html) { match ->
-        val attrs = match.groupValues[1]
-        val href = match.groupValues[2]
-        if (!attrs.contains("stylesheet", ignoreCase = true)) {
-            match.value
-        } else {
-            val cssFile = resolveLocalAsset(href)
-            if (cssFile != null) "<style>\n${cssFile.content}\n</style>" else match.value
-        }
-    }
-
-    val scriptSrcRegex = Regex("""<script\b([^>]*\bsrc\s*=\s*["']([^"']+\.(?:js|mjs)[^"']*)["'][^>]*)>\s*</script>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
-    html = scriptSrcRegex.replace(html) { match ->
-        val src = match.groupValues[2]
-        val jsFile = resolveLocalAsset(src)
-        if (jsFile != null) {
-            val safeJs = jsFile.content.replace("</script", "<\\/script", ignoreCase = true)
-            "<script>\n$safeJs\n</script>"
-        } else {
-            match.value
-        }
-    }
-
-    val svgRefRegex = Regex("""\b(src|href)\s*=\s*["']([^"']+\.svg(?:\?[^"']*)?)["']""", RegexOption.IGNORE_CASE)
-    html = svgRefRegex.replace(html) { match ->
-        val attr = match.groupValues[1]
-        val ref = match.groupValues[2]
-        val svgFile = resolveLocalAsset(ref)
-        if (svgFile != null) {
-            val encoded = URLEncoder.encode(svgFile.content, "UTF-8").replace("+", "%20")
-            """$attr="data:image/svg+xml;utf8,$encoded""""
-        } else {
-            match.value
-        }
-    }
-
-    val rasterRefRegex = Regex("""\b(src|href|poster)\s*=\s*["']([^"']+\.(?:png|jpe?g|webp|gif|avif)(?:\?[^"']*)?)["']""", RegexOption.IGNORE_CASE)
-    html = rasterRefRegex.replace(html) { match ->
-        val attr = match.groupValues[1]
-        val ref = match.groupValues[2]
-        val imgFile = resolveLocalAsset(ref)
-        val raw = imgFile?.content?.trim().orEmpty()
-        if (raw.startsWith("data:image/", ignoreCase = true) && raw.contains(";base64,", ignoreCase = true) && !raw.contains('"')) {
-            """$attr="$raw""""
-        } else {
-            match.value
-        }
-    }
-
-    return html
-}

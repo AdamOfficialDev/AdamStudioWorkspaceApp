@@ -22,7 +22,6 @@ import com.adamstudio.workspace.domain.resolveHtmlLang
 import com.adamstudio.workspace.ui.sheets.workspace.IdeViewport
 import com.adamstudio.workspace.ui.sheets.workspace.WORKSPACE_INSPECTOR_BOOTSTRAP_JS
 import com.adamstudio.workspace.ui.sheets.workspace.WorkspacePreviewTab
-import com.adamstudio.workspace.ui.sheets.workspace.buildLocalStaticPreviewHtml
 import com.adamstudio.workspace.ui.sheets.workspace.buildViewportScaleJs
 import com.adamstudio.workspace.ui.theme.AdamStudioTheme
 import org.json.JSONArray
@@ -235,18 +234,13 @@ class ModernWebsiteBlueprintUpgradeTest {
     }
 
     @Test
-    fun localStaticPreviewAndDesktopViewportScale_inlineAssetsAndComposeUiWorks() {
+    fun desktopViewportScale_andWorkspacePreviewExclusivelyUsesDaytonaVm_works() {
         val (staticWs, _) = WorkspaceEngine.initProjectTemplate(
             WorkspaceEngine.createEmptyWorkspace(),
             "static-html",
             "Kopi Atelier",
             designArchetype = "warm-organic",
         )
-        val inlined = buildLocalStaticPreviewHtml(staticWs.files)
-        assertNotNull(inlined)
-        assertTrue(inlined!!.contains("<style>"))
-        assertTrue(inlined.contains("<script>"))
-        assertTrue(inlined.contains("data:image/svg+xml;utf8,"))
 
         val desktopScaleJs = buildViewportScaleJs(IdeViewport.DESKTOP, 400f)
         assertTrue(desktopScaleJs.contains("width=1280"))
@@ -272,10 +266,9 @@ class ModernWebsiteBlueprintUpgradeTest {
         }
 
         composeTestRule.onNodeWithTag("workspace_vp_desktop").assertIsDisplayed().performClick()
-        composeTestRule.onNodeWithTag("workspace_local_preview_button").assertIsDisplayed().performClick()
-        composeTestRule.onNodeWithTag("workspace_local_preview_chip").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Local ON").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("workspace_preview_inspector_toggle").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("workspace_setup_daytona_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("workspace_local_preview_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("workspace_local_preview_chip").assertDoesNotExist()
     }
 
     @Test
@@ -329,15 +322,6 @@ class ModernWebsiteBlueprintUpgradeTest {
         val tabletJs = buildViewportScaleJs(IdeViewport.TABLET, 400f)
         assertTrue(tabletJs.contains("width=768"))
         assertTrue(tabletJs.contains("0.5208"))
-
-        val rasterData = "data:image/png;base64,iVBORw0KGgo="
-        val staticWithImg = buildLocalStaticPreviewHtml(
-            mapOf(
-                "index.html" to WorkspaceFile("index.html", "<html><body><img src=\"/hero.png\" /></body></html>", "html"),
-                "public/hero.png" to WorkspaceFile("public/hero.png", rasterData, "png"),
-            ),
-        )
-        assertTrue(staticWithImg.orEmpty().contains(rasterData))
 
         val fullArtifact = ArtifactItem("a1", "Demo", "html", "<!doctype html><html><head><title>Hi</title></head><body>Ok</body></html>", "html")
         val darkHtml = ArtifactEngine.buildPreviewHtml(fullArtifact, isDarkBg = true)

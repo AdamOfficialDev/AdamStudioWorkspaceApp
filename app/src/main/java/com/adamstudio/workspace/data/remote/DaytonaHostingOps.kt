@@ -407,6 +407,15 @@ if [ -f package.json ]; then
   if [ ! -d node_modules ] || [ ! -d node_modules/.bin ] || [ "${'$'}NEW_HASH" != "${'$'}OLD_HASH" ]; then
     NEED_INSTALL=1
   fi
+  if [ -d node_modules/.bin ]; then
+    for _bin in node_modules/.bin/*; do
+      if [ -e "${'$'}_bin" ] && [ ! -L "${'$'}_bin" ] && grep -qE "\.\./(dist|lib|bin|cli|src|build)/" "${'$'}_bin" 2>/dev/null; then
+        rm -rf node_modules/.bin
+        NEED_INSTALL=1
+        break
+      fi
+    done
+  fi
 ${if (extraIntegrityChecks.isNotBlank()) extraIntegrityChecks else "  :"}
   if [ "${'$'}NEED_INSTALL" = "1" ]; then
     (NODE_ENV=development npm install --include=dev --no-audit --no-fund --prefer-offline 2>&1 || NODE_ENV=development npm install --include=dev --no-audit --no-fund --legacy-peer-deps 2>&1) || exit 1
@@ -869,10 +878,10 @@ internal suspend fun DaytonaClient.deployProductionHostImpl(
                 hasPackageScript(fePkg, "build") ->
                     "npm run build 2>&1"
                 else ->
-                    "if [ -x ./node_modules/.bin/vite ]; then ./node_modules/.bin/vite build 2>&1; " +
-                        "elif [ -f ./node_modules/vite/bin/vite.js ]; then node ./node_modules/vite/bin/vite.js build 2>&1; " +
-                        "elif [ -x ../node_modules/.bin/vite ]; then ../node_modules/.bin/vite build 2>&1; " +
+                    "if [ -f ./node_modules/vite/bin/vite.js ]; then node ./node_modules/vite/bin/vite.js build 2>&1; " +
+                        "elif [ -L ./node_modules/.bin/vite ] && [ -x ./node_modules/.bin/vite ]; then ./node_modules/.bin/vite build 2>&1; " +
                         "elif [ -f ../node_modules/vite/bin/vite.js ]; then node ../node_modules/vite/bin/vite.js build 2>&1; " +
+                        "elif [ -L ../node_modules/.bin/vite ] && [ -x ../node_modules/.bin/vite ]; then ../node_modules/.bin/vite build 2>&1; " +
                         "else npm_config_update_notifier=false npx --yes vite@^6.2.0 build 2>&1; fi"
             }
             val buildCmd = """

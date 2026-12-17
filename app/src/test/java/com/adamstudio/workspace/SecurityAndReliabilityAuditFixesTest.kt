@@ -170,11 +170,10 @@ class SecurityAndReliabilityAuditFixesTest {
         assertFalse(isDaytonaPreviewHost(".daytona.works"))
         assertFalse(isDaytonaPreviewHost(""))
 
-        assertTrue(shouldAttachPreviewTokenHeader("sb1.daytona.works", "sb1.daytona.works", isLocalMode = false))
-        assertTrue(shouldAttachPreviewTokenHeader("SB1.DAYTONA.WORKS", "sb1.daytona.works", isLocalMode = false))
-        assertFalse(shouldAttachPreviewTokenHeader("sb2.daytona.works", "sb1.daytona.works", isLocalMode = false))
-        assertFalse(shouldAttachPreviewTokenHeader("sb1.daytona.works", "sb1.daytona.works", isLocalMode = true))
-        assertFalse(shouldAttachPreviewTokenHeader("sb1.daytona.works", null, isLocalMode = false))
+        assertTrue(shouldAttachPreviewTokenHeader("sb1.daytona.works", "sb1.daytona.works"))
+        assertTrue(shouldAttachPreviewTokenHeader("SB1.DAYTONA.WORKS", "sb1.daytona.works"))
+        assertFalse(shouldAttachPreviewTokenHeader("sb2.daytona.works", "sb1.daytona.works"))
+        assertFalse(shouldAttachPreviewTokenHeader("sb1.daytona.works", null))
     }
 
     @Test

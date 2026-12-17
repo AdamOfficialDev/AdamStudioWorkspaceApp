@@ -1203,12 +1203,29 @@ internal fun StudioViewModel.inspectDaytonaVmImpl(
                     _vmTelemetryHistory.value = nextHist
                     _vmTelemetryError.value = null
                 }
+                val serverAlive = tele.devServerRunning || tele.hostingSupervisorAlive || ws.selectedPort in tele.listeningPorts
+                val missingPreviewPair = if (serverAlive && ws.daytonaPreviewUrl.isNullOrBlank()) {
+                    runCatching {
+                        daytonaClient.getPreviewUrl(tele.sandboxId, ws.selectedPort, cfg.daytonaApiKey, cfg.daytonaApiUrl)
+                    }.getOrNull()
+                } else {
+                    null
+                }
                 updateConversationById(targetConvId, fallback = conv) { latest ->
                     val latestWs = latest.workspace ?: return@updateConversationById latest
                     if (latestWs.daytonaSandboxId != tele.sandboxId) return@updateConversationById latest
+                    val resolvedUrl = if (latestWs.daytonaPreviewUrl.isNullOrBlank()) {
+                        missingPreviewPair?.first?.takeIf { it.isNotBlank() }
+                    } else {
+                        null
+                    }
                     latest.copy(
                         workspace = latestWs.copy(
-                            hostingMode = tele.hostingMode ?: latestWs.hostingMode,
+                            daytonaPreviewUrl = resolvedUrl ?: latestWs.daytonaPreviewUrl,
+                            daytonaPreviewToken = if (resolvedUrl != null) missingPreviewPair?.second else latestWs.daytonaPreviewToken,
+                            deployNonce = if (resolvedUrl != null) latestWs.deployNonce + 1 else latestWs.deployNonce,
+                            vmBacked = if (serverAlive) true else latestWs.vmBacked,
+                            hostingMode = tele.hostingMode ?: if (serverAlive && latestWs.hostingMode.isBlank()) "dev" else latestWs.hostingMode,
                             hostingAlwaysOn = tele.autoStopInterval?.let { it == 0 } ?: latestWs.hostingAlwaysOn,
                             hostingPublic = tele.isPublic,
                             hostingTunnelUrl = tele.hostingTunnelUrl,

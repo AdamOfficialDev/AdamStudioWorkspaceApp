@@ -467,5 +467,8 @@ class ScaffoldingHarnessUpgradeTest {
         assertTrue("Expected create-vite invoked with relative \"\$STAGE_NAME\"", scaffoldCmd.contains("create-vite@6 \"\$STAGE_NAME\""))
         assertFalse("Must not use GNU-only cp -rn flag", scaffoldCmd.contains("cp -rn"))
         assertTrue("Expected portable Node CommonJS no-clobber copy", scaffoldCmd.contains("node --input-type=commonjs"))
+        assertTrue("Node copy must preserve symlinks via isSymbolicLink()", scaffoldCmd.contains("e.isSymbolicLink()"))
+        assertTrue("Node copy must recreate symlinks via symlinkSync/readlinkSync", scaffoldCmd.contains("fs.symlinkSync(fs.readlinkSync(a),b)"))
+        assertTrue("Bash fallback must preserve symlinks with cp -Pp", scaffoldCmd.contains("cp -Pp"))
     }
 }

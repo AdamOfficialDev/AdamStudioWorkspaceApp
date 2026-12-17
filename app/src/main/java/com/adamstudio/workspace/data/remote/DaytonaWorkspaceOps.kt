@@ -742,14 +742,14 @@ internal suspend fun DaytonaClient.deployAndPreviewImpl(
 if [ ! -f ./node_modules/vite/bin/vite.js ] && [ ! -f ../node_modules/vite/bin/vite.js ]; then
   NODE_ENV=development npm install --no-save --include=dev --no-audit --no-fund --legacy-peer-deps vite@^6.2.0 2>&1 || true
 fi
-if [ -x ./node_modules/.bin/vite ]; then
-  ./node_modules/.bin/vite build --logLevel warn 2>&1
-elif [ -f ./node_modules/vite/bin/vite.js ]; then
+if [ -f ./node_modules/vite/bin/vite.js ]; then
   node ./node_modules/vite/bin/vite.js build --logLevel warn 2>&1
-elif [ -x ../node_modules/.bin/vite ]; then
-  ../node_modules/.bin/vite build --logLevel warn 2>&1
+elif [ -L ./node_modules/.bin/vite ] && [ -x ./node_modules/.bin/vite ]; then
+  ./node_modules/.bin/vite build --logLevel warn 2>&1
 elif [ -f ../node_modules/vite/bin/vite.js ]; then
   node ../node_modules/vite/bin/vite.js build --logLevel warn 2>&1
+elif [ -L ../node_modules/.bin/vite ] && [ -x ../node_modules/.bin/vite ]; then
+  ../node_modules/.bin/vite build --logLevel warn 2>&1
 else
   npx --yes vite@^6.2.0 build --logLevel warn 2>&1
 fi
@@ -1332,12 +1332,12 @@ cd "${'$'}STAGE_PARENT"
         val finalizeStage = """
 if [ "$overwriteFlag" = "1" ]; then
   find "${'$'}APP_DIR" -mindepth 1 -maxdepth 1 ! -name '.adam-project-id' -exec rm -rf {} +
-  cp -rf "${'$'}STAGE_DIR"/. "${'$'}APP_DIR/"
+  cp -af "${'$'}STAGE_DIR"/. "${'$'}APP_DIR/"
 else
   if command -v node >/dev/null 2>&1; then
-    node --input-type=commonjs -e "const fs=require('fs'),p=require('path');function cp(s,d){fs.mkdirSync(d,{recursive:true});for(const e of fs.readdirSync(s,{withFileTypes:true})){const a=p.join(s,e.name),b=p.join(d,e.name);if(e.isDirectory())cp(a,b);else if(!fs.existsSync(b))fs.copyFileSync(a,b);}}cp(process.argv[1],process.argv[2]);" "${'$'}STAGE_DIR" "${'$'}APP_DIR"
+    node --input-type=commonjs -e "const fs=require('fs'),p=require('path');function has(x){try{fs.lstatSync(x);return true;}catch{return false;}}function cp(s,d){fs.mkdirSync(d,{recursive:true});for(const e of fs.readdirSync(s,{withFileTypes:true})){const a=p.join(s,e.name),b=p.join(d,e.name);if(e.isDirectory()){cp(a,b);}else if(e.isSymbolicLink()){if(!has(b))fs.symlinkSync(fs.readlinkSync(a),b);}else if(!has(b)){fs.copyFileSync(a,b);}}}cp(process.argv[1],process.argv[2]);" "${'$'}STAGE_DIR" "${'$'}APP_DIR"
   else
-    (cd "${'$'}STAGE_DIR" && find . -type d -exec mkdir -p "${'$'}APP_DIR/{}" \; && find . ! -type d -exec sh -c 'for f; do [ -e "${'$'}2/${'$'}f" ] || cp -p "${'$'}1/${'$'}f" "${'$'}2/${'$'}f"; done' _ "${'$'}STAGE_DIR" "${'$'}APP_DIR" {} +)
+    (cd "${'$'}STAGE_DIR" && find . -type d -exec mkdir -p "${'$'}APP_DIR/{}" \; && find . ! -type d -exec sh -c 'for f; do [ -e "${'$'}2/${'$'}f" ] || [ -L "${'$'}2/${'$'}f" ] || cp -Pp "${'$'}1/${'$'}f" "${'$'}2/${'$'}f"; done' _ "${'$'}STAGE_DIR" "${'$'}APP_DIR" {} +)
   fi
 fi
 cd "${'$'}APP_DIR"

@@ -104,9 +104,6 @@ internal fun WorkspacePreviewControlsBar(
     onSelectViewport: (IdeViewport) -> Unit,
     inspectorEnabled: Boolean = false,
     onToggleInspector: () -> Unit = {},
-    canUseLocalPreview: Boolean = false,
-    localPreviewActive: Boolean = false,
-    onToggleLocalPreview: () -> Unit = {},
     onToggleSandboxConsole: () -> Unit,
     onReload: () -> Unit,
 ) {
@@ -269,33 +266,6 @@ internal fun WorkspacePreviewControlsBar(
             }
         }
 
-        if (canUseLocalPreview && !vmLive) {
-            StudioInteractiveSurface(
-                onClick = onToggleLocalPreview,
-                shape = RoundedCornerShape(9.dp),
-                color = if (localPreviewActive) colors.emerald.copy(alpha = 0.16f) else colors.secondary,
-                borderColor = if (localPreviewActive) colors.emerald.copy(alpha = 0.5f) else colors.border,
-                pressedScale = 0.94f,
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .testTag("workspace_local_preview_chip"),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    PulsingStatusDot(color = colors.emerald, active = localPreviewActive, size = 6.dp)
-                    Text(
-                        text = if (localPreviewActive) "Local ON" else "Local",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (localPreviewActive) colors.emerald else colors.foreground,
-                    )
-                }
-            }
-        }
-
         IdeViewport.entries.forEach { vp ->
             val active = viewport == vp
             val vpBg by animateColorAsState(
@@ -345,7 +315,7 @@ internal fun WorkspacePreviewControlsBar(
             }
         }
 
-        if (vmLive || localPreviewActive) {
+        if (vmLive) {
             val inspectBg by animateColorAsState(
                 targetValue = if (inspectorEnabled) colors.primary else colors.secondary,
                 animationSpec = spring(stiffness = Spring.StiffnessMediumLow),

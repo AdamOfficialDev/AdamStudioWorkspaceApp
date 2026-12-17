@@ -865,6 +865,9 @@ echo "__HOST_MODE__=${'$'}HOST_MODE"
                     touchesBackendOrServerConfig(changedDeltaPaths, deletedPaths)
                 )
             )
+        var previewUrl: String? = null
+        var previewToken: String? = null
+        var effectiveHostMode: String = hostMode
         if (needRebuildRestart) {
             val deployRes = deployAndPreview(
                 sandboxId = sbId,
@@ -886,6 +889,13 @@ echo "__HOST_MODE__=${'$'}HOST_MODE"
                     output = deployRes.output,
                 )
             }
+            previewUrl = deployRes.previewUrl
+            previewToken = deployRes.previewToken
+            effectiveHostMode = "dev"
+        } else if (serverAlive && runBrowser) {
+            val fetched = runCatching { getPreviewUrl(sbId, safePort, apiKey, apiUrl) }.getOrNull()
+            previewUrl = fetched?.first
+            previewToken = fetched?.second
         }
 
         val stepsJson = JSONArray().apply {
@@ -957,6 +967,9 @@ node /tmp/adam-e2e-runner.cjs
                 sandboxId = sbId,
                 url = targetUrl,
                 browserRan = runBrowser,
+                previewUrl = previewUrl,
+                previewToken = previewToken,
+                hostingMode = effectiveHostMode,
                 message = if (runBrowser) {
                     "Gagal menjalankan verifikasi E2E di Daytona VM (Chromium/Playwright belum siap)."
                 } else {
@@ -978,6 +991,9 @@ node /tmp/adam-e2e-runner.cjs
                 sandboxId = sbId,
                 url = targetUrl,
                 browserRan = runBrowser,
+                previewUrl = previewUrl,
+                previewToken = previewToken,
+                hostingMode = effectiveHostMode,
                 message = errMsg.take(300),
                 output = execRes.output.takeLast(1400),
             )
@@ -1082,6 +1098,9 @@ node /tmp/adam-e2e-runner.cjs
             domAuditWarnings = domAuditWarnings,
             rawHtmlControlCount = rawHtmlControlCount,
             hasCustomScrollbar = hasCustomScrollbar,
+            previewUrl = previewUrl,
+            previewToken = previewToken,
+            hostingMode = effectiveHostMode,
             message = summaryMsg,
         )
     }.getOrElse { e ->

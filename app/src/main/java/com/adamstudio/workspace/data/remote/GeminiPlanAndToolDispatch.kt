@@ -48,6 +48,15 @@ if [ -f package.json ]; then
   elif grep -q '"typescript"' package.json 2>/dev/null && [ ! -d node_modules/typescript ] && [ ! -d ../node_modules/typescript ]; then
     NEED_INSTALL=1
   fi
+  if [ -d node_modules/.bin ]; then
+    for _bin in node_modules/.bin/*; do
+      if [ -e "${'$'}_bin" ] && [ ! -L "${'$'}_bin" ] && grep -qE "\.\./(dist|lib|bin|cli|src|build)/" "${'$'}_bin" 2>/dev/null; then
+        rm -rf node_modules/.bin
+        NEED_INSTALL=1
+        break
+      fi
+    done
+  fi
   if [ "${'$'}NEED_INSTALL" = "1" ]; then
     (NODE_ENV=development npm install --include=dev --no-audit --no-fund --no-progress --prefer-offline >/dev/null 2>&1 || NODE_ENV=development npm install --include=dev --no-audit --no-fund --no-progress --legacy-peer-deps 2>&1) || exit 1
     printf '%s' "${'$'}NEW_HASH" > .adam-pkg-hash

@@ -734,6 +734,8 @@ class SyncAndPackageJsonRegressionTest {
         assertTrue("Must unset production/omit npm env vars", cmd.contains("unset NPM_CONFIG_PRODUCTION npm_config_production NPM_CONFIG_OMIT npm_config_omit"))
         assertTrue("Must force --include=dev", cmd.contains("--include=dev"))
         assertTrue("Must verify node_modules/vite/bin/vite.js integrity", cmd.contains("node_modules/vite/bin/vite.js"))
+        assertTrue("Must detect and repair broken non-symlink node_modules/.bin shims", cmd.contains("[ ! -L \"\${'$'}_bin\" ]") || cmd.contains("[ ! -L \"\$_bin\" ]"))
+        assertTrue("Must wipe corrupted node_modules/.bin before reinstall", cmd.contains("rm -rf node_modules/.bin"))
         assertTrue("Must ensure pinned vite@^6.2.0 fallback if missing", cmd.contains("vite@^6.2.0"))
     }
 
@@ -813,6 +815,11 @@ class SyncAndPackageJsonRegressionTest {
         val buildExec = unquoteShell(executed.first { it.contains("OLD_DIST_HASH") })
         assertTrue(buildExec.contains("./node_modules/.bin/vite build"))
         assertTrue(buildExec.contains("node ./node_modules/vite/bin/vite.js build"))
+        assertTrue(
+            "Fast Bundle should prefer direct node ./node_modules/vite/bin/vite.js over .bin/vite",
+            buildExec.indexOf("node ./node_modules/vite/bin/vite.js build") < buildExec.indexOf("./node_modules/.bin/vite build"),
+        )
+        assertTrue("Fast Bundle .bin/vite fallback must guard with -L symlink check", buildExec.contains("[ -L ./node_modules/.bin/vite ]"))
         assertTrue(buildExec.contains("vite@^6.2.0"))
 
         val startExec = unquoteShell(executed.last { it.contains("/tmp/adam-dev.log") })
@@ -833,6 +840,7 @@ class SyncAndPackageJsonRegressionTest {
         assertTrue(snippet.contains("--include=dev"))
         assertTrue(snippet.contains("node_modules/.bin"))
         assertTrue(snippet.contains("node_modules/vite/bin/vite.js"))
+        assertTrue(snippet.contains("rm -rf node_modules/.bin"))
 
         if (System.getProperty("os.name")?.lowercase()?.contains("win") != true) {
             val proc = ProcessBuilder("bash", "-n").redirectErrorStream(true).start()

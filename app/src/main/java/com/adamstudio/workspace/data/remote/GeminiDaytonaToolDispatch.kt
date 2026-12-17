@@ -327,12 +327,27 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                 apiKey = settings.daytonaApiKey,
                 apiUrl = settings.daytonaApiUrl,
             )
-            if (res.sandboxId != null && (ws.daytonaSandboxId != res.sandboxId || (res.ok && (!ws.vmBacked || ws.deletedPaths.isNotEmpty())))) {
+            val nextPreviewUrl = res.previewUrl?.takeIf { it.isNotBlank() } ?: ws.daytonaPreviewUrl
+            val nextPreviewToken = if (!res.previewUrl.isNullOrBlank()) res.previewToken else ws.daytonaPreviewToken
+            val previewChanged = !res.previewUrl.isNullOrBlank() &&
+                (res.previewUrl != ws.daytonaPreviewUrl || res.previewToken != ws.daytonaPreviewToken || ws.selectedPort != port)
+            val nextHostingMode = res.hostingMode?.takeIf { it.isNotBlank() } ?: ws.hostingMode.ifBlank { "dev" }
+            if (res.sandboxId != null && (
+                    ws.daytonaSandboxId != res.sandboxId ||
+                        previewChanged ||
+                        (res.ok && (!ws.vmBacked || ws.deletedPaths.isNotEmpty()))
+                    )
+            ) {
                 onWorkspaceUpdate(
                     ws.copy(
                         daytonaSandboxId = res.sandboxId,
-                        vmBacked = if (res.ok) true else ws.vmBacked,
+                        daytonaPreviewUrl = nextPreviewUrl,
+                        daytonaPreviewToken = nextPreviewToken,
+                        selectedPort = if (!res.previewUrl.isNullOrBlank()) port else ws.selectedPort,
+                        deployNonce = if (previewChanged) ws.deployNonce + 1 else ws.deployNonce,
+                        vmBacked = if (res.ok || !res.previewUrl.isNullOrBlank()) true else ws.vmBacked,
                         deletedPaths = if (res.ok) emptyList() else ws.deletedPaths,
+                        hostingMode = if (!res.previewUrl.isNullOrBlank()) nextHostingMode else ws.hostingMode,
                     ),
                 )
             }
@@ -554,6 +569,9 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                 .put("qaAuditHeadline", qaAuditHeadline)
                 .put("captures", metricsArr)
                 .apply {
+                    if (!res.previewUrl.isNullOrBlank()) {
+                        put("previewUrl", res.previewUrl)
+                    }
                     if (critiqueDirective.isNotBlank()) {
                         put("perfectionistVisualDirective", critiqueDirective)
                     }
@@ -729,12 +747,27 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                 apiKey = settings.daytonaApiKey,
                 apiUrl = settings.daytonaApiUrl,
             )
-            if (res.sandboxId != null && (ws.daytonaSandboxId != res.sandboxId || (res.ok && (!ws.vmBacked || ws.deletedPaths.isNotEmpty())))) {
+            val nextPreviewUrl = res.previewUrl?.takeIf { it.isNotBlank() } ?: ws.daytonaPreviewUrl
+            val nextPreviewToken = if (!res.previewUrl.isNullOrBlank()) res.previewToken else ws.daytonaPreviewToken
+            val previewChanged = !res.previewUrl.isNullOrBlank() &&
+                (res.previewUrl != ws.daytonaPreviewUrl || res.previewToken != ws.daytonaPreviewToken || ws.selectedPort != port)
+            val nextHostingMode = res.hostingMode?.takeIf { it.isNotBlank() } ?: ws.hostingMode.ifBlank { "dev" }
+            if (res.sandboxId != null && (
+                    ws.daytonaSandboxId != res.sandboxId ||
+                        previewChanged ||
+                        (res.ok && (!ws.vmBacked || ws.deletedPaths.isNotEmpty()))
+                    )
+            ) {
                 onWorkspaceUpdate(
                     ws.copy(
                         daytonaSandboxId = res.sandboxId,
-                        vmBacked = if (res.ok) true else ws.vmBacked,
+                        daytonaPreviewUrl = nextPreviewUrl,
+                        daytonaPreviewToken = nextPreviewToken,
+                        selectedPort = if (!res.previewUrl.isNullOrBlank()) port else ws.selectedPort,
+                        deployNonce = if (previewChanged) ws.deployNonce + 1 else ws.deployNonce,
+                        vmBacked = if (res.ok || !res.previewUrl.isNullOrBlank()) true else ws.vmBacked,
                         deletedPaths = if (res.ok) emptyList() else ws.deletedPaths,
+                        hostingMode = if (!res.previewUrl.isNullOrBlank()) nextHostingMode else ws.hostingMode,
                     ),
                 )
             }
@@ -787,6 +820,11 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
             val respJson = JSONObject()
                 .put("ok", res.ok)
                 .put("url", res.url)
+                .apply {
+                    if (!res.previewUrl.isNullOrBlank()) {
+                        put("previewUrl", res.previewUrl)
+                    }
+                }
                 .put("browserRan", res.browserRan)
                 .put("viewportsTested", JSONArray(res.viewportsTested))
                 .put("passedAssertions", res.passedAssertions)
@@ -1715,8 +1753,43 @@ internal suspend fun GeminiEngine.runSandboxProcessControl(
                     JSONObject().put("ok", false).put("error", e.message ?: "Telemetry gagal").put("summary", "Status gagal"),
                 )
             }
-            if (ws.daytonaSandboxId != sbId) {
-                onWorkspaceUpdate(ws.copy(daytonaSandboxId = sbId))
+            val serverAlive = telemetry.devServerRunning || telemetry.hostingSupervisorAlive || port in telemetry.listeningPorts
+            val previewPair = if (serverAlive) {
+                runCatching {
+                    daytonaClient.getPreviewUrl(
+                        sandboxId = sbId,
+                        port = port,
+                        apiKey = settings.daytonaApiKey,
+                        apiUrl = settings.daytonaApiUrl,
+                    )
+                }.getOrNull()
+            } else {
+                null
+            }
+            val resolvedPreviewUrl = previewPair?.first?.takeIf { it.isNotBlank() }
+            val resolvedPreviewToken = previewPair?.second
+            val previewChanged = resolvedPreviewUrl != null &&
+                (resolvedPreviewUrl != ws.daytonaPreviewUrl || resolvedPreviewToken != ws.daytonaPreviewToken || ws.selectedPort != port)
+            val resolvedHostingMode = telemetry.hostingMode?.takeIf { it.isNotBlank() }
+                ?: if (serverAlive) ws.hostingMode.ifBlank { "dev" } else ws.hostingMode
+            val resolvedTunnelUrl = telemetry.hostingTunnelUrl ?: ws.hostingTunnelUrl
+            if (ws.daytonaSandboxId != sbId ||
+                previewChanged ||
+                resolvedHostingMode != ws.hostingMode ||
+                resolvedTunnelUrl != ws.hostingTunnelUrl
+            ) {
+                onWorkspaceUpdate(
+                    ws.copy(
+                        daytonaSandboxId = sbId,
+                        daytonaPreviewUrl = resolvedPreviewUrl ?: ws.daytonaPreviewUrl,
+                        daytonaPreviewToken = if (resolvedPreviewUrl != null) resolvedPreviewToken else ws.daytonaPreviewToken,
+                        selectedPort = if (resolvedPreviewUrl != null) port else ws.selectedPort,
+                        deployNonce = if (previewChanged) ws.deployNonce + 1 else ws.deployNonce,
+                        vmBacked = if (serverAlive) true else ws.vmBacked,
+                        hostingMode = resolvedHostingMode,
+                        hostingTunnelUrl = resolvedTunnelUrl,
+                    ),
+                )
             }
             AgentToolResult(
                 true,
@@ -1724,10 +1797,16 @@ internal suspend fun GeminiEngine.runSandboxProcessControl(
                     .put("ok", true)
                     .put("sandboxId", sbId)
                     .put("port", port)
+                    .apply {
+                        val effectiveUrl = resolvedPreviewUrl ?: ws.daytonaPreviewUrl
+                        if (!effectiveUrl.isNullOrBlank()) {
+                            put("previewUrl", effectiveUrl)
+                        }
+                    }
                     .put("devServerRunning", telemetry.devServerRunning)
                     .put("devServerPid", telemetry.devServerPid ?: "")
                     .put("listeningPorts", JSONArray(telemetry.listeningPorts))
-                    .put("hostingMode", telemetry.hostingMode ?: ws.hostingMode)
+                    .put("hostingMode", resolvedHostingMode)
                     .put("hostingSupervisorAlive", telemetry.hostingSupervisorAlive)
                     .put("hostingRestartCount", telemetry.hostingRestartCount)
                     .put("hostingTunnelUrl", telemetry.hostingTunnelUrl ?: "")
@@ -1736,7 +1815,7 @@ internal suspend fun GeminiEngine.runSandboxProcessControl(
                     .put("diskUsedPct", telemetry.diskUsedPct)
                     .put(
                         "summary",
-                        "Server ${if (telemetry.devServerRunning || telemetry.hostingSupervisorAlive) "aktif" else "mati"} • port=${telemetry.listeningPorts.joinToString(",")}",
+                        "Server ${if (serverAlive) "aktif" else "mati"} • port=${telemetry.listeningPorts.joinToString(",")}",
                     ),
             )
         }
