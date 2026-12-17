@@ -3,9 +3,12 @@ package com.adamstudio.workspace.data.remote
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.coroutineContext
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
@@ -1214,6 +1217,7 @@ internal suspend fun DaytonaClient.execShellWithCwdStreamingImpl(
     var lastByteOffset = 0L
     val rollingLog = StringBuilder()
     var finalExitCode = 1
+    var completedNormally = false
     var nextCwd = currentCwd
     var pollIndex = 0
 
@@ -1255,6 +1259,7 @@ internal suspend fun DaytonaClient.execShellWithCwdStreamingImpl(
             }
             if (parsed.doneExitCode != null) {
                 finalExitCode = parsed.doneExitCode
+                completedNormally = true
                 nextCwd = parsed.nextCwd
                 return DaytonaExecResult(
                     exitCode = finalExitCode,
@@ -1269,16 +1274,34 @@ internal suspend fun DaytonaClient.execShellWithCwdStreamingImpl(
             toolboxBaseUrl = tb,
         ) to nextCwd
     } finally {
-        CoroutineScope(Dispatchers.IO).launch {
-            runCatching {
-                execCommand(
-                    sandboxId = sandboxId,
-                    toolboxBaseUrl = tb,
-                    command = "rm -f \"$logFile\" \"$ecFile\" \"$pwdFile\" \"$pidFile\" \"/tmp/adam-cmd-$runId.sh\"",
-                    timeoutSec = 15,
-                    apiKey = apiKey,
-                    apiUrl = apiUrl,
-                )
+        val cleanupCmd = "rm -f \"$logFile\" \"$ecFile\" \"$pwdFile\" \"$pidFile\" \"/tmp/adam-cmd-$runId.sh\""
+        if (completedNormally) {
+            withContext(NonCancellable) {
+                withTimeoutOrNull(4_000L) {
+                    runCatching {
+                        execCommand(
+                            sandboxId = sandboxId,
+                            toolboxBaseUrl = tb,
+                            command = cleanupCmd,
+                            timeoutSec = 10,
+                            apiKey = apiKey,
+                            apiUrl = apiUrl,
+                        )
+                    }
+                }
+            }
+        } else {
+            CoroutineScope(Dispatchers.IO).launch {
+                runCatching {
+                    execCommand(
+                        sandboxId = sandboxId,
+                        toolboxBaseUrl = tb,
+                        command = cleanupCmd,
+                        timeoutSec = 15,
+                        apiKey = apiKey,
+                        apiUrl = apiUrl,
+                    )
+                }
             }
         }
     }
@@ -1786,17 +1809,36 @@ internal suspend fun DaytonaClient.execCommandResilientImpl(
         } else {
             ""
         }
-        CoroutineScope(Dispatchers.IO).launch {
-            runCatching {
-                execCommand(
-                    sandboxId = sandboxId,
-                    toolboxBaseUrl = tb,
-                    command = "${killIfIncomplete}rm -f \"$logFile\" \"$ecFile\" \"$pidFile\" \"$scriptFile\"",
-                    cwd = null,
-                    timeoutSec = 15,
-                    apiKey = apiKey,
-                    apiUrl = apiUrl,
-                )
+        val cleanupCmd = "${killIfIncomplete}rm -f \"$logFile\" \"$ecFile\" \"$pidFile\" \"$scriptFile\""
+        if (doneExitCode != null) {
+            withContext(NonCancellable) {
+                withTimeoutOrNull(4_000L) {
+                    runCatching {
+                        execCommand(
+                            sandboxId = sandboxId,
+                            toolboxBaseUrl = tb,
+                            command = cleanupCmd,
+                            cwd = null,
+                            timeoutSec = 10,
+                            apiKey = apiKey,
+                            apiUrl = apiUrl,
+                        )
+                    }
+                }
+            }
+        } else {
+            CoroutineScope(Dispatchers.IO).launch {
+                runCatching {
+                    execCommand(
+                        sandboxId = sandboxId,
+                        toolboxBaseUrl = tb,
+                        command = cleanupCmd,
+                        cwd = null,
+                        timeoutSec = 15,
+                        apiKey = apiKey,
+                        apiUrl = apiUrl,
+                    )
+                }
             }
         }
     }

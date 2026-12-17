@@ -366,7 +366,7 @@ class ReanimateModeTest {
 
     @Test
     fun initTemplateInSandboxRemotionKeepsCommandsSmallAndSyncsBinaries() {
-        val capturedCommands = mutableListOf<String>()
+        val capturedCommands = java.util.concurrent.CopyOnWriteArrayList<String>()
         val mockHttp = okhttp3.OkHttpClient.Builder()
             .addInterceptor { chain ->
                 val req = chain.request()
@@ -423,7 +423,7 @@ class ReanimateModeTest {
 
     @Test
     fun execCommandResilientChunksOversizedScriptsBelowLinuxArgMax() {
-        val capturedCommands = mutableListOf<String>()
+        val capturedCommands = java.util.concurrent.CopyOnWriteArrayList<String>()
         val mockHttp = okhttp3.OkHttpClient.Builder()
             .addInterceptor { chain ->
                 val req = chain.request()
