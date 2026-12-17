@@ -318,7 +318,8 @@ internal suspend fun GeminiEngine.generateVoiceoverWavImpl(
                         if (dataB64.isBlank()) continue
                         val rawBytes = Base64.decode(dataB64, Base64.DEFAULT)
                         if (rawBytes.isEmpty()) continue
-                        val wavBytes = if (mime.contains("L16", ignoreCase = true) || mime.contains("pcm", ignoreCase = true)) {
+                        val isPcm = mime.contains("L16", ignoreCase = true) || mime.contains("pcm", ignoreCase = true)
+                        val wavBytes = if (isPcm) {
                             val rateMatch = Regex("""rate=(\d+)""").find(mime)?.groupValues?.getOrNull(1)?.toIntOrNull()
                                 ?: 24_000
                             com.adamstudio.workspace.domain.RemotionAudioGenerator.wrapRawL16PcmToWav(
@@ -328,7 +329,12 @@ internal suspend fun GeminiEngine.generateVoiceoverWavImpl(
                         } else {
                             rawBytes
                         }
-                        return@executeCancellable wavBytes to m
+                        val outMime = if (!isPcm && mime.startsWith("audio/", ignoreCase = true)) {
+                            mime.substringBefore(';').trim()
+                        } else {
+                            "audio/wav"
+                        }
+                        return@executeCancellable wavBytes to outMime
                     }
                     null
                 }
