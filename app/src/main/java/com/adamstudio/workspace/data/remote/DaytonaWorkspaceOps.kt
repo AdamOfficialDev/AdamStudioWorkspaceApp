@@ -266,7 +266,7 @@ internal suspend fun DaytonaClient.syncFilesWithOutcomeImpl(
     )
 
     val confirmedRecently = lastConfirmedSyncAt[sandboxId]?.let { (pid, ts) ->
-        (projectId.isBlank() || pid == projectId) && (System.currentTimeMillis() - ts < 5_000L)
+        (projectId.isBlank() || pid == projectId) && (System.currentTimeMillis() - ts < 30_000L)
     } == true
 
     val sentinels = if (!partialSync && !forceFull && !warmedFromVm && !confirmedRecently && nextHashes.isNotEmpty()) {
@@ -342,8 +342,6 @@ internal suspend fun DaytonaClient.syncFilesWithOutcomeImpl(
             "mkdir -p \"$appDir\""
         }
         cmds.add(prepCmd)
-    } else {
-        cmds.add("mkdir -p \"$appDir\"")
     }
 
     delClean.forEach { cmds.add("rm -f \"$appDir/\"${shellQuote(it)}") }
@@ -354,12 +352,6 @@ internal suspend fun DaytonaClient.syncFilesWithOutcomeImpl(
     }
     var compressedSucceeded = false
     if (hasBinaryDataUri || deltaFiles.size >= 2 || totalDeltaChars > 1200) {
-        if (cmds.isNotEmpty()) {
-            val prepRes = execCommand(sandboxId, lastTb, cmds.joinToString(" && "), apiKey = apiKey, apiUrl = apiUrl)
-            lastTb = prepRes.toolboxBaseUrl
-            if (prepRes.exitCode != 0) throw IllegalStateException("Gagal sync ke Daytona: ${prepRes.output}")
-            cmds.clear()
-        }
         val expandedAppDir = appDir.replace("\$HOME", "~")
         val bundleChunks = mutableListOf<JSONArray>()
         var currentArr = JSONArray()
@@ -375,7 +367,7 @@ internal suspend fun DaytonaClient.syncFilesWithOutcomeImpl(
                 entry.put("c", content)
                 estChars = content.length + cleanPath.length + 16
             }
-            if (currentArr.length() > 0 && (currentArr.length() >= 30 || currentChunkChars + estChars > 120_000)) {
+            if (currentArr.length() > 0 && (currentArr.length() >= 60 || currentChunkChars + estChars > 160_000)) {
                 bundleChunks.add(currentArr)
                 currentArr = JSONArray()
                 currentChunkChars = 0
@@ -407,8 +399,21 @@ for it in items:
         for (chunkArr in bundleChunks) {
             coroutineContext.ensureActive()
             val gzB64 = gzipCompressToBase64(chunkArr.toString().toByteArray(StandardCharsets.UTF_8))
-            if (gzB64.length <= 22_000) {
-                val uploadCmd = "export ADAM_APP_DIR=\"$appDir\"; command -v python3 >/dev/null 2>&1 || exit 127; printf '%s' '$pyApplyB64' | base64 -d > /tmp/adam-apply.py && printf '%s' '$gzB64' | python3 /tmp/adam-apply.py && rm -f /tmp/adam-apply.py"
+            val prepPrefix = if (cmds.isNotEmpty() && cmds.sumOf { it.length } + gzB64.length < 95_000) {
+                val joined = cmds.joinToString(" && ")
+                cmds.clear()
+                "$joined && "
+            } else {
+                ""
+            }
+            if (gzB64.length <= 90_000) {
+                if (cmds.isNotEmpty()) {
+                    val prepRes = execCommand(sandboxId, lastTb, cmds.joinToString(" && "), apiKey = apiKey, apiUrl = apiUrl)
+                    lastTb = prepRes.toolboxBaseUrl
+                    if (prepRes.exitCode != 0) throw IllegalStateException("Gagal sync ke Daytona: ${prepRes.output}")
+                    cmds.clear()
+                }
+                val uploadCmd = "${prepPrefix}export ADAM_APP_DIR=\"$appDir\"; command -v python3 >/dev/null 2>&1 || exit 127; printf '%s' '$pyApplyB64' | base64 -d > /tmp/adam-apply.py && printf '%s' '$gzB64' | python3 /tmp/adam-apply.py && rm -f /tmp/adam-apply.py"
                 val res = execCommand(sandboxId, lastTb, uploadCmd, apiKey = apiKey, apiUrl = apiUrl)
                 lastTb = res.toolboxBaseUrl
                 if (res.exitCode == 127) {
@@ -420,10 +425,17 @@ for it in items:
                 }
             } else {
                 val tmpGz = "/tmp/adam-up-${(10000..99999).random()}.gz.b64"
+                val initPrefix = if (cmds.isNotEmpty()) {
+                    val joined = cmds.joinToString(" && ")
+                    cmds.clear()
+                    "$joined && "
+                } else {
+                    prepPrefix
+                }
                 val initRes = execCommand(
                     sandboxId,
                     lastTb,
-                    "command -v python3 >/dev/null 2>&1 || exit 127; rm -f $tmpGz && : > $tmpGz",
+                    "${initPrefix}command -v python3 >/dev/null 2>&1 || exit 127; rm -f $tmpGz && : > $tmpGz",
                     apiKey = apiKey,
                     apiUrl = apiUrl,
                 )
@@ -438,7 +450,7 @@ for it in items:
                 var off = 0
                 while (off < gzB64.length) {
                     coroutineContext.ensureActive()
-                    val piece = gzB64.substring(off, minOf(gzB64.length, off + 18_000))
+                    val piece = gzB64.substring(off, minOf(gzB64.length, off + 85_000))
                     val appendRes = execCommand(
                         sandboxId,
                         lastTb,
@@ -451,7 +463,7 @@ for it in items:
                         runCatching { execCommand(sandboxId, lastTb, "rm -f $tmpGz", apiKey = apiKey, apiUrl = apiUrl) }
                         throw IllegalStateException("Gagal sync chunk ke Daytona: ${appendRes.output}")
                     }
-                    off += 18_000
+                    off += 85_000
                 }
                 val applyRes = execCommand(
                     sandboxId,
@@ -470,6 +482,9 @@ for it in items:
     }
 
     if (!compressedSucceeded) {
+        if (cmds.isEmpty()) {
+            cmds.add("mkdir -p \"$appDir\"")
+        }
         for ((cleanPath, content) in deltaFiles) {
             val b64 = if (isBinaryMediaDataUri(cleanPath, content)) {
                 content.substringAfter(";base64,", "").replace(Regex("\\s+"), "")
@@ -479,16 +494,16 @@ for it in items:
             val targetExpr = "\"$appDir/\"${shellQuote(cleanPath)}"
             val relDir = if (cleanPath.contains('/')) cleanPath.substringBeforeLast('/') else ""
             val dirExpr = if (relDir.isNotBlank()) "\"$appDir/\"${shellQuote(relDir)}" else "\"$appDir\""
-            if (b64.length <= 20_000) {
+            if (b64.length <= 75_000) {
                 cmds.add("mkdir -p $dirExpr && printf '%s' '$b64' | base64 -d > $targetExpr")
             } else {
                 val tmp = "/tmp/adam-up-${(10000..99999).random()}.b64"
                 cmds.add("mkdir -p $dirExpr && rm -f $tmp")
                 var off = 0
                 while (off < b64.length) {
-                    val chunk = b64.substring(off, minOf(b64.length, off + 18_000))
+                    val chunk = b64.substring(off, minOf(b64.length, off + 75_000))
                     cmds.add("printf '%s' '$chunk' >> $tmp")
-                    off += 18_000
+                    off += 75_000
                 }
                 cmds.add("base64 -d $tmp > $targetExpr && rm -f $tmp")
             }
@@ -498,7 +513,7 @@ for it in items:
     var currentBatch = StringBuilder()
     for (cmd in cmds) {
         coroutineContext.ensureActive()
-        if (currentBatch.isNotEmpty() && currentBatch.length + cmd.length > 26_000) {
+        if (currentBatch.isNotEmpty() && currentBatch.length + cmd.length > 85_000) {
             val res = execCommand(sandboxId, lastTb, currentBatch.toString(), apiKey = apiKey, apiUrl = apiUrl)
             lastTb = res.toolboxBaseUrl
             if (res.exitCode != 0) throw IllegalStateException("Gagal sync ke Daytona: ${res.output}")
@@ -1040,7 +1055,7 @@ private suspend fun DaytonaClient.pullFilesBatchFromVm(
     if (paths.isEmpty()) return emptyList<Pair<String, String>>() to (toolboxBaseUrl ?: "")
     var curTb = toolboxBaseUrl ?: resolveToolboxBaseUrl(sandboxId, apiKey, apiUrl)
     val out = mutableListOf<Pair<String, String>>()
-    val chunkSize = if (knownFileHashes.isNotEmpty()) 120 else 45
+    val chunkSize = if (knownFileHashes.isNotEmpty()) 250 else 80
 
     for (chunk in paths.chunked(chunkSize)) {
         coroutineContext.ensureActive()

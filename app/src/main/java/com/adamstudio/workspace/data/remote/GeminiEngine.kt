@@ -731,6 +731,7 @@ class GeminiEngine(
                 if (!pendingVmSync || !isEmergent || !daytonaActive) return null
                 val wsNow = currentWorkspace ?: return null
                 pendingVmSync = false
+                callbacks.onStatus("Menyinkronkan perubahan ke Daytona VM…")
                 val (syncedWs, vmWarn) = syncWorkspaceWriteThroughToVm(
                     ws = wsNow,
                     settings = settings,

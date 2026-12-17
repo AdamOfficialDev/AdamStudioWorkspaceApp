@@ -1224,10 +1224,11 @@ internal suspend fun DaytonaClient.execShellWithCwdStreamingImpl(
     try {
         while (System.currentTimeMillis() - startedMs < maxWaitMs) {
             val pollDelayMs = when (pollIndex) {
-                0 -> 350L
-                1 -> 700L
-                2 -> 1400L
-                else -> 2400L
+                0 -> 120L
+                1 -> 250L
+                2 -> 450L
+                3, 4, 5 -> 700L
+                else -> 1000L
             }
             delay(pollDelayMs)
             pollIndex += 1
@@ -1275,33 +1276,16 @@ internal suspend fun DaytonaClient.execShellWithCwdStreamingImpl(
         ) to nextCwd
     } finally {
         val cleanupCmd = "rm -f \"$logFile\" \"$ecFile\" \"$pwdFile\" \"$pidFile\" \"/tmp/adam-cmd-$runId.sh\""
-        if (completedNormally) {
-            withContext(NonCancellable) {
-                withTimeoutOrNull(4_000L) {
-                    runCatching {
-                        execCommand(
-                            sandboxId = sandboxId,
-                            toolboxBaseUrl = tb,
-                            command = cleanupCmd,
-                            timeoutSec = 10,
-                            apiKey = apiKey,
-                            apiUrl = apiUrl,
-                        )
-                    }
-                }
-            }
-        } else {
-            CoroutineScope(Dispatchers.IO).launch {
-                runCatching {
-                    execCommand(
-                        sandboxId = sandboxId,
-                        toolboxBaseUrl = tb,
-                        command = cleanupCmd,
-                        timeoutSec = 15,
-                        apiKey = apiKey,
-                        apiUrl = apiUrl,
-                    )
-                }
+        CoroutineScope(Dispatchers.IO).launch {
+            runCatching {
+                execCommand(
+                    sandboxId = sandboxId,
+                    toolboxBaseUrl = tb,
+                    command = cleanupCmd,
+                    timeoutSec = if (completedNormally) 10 else 15,
+                    apiKey = apiKey,
+                    apiUrl = apiUrl,
+                )
             }
         }
     }
@@ -1740,10 +1724,11 @@ internal suspend fun DaytonaClient.execCommandResilientImpl(
         while (System.currentTimeMillis() - startedMs < maxWaitMs) {
             if (!drainRemaining) {
                 val pollDelayMs = when (pollIndex) {
-                    0 -> 350L
-                    1 -> 700L
-                    2 -> 1400L
-                    else -> 2400L
+                    0 -> 120L
+                    1 -> 250L
+                    2 -> 450L
+                    3, 4, 5 -> 700L
+                    else -> 1000L
                 }
                 delay(pollDelayMs)
             }
@@ -1810,35 +1795,17 @@ internal suspend fun DaytonaClient.execCommandResilientImpl(
             ""
         }
         val cleanupCmd = "${killIfIncomplete}rm -f \"$logFile\" \"$ecFile\" \"$pidFile\" \"$scriptFile\""
-        if (doneExitCode != null) {
-            withContext(NonCancellable) {
-                withTimeoutOrNull(4_000L) {
-                    runCatching {
-                        execCommand(
-                            sandboxId = sandboxId,
-                            toolboxBaseUrl = tb,
-                            command = cleanupCmd,
-                            cwd = null,
-                            timeoutSec = 10,
-                            apiKey = apiKey,
-                            apiUrl = apiUrl,
-                        )
-                    }
-                }
-            }
-        } else {
-            CoroutineScope(Dispatchers.IO).launch {
-                runCatching {
-                    execCommand(
-                        sandboxId = sandboxId,
-                        toolboxBaseUrl = tb,
-                        command = cleanupCmd,
-                        cwd = null,
-                        timeoutSec = 15,
-                        apiKey = apiKey,
-                        apiUrl = apiUrl,
-                    )
-                }
+        CoroutineScope(Dispatchers.IO).launch {
+            runCatching {
+                execCommand(
+                    sandboxId = sandboxId,
+                    toolboxBaseUrl = tb,
+                    command = cleanupCmd,
+                    cwd = null,
+                    timeoutSec = if (doneExitCode != null) 10 else 15,
+                    apiKey = apiKey,
+                    apiUrl = apiUrl,
+                )
             }
         }
     }

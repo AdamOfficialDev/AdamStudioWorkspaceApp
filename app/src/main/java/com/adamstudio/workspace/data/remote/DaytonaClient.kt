@@ -18,6 +18,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.Call
+import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -31,6 +32,7 @@ import java.util.concurrent.TimeUnit
 
 class DaytonaClient(
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
         .connectTimeout(25, TimeUnit.SECONDS)
         .readTimeout(260, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
@@ -194,7 +196,7 @@ class DaytonaClient(
         val base = normalizeBaseUrl(apiUrl)
         if (!forceRefresh && !sandboxId.isNullOrBlank()) {
             val lastOk = verifiedActiveSandboxAt[sandboxId]
-            if (lastOk != null && System.currentTimeMillis() - lastOk < 12_000L) {
+            if (lastOk != null && System.currentTimeMillis() - lastOk < 60_000L) {
                 return@suspendRunCatching sandboxId
             }
         }

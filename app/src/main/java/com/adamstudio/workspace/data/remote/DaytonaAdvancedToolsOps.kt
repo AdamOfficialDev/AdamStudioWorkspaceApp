@@ -350,7 +350,7 @@ cd "$targetCwd"
 if [ ! -f package.json ]; then npm init -y >/dev/null 2>&1 || exit 1; fi
 unset NPM_CONFIG_PRODUCTION npm_config_production NPM_CONFIG_OMIT npm_config_omit
 export npm_config_update_notifier=false
-NODE_ENV=development npm install ${devFlag}--no-audit --no-fund -- $quotedPkgs 2>&1 || exit 2
+NODE_ENV=development npm install ${devFlag}--no-audit --no-fund --prefer-offline -- $quotedPkgs 2>&1 || exit 2
 sha256sum package.json 2>/dev/null | awk '{print $1}' > .adam-pkg-hash
 echo "__ADAM_MANIFEST_START__"
 cat package.json 2>/dev/null || true

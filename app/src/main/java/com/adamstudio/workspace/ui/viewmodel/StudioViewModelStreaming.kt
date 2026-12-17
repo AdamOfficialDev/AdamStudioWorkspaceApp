@@ -518,8 +518,9 @@ internal fun StudioViewModel.startAssistantGeneration(
             synchronized(streamLock) {
                 if (urgent) {
                     pendingCheckpointJob?.cancel()
-                    pendingCheckpointJob = null
-                    persistenceFallbackScope.launch {
+                    pendingCheckpointJob = persistenceFallbackScope.launch {
+                        delay(160L)
+                        synchronized(streamLock) { pendingCheckpointJob = null }
                         runCatching { persistCheckpointNow(isStreamingFlag = true, force = true) }
                     }
                 } else if (pendingCheckpointJob == null) {
@@ -842,6 +843,9 @@ internal fun StudioViewModel.startAssistantGeneration(
                             if (isBackgroundRunMode) {
                                 requestSnapshotEmit(immediate = false)
                             }
+                            if (roundIndex > 0) {
+                                updateAgentNotification("Putaran ${roundIndex + 1}: Memproses dengan AI…", forceNotif = true)
+                            }
                         }
 
                         override fun onDelta(text: String) {
@@ -879,6 +883,7 @@ internal fun StudioViewModel.startAssistantGeneration(
 
                         override fun onStatus(message: String) {
                             requestSnapshotEmit(immediate = true, status = message)
+                            updateAgentNotification(message)
                         }
 
                         override fun onToolEvent(event: ToolTraceItem) {
@@ -1163,9 +1168,12 @@ internal fun StudioViewModel.startAssistantGeneration(
             )
             val postWsSnapshot = synchronized(streamLock) { latestWs }
             val postWsFiles = postWsSnapshot?.files.orEmpty()
-            val workspaceChangedThisTurn = postWsFiles != baseConv.workspace?.files ||
-                postWsSnapshot?.deletedPaths?.isNotEmpty() == true ||
-                postWsSnapshot?.vmBacked == false
+            val needsPostTurnVmSync = postWsSnapshot != null && (
+                postWsSnapshot.daytonaSandboxId.isNullOrBlank() ||
+                    !postWsSnapshot.vmBacked ||
+                    postWsSnapshot.deletedPaths.isNotEmpty() ||
+                    (isInterruptedIncomplete && postWsFiles != baseConv.workspace?.files)
+                )
             if (workingConv.builderMode.usesEmergentHarness &&
                 postWsFiles.isNotEmpty() &&
                 postWsFiles != baseConv.workspace?.files
@@ -1190,7 +1198,7 @@ internal fun StudioViewModel.startAssistantGeneration(
             shouldAutoSyncToVmAfterStream = workingConv.builderMode.usesEmergentHarness &&
                 currentCfg.daytonaApiKey.isNotBlank() &&
                 postWsFiles.isNotEmpty() &&
-                workspaceChangedThisTurn
+                needsPostTurnVmSync
             refreshKeyPoolStatus(probe = false)
 
             val finalSnapshotContent = synchronized(streamLock) { contentBuf.toString() }

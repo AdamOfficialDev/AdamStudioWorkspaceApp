@@ -164,9 +164,11 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
             )
             var pulledCount = 0
             if (!readOnlyCmd) {
-                val knownHashes = nextWs.files.entries.associate { (path, file) ->
-                    WorkspaceEngine.normalizeWorkspacePath(path) to daytonaClient.contentSha256Hex(file.content)
-                }
+                val knownHashes = nextWs.files.entries
+                    .filter { (path, file) -> !isBinaryMediaDataUri(path, file.content) }
+                    .associate { (path, file) ->
+                        WorkspaceEngine.normalizeWorkspacePath(path) to daytonaClient.contentSha256Hex(file.content)
+                    }
                 daytonaClient.pullTreeAndFiles(
                     sandboxId = sbId,
                     toolboxBaseUrl = exec.toolboxBaseUrl,
@@ -920,7 +922,7 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                             daytonaClient.updateSyncedFileHash(sbId, nextWs.projectId.orEmpty(), manifestPath, manifestContent)
                         }
                     }
-                    if (sbId != null) {
+                    if (sbId != null && nextWs.vmFileTree.isEmpty()) {
                         runCatching {
                             val (treePaths, _) = daytonaClient.listTree(
                                 sandboxId = sbId,
@@ -931,6 +933,9 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                                 nextWs = nextWs.copy(vmFileTree = treePaths, vmTotalFiles = treePaths.size)
                             }
                         }
+                    } else if (manifestPath.isNotBlank() && manifestPath !in nextWs.vmFileTree) {
+                        val updatedTree = (nextWs.vmFileTree + manifestPath).distinct().sorted()
+                        nextWs = nextWs.copy(vmFileTree = updatedTree, vmTotalFiles = maxOf(updatedTree.size, nextWs.vmTotalFiles))
                     }
                     onWorkspaceUpdate(nextWs)
                     AgentToolResult(json.optBoolean("ok", false), json)

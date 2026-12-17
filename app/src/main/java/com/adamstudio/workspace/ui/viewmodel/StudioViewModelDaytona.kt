@@ -11,6 +11,7 @@ import com.adamstudio.workspace.data.remote.DaytonaVmTelemetry
 import com.adamstudio.workspace.data.remote.detectWorkspaceTopology
 import com.adamstudio.workspace.data.remote.ensureCriticalVmFilesSynced
 import com.adamstudio.workspace.data.remote.hasRemotionProjectManifest
+import com.adamstudio.workspace.data.remote.isBinaryMediaDataUri
 import com.adamstudio.workspace.data.remote.isReadOnlySandboxCommand
 import com.adamstudio.workspace.data.remote.renderRemotionVideoInSandbox
 import com.adamstudio.workspace.data.remote.resumeHostingOnBootIfConfiguredImpl
@@ -210,9 +211,11 @@ Adam Studio Cloud Shell — Perintah Lokal & VM:
                 var removedCount = 0
                 if (!isReadOnlySandboxCommand(clean)) {
                     val baseWsForPull = conversations.value.find { it.id == targetConvId }?.workspace ?: currentWs
-                    val knownHashes = baseWsForPull.files.entries.associate { (path, file) ->
-                        WorkspaceEngine.normalizeWorkspacePath(path) to daytonaClient.contentSha256Hex(file.content)
-                    }
+                    val knownHashes = baseWsForPull.files.entries
+                        .filter { (path, file) -> !isBinaryMediaDataUri(path, file.content) }
+                        .associate { (path, file) ->
+                            WorkspaceEngine.normalizeWorkspacePath(path) to daytonaClient.contentSha256Hex(file.content)
+                        }
                     daytonaClient.pullTreeAndFiles(
                         sandboxId = sbId,
                         toolboxBaseUrl = exec.toolboxBaseUrl,
