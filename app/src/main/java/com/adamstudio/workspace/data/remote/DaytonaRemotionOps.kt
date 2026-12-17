@@ -4,21 +4,41 @@ import com.adamstudio.workspace.data.model.VirtualWorkspace
 import com.adamstudio.workspace.data.model.WorkspaceFile
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.domain.WorkspaceEngine
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
 import java.nio.charset.StandardCharsets
 import java.util.Base64
+import java.util.Locale
+
+internal data class RemotionCompositionInfo(
+    val id: String,
+    val fps: Int = 30,
+    val width: Int = 1080,
+    val height: Int = 1920,
+    val durationInFrames: Int = 180,
+) {
+    val durationSeconds: Double
+        get() = if (fps > 0) durationInFrames.toDouble() / fps else 6.0
+}
 
 internal data class DaytonaRemotionRenderResult(
     val ok: Boolean,
     val sandboxId: String? = null,
     val compositionId: String = "MainVideo",
+    val renderType: String = "video",
     val codec: String = "h264",
+    val scale: Double = 1.0,
+    val muted: Boolean = false,
     val mimeType: String = "video/mp4",
     val fileName: String = "video.mp4",
     val outputPath: String = "out/video.mp4",
     val publicRenderPath: String = "public/renders/video.mp4",
     val sizeBytes: Long = 0L,
     val base64Data: String? = null,
+    val localFilePath: String? = null,
     val previewDownloadUrl: String? = null,
     val message: String? = null,
     val output: String? = null,
@@ -26,7 +46,15 @@ internal data class DaytonaRemotionRenderResult(
 
 private val SAFE_COMPOSITION_ID_RX = Regex("""^[A-Za-z0-9_-]{1,80}$""")
 private val SAFE_ENTRY_PATH_RX = Regex("""^[A-Za-z0-9_./-]{1,180}$""")
-private val SAFE_FRAME_RANGE_RX = Regex("""^\d{1,7}-\d{1,7}$""")
+private val SAFE_FRAME_RANGE_RX = Regex("""^\d{1,7}(?:-\d{1,7})?$""")
+private val COMPOSITION_TAG_RX = Regex("""<Composition\b([\s\S]*?)/>""")
+private val PROP_ID_RX = Regex("""\bid\s*=\s*["']([^"']+)["']""")
+private val PROP_FPS_RX = Regex("""\bfps\s*=\s*\{(\d+)\}""")
+private val PROP_WIDTH_RX = Regex("""\bwidth\s*=\s*\{(\d+)\}""")
+private val PROP_HEIGHT_RX = Regex("""\bheight\s*=\s*\{(\d+)\}""")
+private val PROP_DURATION_RX = Regex("""\bdurationInFrames\s*=\s*\{(\d+)\}""")
+private val AUDIO_EXT_RX = Regex("""\.(?:wav|mp3|ogg|m4a|aac|flac|webm)$""", RegexOption.IGNORE_CASE)
+private val PROGRESS_LINE_RX = Regex("""(?:Rendered|Encoded|Muxing|Stitching|Bundling)[^\r\n]{0,80}""", RegexOption.IGNORE_CASE)
 
 internal fun hasRemotionProjectManifest(
     files: Map<String, WorkspaceFile>,
@@ -46,6 +74,42 @@ internal fun hasRemotionProjectManifest(
     }
 }
 
+internal fun parseRemotionCompositions(files: Map<String, WorkspaceFile>): List<RemotionCompositionInfo> {
+    val candidates = files.entries
+        .filter { it.key.endsWith(".tsx", ignoreCase = true) || it.key.endsWith(".jsx", ignoreCase = true) }
+        .sortedByDescending { it.key.endsWith("Root.tsx", ignoreCase = true) }
+    val seen = linkedSetOf<String>()
+    val out = mutableListOf<RemotionCompositionInfo>()
+    for ((_, wf) in candidates) {
+        for (match in COMPOSITION_TAG_RX.findAll(wf.content)) {
+            val attrs = match.groupValues[1]
+            val id = PROP_ID_RX.find(attrs)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+            if (id.isBlank() || !seen.add(id)) continue
+            out.add(
+                RemotionCompositionInfo(
+                    id = id,
+                    fps = PROP_FPS_RX.find(attrs)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 30,
+                    width = PROP_WIDTH_RX.find(attrs)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 1080,
+                    height = PROP_HEIGHT_RX.find(attrs)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 1920,
+                    durationInFrames = PROP_DURATION_RX.find(attrs)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 180,
+                )
+            )
+        }
+    }
+    if (out.isEmpty()) {
+        out.add(RemotionCompositionInfo(id = "MainVideo"))
+    }
+    return out
+}
+
+internal fun listRemotionAudioTracks(files: Map<String, WorkspaceFile>): List<String> =
+    files.keys
+        .filter { path ->
+            (path.startsWith("public/audio/", ignoreCase = true) || path.startsWith("public/", ignoreCase = true)) &&
+                AUDIO_EXT_RX.containsMatchIn(path)
+        }
+        .sorted()
+
 internal fun sanitizeRemotionFileName(raw: String?, defaultBase: String, ext: String): String {
     val base = raw.orEmpty()
         .substringAfterLast('/')
@@ -63,8 +127,12 @@ internal suspend fun DaytonaClient.renderRemotionVideoInSandbox(
     entryPoint: String = "src/remotion/index.ts",
     outputFileName: String? = null,
     codec: String = "h264",
+    renderType: String = "video",
+    scale: Double = 1.0,
+    muted: Boolean = false,
     frameRange: String? = null,
     propsJson: JSONObject? = null,
+    outputLocalDir: File? = null,
     port: Int = workspace.selectedPort,
     apiKey: String,
     apiUrl: String? = null,
@@ -86,22 +154,32 @@ internal suspend fun DaytonaClient.renderRemotionVideoInSandbox(
             message = "entryPoint Remotion tidak valid: '$entryPoint'.",
         )
     }
-    val cleanCodec = when (codec.trim().lowercase()) {
-        "vp8", "webm" -> "vp8"
-        "gif" -> "gif"
-        else -> "h264"
+    val cleanRenderType = if (renderType.trim().lowercase() == "still") "still" else "video"
+    val cleanScale = scale.coerceIn(0.25, 2.0)
+    val cleanCodec = if (cleanRenderType == "still") {
+        if (codec.trim().lowercase() in setOf("jpeg", "jpg")) "jpeg" else "png"
+    } else {
+        when (codec.trim().lowercase()) {
+            "vp8", "webm" -> "vp8"
+            "gif" -> "gif"
+            else -> "h264"
+        }
     }
-    val (ext, mimeType) = when (cleanCodec) {
-        "vp8" -> "webm" to "video/webm"
-        "gif" -> "gif" to "image/gif"
-        else -> "mp4" to "video/mp4"
+    val (ext, mimeType) = if (cleanRenderType == "still") {
+        if (cleanCodec == "jpeg") "jpg" to "image/jpeg" else "png" to "image/png"
+    } else {
+        when (cleanCodec) {
+            "vp8" -> "webm" to "video/webm"
+            "gif" -> "gif" to "image/gif"
+            else -> "mp4" to "video/mp4"
+        }
     }
     val cleanRange = frameRange?.trim()?.takeIf { it.isNotBlank() }
     if (cleanRange != null && !SAFE_FRAME_RANGE_RX.matches(cleanRange)) {
         return DaytonaRemotionRenderResult(
             ok = false,
             sandboxId = workspace.daytonaSandboxId,
-            message = "frameRange harus berformat 'start-end' (mis. '0-90').",
+            message = "frameRange harus berformat 'start-end' (mis. '0-90') atau nomor frame (mis. '30' untuk still).",
         )
     }
     val finalFileName = sanitizeRemotionFileName(outputFileName, cleanComp.lowercase(), ext)
@@ -121,7 +199,7 @@ internal suspend fun DaytonaClient.renderRemotionVideoInSandbox(
 
         var tb = resolveToolboxBaseUrl(sbId, apiKey, apiUrl)
         if (workspace.files.isNotEmpty() || workspace.deletedPaths.isNotEmpty()) {
-            onStatus("Menyinkronkan proyek Remotion ke VM…")
+            onStatus("Menyinkronkan proyek Remotion & audio ke VM…")
             val runnable = WorkspaceEngine.scaffoldRunnableProjectFiles(
                 workspace.files,
                 workspace.plan?.title,
@@ -146,7 +224,22 @@ internal suspend fun DaytonaClient.renderRemotionVideoInSandbox(
         val compB64 = Base64.getEncoder().encodeToString(cleanComp.toByteArray(StandardCharsets.UTF_8))
         val entryB64 = Base64.getEncoder().encodeToString(cleanEntry.toByteArray(StandardCharsets.UTF_8))
         val outNameB64 = Base64.getEncoder().encodeToString(finalFileName.toByteArray(StandardCharsets.UTF_8))
-        val framesFlag = cleanRange?.let { "--frames=$it" }.orEmpty()
+
+        val scaleFlag = if (kotlin.math.abs(cleanScale - 1.0) > 0.01) {
+            "--scale=${String.format(Locale.US, "%.2f", cleanScale)}"
+        } else {
+            ""
+        }
+        val remotionCliCmd = if (cleanRenderType == "still") {
+            val stillFrame = cleanRange?.substringBefore('-')?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+            "npx remotion still \"\${ENTRY_FILE}\" \"\${COMP_ID}\" \"out/\${OUT_FILE}\" --image-format=$cleanCodec --frame=$stillFrame --overwrite $scaleFlag \${PROPS_ARG} 2>&1"
+        } else {
+            val framesFlag = cleanRange?.let { range ->
+                if (range.contains('-')) "--frames=$range" else "--frames=0-$range"
+            }.orEmpty()
+            val mutedFlag = if (muted || cleanCodec == "gif") "--muted" else ""
+            "npx remotion render \"\${ENTRY_FILE}\" \"\${COMP_ID}\" \"out/\${OUT_FILE}\" --codec=$cleanCodec --overwrite $framesFlag $scaleFlag $mutedFlag \${PROPS_ARG} 2>&1"
+        }
 
         val renderScript = """
 set -e
@@ -194,7 +287,7 @@ if [ -n "$propsB64" ]; then
   PROPS_ARG="--props=/tmp/adam_remotion_props.json"
 fi
 
-npx remotion render "${'$'}ENTRY_FILE" "${'$'}COMP_ID" "out/${'$'}OUT_FILE" --codec=$cleanCodec --overwrite $framesFlag ${'$'}PROPS_ARG 2>&1
+$remotionCliCmd
 
 cp -f "out/${'$'}OUT_FILE" "public/renders/${'$'}OUT_FILE"
 node --input-type=commonjs -e "
@@ -203,6 +296,7 @@ const outFile=process.argv[1];
 const comp=process.argv[2];
 const codec=process.argv[3];
 const mime=process.argv[4];
+const rtype=process.argv[5];
 const st=fs.statSync('out/'+outFile);
 const latest={
   fileName: outFile,
@@ -210,6 +304,7 @@ const latest={
   sizeBytes: st.size,
   compositionId: comp,
   codec: codec,
+  renderType: rtype,
   mimeType: mime,
   renderedAt: Date.now()
 };
@@ -220,18 +315,26 @@ if (st.size > 0 && st.size <= 10485760) {
   console.log(fs.readFileSync('out/'+outFile).toString('base64'));
   console.log('__ADAM_REMOTION_B64_END__');
 }
-" "${'$'}OUT_FILE" "${'$'}COMP_ID" "$cleanCodec" "$mimeType"
+" "${'$'}OUT_FILE" "${'$'}COMP_ID" "$cleanCodec" "$mimeType" "$cleanRenderType"
 """.trimIndent()
 
-        onStatus("Merender video Remotion ($cleanComp, $cleanCodec) di Daytona VM…")
+        val labelMode = if (cleanRenderType == "still") "frame PNG" else "$cleanCodec"
+        onStatus("Merender $labelMode ($cleanComp) di Daytona VM…")
         val exec = execCommandResilient(
             sandboxId = sbId,
             toolboxBaseUrl = tb,
             command = renderScript,
-            timeoutSec = 300,
+            timeoutSec = 360,
             apiKey = apiKey,
             apiUrl = apiUrl,
+            onProgressOutput = { chunk ->
+                val progressMatch = PROGRESS_LINE_RX.findAll(chunk).lastOrNull()?.value?.trim()
+                if (!progressMatch.isNullOrBlank()) {
+                    onStatus("Render $cleanComp: $progressMatch")
+                }
+            },
         )
+        tb = exec.toolboxBaseUrl
 
         val metaLine = exec.output.lineSequence()
             .firstOrNull { it.startsWith("__ADAM_REMOTION_META__=") }
@@ -246,7 +349,7 @@ if (st.size > 0 && st.size <= 10485760) {
         val rawB64 = b64Match?.groupValues?.getOrNull(1)?.replace(Regex("\\s+"), "")?.takeIf { it.isNotBlank() }
 
         val cleanConsoleLog = exec.output
-            .replace(Regex("""__ADAM_REMOTION_B64_START__[\s\S]*?__ADAM_REMOTION_B64_END__"""), "[MP4 binary attached]")
+            .replace(Regex("""__ADAM_REMOTION_B64_START__[\s\S]*?__ADAM_REMOTION_B64_END__"""), "[Media binary attached]")
             .trim()
 
         if (exec.exitCode != 0 || sizeBytes <= 0L) {
@@ -255,7 +358,10 @@ if (st.size > 0 && st.size <= 10485760) {
                 ok = false,
                 sandboxId = sbId,
                 compositionId = cleanComp,
+                renderType = cleanRenderType,
                 codec = cleanCodec,
+                scale = cleanScale,
+                muted = muted,
                 mimeType = mimeType,
                 fileName = finalFileName,
                 outputPath = outRelPath,
@@ -264,6 +370,33 @@ if (st.size > 0 && st.size <= 10485760) {
                 message = "Render Remotion gagal (exit ${exec.exitCode})${errTail?.let { ": $it" } ?: "."}",
                 output = cleanConsoleLog.takeLast(3500),
             )
+        }
+
+        // Download large files (>10 MB) in safe binary chunks so local playback & export still work!
+        var localFilePath: String? = null
+        if (rawB64 == null && outputLocalDir != null && sizeBytes in 1L..104_857_600L) {
+            runCatching {
+                if (!outputLocalDir.exists()) outputLocalDir.mkdirs()
+                val targetFile = File(outputLocalDir, "remotion_${System.currentTimeMillis()}_$finalFileName")
+                val downloadedOk = downloadRemotionFileInChunks(
+                    sandboxId = sbId,
+                    toolboxBaseUrl = tb,
+                    vmRelPath = outRelPath,
+                    totalBytes = sizeBytes,
+                    targetFile = targetFile,
+                    apiKey = apiKey,
+                    apiUrl = apiUrl,
+                    onProgress = { done, total ->
+                        val pct = ((done * 100L) / maxOf(1L, total)).toInt().coerceIn(0, 100)
+                        onStatus("Mengunduh $finalFileName ($pct% • ${StudioFormatUtils.formatBytes(done)}/${StudioFormatUtils.formatBytes(total)})…")
+                    },
+                )
+                if (downloadedOk && targetFile.exists() && targetFile.length() > 0L) {
+                    localFilePath = targetFile.absolutePath
+                } else {
+                    runCatching { targetFile.delete() }
+                }
+            }
         }
 
         val previewPair = runCatching { getPreviewUrl(sbId, safePort, apiKey, apiUrl) }.getOrNull()
@@ -277,13 +410,17 @@ if (st.size > 0 && st.size <= 10485760) {
             ok = true,
             sandboxId = sbId,
             compositionId = cleanComp,
+            renderType = cleanRenderType,
             codec = cleanCodec,
+            scale = cleanScale,
+            muted = muted,
             mimeType = mimeType,
             fileName = finalFileName,
             outputPath = outRelPath,
             publicRenderPath = publicRelPath,
             sizeBytes = sizeBytes,
             base64Data = rawB64,
+            localFilePath = localFilePath,
             previewDownloadUrl = previewDownloadUrl,
             message = "Berhasil merender $finalFileName ($sizeLabel) untuk komposisi '$cleanComp'.",
             output = cleanConsoleLog.takeLast(2500),
@@ -293,7 +430,10 @@ if (st.size > 0 && st.size <= 10485760) {
             ok = false,
             sandboxId = ensuredSbId,
             compositionId = cleanComp,
+            renderType = cleanRenderType,
             codec = cleanCodec,
+            scale = cleanScale,
+            muted = muted,
             mimeType = mimeType,
             fileName = finalFileName,
             outputPath = outRelPath,
@@ -301,4 +441,58 @@ if (st.size > 0 && st.size <= 10485760) {
             message = err.message ?: "Gagal merender Remotion di Daytona VM",
         )
     }
+}
+
+private suspend fun DaytonaClient.downloadRemotionFileInChunks(
+    sandboxId: String,
+    toolboxBaseUrl: String,
+    vmRelPath: String,
+    totalBytes: Long,
+    targetFile: File,
+    apiKey: String,
+    apiUrl: String?,
+    onProgress: (Long, Long) -> Unit,
+): Boolean {
+    val chunkSize = 360_000L
+    val relB64 = Base64.getEncoder().encodeToString(vmRelPath.toByteArray(StandardCharsets.UTF_8))
+    var tb = toolboxBaseUrl
+    var offset = 0L
+    FileOutputStream(targetFile, false).use { fos ->
+        while (offset < totalBytes) {
+            currentCoroutineContext().ensureActive()
+            val len = minOf(chunkSize, totalBytes - offset)
+            val cmd = """
+                cd "${'$'}HOME/adam-app" && node --input-type=commonjs -e "
+                const fs=require('fs');
+                const p=Buffer.from('$relB64','base64').toString('utf8');
+                const off=$offset;
+                const len=$len;
+                const fd=fs.openSync(p,'r');
+                const buf=Buffer.alloc(len);
+                const read=fs.readSync(fd,buf,0,len,off);
+                fs.closeSync(fd);
+                console.log('__CHUNK_B64__'+buf.subarray(0,read).toString('base64')+'__CHUNK_END__');
+                "
+            """.trimIndent()
+            val res = execCommand(
+                sandboxId = sandboxId,
+                toolboxBaseUrl = tb,
+                command = cmd,
+                timeoutSec = 60,
+                apiKey = apiKey,
+                apiUrl = apiUrl,
+            )
+            tb = res.toolboxBaseUrl
+            if (res.exitCode != 0) return false
+            val match = Regex("""__CHUNK_B64__([A-Za-z0-9+/=\r\n]+)__CHUNK_END__""").find(res.output)
+                ?: return false
+            val decoded = Base64.getDecoder().decode(match.groupValues[1].replace(Regex("\\s+"), ""))
+            if (decoded.isEmpty()) break
+            fos.write(decoded)
+            offset += decoded.size
+            onProgress(offset, totalBytes)
+        }
+        fos.flush()
+    }
+    return offset >= totalBytes
 }

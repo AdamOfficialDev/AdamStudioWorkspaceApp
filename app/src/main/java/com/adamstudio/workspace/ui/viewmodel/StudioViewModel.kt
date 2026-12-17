@@ -1122,8 +1122,22 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     fun fetchDaytonaDevLogs() = fetchDaytonaDevLogsImpl()
     fun selectWorkspacePort(port: Int) = selectWorkspacePortImpl(port)
     fun deployDaytonaPreview(port: Int = 5173, preferBundle: Boolean = true) = deployDaytonaPreviewImpl(port, preferBundle)
-    fun renderRemotionVideo(compositionId: String = "MainVideo", codec: String = "h264") =
-        renderRemotionVideoImpl(compositionId, codec)
+    fun renderRemotionVideo(
+        compositionId: String = "MainVideo",
+        codec: String = "h264",
+        renderType: String = "video",
+        scale: Double = 1.0,
+        muted: Boolean = false,
+        frameRange: String? = null,
+        propsJson: org.json.JSONObject? = null,
+    ) = renderRemotionVideoImpl(compositionId, codec, renderType, scale, muted, frameRange, propsJson)
+    fun generateQuickRemotionAudio(
+        kind: String,
+        style: String,
+        voiceText: String = "",
+        voiceName: String = "Kore",
+        durationSec: Double = 8.0,
+    ) = generateQuickRemotionAudioImpl(kind, style, voiceText, voiceName, durationSec)
     fun stopDaytonaSandbox() = stopDaytonaSandboxImpl()
     fun attachDaytonaSandbox(sandboxId: String, port: Int = 5173) = attachDaytonaSandboxImpl(sandboxId, port)
     suspend fun deleteDaytonaSandbox(sandboxId: String): Boolean = deleteDaytonaSandboxImpl(sandboxId)

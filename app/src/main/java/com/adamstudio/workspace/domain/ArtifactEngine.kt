@@ -464,6 +464,7 @@ $bridgeScript
       <button class="pill" data-aspect="4:5">4:5</button>
     </div>
     <div class="hud-group">
+      <button class="pill active" id="btnAudio">Audio</button>
       <button class="pill" id="btnSafeZone">Safe Zone</button>
       <button class="pill" id="btnFps">30fps</button>
     </div>
@@ -519,6 +520,7 @@ $bridgeScript
   var btnSpeed = document.getElementById('btnSpeed');
   var btnLoop = document.getElementById('btnLoop');
   var btnSafeZone = document.getElementById('btnSafeZone');
+  var btnAudio = document.getElementById('btnAudio');
   var btnFps = document.getElementById('btnFps');
   var safeZone = document.getElementById('safeZone');
 
@@ -536,6 +538,7 @@ $bridgeScript
     aspect: '9:16',
     playing: true,
     loop: true,
+    muted: false,
     speed: 1,
     scenes: []
   };
@@ -650,6 +653,11 @@ $bridgeScript
     var on = !safeZone.classList.contains('visible');
     safeZone.classList.toggle('visible', on);
     btnSafeZone.classList.toggle('active', on);
+  };
+  btnAudio.onclick = function() {
+    state.muted = !state.muted;
+    btnAudio.classList.toggle('active', !state.muted);
+    btnAudio.textContent = state.muted ? 'Muted' : 'Audio';
   };
   btnFps.onclick = function() {
     state.fps = state.fps === 30 ? 60 : 30;
@@ -880,6 +888,51 @@ $bridgeScript
 
   function Img(props) { return React.createElement('img', props); }
   function staticFile(path) { return path; }
+  function Audio(props) {
+    var ref = React.useRef(null);
+    var frame = useCurrentFrame();
+    var cfg = useVideoConfig();
+    React.useEffect(function() {
+      var el = ref.current;
+      if (!el) return;
+      var vol = typeof props.volume === 'function' ? props.volume(frame) : (props.volume !== undefined ? props.volume : 1);
+      el.volume = Math.max(0, Math.min(1, Number(vol) || 0));
+      el.muted = Boolean(state.muted || props.muted);
+      el.playbackRate = state.speed || 1;
+      if (state.playing && el.paused && el.src) {
+        var targetTime = frame / Math.max(1, cfg.fps || 30);
+        if (Math.abs((el.currentTime || 0) - targetTime) > 0.35) {
+          try { el.currentTime = targetTime; } catch(_) {}
+        }
+        el.play().catch(function(){});
+      } else if (!state.playing && !el.paused) {
+        el.pause();
+      }
+    }, [frame, state.playing, state.muted, state.speed]);
+    return React.createElement('audio', { ref: ref, src: props.src, loop: Boolean(props.loop), preload: 'auto', style: { display: 'none' } });
+  }
+  function TransitionSeries(props) {
+    var offset = 0;
+    var items = [];
+    React.Children.forEach(props.children, function(child, idx) {
+      if (!React.isValidElement(child)) return;
+      if (child.props && child.props.durationInFrames !== undefined) {
+        var d = child.props.durationInFrames || 60;
+        items.push(React.createElement(Sequence, { key: 'ts_' + idx, from: offset, durationInFrames: d }, child.props.children));
+        offset += d;
+      } else if (child.props && child.props.timing && child.props.timing.durationInFrames) {
+        offset = Math.max(0, offset - child.props.timing.durationInFrames);
+      }
+    });
+    return React.createElement(React.Fragment, null, items);
+  }
+  TransitionSeries.Sequence = function(props) { return props.children; };
+  TransitionSeries.Transition = function() { return null; };
+  function linearTiming(cfg) { return cfg || { durationInFrames: 10 }; }
+  function springTiming(cfg) { return cfg || { durationInFrames: 12 }; }
+  function fade() { return { type: 'fade' }; }
+  function slide() { return { type: 'slide' }; }
+  function wipe() { return { type: 'wipe' }; }
   var registeredComp = null;
   function Composition(props) {
     if (props && props.component) registeredComp = props;
@@ -895,9 +948,17 @@ $bridgeScript
     AbsoluteFill: AbsoluteFill,
     Sequence: Sequence,
     Series: Series,
+    TransitionSeries: TransitionSeries,
+    linearTiming: linearTiming,
+    springTiming: springTiming,
+    fade: fade,
+    slide: slide,
+    wipe: wipe,
     Loop: Loop,
     Freeze: Freeze,
     Img: Img,
+    Audio: Audio,
+    Html5Audio: Audio,
     staticFile: staticFile,
     useCurrentFrame: useCurrentFrame,
     useVideoConfig: useVideoConfig,

@@ -57,8 +57,15 @@ internal fun summarizeToolArgs(name: String, a: JSONObject): String = when {
     }
     name == "sandbox_render_remotion" -> {
         val comp = a.optString("compositionId", "MainVideo").ifBlank { "MainVideo" }
-        val codec = a.optString("codec", "h264").ifBlank { "h264" }
-        "$comp ($codec)"
+        val rtype = a.optString("renderType", "video").lowercase()
+        val fmt = if (rtype == "still") "still png" else a.optString("codec", "h264").ifBlank { "h264" }
+        "$comp ($fmt)"
+    }
+    name == "generate_remotion_audio" -> {
+        val kind = a.optString("kind", "bgm").ifBlank { "bgm" }
+        val style = a.optString("style", "").ifBlank { kind }
+        val target = WorkspaceEngine.normalizeWorkspacePath(a.optString("targetPath")).ifBlank { "public/audio/$kind-$style.wav" }
+        "$kind: $target"
     }
     name == "web_research" -> {
         val act = a.optString("action").trim().lowercase().ifBlank {
@@ -247,6 +254,7 @@ internal fun buildCodeIntelDeclarations(): List<JSONObject> = listOf(
 internal fun buildWorkspaceDeclarations(
     includeInit: Boolean = true,
     includeAssets: Boolean = true,
+    includeRemotionAudio: Boolean = false,
 ): List<JSONObject> {
     val initTemplateEnum = """["vite-react-ts","vite-vanilla-ts","remotion","nextjs-app","fullstack-vite-express","fullstack-vite-sqlite","node-express-api","python-fastapi","static-html"]"""
     val initDesc = "Scaffold proyek baru sekaligus dalam 1 langkah via CLI resmi di Daytona VM (npm/pip) atau template HTML yang disinkronkan ke Daytona VM. Mendukung SPA (`vite-react-ts`, `vite-vanilla-ts`, `static-html`), Video Motion Graphics Remotion 4 (`remotion` dengan `@remotion/cli`, `@remotion/player`, `@remotion/transitions`, & `npx remotion render`), SSR (`nextjs-app`), fullstack (`fullstack-vite-express`, `fullstack-vite-sqlite` dengan DB SQLite persisten + Vitest), dan backend API (`node-express-api`, `python-fastapi`). Gunakan ini daripada menulis package.json/vite.config/tsconfig/requirements.txt satu per satu."
@@ -315,6 +323,15 @@ internal fun buildWorkspaceDeclarations(
                     "generate_web_asset",
                     "Buat aset visual web bersih & siap pakai (ilustrasi hero, logo/monogram, favicon, avatar, ikon, atau pattern SVG berlapis; atau gambar raster AI jika format='raster') dan simpan langsung ke workspace & Daytona VM.",
                     """{"type":"OBJECT","properties":{"targetPath":{"type":"STRING","description":"Path file aset tujuan, mis. 'public/assets/hero.webp', 'public/assets/product.png', atau 'public/favicon.svg'."},"kind":{"type":"STRING","enum":["illustration","hero","logo","icon","avatar","favicon","pattern"],"description":"Jenis aset visual yang dibuat."},"prompt":{"type":"STRING","description":"Deskripsi konsep visual/domain untuk aset tersebut."},"format":{"type":"STRING","enum":["svg","raster"],"description":"Gunakan 'raster' untuk foto hero/editorial/produk fotorealistik (otomatis terkompresi WebP dengan fallback SVG bila model gagal). Gunakan 'svg' untuk logo, favicon, ikon, pattern, dan diagram. Jika dikosongkan, otomatis 'raster' untuk ekstensi .png/.webp/.jpg."},"title":{"type":"STRING","description":"Nama brand/label aksesibel SVG."},"primaryColor":{"type":"STRING","description":"Warna aksen utama hex (mis. '#0EA5E9')."},"secondaryColor":{"type":"STRING","description":"Warna aksen sekunder hex."},"bgColor":{"type":"STRING","description":"Warna latar hex (wajib sesuaikan dengan tema terang/gelap aktif saat memakai format='svg' agar kontras kartu SVG adaptif)."},"aspectRatio":{"type":"STRING","enum":["1:1","16:9","4:3","3:2"]}},"required":["kind","prompt"]}""",
+                ),
+            )
+        }
+        if (includeRemotionAudio) {
+            add(
+                toolDecl(
+                    "generate_remotion_audio",
+                    "Buat file audio WAV siap-pakai untuk video Remotion (`bgm` musik latar ritmis, `sfx` efek transisi/pop/chime/bass-drop/tick, atau `voiceover` narasi Gemini TTS + timing captions otomatis di `src/remotion/captions.ts`) dan simpan langsung ke `public/audio/` serta sinkronkan ke VM sebagai biner WAV asli untuk `<Audio src={staticFile(...)} />`.",
+                    """{"type":"OBJECT","properties":{"kind":{"type":"STRING","enum":["bgm","sfx","voiceover"],"description":"Jenis audio: 'bgm' (musik latar loop), 'sfx' (efek suara singkat), atau 'voiceover' (narasi suara AI TTS + subtitle timing)."},"style":{"type":"STRING","enum":["tech-pulse","cinematic-rise","lofi-chill","upbeat-pop","whoosh","pop","chime","bass-drop","tick"],"description":"Untuk kind='bgm': tech-pulse|cinematic-rise|lofi-chill|upbeat-pop. Untuk kind='sfx': whoosh|pop|chime|bass-drop|tick."},"text":{"type":"STRING","description":"Wajib jika kind='voiceover': naskah narasi voiceover yang akan diucapkan oleh Gemini TTS."},"voiceName":{"type":"STRING","enum":["Kore","Puck","Charon","Fenrir","Aoede","Zephyr"],"description":"Karakter suara Gemini TTS untuk voiceover (default 'Kore')."},"durationSec":{"type":"NUMBER","description":"Durasi target detik untuk bgm/sfx (bgm 2-30 detik, default 8.0; sfx 0.25-2.0 detik)."},"targetPath":{"type":"STRING","description":"Opsional: path tujuan di workspace, mis. 'public/audio/bgm-custom.wav' atau 'public/audio/vo-intro.wav'."},"generateCaptionsTs":{"type":"BOOLEAN","description":"Default true untuk voiceover: otomatis buat/update 'src/remotion/captions.ts' berisi timing kata & frame."},"fps":{"type":"INTEGER","description":"FPS target untuk kalkulasi frame captions (default 30)."}},"required":["kind"]}""",
                 ),
             )
         }
@@ -413,8 +430,8 @@ internal fun buildDaytonaDeclarations(
         add(
             toolDecl(
                 "sandbox_render_remotion",
-                "Render komposisi Remotion (`npx remotion render`) di Daytona Cloud VM menjadi file video nyata (`.mp4`, `.webm`, atau `.gif`), salin ke `public/renders/` agar bisa diunduh lewat Live Preview, serta kirim video hasil render langsung ke chat Adam Studio untuk diputar di Media Player.",
-                """{"type":"OBJECT","properties":{"compositionId":{"type":"STRING","description":"ID <Composition> Remotion yang akan dirender (default 'MainVideo')."},"entryPoint":{"type":"STRING","description":"File entry registerRoot Remotion (default 'src/remotion/index.ts')."},"outputFileName":{"type":"STRING","description":"Nama file output di out/ dan public/renders/ (mis. 'reel.mp4')."},"codec":{"type":"STRING","enum":["h264","vp8","gif"],"description":"Codec render Remotion CLI: 'h264' (MP4, default), 'vp8' (WebM), atau 'gif'."},"props":{"type":"OBJECT","description":"Opsional: JSON inputProps override yang dikirim ke --props=... saat render."},"frameRange":{"type":"STRING","description":"Opsional: rentang frame 'start-end' (mis. '0-90')."},"port":{"type":"INTEGER","description":"Port Vite preview untuk menyusun URL unduhan langsung (default 5173)."}},"required":[]}""",
+                "Render komposisi Remotion (`npx remotion render` atau `npx remotion still`) di Daytona Cloud VM menjadi file video lengkap dengan audio (`.mp4`, `.webm`, `.gif`) atau snapshot frame PNG/JPEG (`renderType='still'`), salin ke `public/renders/`, serta kirim hasilnya langsung ke chat.",
+                """{"type":"OBJECT","properties":{"compositionId":{"type":"STRING","description":"ID <Composition> Remotion yang akan dirender (default 'MainVideo')."},"entryPoint":{"type":"STRING","description":"File entry registerRoot Remotion (default 'src/remotion/index.ts')."},"outputFileName":{"type":"STRING","description":"Nama file output di out/ dan public/renders/ (mis. 'reel.mp4' atau 'cover.png')."},"renderType":{"type":"STRING","enum":["video","still"],"description":"'video' (default, render MP4/WebM/GIF dengan trek audio) atau 'still' (render 1 frame gambar PNG/JPEG untuk cover/QA cepat)."},"codec":{"type":"STRING","enum":["h264","vp8","gif","png","jpeg"],"description":"Untuk video: 'h264' (MP4+Audio, default), 'vp8' (WebM), atau 'gif'. Untuk still: 'png' atau 'jpeg'."},"scale":{"type":"NUMBER","description":"Faktor skala resolusi render 0.25-2.0 (mis. 0.67 untuk draft cepat, 1.0 untuk full HD 1080p)."},"muted":{"type":"BOOLEAN","description":"Default false (suara BGM/SFX/Voiceover ikut dirender). Set true hanya jika ingin bisu (--muted)."},"props":{"type":"OBJECT","description":"Opsional: JSON inputProps override yang dikirim ke --props=... saat render."},"frameRange":{"type":"STRING","description":"Opsional: rentang frame 'start-end' (mis. '0-90') untuk video, atau angka frame (mis. '45') untuk still."},"port":{"type":"INTEGER","description":"Port Vite preview untuk menyusun URL unduhan langsung (default 5173)."}},"required":[]}""",
             ),
         )
     }

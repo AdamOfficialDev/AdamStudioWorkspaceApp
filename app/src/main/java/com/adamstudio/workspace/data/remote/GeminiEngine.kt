@@ -411,13 +411,13 @@ class GeminiEngine(
         val mutatingTools = setOf(
             "workspace_init_project", "workspace_write_file", "workspace_write_files",
             "workspace_patch_file", "workspace_patch_files", "workspace_delete_file", "workspace_rollback",
-            "generate_web_asset",
+            "generate_web_asset", "generate_remotion_audio",
             "sandbox_clone_github", "sandbox_install_packages",
         )
         val deferrableVmSyncTools = setOf(
             "workspace_write_file", "workspace_write_files",
             "workspace_patch_file", "workspace_patch_files",
-            "workspace_delete_file", "generate_web_asset",
+            "workspace_delete_file", "generate_web_asset", "generate_remotion_audio",
             "project_memory", "project_memory_update",
         )
         val readCache = HashMap<String, JSONObject>()
@@ -1342,7 +1342,7 @@ class GeminiEngine(
                             execOutput.json.optBoolean("workspaceUpdated", false)
                         )
                     val isDynamicMutating = isActionAwareMutatingToolCall(fc.name, fc.args, mutatingTools)
-                    if (isDynamicMutating || fc.name in setOf("project_memory", "project_memory_update", "generate_web_asset", "sandbox_e2e_verify", "sandbox_server", "sandbox_process_control", "sandbox_start_preview") || subAgentStaged) {
+                    if (isDynamicMutating || fc.name in setOf("project_memory", "project_memory_update", "generate_web_asset", "generate_remotion_audio", "sandbox_e2e_verify", "sandbox_server", "sandbox_process_control", "sandbox_start_preview") || subAgentStaged) {
                         val mutatedPaths = GranularReadCacheHelper.extractMutatedPaths(fc.name, fc.args, execOutput)
                         GranularReadCacheHelper.invalidate(readCache, mutatedPaths)
                     }
@@ -1640,6 +1640,13 @@ class GeminiEngine(
         geminiBaseUrl: String = AppSettings.DEFAULT_GEMINI_BASE_URL,
     ): Result<String> = transcribeWavAudioImpl(wavBytes, rawApiKeys, model, geminiBaseUrl)
 
+    suspend fun generateVoiceoverWav(
+        scriptText: String,
+        voiceName: String = "Kore",
+        rawApiKeys: String,
+        geminiBaseUrl: String = AppSettings.DEFAULT_GEMINI_BASE_URL,
+    ): Result<Pair<ByteArray, String>> = generateVoiceoverWavImpl(scriptText, voiceName, rawApiKeys, geminiBaseUrl)
+
     suspend fun compactContextIncremental(
         messagesToCompact: List<ChatMessage>,
         existingSummary: String?,
@@ -1790,7 +1797,7 @@ internal fun isActionAwareMutatingToolCall(
     mutatingTools: Set<String> = setOf(
         "workspace_init_project", "workspace_write_file", "workspace_write_files",
         "workspace_patch_file", "workspace_patch_files", "workspace_delete_file", "workspace_rollback",
-        "generate_web_asset",
+        "generate_web_asset", "generate_remotion_audio",
         "sandbox_clone_github", "sandbox_install_packages",
     ),
 ): Boolean {
@@ -1816,7 +1823,7 @@ internal fun updateVerifiedStateAfterTool(
     mutatingTools: Set<String> = setOf(
         "workspace_init_project", "workspace_write_file", "workspace_write_files",
         "workspace_patch_file", "workspace_patch_files", "workspace_delete_file", "workspace_rollback",
-        "generate_web_asset",
+        "generate_web_asset", "generate_remotion_audio",
         "sandbox_clone_github", "sandbox_install_packages",
     ),
 ): Boolean {

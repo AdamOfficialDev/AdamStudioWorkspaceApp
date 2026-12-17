@@ -355,6 +355,143 @@ internal suspend fun GeminiEngine.executeWave2HarnessTool(
             AgentToolResult(true, out)
         }
 
+        "generate_remotion_audio" -> {
+            val kind = args.optString("kind", "bgm").trim().lowercase().ifBlank { "bgm" }
+            val defaultStyle = when (kind) {
+                "sfx" -> "whoosh"
+                "voiceover", "tts", "narration" -> "narration"
+                else -> "tech-pulse"
+            }
+            val style = args.optString("style", defaultStyle).trim().lowercase().ifBlank { defaultStyle }
+            val rawTarget = args.optString("targetPath", "").trim().takeIf { it.isNotBlank() }
+            val durationSec = args.optDouble("durationSec", if (kind == "sfx") 0.55 else 8.0)
+            val fps = args.optInt("fps", 30).coerceIn(15, 60)
+            val generateCaptionsTs = args.optBoolean("generateCaptionsTs", kind in setOf("voiceover", "tts", "narration"))
+
+            val generated = when (kind) {
+                "voiceover", "tts", "narration" -> {
+                    val scriptText = args.optString("text", "").trim()
+                    if (scriptText.isBlank()) {
+                        return AgentToolResult(
+                            false,
+                            JSONObject()
+                                .put("ok", false)
+                                .put("error", "Parameter 'text' wajib diisi untuk kind='voiceover'.")
+                                .put("summary", "Naskah voiceover kosong"),
+                        )
+                    }
+                    val voiceName = args.optString("voiceName", "Kore").trim().ifBlank { "Kore" }
+                    onStatus("Menghasilkan voiceover AI ($voiceName)…")
+                    val ttsRes = generateVoiceoverWav(
+                        scriptText = scriptText,
+                        voiceName = voiceName,
+                        rawApiKeys = settings.apiKey,
+                        geminiBaseUrl = settings.geminiBaseUrl,
+                    )
+                    if (ttsRes.isFailure) {
+                        val errMsg = ttsRes.exceptionOrNull()?.message ?: "Gagal memanggil Gemini TTS."
+                        return AgentToolResult(
+                            false,
+                            JSONObject()
+                                .put("ok", false)
+                                .put("error", errMsg)
+                                .put("summary", "Voiceover TTS gagal: ${errMsg.take(80)}"),
+                        )
+                    }
+                    val (wavBytes, wavMime) = ttsRes.getOrThrow()
+                    val path = com.adamstudio.workspace.domain.RemotionAudioGenerator.normalizeAudioPath(
+                        rawPath = rawTarget,
+                        kind = "voiceover",
+                        styleOrName = voiceName,
+                        ext = "wav",
+                    )
+                    val estDuration = com.adamstudio.workspace.domain.RemotionAudioGenerator.estimateWavDurationSec(
+                        wavBytes = wavBytes,
+                        fallbackRate = 24_000,
+                    )
+                    val cues = com.adamstudio.workspace.domain.RemotionAudioGenerator.buildWordCaptionCues(
+                        text = scriptText,
+                        durationSec = estDuration,
+                    )
+                    com.adamstudio.workspace.domain.GeneratedRemotionAudio(
+                        path = path,
+                        publicUrl = "/" + path.removePrefix("public/"),
+                        staticFileArg = com.adamstudio.workspace.domain.RemotionAudioGenerator.toStaticFileArg(path),
+                        mimeType = wavMime.ifBlank { "audio/wav" },
+                        wavBytes = wavBytes,
+                        dataUri = com.adamstudio.workspace.domain.RemotionAudioGenerator.buildAudioDataUri(wavBytes, wavMime.ifBlank { "audio/wav" }),
+                        durationSec = estDuration,
+                        sampleRate = 24_000,
+                        source = "gemini-tts:$voiceName",
+                        captions = cues,
+                    )
+                }
+                "sfx" -> {
+                    onStatus("Mensintesis efek suara SFX ($style)…")
+                    com.adamstudio.workspace.domain.RemotionAudioGenerator.generateSfxTrack(
+                        style = style,
+                        targetPath = rawTarget,
+                    )
+                }
+                else -> {
+                    onStatus("Mensintesis musik latar BGM ($style)…")
+                    com.adamstudio.workspace.domain.RemotionAudioGenerator.generateBgmTrack(
+                        style = style,
+                        durationSec = durationSec,
+                        targetPath = rawTarget,
+                    )
+                }
+            }
+
+            var rawNextWs = com.adamstudio.workspace.domain.WorkspaceEngine.upsertWorkspaceFile(
+                ws,
+                generated.path,
+                generated.dataUri,
+            )
+            var captionsPath: String? = null
+            if (generated.captions.isNotEmpty() && generateCaptionsTs) {
+                val capPath = "src/remotion/captions.ts"
+                val capTs = com.adamstudio.workspace.domain.RemotionAudioGenerator.buildCaptionsTsFile(
+                    cues = generated.captions,
+                    fps = fps,
+                )
+                rawNextWs = com.adamstudio.workspace.domain.WorkspaceEngine.upsertWorkspaceFile(rawNextWs, capPath, capTs)
+                captionsPath = capPath
+            }
+            val (syncedWs, vmWarn) = if (deferVmSync) {
+                rawNextWs to null
+            } else {
+                syncWorkspaceWriteThroughToVm(
+                    ws = rawNextWs,
+                    settings = settings,
+                    onStatus = onStatus,
+                )
+            }
+            onWorkspaceUpdate(syncedWs)
+            val durationFrames = kotlin.math.ceil(generated.durationSec * fps).toInt().coerceAtLeast(15)
+            val out = JSONObject()
+                .put("ok", true)
+                .put("path", generated.path)
+                .put("publicUrl", generated.publicUrl)
+                .put("staticFileArg", generated.staticFileArg)
+                .put("kind", kind)
+                .put("style", style)
+                .put("mimeType", generated.mimeType)
+                .put("bytes", generated.wavBytes.size)
+                .put("durationSec", kotlin.math.round(generated.durationSec * 100.0) / 100.0)
+                .put("durationFrames", durationFrames)
+                .put("source", generated.source)
+                .put("vmSynced", if (deferVmSync) false else syncedWs.vmBacked)
+                .put("summary", "Generated $kind audio at ${generated.path} (${String.format(java.util.Locale.US, "%.1fs", generated.durationSec)})")
+            if (captionsPath != null) {
+                out.put("captionsPath", captionsPath)
+                out.put("captionWordCount", generated.captions.size)
+            }
+            if (deferVmSync) out.put("vmSyncDeferred", true)
+            if (vmWarn != null) out.put("vmSyncWarning", vmWarn)
+            AgentToolResult(true, out)
+        }
+
         "delegate_subagent" -> {
             val role = args.optString("role", "")
             val goal = args.optString("goal", "")

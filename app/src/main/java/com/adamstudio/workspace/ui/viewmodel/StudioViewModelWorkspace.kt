@@ -260,25 +260,44 @@ internal fun StudioViewModel.saveImageAttachmentToWorkspaceAssetsImpl(
         val rawB64 = attachment.data?.takeIf { it.isNotBlank() }
             ?: StudioRepository.readAttachmentBase64(attachment)
         if (rawB64.isNullOrBlank()) {
-            showToast("Data gambar tidak ditemukan")
+            showToast("Data media tidak ditemukan")
             return@launch
         }
+        val isAudio = attachment.kind.equals("audio", ignoreCase = true) ||
+            attachment.mimeType.startsWith("audio/", ignoreCase = true) ||
+            attachment.name.substringAfterLast('.', "").lowercase() in setOf("wav", "mp3", "ogg", "m4a", "aac", "flac")
+        val defaultExt = if (isAudio) "wav" else "png"
         val cleanName = attachment.name
             .substringAfterLast('/')
             .substringAfterLast('\\')
             .replace(Regex("[^a-zA-Z0-9._-]"), "_")
             .trim('_')
-            .ifBlank { "asset_${System.currentTimeMillis()}.png" }
+            .ifBlank { "asset_${System.currentTimeMillis()}.$defaultExt" }
         val ext = cleanName.substringAfterLast('.', "").lowercase()
-        val safeExt = when {
-            ext in setOf("png", "jpg", "jpeg", "webp", "gif") -> ext
-            attachment.mimeType.contains("webp", ignoreCase = true) -> "webp"
-            attachment.mimeType.contains("jpeg", ignoreCase = true) || attachment.mimeType.contains("jpg", ignoreCase = true) -> "jpg"
-            else -> "png"
+        val safeExt = if (isAudio) {
+            when {
+                ext in setOf("wav", "mp3", "ogg", "m4a", "aac", "flac", "webm") -> ext
+                attachment.mimeType.contains("mpeg", ignoreCase = true) || attachment.mimeType.contains("mp3", ignoreCase = true) -> "mp3"
+                attachment.mimeType.contains("ogg", ignoreCase = true) -> "ogg"
+                attachment.mimeType.contains("mp4", ignoreCase = true) || attachment.mimeType.contains("m4a", ignoreCase = true) -> "m4a"
+                else -> "wav"
+            }
+        } else {
+            when {
+                ext in setOf("png", "jpg", "jpeg", "webp", "gif") -> ext
+                attachment.mimeType.contains("webp", ignoreCase = true) -> "webp"
+                attachment.mimeType.contains("jpeg", ignoreCase = true) || attachment.mimeType.contains("jpg", ignoreCase = true) -> "jpg"
+                else -> "png"
+            }
         }
         val fileName = if (cleanName.contains('.')) cleanName else "$cleanName.$safeExt"
-        val targetPath = WorkspaceEngine.normalizeWorkspacePath("public/assets/$fileName")
-        val safeMime = attachment.mimeType.takeIf { it.startsWith("image/", ignoreCase = true) } ?: "image/$safeExt"
+        val folder = if (isAudio) "public/audio" else "public/assets"
+        val targetPath = WorkspaceEngine.normalizeWorkspacePath("$folder/$fileName")
+        val safeMime = if (isAudio) {
+            attachment.mimeType.takeIf { it.startsWith("audio/", ignoreCase = true) } ?: "audio/$safeExt"
+        } else {
+            attachment.mimeType.takeIf { it.startsWith("image/", ignoreCase = true) } ?: "image/$safeExt"
+        }
         val dataUri = "data:$safeMime;base64,${rawB64.replace(Regex("\\s+"), "")}"
 
         updateConversationById(conv.id, fallback = conv) { latest ->

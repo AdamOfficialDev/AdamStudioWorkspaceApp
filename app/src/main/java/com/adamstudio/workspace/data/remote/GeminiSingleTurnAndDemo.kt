@@ -244,6 +244,101 @@ internal suspend fun GeminiEngine.transcribeWavAudioImpl(
         Result.failure(IllegalStateException("Transkripsi AI Audio gagal. Pastikan API Key valid."))
     }
 
+internal suspend fun GeminiEngine.generateVoiceoverWavImpl(
+    scriptText: String,
+    voiceName: String = "Kore",
+    rawApiKeys: String,
+    geminiBaseUrl: String = AppSettings.DEFAULT_GEMINI_BASE_URL,
+): Result<Pair<ByteArray, String>> = withContext(Dispatchers.IO) {
+    val cleanScript = scriptText.trim()
+    if (cleanScript.isBlank()) {
+        return@withContext Result.failure(IllegalArgumentException("Teks skrip voiceover kosong."))
+    }
+    val keys = StudioFormatUtils.parseUniqueApiKeys(rawApiKeys)
+    if (keys.isEmpty()) {
+        return@withContext Result.failure(IllegalStateException("API Key Gemini belum diisi."))
+    }
+    val baseUrl = StudioFormatUtils.normalizeGeminiBaseUrl(geminiBaseUrl)
+    val safeVoice = voiceName.trim().ifBlank { "Kore" }
+    val ttsModels = listOf(
+        "gemini-2.5-flash-preview-tts",
+        "gemini-2.5-pro-preview-tts",
+    )
+    val payload = JSONObject()
+        .put(
+            "contents",
+            JSONArray().put(
+                JSONObject()
+                    .put("role", "user")
+                    .put("parts", JSONArray().put(JSONObject().put("text", cleanScript.take(1800)))),
+            ),
+        )
+        .put(
+            "generationConfig",
+            JSONObject()
+                .put("responseModalities", JSONArray().put("AUDIO"))
+                .put(
+                    "speechConfig",
+                    JSONObject().put(
+                        "voiceConfig",
+                        JSONObject().put(
+                            "prebuiltVoiceConfig",
+                            JSONObject().put("voiceName", safeVoice),
+                        ),
+                    ),
+                ),
+        )
+        .toString()
+
+    var lastErr = "Gemini TTS tidak mengembalikan audio."
+    for (m in ttsModels) {
+        val candidates = keyPoolManager.buildOrderedCandidates(keys, targetModel = m)
+        val endpoint = "$baseUrl/v1beta/models/${URLEncoder.encode(m, "UTF-8")}:generateContent"
+        for (cand in candidates.take(2)) {
+            val req = Request.Builder()
+                .url(endpoint)
+                .addHeader("Content-Type", "application/json")
+                .addHeader("x-goog-api-key", cand.key)
+                .post(payload.toRequestBody(mediaJson))
+                .build()
+            val out = suspendRunCatching {
+                quickClient.newCall(req).executeCancellable(activeCalls) { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        lastErr = extractGeminiErrorMessage(raw, resp.code)
+                        return@executeCancellable null
+                    }
+                    val parts = JSONObject(raw).optJSONArray("candidates")?.optJSONObject(0)
+                        ?.optJSONObject("content")?.optJSONArray("parts")
+                        ?: return@executeCancellable null
+                    for (i in 0 until parts.length()) {
+                        val inline = parts.optJSONObject(i)?.optJSONObject("inlineData") ?: continue
+                        val mime = inline.optString("mimeType").trim()
+                        val dataB64 = inline.optString("data").trim()
+                        if (dataB64.isBlank()) continue
+                        val rawBytes = Base64.decode(dataB64, Base64.DEFAULT)
+                        if (rawBytes.isEmpty()) continue
+                        val wavBytes = if (mime.contains("L16", ignoreCase = true) || mime.contains("pcm", ignoreCase = true)) {
+                            val rateMatch = Regex("""rate=(\d+)""").find(mime)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                                ?: 24_000
+                            com.adamstudio.workspace.domain.RemotionAudioGenerator.wrapRawL16PcmToWav(
+                                rawPcmBytes = rawBytes,
+                                sampleRate = rateMatch.coerceIn(8000, 48000),
+                            )
+                        } else {
+                            rawBytes
+                        }
+                        return@executeCancellable wavBytes to m
+                    }
+                    null
+                }
+            }.onFailure { lastErr = it.message ?: lastErr }.getOrNull()
+            if (out != null) return@withContext Result.success(out)
+        }
+    }
+    Result.failure(IllegalStateException(lastErr))
+}
+
 internal suspend fun GeminiEngine.compactContextIncrementalImpl(
     messagesToCompact: List<ChatMessage>,
     existingSummary: String?,

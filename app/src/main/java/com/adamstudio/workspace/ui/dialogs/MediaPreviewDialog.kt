@@ -1,8 +1,17 @@
 package com.adamstudio.workspace.ui.dialogs
 
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.util.Base64
 import android.view.ViewGroup
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -14,6 +23,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,16 +33,21 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -44,6 +59,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,6 +73,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.FileProvider
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -64,6 +81,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -78,9 +96,62 @@ fun MediaPreviewDialog(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var mediaUri by remember(dataBase64, filePath, mimeType) { mutableStateOf<Uri?>(null) }
     var tempFileToClean by remember(dataBase64, filePath, mimeType) { mutableStateOf<File?>(null) }
     var loadError by remember(dataBase64, filePath, mimeType) { mutableStateOf<String?>(null) }
+    var isSavingMedia by remember { mutableStateOf(false) }
+
+    val resolvedMime = remember(mimeType, isVideo) {
+        mimeType.ifBlank { if (isVideo) "video/mp4" else "audio/wav" }
+    }
+    val resolvedExt = remember(resolvedMime, isVideo) {
+        when {
+            resolvedMime.contains("wav", ignoreCase = true) -> "wav"
+            resolvedMime.contains("ogg", ignoreCase = true) -> "ogg"
+            resolvedMime.contains("m4a", ignoreCase = true) -> "m4a"
+            resolvedMime.contains("mp4", ignoreCase = true) -> if (isVideo) "mp4" else "m4a"
+            resolvedMime.contains("webm", ignoreCase = true) -> "webm"
+            resolvedMime.contains("gif", ignoreCase = true) -> "gif"
+            resolvedMime.contains("quicktime", ignoreCase = true) || resolvedMime.contains("mov", ignoreCase = true) -> "mov"
+            isVideo -> "mp4"
+            else -> "mp3"
+        }
+    }
+    val suggestedFileName = remember(title, resolvedExt) {
+        val stem = title.substringBefore(" (").trim()
+            .replace(Regex("[^A-Za-z0-9._-]"), "_")
+            .trim('_')
+            .ifBlank { if (isVideo) "remotion_video" else "remotion_audio" }
+        if (stem.endsWith(".$resolvedExt", ignoreCase = true)) stem else "$stem.$resolvedExt"
+    }
+
+    val createDocumentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument(resolvedMime),
+    ) { destUri ->
+        val src = mediaUri
+        if (destUri != null && src != null) {
+            scope.launch {
+                isSavingMedia = true
+                val ok = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openOutputStream(destUri)?.use { out ->
+                            openMediaInputStream(context, src)?.use { inp ->
+                                inp.copyTo(out)
+                            } ?: error("Sumber media tidak terbaca")
+                        } ?: error("Gagal membuka tujuan simpan")
+                        true
+                    }.getOrDefault(false)
+                }
+                isSavingMedia = false
+                Toast.makeText(
+                    context,
+                    if (ok) "Tersimpan ke $suggestedFileName" else "Gagal menyimpan media",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+        }
+    }
 
     LaunchedEffect(dataBase64, filePath, mimeType) {
         loadError = null
@@ -100,18 +171,8 @@ fun MediaPreviewDialog(
                 if (dataBase64.isBlank()) {
                     error("Data media kosong.")
                 }
-                val ext = when {
-                    mimeType.contains("wav", ignoreCase = true) -> "wav"
-                    mimeType.contains("ogg", ignoreCase = true) -> "ogg"
-                    mimeType.contains("m4a", ignoreCase = true) || mimeType.contains("mp4", ignoreCase = true) ->
-                        if (isVideo) "mp4" else "m4a"
-                    mimeType.contains("webm", ignoreCase = true) -> "webm"
-                    mimeType.contains("quicktime", ignoreCase = true) || mimeType.contains("mov", ignoreCase = true) -> "mov"
-                    isVideo -> "mp4"
-                    else -> "mp3"
-                }
                 val bytes = Base64.decode(dataBase64, Base64.DEFAULT)
-                val cacheTmp = File.createTempFile("adam_media_", ".$ext", context.cacheDir)
+                val cacheTmp = File.createTempFile("adam_media_", ".$resolvedExt", context.cacheDir)
                 cacheTmp.writeBytes(bytes)
                 Uri.fromFile(cacheTmp) to cacheTmp
             }
@@ -238,7 +299,7 @@ fun MediaPreviewDialog(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = mimeType.ifBlank { if (isVideo) "video/mp4" else "audio/*" },
+                                text = resolvedMime,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -407,9 +468,178 @@ fun MediaPreviewDialog(
                         }
                     }
                 }
+
+                if (mediaUri != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                val src = mediaUri ?: return@OutlinedButton
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                    scope.launch {
+                                        isSavingMedia = true
+                                        val saved = withContext(Dispatchers.IO) {
+                                            saveMediaToMediaStore(
+                                                context = context,
+                                                sourceUri = src,
+                                                fileName = suggestedFileName,
+                                                mimeType = resolvedMime,
+                                                isVideo = isVideo,
+                                            )
+                                        }
+                                        isSavingMedia = false
+                                        Toast.makeText(
+                                            context,
+                                            if (saved) "Disimpan ke perangkat ($suggestedFileName)" else "Gagal menyimpan ke perangkat",
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                    }
+                                } else {
+                                    createDocumentLauncher.launch(suggestedFileName)
+                                }
+                            },
+                            enabled = !isSavingMedia,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("media_preview_save_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Download,
+                                contentDescription = "Simpan ke perangkat",
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (isSavingMedia) "Menyimpan…" else "Simpan")
+                        }
+
+                        FilledTonalButton(
+                            onClick = {
+                                val src = mediaUri ?: return@FilledTonalButton
+                                scope.launch {
+                                    val shareUri = withContext(Dispatchers.IO) {
+                                        resolveShareableUri(context, src, suggestedFileName)
+                                    }
+                                    if (shareUri == null) {
+                                        Toast.makeText(context, "Gagal menyiapkan file untuk dibagikan", Toast.LENGTH_SHORT).show()
+                                        return@launch
+                                    }
+                                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = resolvedMime
+                                        putExtra(Intent.EXTRA_STREAM, shareUri)
+                                        putExtra(Intent.EXTRA_SUBJECT, title)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(Intent.createChooser(sendIntent, "Bagikan $title"))
+                                }
+                            },
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("media_preview_share_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Share,
+                                contentDescription = "Bagikan media",
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Bagikan")
+                        }
+                    }
+                }
             }
         }
     }
+}
+
+private fun openMediaInputStream(context: Context, uri: Uri) =
+    if (uri.scheme == "file") {
+        uri.path?.let { File(it).inputStream() }
+    } else {
+        context.contentResolver.openInputStream(uri)
+    }
+
+private fun saveMediaToMediaStore(
+    context: Context,
+    sourceUri: Uri,
+    fileName: String,
+    mimeType: String,
+    isVideo: Boolean,
+): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+    return runCatching {
+        val resolver = context.contentResolver
+        val isAudio = !isVideo && mimeType.startsWith("audio/", ignoreCase = true)
+        val collection = when {
+            isVideo && !mimeType.contains("gif", ignoreCase = true) ->
+                MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            isAudio ->
+                MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            else ->
+                MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        }
+        val relPath = when {
+            isVideo && !mimeType.contains("gif", ignoreCase = true) -> "${Environment.DIRECTORY_MOVIES}/AdamStudio"
+            isAudio -> "${Environment.DIRECTORY_MUSIC}/AdamStudio"
+            else -> "${Environment.DIRECTORY_DOWNLOADS}/AdamStudio"
+        }
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+            put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val itemUri = resolver.insert(collection, values) ?: return false
+        try {
+            resolver.openOutputStream(itemUri)?.use { out ->
+                openMediaInputStream(context, sourceUri)?.use { inp ->
+                    inp.copyTo(out)
+                } ?: error("Sumber media tidak ditemukan")
+            } ?: error("Gagal menulis ke MediaStore")
+            values.clear()
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+            resolver.update(itemUri, values, null, null)
+            true
+        } catch (t: Throwable) {
+            runCatching { resolver.delete(itemUri, null, null) }
+            throw t
+        }
+    }.getOrDefault(false)
+}
+
+private fun resolveShareableUri(context: Context, sourceUri: Uri, fileName: String): Uri? {
+    return runCatching {
+        val authority = "${context.packageName}.fileprovider"
+        val file = when (sourceUri.scheme) {
+            "file" -> sourceUri.path?.let { File(it) }
+            "content" -> {
+                if (sourceUri.authority == authority) return@runCatching sourceUri
+                val shareDir = File(context.cacheDir, "shared_media").apply { mkdirs() }
+                val tmp = File(shareDir, fileName)
+                context.contentResolver.openInputStream(sourceUri)?.use { inp ->
+                    tmp.outputStream().use { out -> inp.copyTo(out) }
+                }
+                tmp
+            }
+            else -> null
+        } ?: return@runCatching null
+        if (!file.exists()) return@runCatching null
+        val safeShareFile = if (file.parentFile?.let { it == context.cacheDir || it.startsWith(context.filesDir) } == true) {
+            file
+        } else {
+            val shareDir = File(context.cacheDir, "shared_media").apply { mkdirs() }
+            File(shareDir, fileName).also { dst -> file.copyTo(dst, overwrite = true) }
+        }
+        FileProvider.getUriForFile(context, authority, safeShareFile)
+    }.getOrNull()
 }
 
 private fun formatPlaybackMs(ms: Long): String {

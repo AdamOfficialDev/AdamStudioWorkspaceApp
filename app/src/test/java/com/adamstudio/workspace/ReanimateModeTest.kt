@@ -142,6 +142,9 @@ class ReanimateModeTest {
         assertTrue(createdPaths.contains("src/remotion/Root.tsx"))
         assertTrue(createdPaths.contains("src/remotion/MainVideo.tsx"))
         assertTrue(createdPaths.contains("src/remotion/scenes/HookScene.tsx"))
+        assertTrue(createdPaths.contains("public/audio/bgm-pulse.wav"))
+        assertTrue(createdPaths.contains("public/audio/sfx-whoosh.wav"))
+        assertTrue(createdPaths.contains("public/audio/sfx-pop.wav"))
         assertTrue(createdPaths.contains("src/App.tsx"))
 
         val pkg = ws.files["package.json"]?.content.orEmpty()
@@ -149,11 +152,16 @@ class ReanimateModeTest {
         assertTrue(pkg.contains("\"@remotion/cli\""))
         assertTrue(pkg.contains("\"@remotion/player\""))
         assertTrue(pkg.contains("\"@remotion/transitions\""))
+        assertTrue(pkg.contains("\"@remotion/media-utils\""))
 
         assertTrue(ws.files["src/remotion/index.ts"]?.content.orEmpty().contains("registerRoot"))
         assertTrue(ws.files["src/remotion/Root.tsx"]?.content.orEmpty().contains("MainVideo"))
+        assertTrue(ws.files["src/remotion/MainVideo.tsx"]?.content.orEmpty().contains("<Audio"))
         assertTrue(ws.files["src/App.tsx"]?.content.orEmpty().contains("@remotion/player"))
         assertTrue(hasRemotionProjectManifest(ws.files))
+        assertEquals(3, com.adamstudio.workspace.data.remote.listRemotionAudioTracks(ws.files).size)
+        val comps = com.adamstudio.workspace.data.remote.parseRemotionCompositions(ws.files)
+        assertTrue(comps.any { it.id == "MainVideo" })
     }
 
     @Test
@@ -166,7 +174,7 @@ class ReanimateModeTest {
             hasGitHubTools = false,
             hasLargeAttachment = false,
             isPureBackendTask = false,
-            latestUserPrompt = "Buat video TikTok Remotion untuk launch app",
+            latestUserPrompt = "Buat video TikTok Remotion untuk launch app dengan suara",
             isReanimate = true,
         )
 
@@ -175,6 +183,7 @@ class ReanimateModeTest {
         assertTrue("workspace_init_project" in names)
         assertTrue("workspace_write_files" in names)
         assertTrue("workspace_verify_project" in names)
+        assertTrue("generate_remotion_audio" in names)
         assertTrue("sandbox_render_remotion" in names)
 
         val initObj = (0 until decls.length())
@@ -187,6 +196,39 @@ class ReanimateModeTest {
             .getJSONArray("enum")
         val templates = (0 until templateEnum.length()).map { templateEnum.getString(it) }
         assertTrue("remotion" in templates)
+    }
+
+    @Test
+    fun remotionAudioGeneratorProducesValidWavCaptionsAndBinaryMask() {
+        val bgm = com.adamstudio.workspace.domain.RemotionAudioGenerator.generateBgmTrack(
+            style = "tech-pulse",
+            durationSec = 3.0,
+        )
+        assertEquals("public/audio/bgm-tech-pulse.wav", bgm.path)
+        assertTrue(bgm.dataUri.startsWith("data:audio/wav;base64,"))
+        assertEquals("RIFF", String(bgm.wavBytes.copyOfRange(0, 4)))
+        assertEquals("WAVE", String(bgm.wavBytes.copyOfRange(8, 12)))
+        assertTrue(bgm.durationSec >= 2.9)
+
+        val sfx = com.adamstudio.workspace.domain.RemotionAudioGenerator.generateSfxTrack(style = "whoosh")
+        assertEquals("public/audio/sfx-whoosh.wav", sfx.path)
+        assertEquals("RIFF", String(sfx.wavBytes.copyOfRange(0, 4)))
+
+        val cues = com.adamstudio.workspace.domain.RemotionAudioGenerator.buildWordCaptionCues(
+            text = "Halo dunia Remotion bersuara",
+            durationSec = 2.4,
+        )
+        assertEquals(4, cues.size)
+        val capTs = com.adamstudio.workspace.domain.RemotionAudioGenerator.buildCaptionsTsFile(cues, fps = 30)
+        assertTrue(capTs.contains("VOICEOVER_CAPTIONS"))
+        assertTrue(capTs.contains("\"Halo\""))
+
+        assertTrue(
+            com.adamstudio.workspace.domain.WorkspaceToolHelpers.isBinaryDataUriAsset(
+                bgm.path,
+                bgm.dataUri,
+            )
+        )
     }
 
     @Test

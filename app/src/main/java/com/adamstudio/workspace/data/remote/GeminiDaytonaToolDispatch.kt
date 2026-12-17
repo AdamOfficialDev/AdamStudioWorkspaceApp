@@ -1267,7 +1267,10 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
             val compId = args.optString("compositionId", "MainVideo").ifBlank { "MainVideo" }
             val entryPoint = args.optString("entryPoint", "src/remotion/index.ts").ifBlank { "src/remotion/index.ts" }
             val outName = args.optString("outputFileName").takeIf { it.isNotBlank() }
-            val codec = args.optString("codec", "h264").ifBlank { "h264" }
+            val renderType = args.optString("renderType", "video").ifBlank { "video" }
+            val codec = args.optString("codec", if (renderType == "still") "png" else "h264").ifBlank { "h264" }
+            val scale = if (args.has("scale") && !args.isNull("scale")) args.optDouble("scale", 1.0) else 1.0
+            val muted = args.optBoolean("muted", false)
             val frameRange = args.optString("frameRange").takeIf { it.isNotBlank() }
             val propsObj = args.optJSONObject("props")
             val port = args.optInt("port", ws.selectedPort).coerceIn(1024, 65535)
@@ -1278,6 +1281,9 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                 entryPoint = entryPoint,
                 outputFileName = outName,
                 codec = codec,
+                renderType = renderType,
+                scale = scale,
+                muted = muted,
                 frameRange = frameRange,
                 propsJson = propsObj,
                 port = port,
@@ -1292,7 +1298,7 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
 
             if (renderRes.ok && !renderRes.base64Data.isNullOrBlank()) {
                 val sizeLabel = com.adamstudio.workspace.domain.StudioFormatUtils.formatBytes(renderRes.sizeBytes)
-                val badge = "Remotion ${renderRes.codec.uppercase()}"
+                val badge = if (renderRes.renderType == "still") "Remotion Still" else "Remotion ${renderRes.codec.uppercase()}"
                 val metrics = "$compId • $sizeLabel"
                 if (onScreenshotCapturedWithMeta != null) {
                     onScreenshotCapturedWithMeta(
@@ -1304,7 +1310,7 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                         "remotion_render",
                         null,
                         compId,
-                        "Render",
+                        if (renderRes.renderType == "still") "Still" else "Render",
                         metrics,
                     )
                 } else {
@@ -1323,7 +1329,10 @@ internal suspend fun GeminiEngine.executeDaytonaAgentTool(
                 .put("ok", renderRes.ok)
                 .put("sandboxId", renderRes.sandboxId.orEmpty())
                 .put("compositionId", renderRes.compositionId)
+                .put("renderType", renderRes.renderType)
                 .put("codec", renderRes.codec)
+                .put("scale", renderRes.scale)
+                .put("muted", renderRes.muted)
                 .put("mimeType", renderRes.mimeType)
                 .put("fileName", renderRes.fileName)
                 .put("outputPath", renderRes.outputPath)

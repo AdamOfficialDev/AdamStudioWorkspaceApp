@@ -76,6 +76,7 @@ import com.adamstudio.workspace.data.model.VirtualWorkspace
 import com.adamstudio.workspace.data.model.VisualTarget
 import com.adamstudio.workspace.data.model.WorkspaceFile
 import com.adamstudio.workspace.data.remote.hasRemotionProjectManifest
+import com.adamstudio.workspace.data.remote.listRemotionAudioTracks
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.ui.components.StudioInteractiveSurface
 import com.adamstudio.workspace.ui.sheets.dispatchArtifactBridgeMessage
@@ -182,6 +183,9 @@ fun WorkspacePreviewTab(
     val isRemotionProject = remember(workspace.files, workspace.vmFileTree) {
         hasRemotionProjectManifest(workspace.files, workspace.vmFileTree)
     }
+    val remotionAudioCount = remember(workspace.files) {
+        listRemotionAudioTracks(workspace.files).size
+    }
     val canUseLocalPreview = cloudUrlWithToken == null && localPreviewHtml != null
     var useLocalPreview by remember(workspace.projectId) { mutableStateOf(false) }
     var desktopContainerWidthDp by remember { mutableFloatStateOf(400f) }
@@ -218,6 +222,7 @@ fun WorkspacePreviewTab(
             onDeployPreview = onDeployPreview,
             onDeployPreviewWithMode = onDeployPreviewMode,
             isRemotionProject = isRemotionProject,
+            remotionAudioCount = remotionAudioCount,
             onRenderRemotionMp4 = onRenderRemotionMp4,
             onSelectViewport = { viewport = it },
             inspectorEnabled = inspectorEnabled,

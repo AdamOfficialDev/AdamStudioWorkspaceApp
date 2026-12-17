@@ -362,7 +362,11 @@ class StudioRepository(
             null
         }
         val resolvedMime = mimeType.ifBlank { "image/png" }
-        val resolvedKind = if (resolvedMime.startsWith("video/", ignoreCase = true)) "video" else "image"
+        val resolvedKind = when {
+            resolvedMime.startsWith("video/", ignoreCase = true) -> "video"
+            resolvedMime.startsWith("audio/", ignoreCase = true) -> "audio"
+            else -> "image"
+        }
         return Attachment(
             id = id,
             kind = resolvedKind,
@@ -371,8 +375,8 @@ class StudioRepository(
             size = bytes.size.toLong(),
             data = if (savedPath == null && bytes.size <= 900_000) cleanB64 else null,
             previewUri = savedPath,
-            tokenCount = if (resolvedKind == "video") null else 258,
-            tokenExact = resolvedKind != "video",
+            tokenCount = if (resolvedKind == "image") 258 else null,
+            tokenExact = resolvedKind == "image",
             badgeLabel = badgeLabel,
             viewport = viewport,
             comparisonGroup = comparisonGroup,
@@ -380,6 +384,47 @@ class StudioRepository(
             qaTarget = qaTarget,
             qaRoundLabel = qaRoundLabel,
             qaMetricsSummary = qaMetricsSummary,
+        )
+    }
+
+    fun saveGeneratedFileAttachment(
+        sourceFile: File,
+        mimeType: String,
+        explicitFileName: String? = null,
+    ): Attachment? {
+        if (!sourceFile.exists() || !sourceFile.isFile) return null
+        val sizeBytes = sourceFile.length()
+        if (sizeBytes <= 0L) return null
+        val id = java.util.UUID.randomUUID().toString()
+        val ext = attachmentExtension(mimeType, sourceFile.name)
+        val fileName = explicitFileName?.takeIf { it.isNotBlank() } ?: sourceFile.name
+        val dir = attachmentsDir
+        val savedPath = if (dir != null) {
+            val targetFile = File(dir, "$id.$ext")
+            val ok = runCatching {
+                sourceFile.copyTo(targetFile, overwrite = true)
+                true
+            }.getOrDefault(false)
+            if (ok) targetFile.absolutePath else sourceFile.absolutePath
+        } else {
+            sourceFile.absolutePath
+        }
+        val resolvedMime = mimeType.ifBlank { "video/mp4" }
+        val resolvedKind = when {
+            resolvedMime.startsWith("video/", ignoreCase = true) -> "video"
+            resolvedMime.startsWith("audio/", ignoreCase = true) -> "audio"
+            else -> "image"
+        }
+        return Attachment(
+            id = id,
+            kind = resolvedKind,
+            name = fileName,
+            mimeType = resolvedMime,
+            size = sizeBytes,
+            data = null,
+            previewUri = savedPath,
+            tokenCount = null,
+            tokenExact = false,
         )
     }
 

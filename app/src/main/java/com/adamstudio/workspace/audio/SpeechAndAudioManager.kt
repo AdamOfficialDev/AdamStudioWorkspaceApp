@@ -260,6 +260,44 @@ class StudioTtsController(context: Context) {
         runCatching { tts?.stop() }
     }
 
+    suspend fun synthesizeToWavBytes(
+        cacheDir: java.io.File,
+        text: String,
+    ): ByteArray? = withContext(Dispatchers.IO) {
+        val clean = cleanMarkdownForTts(text)
+        if (clean.isBlank() || !isReady || tts == null) return@withContext null
+        val tmp = runCatching { java.io.File.createTempFile("adam_vo_", ".wav", cacheDir) }.getOrNull()
+            ?: return@withContext null
+        try {
+            val locale = detectLocale(clean)
+            tts?.language = locale
+            tts?.setSpeechRate(1.02f)
+            val uttId = "synth_${UUID.randomUUID()}"
+            val deferred = kotlinx.coroutines.CompletableDeferred<Boolean>()
+            val prevListener = object : UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) {}
+                override fun onDone(utteranceId: String?) {
+                    if (utteranceId == uttId) deferred.complete(true)
+                }
+                @Deprecated("Deprecated in Java")
+                override fun onError(utteranceId: String?) {
+                    if (utteranceId == uttId) deferred.complete(false)
+                }
+                override fun onError(utteranceId: String?, errorCode: Int) {
+                    if (utteranceId == uttId) deferred.complete(false)
+                }
+            }
+            tts?.setOnUtteranceProgressListener(prevListener)
+            val resCode = tts?.synthesizeToFile(clean.take(1500), null, tmp, uttId) ?: TextToSpeech.ERROR
+            if (resCode != TextToSpeech.SUCCESS) return@withContext null
+            val ok = kotlinx.coroutines.withTimeoutOrNull(18_000L) { deferred.await() } == true
+            if (!ok || !tmp.exists() || tmp.length() <= 44L) return@withContext null
+            tmp.readBytes()
+        } finally {
+            runCatching { tmp.delete() }
+        }
+    }
+
     fun shutdown() {
         runCatching { tts?.shutdown() }
         tts = null

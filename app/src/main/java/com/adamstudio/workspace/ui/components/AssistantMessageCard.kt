@@ -611,39 +611,74 @@ internal fun AssistantMessageCard(
 
                                     otherMedia.forEach { att ->
                                         val isVideo = att.kind.equals("video", ignoreCase = true) || att.mimeType.startsWith("video/", ignoreCase = true)
-                                        StudioInteractiveSurface(
-                                            onClick = {
-                                                onOpenDialog(
-                                                    StudioDialog.MediaPreview(
-                                                        dataBase64 = att.data.orEmpty(),
-                                                        mimeType = att.mimeType,
-                                                        title = att.name,
-                                                        filePath = att.previewUri,
-                                                        isVideo = isVideo,
-                                                    ),
-                                                )
-                                            },
-                                            shape = RoundedCornerShape(12.dp),
-                                            color = colors.primary.copy(alpha = 0.1f),
-                                            borderColor = colors.primary.copy(alpha = 0.35f),
-                                            pressedScale = 0.97f,
+                                        val isAudio = !isVideo && (att.kind.equals("audio", ignoreCase = true) || att.mimeType.startsWith("audio/", ignoreCase = true))
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
                                         ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            StudioInteractiveSurface(
+                                                onClick = {
+                                                    onOpenDialog(
+                                                        StudioDialog.MediaPreview(
+                                                            dataBase64 = att.data.orEmpty(),
+                                                            mimeType = att.mimeType,
+                                                            title = att.name,
+                                                            filePath = att.previewUri,
+                                                            isVideo = isVideo,
+                                                        ),
+                                                    )
+                                                },
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = colors.primary.copy(alpha = 0.1f),
+                                                borderColor = colors.primary.copy(alpha = 0.35f),
+                                                pressedScale = 0.97f,
                                             ) {
-                                                Icon(
-                                                    imageVector = if (isVideo) Icons.Filled.Videocam else Icons.Filled.Audiotrack,
-                                                    contentDescription = "Putar media",
-                                                    tint = colors.primary,
-                                                    modifier = Modifier.size(16.dp),
-                                                )
-                                                Text(
-                                                    text = "${att.name} • Putar",
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    color = colors.foreground,
-                                                )
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                ) {
+                                                    Icon(
+                                                        imageVector = if (isVideo) Icons.Filled.Videocam else Icons.Filled.Audiotrack,
+                                                        contentDescription = "Putar media",
+                                                        tint = colors.primary,
+                                                        modifier = Modifier.size(16.dp),
+                                                    )
+                                                    Text(
+                                                        text = "${att.name} • Putar",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = colors.foreground,
+                                                    )
+                                                }
+                                            }
+                                            if (isAudio) {
+                                                StudioInteractiveSurface(
+                                                    onClick = { onSaveImageToWorkspace(att) },
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    color = colors.emerald.copy(alpha = 0.12f),
+                                                    borderColor = colors.emerald.copy(alpha = 0.36f),
+                                                    pressedScale = 0.96f,
+                                                    modifier = Modifier.testTag("save_audio_${att.id}"),
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Filled.Save,
+                                                            contentDescription = "Simpan ke public/audio/",
+                                                            tint = colors.emerald,
+                                                            modifier = Modifier.size(15.dp),
+                                                        )
+                                                        Text(
+                                                            text = "Simpan ke public/audio/",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = colors.emerald,
+                                                        )
+                                                    }
+                                                }
                                             }
                                         }
                                     }

@@ -196,6 +196,15 @@ internal suspend fun DaytonaClient.syncFilesImpl(
     apiUrl = apiUrl,
 ).toolboxBaseUrl
 
+private fun isBinaryMediaDataUri(cleanPath: String, content: String): Boolean {
+    val ext = cleanPath.substringAfterLast('.', "").lowercase()
+    val isImg = ext in setOf("png", "jpg", "jpeg", "webp", "gif", "avif", "ico") &&
+        content.startsWith("data:image/", ignoreCase = true)
+    val isAudio = ext in setOf("wav", "mp3", "ogg", "m4a", "aac", "flac", "webm") &&
+        content.startsWith("data:audio/", ignoreCase = true)
+    return (isImg || isAudio) && content.contains(";base64,", ignoreCase = true)
+}
+
 internal suspend fun DaytonaClient.syncFilesWithOutcomeImpl(
     sandboxId: String,
     toolboxBaseUrl: String? = null,
@@ -341,10 +350,7 @@ internal suspend fun DaytonaClient.syncFilesWithOutcomeImpl(
 
     val totalDeltaChars = deltaFiles.sumOf { it.second.length }
     val hasBinaryDataUri = deltaFiles.any { (cleanPath, content) ->
-        val ext = cleanPath.substringAfterLast('.', "").lowercase()
-        ext in setOf("png", "jpg", "jpeg", "webp", "gif") &&
-            content.startsWith("data:image/", ignoreCase = true) &&
-            content.contains(";base64,", ignoreCase = true)
+        isBinaryMediaDataUri(cleanPath, content)
     }
     var compressedSucceeded = false
     if (hasBinaryDataUri || deltaFiles.size >= 2 || totalDeltaChars > 1200) {
@@ -359,13 +365,9 @@ internal suspend fun DaytonaClient.syncFilesWithOutcomeImpl(
         var currentArr = JSONArray()
         var currentChunkChars = 0
         for ((cleanPath, content) in deltaFiles) {
-            val ext = cleanPath.substringAfterLast('.', "").lowercase()
             val entry = JSONObject().put("p", cleanPath)
             val estChars: Int
-            if (ext in setOf("png", "jpg", "jpeg", "webp", "gif") &&
-                content.startsWith("data:image/", ignoreCase = true) &&
-                content.contains(";base64,", ignoreCase = true)
-            ) {
+            if (isBinaryMediaDataUri(cleanPath, content)) {
                 val rawB64 = content.substringAfter(";base64,", "").replace(Regex("\\s+"), "")
                 entry.put("b", rawB64)
                 estChars = rawB64.length + cleanPath.length + 16
@@ -469,11 +471,7 @@ for it in items:
 
     if (!compressedSucceeded) {
         for ((cleanPath, content) in deltaFiles) {
-            val ext = cleanPath.substringAfterLast('.', "").lowercase()
-            val b64 = if (ext in setOf("png", "jpg", "jpeg", "webp", "gif") &&
-                content.startsWith("data:image/", ignoreCase = true) &&
-                content.contains(";base64,", ignoreCase = true)
-            ) {
+            val b64 = if (isBinaryMediaDataUri(cleanPath, content)) {
                 content.substringAfter(";base64,", "").replace(Regex("\\s+"), "")
             } else {
                 toB64(content)

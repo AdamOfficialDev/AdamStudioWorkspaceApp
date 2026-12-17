@@ -519,10 +519,13 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
             for ((path, content) in entries) {
                 zos.putNextEntry(ZipEntry(path))
                 val lowerExt = path.substringAfterLast('.', "").lowercase()
-                val isImageDataUri = lowerExt in setOf("png", "jpg", "jpeg", "webp", "gif") &&
-                    content.startsWith("data:image/", ignoreCase = true) &&
-                    content.contains(";base64,", ignoreCase = true)
-                val entryBytes = if (isImageDataUri) {
+                val isBinaryDataUri = (
+                    (lowerExt in setOf("png", "jpg", "jpeg", "webp", "gif", "avif", "ico") &&
+                        content.startsWith("data:image/", ignoreCase = true)) ||
+                    (lowerExt in setOf("wav", "mp3", "ogg", "m4a", "aac", "flac", "webm") &&
+                        content.startsWith("data:audio/", ignoreCase = true))
+                    ) && content.contains(";base64,", ignoreCase = true)
+                val entryBytes = if (isBinaryDataUri) {
                     val b64Payload = content.substringAfter(";base64,", "")
                     runCatching { Base64.decode(b64Payload, Base64.DEFAULT) }
                         .getOrElse { content.toByteArray(StandardCharsets.UTF_8) }

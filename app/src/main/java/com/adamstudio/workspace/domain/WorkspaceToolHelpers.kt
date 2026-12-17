@@ -57,8 +57,8 @@ object WorkspaceToolHelpers {
     private val headingPattern = Regex("""^(#{1,4})\s+(.+)$""")
     private val skipMethodKeywords = setOf("if", "for", "while", "switch", "catch", "when", "return", "else", "try", "synchronized")
 
-    private val binaryRasterExtRegex = Regex("""\.(?:png|jpe?g|webp|gif|avif|bmp|ico)$""", RegexOption.IGNORE_CASE)
-    private val binaryDataUriLineRegex = Regex("""data:image/(?:png|jpe?g|webp|gif|avif|bmp|ico);base64,[A-Za-z0-9+/=]{24,}""", RegexOption.IGNORE_CASE)
+    private val binaryRasterExtRegex = Regex("""\.(?:png|jpe?g|webp|gif|avif|bmp|ico|wav|mp3|ogg|m4a|aac|flac)$""", RegexOption.IGNORE_CASE)
+    private val binaryDataUriLineRegex = Regex("""data:(?:image/(?:png|jpe?g|webp|gif|avif|bmp|ico)|audio/(?:wav|x-wav|wave|mp3|mpeg|ogg|mp4|m4a|aac|flac|webm));base64,[A-Za-z0-9+/=]{24,}""", RegexOption.IGNORE_CASE)
 
     fun isBinaryDataUriAsset(path: String, content: String): Boolean {
         if (binaryRasterExtRegex.containsMatchIn(path.trim())) return true
@@ -66,8 +66,10 @@ object WorkspaceToolHelpers {
         val len = content.length
         while (idx < len && idx < 64 && content[idx].isWhitespace()) idx++
         if (idx >= len) return false
-        return content.regionMatches(idx, "data:image/", 0, 11, ignoreCase = true) &&
+        val isRasterImg = content.regionMatches(idx, "data:image/", 0, 11, ignoreCase = true) &&
             !content.regionMatches(idx, "data:image/svg+xml", 0, 18, ignoreCase = true)
+        val isAudio = content.regionMatches(idx, "data:audio/", 0, 11, ignoreCase = true)
+        return isRasterImg || isAudio
     }
 
     internal fun stripCodeCommentsPreservingLines(source: String, isPython: Boolean = false): String {
@@ -250,7 +252,7 @@ object WorkspaceToolHelpers {
                 trimmed.startsWith("//") ||
                 trimmed.startsWith("/*") ||
                 trimmed.startsWith("*") ||
-                (trimmed.contains("data:image/", ignoreCase = true) && binaryDataUriLineRegex.containsMatchIn(trimmed))
+                ((trimmed.contains("data:image/", ignoreCase = true) || trimmed.contains("data:audio/", ignoreCase = true)) && binaryDataUriLineRegex.containsMatchIn(trimmed))
             ) {
                 return@forEachIndexed
             }
@@ -488,7 +490,7 @@ object WorkspaceToolHelpers {
                 var hitsInThisFile = 0
                 lines.forEachIndexed { idx, ln ->
                     if (hitsInThisFile >= 12 || lineHits.size >= maxHits * 2) return@forEachIndexed
-                    if (ln.contains("data:image/", ignoreCase = true) && binaryDataUriLineRegex.containsMatchIn(ln)) return@forEachIndexed
+                    if ((ln.contains("data:image/", ignoreCase = true) || ln.contains("data:audio/", ignoreCase = true)) && binaryDataUriLineRegex.containsMatchIn(ln)) return@forEachIndexed
                     val lnLower = ln.lowercase()
                     val directMatch = if (regex != null) regex.containsMatchIn(ln) else lnLower.contains(qLower)
                     val multiMatch = !directMatch && tokens.size > 1 && tokens.all { lnLower.contains(it) }
@@ -2021,8 +2023,8 @@ object WorkspaceToolHelpers {
         for ((path, file) in files) {
             if (isBinaryDataUriAsset(path, file.content)) continue
             val isMemoryOrDoc = path.startsWith(".adam/") || path.endsWith(".md", ignoreCase = true) || path == ".cursorrules"
-            val textWithoutDataUri = if (file.content.contains("data:image/", ignoreCase = true)) {
-                binaryDataUriLineRegex.replace(file.content, "data:image/raster-omitted")
+            val textWithoutDataUri = if (file.content.contains("data:image/", ignoreCase = true) || file.content.contains("data:audio/", ignoreCase = true)) {
+                binaryDataUriLineRegex.replace(file.content, "data:media/binary-omitted")
             } else {
                 file.content
             }

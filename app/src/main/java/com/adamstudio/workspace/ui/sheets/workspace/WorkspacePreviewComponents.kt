@@ -99,6 +99,7 @@ internal fun WorkspacePreviewControlsBar(
     onDeployPreview: (Int) -> Unit,
     onDeployPreviewWithMode: (Int, Boolean) -> Unit = { port, _ -> onDeployPreview(port) },
     isRemotionProject: Boolean = false,
+    remotionAudioCount: Int = 0,
     onRenderRemotionMp4: () -> Unit = {},
     onSelectViewport: (IdeViewport) -> Unit,
     inspectorEnabled: Boolean = false,
@@ -219,51 +220,51 @@ internal fun WorkspacePreviewControlsBar(
                 borderColor = colors.primary.copy(alpha = 0.45f),
                 pressedScale = 0.94f,
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(Icons.Filled.PlayArrow, null, modifier = Modifier.size(13.dp), tint = colors.primary)
-                    Text(
-                        text = if (workspace.daytonaPreviewUrl.isNullOrBlank()) "Run in Daytona" else "Redeploy",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.primary,
-                    )
-                }
-            }
-
-            if (isRemotionProject) {
-                StudioInteractiveSurface(
-                    onClick = onRenderRemotionMp4,
-                    enabled = !daytonaBusy && workspace.files.isNotEmpty(),
-                    shape = RoundedCornerShape(9.dp),
-                    color = colors.violet.copy(alpha = 0.16f),
-                    borderColor = colors.violet.copy(alpha = 0.5f),
-                    pressedScale = 0.94f,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("workspace_render_remotion_mp4_button"),
-                ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Icon(
-                            Icons.Filled.MovieCreation,
-                            contentDescription = "Render Video MP4 dengan Remotion CLI",
-                            modifier = Modifier.size(13.dp),
-                            tint = colors.violet,
-                        )
+                        Icon(Icons.Filled.PlayArrow, null, modifier = Modifier.size(13.dp), tint = colors.primary)
                         Text(
-                            text = "Render MP4",
+                            text = if (workspace.daytonaPreviewUrl.isNullOrBlank()) "Run in Daytona" else "Redeploy",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
-                            color = colors.violet,
+                            color = colors.primary,
                         )
                     }
+                }
+        }
+
+        if (isRemotionProject) {
+            StudioInteractiveSurface(
+                onClick = onRenderRemotionMp4,
+                enabled = !daytonaBusy && workspace.files.isNotEmpty(),
+                shape = RoundedCornerShape(9.dp),
+                color = colors.violet.copy(alpha = 0.16f),
+                borderColor = colors.violet.copy(alpha = 0.5f),
+                pressedScale = 0.94f,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("workspace_render_remotion_mp4_button"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        Icons.Filled.MovieCreation,
+                        contentDescription = "Buka Remotion Render & Audio Studio",
+                        modifier = Modifier.size(13.dp),
+                        tint = colors.violet,
+                    )
+                    Text(
+                        text = if (remotionAudioCount > 0) "Render • ${remotionAudioCount} Audio" else "Render Studio",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.violet,
+                    )
                 }
             }
         }

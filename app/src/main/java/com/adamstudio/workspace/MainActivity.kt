@@ -678,6 +678,25 @@ private fun AdamStudioRootScreen(
                     onDeployPreview = { port -> viewModel.deployDaytonaPreview(port) },
                     onDeployPreviewMode = { port, preferBundle -> viewModel.deployDaytonaPreview(port, preferBundle) },
                     onRenderRemotionMp4 = { viewModel.renderRemotionVideo() },
+                    onRenderRemotionWithOptions = { compId, codec, renderType, scale, muted, frameRange ->
+                        viewModel.renderRemotionVideo(
+                            compositionId = compId,
+                            codec = codec,
+                            renderType = renderType,
+                            scale = scale,
+                            muted = muted,
+                            frameRange = frameRange,
+                        )
+                    },
+                    onQuickGenerateRemotionAudio = { kind, style, voiceText, voiceName, durationSec ->
+                        viewModel.generateQuickRemotionAudio(
+                            kind = kind,
+                            style = style,
+                            voiceText = voiceText,
+                            voiceName = voiceName,
+                            durationSec = durationSec,
+                        )
+                    },
                     onStopSandbox = viewModel::stopDaytonaSandbox,
                     onClearTerminal = viewModel::clearTerminal,
                     onFixWithAi = { errMsg, ctxTitle -> viewModel.fixErrorWithAi(errMsg, ctxTitle, wsConvId) },

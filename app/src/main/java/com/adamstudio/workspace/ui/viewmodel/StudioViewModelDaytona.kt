@@ -1,5 +1,6 @@
 package com.adamstudio.workspace.ui.viewmodel
 
+import android.app.Application
 import androidx.lifecycle.viewModelScope
 import com.adamstudio.workspace.data.model.WorkspaceFile
 import com.adamstudio.workspace.data.remote.DaytonaCreateSandboxRequest
@@ -15,8 +16,11 @@ import com.adamstudio.workspace.data.remote.resumeHostingOnBootIfConfiguredImpl
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.domain.WorkspaceEngine
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 internal fun StudioViewModel.clearTerminalImpl(convId: String? = null) {
     val key = convId ?: currentSessionKey()
@@ -674,6 +678,11 @@ internal fun StudioViewModel.deployDaytonaPreviewImpl(port: Int = 5173, preferBu
 internal fun StudioViewModel.renderRemotionVideoImpl(
     compositionId: String = "MainVideo",
     codec: String = "h264",
+    renderType: String = "video",
+    scale: Double = 1.0,
+    muted: Boolean = false,
+    frameRange: String? = null,
+    propsJson: org.json.JSONObject? = null,
 ) {
     val cfg = settings.value
     if (cfg.daytonaApiKey.isBlank()) {
@@ -691,14 +700,22 @@ internal fun StudioViewModel.renderRemotionVideoImpl(
         showToast("Masih ada proses Daytona VM yang sedang berjalan…")
         return
     }
-    setDaytonaBusyFor(targetConvId, true, "Render Remotion ($codec)…")
+    val labelFmt = if (renderType == "still") "PNG Still" else codec.uppercase()
+    setDaytonaBusyFor(targetConvId, true, "Render Remotion ($labelFmt)…")
     viewModelScope.launch {
         val started = System.currentTimeMillis()
         try {
+            val localCacheOut = File(getApplication<Application>().cacheDir, "remotion_renders")
             val res = daytonaClient.renderRemotionVideoInSandbox(
                 workspace = ws,
                 compositionId = compositionId,
                 codec = codec,
+                renderType = renderType,
+                scale = scale,
+                muted = muted,
+                frameRange = frameRange,
+                propsJson = propsJson,
+                outputLocalDir = localCacheOut,
                 port = ws.selectedPort,
                 apiKey = cfg.daytonaApiKey,
                 apiUrl = cfg.daytonaApiUrl,
@@ -707,11 +724,12 @@ internal fun StudioViewModel.renderRemotionVideoImpl(
                 },
             )
             val duration = System.currentTimeMillis() - started
+            val cliMode = if (res.renderType == "still") "still" else "render"
             appendTerminalEntry(
                 TerminalEntry(
                     id = StudioFormatUtils.generateId(),
                     kind = if (res.ok) "success" else "error",
-                    command = "npx remotion render ${res.compositionId} --codec=${res.codec}",
+                    command = "npx remotion $cliMode ${res.compositionId} --codec=${res.codec}",
                     output = res.output?.ifBlank { res.message } ?: res.message.orEmpty(),
                     durationMs = duration,
                     exitCode = if (res.ok) 0 else 1,
@@ -719,15 +737,22 @@ internal fun StudioViewModel.renderRemotionVideoImpl(
                 convId = targetConvId,
             )
             if (res.ok) {
-                val savedAtt = if (!res.base64Data.isNullOrBlank()) {
-                    repository.saveGeneratedImageAttachment(
+                val localFile = res.localFilePath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+                val savedAtt = when {
+                    localFile != null -> repository.saveGeneratedFileAttachment(
+                        sourceFile = localFile,
+                        mimeType = res.mimeType,
+                        explicitFileName = res.fileName,
+                    ).also {
+                        runCatching { localFile.delete() }
+                    }
+                    !res.base64Data.isNullOrBlank() -> repository.saveGeneratedImageAttachment(
                         mimeType = res.mimeType,
                         base64Data = res.base64Data,
                         namePrefix = "remotion_render",
                         explicitFileName = res.fileName,
                     )
-                } else {
-                    null
+                    else -> null
                 }
                 updateConversationById(targetConvId, fallback = conv) { latest ->
                     val latestWs = latest.workspace ?: ws
@@ -739,19 +764,32 @@ internal fun StudioViewModel.renderRemotionVideoImpl(
                         ),
                     )
                 }
-                if (!res.base64Data.isNullOrBlank() || !savedAtt?.previewUri.isNullOrBlank()) {
+                val resolvedPath = savedAtt?.previewUri ?: res.localFilePath
+                if (res.renderType == "still" && (!res.base64Data.isNullOrBlank() || !resolvedPath.isNullOrBlank())) {
+                    openDialog(
+                        StudioDialog.ImagePreview(
+                            dataBase64 = res.base64Data.orEmpty(),
+                            mimeType = res.mimeType,
+                            title = "${res.fileName} (${res.compositionId})",
+                            filePath = resolvedPath,
+                            canSaveToWorkspace = savedAtt != null,
+                            attachment = savedAtt,
+                        )
+                    )
+                    showToast("Snapshot ${res.fileName} siap!")
+                } else if (!res.base64Data.isNullOrBlank() || !resolvedPath.isNullOrBlank()) {
                     openDialog(
                         StudioDialog.MediaPreview(
                             dataBase64 = res.base64Data.orEmpty(),
                             mimeType = res.mimeType,
                             title = "${res.fileName} (${res.compositionId})",
-                            filePath = savedAtt?.previewUri,
+                            filePath = resolvedPath,
                             isVideo = true,
                         )
                     )
                     showToast("Video ${res.fileName} siap diputar!")
                 } else {
-                    showToast(res.message ?: "Render MP4 selesai (${res.fileName})! Cek URL preview.")
+                    showToast(res.message ?: "Render selesai (${res.fileName})! Cek URL preview.")
                 }
             } else {
                 showToast(res.message ?: "Gagal merender Remotion di Daytona VM")
@@ -762,6 +800,97 @@ internal fun StudioViewModel.renderRemotionVideoImpl(
             showToast(e.message ?: "Gagal merender Remotion")
         } finally {
             setDaytonaBusyFor(targetConvId, false)
+        }
+    }
+}
+
+internal fun StudioViewModel.generateQuickRemotionAudioImpl(
+    kind: String,
+    style: String,
+    voiceText: String = "",
+    voiceName: String = "Kore",
+    durationSec: Double = 8.0,
+) {
+    val conv = activeConversation.value ?: return
+    val targetConvId = conv.id
+    val cleanKind = kind.trim().lowercase().ifBlank { "bgm" }
+    val cfg = settings.value
+    viewModelScope.launch {
+        try {
+            val generated = withContext(Dispatchers.IO) {
+                when (cleanKind) {
+                    "voiceover", "tts", "narration" -> {
+                        val script = voiceText.trim()
+                        if (script.isBlank()) {
+                            error("Teks narasi voiceover tidak boleh kosong")
+                        }
+                        val cacheDir = File(getApplication<Application>().cacheDir, "remotion_tts").apply { mkdirs() }
+                        val wavBytes = if (cfg.apiKey.isNotBlank() && !cfg.demoMode) {
+                            geminiEngine.generateVoiceoverWav(
+                                scriptText = script,
+                                voiceName = voiceName,
+                                rawApiKeys = cfg.apiKey,
+                                geminiBaseUrl = cfg.geminiBaseUrl,
+                            ).getOrNull()?.first
+                        } else {
+                            null
+                        } ?: ttsController.synthesizeToWavBytes(cacheDir, script)
+                            ?: error("Gagal mensintesis suara (Gemini TTS maupun TTS offline tidak tersedia)")
+
+                        val path = com.adamstudio.workspace.domain.RemotionAudioGenerator.normalizeAudioPath(
+                            rawPath = null,
+                            kind = "voiceover",
+                            styleOrName = voiceName,
+                            ext = "wav",
+                        )
+                        val dur = com.adamstudio.workspace.domain.RemotionAudioGenerator.estimateWavDurationSec(wavBytes, 24_000)
+                        val cues = com.adamstudio.workspace.domain.RemotionAudioGenerator.buildWordCaptionCues(script, dur)
+                        com.adamstudio.workspace.domain.GeneratedRemotionAudio(
+                            path = path,
+                            publicUrl = "/" + path.removePrefix("public/"),
+                            staticFileArg = com.adamstudio.workspace.domain.RemotionAudioGenerator.toStaticFileArg(path),
+                            mimeType = "audio/wav",
+                            wavBytes = wavBytes,
+                            dataUri = com.adamstudio.workspace.domain.RemotionAudioGenerator.buildAudioDataUri(wavBytes, "audio/wav"),
+                            durationSec = dur,
+                            sampleRate = 24_000,
+                            source = "tts:$voiceName",
+                            captions = cues,
+                        )
+                    }
+                    "sfx" -> com.adamstudio.workspace.domain.RemotionAudioGenerator.generateSfxTrack(style = style)
+                    else -> com.adamstudio.workspace.domain.RemotionAudioGenerator.generateBgmTrack(
+                        style = style,
+                        durationSec = durationSec,
+                    )
+                }
+            }
+            var captionsCreated = false
+            updateConversationById(targetConvId, fallback = conv) { latest ->
+                var nextWs = WorkspaceEngine.upsertWorkspaceFile(
+                    latest.workspace ?: WorkspaceEngine.createEmptyWorkspace(),
+                    generated.path,
+                    generated.dataUri,
+                )
+                if (generated.captions.isNotEmpty()) {
+                    val capTs = com.adamstudio.workspace.domain.RemotionAudioGenerator.buildCaptionsTsFile(generated.captions, fps = 30)
+                    nextWs = WorkspaceEngine.upsertWorkspaceFile(nextWs, "src/remotion/captions.ts", capTs)
+                    captionsCreated = true
+                }
+                latest.copy(workspace = nextWs, updatedAt = System.currentTimeMillis())
+            }
+            if (conv.workspace?.daytonaSandboxId != null || conv.builderMode.usesEmergentHarness) {
+                scheduleDebouncedVmSyncImpl(targetConvId, delayMs = 600L)
+            }
+            val msg = buildString {
+                append("Audio tersimpan ke ${generated.path}")
+                if (captionsCreated) append(" + src/remotion/captions.ts")
+            }
+            showToast(msg)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            showToast(e.message ?: "Gagal membuat audio Remotion")
         }
     }
 }

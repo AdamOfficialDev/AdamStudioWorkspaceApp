@@ -61,6 +61,7 @@ import com.adamstudio.workspace.domain.LocalGitCommitInfo
 import com.adamstudio.workspace.domain.UnifiedFileDiff
 import com.adamstudio.workspace.domain.WorkspaceEngine
 import com.adamstudio.workspace.ui.dialogs.LocalGitSnapshotsDialog
+import com.adamstudio.workspace.ui.dialogs.RemotionRenderDialog
 import com.adamstudio.workspace.ui.components.PulsingStatusDot
 import com.adamstudio.workspace.ui.components.StudioAnimatedDialogShell
 import com.adamstudio.workspace.ui.components.StudioDialogHeader
@@ -109,6 +110,8 @@ fun WorkspacePanelSheet(
     onDeployPreview: (Int) -> Unit,
     onDeployPreviewMode: (Int, Boolean) -> Unit = { port, _ -> onDeployPreview(port) },
     onRenderRemotionMp4: () -> Unit = {},
+    onRenderRemotionWithOptions: (String, String, String, Double, Boolean, String?) -> Unit = { comp, codec, _, _, _, _ -> onRenderRemotionMp4() },
+    onQuickGenerateRemotionAudio: (String, String, String, String, Double) -> Unit = { _, _, _, _, _ -> },
     onStopSandbox: () -> Unit,
     onClearTerminal: () -> Unit,
     onFixWithAi: (String, String) -> Unit,
@@ -165,6 +168,7 @@ fun WorkspacePanelSheet(
 
     var showCreateFileDialog by remember { mutableStateOf(false) }
     var showLocalGitDialog by remember { mutableStateOf(false) }
+    var showRemotionStudioDialog by remember { mutableStateOf(false) }
     var newFilePath by remember { mutableStateOf("src/components/Widget.tsx") }
     var busyElapsedSec by remember { mutableIntStateOf(0) }
 
@@ -505,7 +509,7 @@ fun WorkspacePanelSheet(
                     },
                     onDeployPreview = onDeployPreview,
                     onDeployPreviewMode = onDeployPreviewMode,
-                    onRenderRemotionMp4 = onRenderRemotionMp4,
+                    onRenderRemotionMp4 = { showRemotionStudioDialog = true },
                     onFetchDevLogsAndOpenTerminal = {
                         selectedTab = 2
                         onFetchDevLogs()
@@ -704,6 +708,16 @@ fun WorkspacePanelSheet(
             onLoadCommitDiff = onLoadLocalGitCommitDiff,
             onRestoreCommit = onRestoreLocalGitCommit,
             onDismiss = { showLocalGitDialog = false },
+        )
+    }
+
+    if (showRemotionStudioDialog) {
+        RemotionRenderDialog(
+            workspace = workspace,
+            daytonaBusy = daytonaBusy,
+            onRender = onRenderRemotionWithOptions,
+            onQuickGenerateAudio = onQuickGenerateRemotionAudio,
+            onDismiss = { showRemotionStudioDialog = false },
         )
     }
 }

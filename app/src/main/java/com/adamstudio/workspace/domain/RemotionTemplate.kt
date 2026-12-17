@@ -28,6 +28,7 @@ internal fun remotionTemplateFilesMap(
         .put("@remotion/transitions", REMOTION_VERSION)
         .put("@remotion/shapes", REMOTION_VERSION)
         .put("@remotion/google-fonts", REMOTION_VERSION)
+        .put("@remotion/media-utils", REMOTION_VERSION)
         .put("lucide-react", "^0.475.0")
         .put("clsx", "^2.1.1")
         .put("tailwind-merge", "^3.0.1")
@@ -65,10 +66,26 @@ internal fun remotionTemplateFilesMap(
         .toString(2) + "\n"
 
     val escapedTitle = JSONObject.quote(title)
+    val bgmPulse = RemotionAudioGenerator.generateBgmTrack(
+        style = "tech-pulse",
+        durationSec = 6.0,
+        targetPath = "public/audio/bgm-pulse.wav",
+    )
+    val sfxWhoosh = RemotionAudioGenerator.generateSfxTrack(
+        style = "whoosh",
+        targetPath = "public/audio/sfx-whoosh.wav",
+    )
+    val sfxPop = RemotionAudioGenerator.generateSfxTrack(
+        style = "pop",
+        targetPath = "public/audio/sfx-pop.wav",
+    )
 
     val out = linkedMapOf<String, String>()
     out["package.json"] = pkgJson
     out[".gitignore"] = "node_modules/\ndist/\nout/\n.remotion/\n.env\n.env.local\n.DS_Store\n"
+    out[bgmPulse.path] = bgmPulse.dataUri
+    out[sfxWhoosh.path] = sfxWhoosh.dataUri
+    out[sfxPop.path] = sfxPop.dataUri
     out["remotion.config.ts"] = """import { Config } from '@remotion/cli/config';
 
 Config.setVideoImageFormat('jpeg');
@@ -127,7 +144,7 @@ export default defineConfig({
 """
     out["index.html"] = modernIndexHtml(
         title = "$title — Remotion Studio",
-        description = "$title — Video motion graphics Remotion interaktif siap render MP4.",
+        description = "$title — Video motion graphics Remotion interaktif dengan audio siap render MP4.",
         mountId = "root",
         entryScriptTag = """<script type="module" src="/src/main.tsx"></script>""",
         designArchetype = preset.id,
@@ -157,6 +174,11 @@ export interface MainVideoProps {
   accentHex: string;
   secondaryHex: string;
   aspect: AspectPreset;
+  bgmPath: string;
+  bgmVolume: number;
+  sfxVolume: number;
+  muted: boolean;
+  showWaveform: boolean;
 }
 
 export const ASPECT_DIMENSIONS: Record<AspectPreset, { width: number; height: number; label: string }> = {
@@ -168,19 +190,29 @@ export const ASPECT_DIMENSIONS: Record<AspectPreset, { width: number; height: nu
 
 export const DEFAULT_VIDEO_PROPS: MainVideoProps = {
   title: $escapedTitle,
-  subtitle: 'Frame-accurate kinetic motion built with Remotion & Gemini',
+  subtitle: 'Frame-accurate kinetic motion & synchronized audio built with Remotion',
   badgeText: 'REMOTION STUDIO',
   ctaLabel: 'Render MP4 Ready',
   accentHex: '#8b5cf6',
   secondaryHex: '#10b981',
   aspect: '9:16',
+  bgmPath: 'audio/bgm-pulse.wav',
+  bgmVolume: 0.42,
+  sfxVolume: 0.55,
+  muted: false,
+  showWaveform: true,
 };
 
 export const VIDEO_SCENES: SceneMarker[] = [
-  { name: 'Hook', from: 0, durationInFrames: 60 },
-  { name: 'Showcase', from: 50, durationInFrames: 75 },
-  { name: 'CTA', from: 115, durationInFrames: 65 },
+  { name: 'Hook', from: 0, durationInFrames: 65 },
+  { name: 'Showcase', from: 55, durationInFrames: 75 },
+  { name: 'CTA', from: 120, durationInFrames: 60 },
 ];
+
+export const TOTAL_VIDEO_FRAMES = VIDEO_SCENES.reduce(
+  (maxEnd, sc) => Math.max(maxEnd, sc.from + sc.durationInFrames),
+  180,
+);
 """
 
     out["src/remotion/scenes/HookScene.tsx"] = """import React from 'react';
@@ -538,7 +570,15 @@ export const CtaScene: React.FC<MainVideoProps> = ({ ctaLabel, accentHex, second
 """
 
     out["src/remotion/MainVideo.tsx"] = """import React from 'react';
-import { AbsoluteFill, interpolate, useCurrentFrame, useVideoConfig } from 'remotion';
+import {
+  AbsoluteFill,
+  Audio,
+  Sequence,
+  interpolate,
+  staticFile,
+  useCurrentFrame,
+  useVideoConfig,
+} from 'remotion';
 import { linearTiming, TransitionSeries } from '@remotion/transitions';
 import { fade } from '@remotion/transitions/fade';
 import { slide } from '@remotion/transitions/slide';
@@ -549,9 +589,12 @@ import { CtaScene } from './scenes/CtaScene';
 
 export const MainVideo: React.FC<MainVideoProps> = (props) => {
   const frame = useCurrentFrame();
-  const { durationInFrames, width, height } = useVideoConfig();
+  const { durationInFrames, fps, width, height } = useVideoConfig();
   const progress = Math.min(1, Math.max(0, frame / Math.max(1, durationInFrames - 1)));
   const glowShift = interpolate(frame, [0, durationInFrames], [0, 35]);
+  const bgmVol = props.muted ? 0 : Math.max(0, Math.min(1, props.bgmVolume ?? 0.42));
+  const sfxVol = props.muted ? 0 : Math.max(0, Math.min(1, props.sfxVolume ?? 0.55));
+  const beatPhase = ((frame / Math.max(1, fps)) * 2.0) % 1;
 
   return (
     <AbsoluteFill
@@ -561,6 +604,19 @@ export const MainVideo: React.FC<MainVideoProps> = (props) => {
         overflow: 'hidden',
       }}
     >
+      {props.bgmPath ? (
+        <Audio src={staticFile(props.bgmPath)} volume={bgmVol} loop />
+      ) : null}
+      <Sequence from={6} durationInFrames={16}>
+        <Audio src={staticFile('audio/sfx-pop.wav')} volume={sfxVol * 0.8} />
+      </Sequence>
+      <Sequence from={55} durationInFrames={20}>
+        <Audio src={staticFile('audio/sfx-whoosh.wav')} volume={sfxVol} />
+      </Sequence>
+      <Sequence from={120} durationInFrames={20}>
+        <Audio src={staticFile('audio/sfx-whoosh.wav')} volume={sfxVol} />
+      </Sequence>
+
       <AbsoluteFill
         style={{
           background: `radial-gradient(circle at 50% ${'$'}{22 + glowShift * 0.25}%, ${'$'}{props.accentHex}33 0%, rgba(10,12,24,0.92) 55%, #06070d 100%)`,
@@ -594,6 +650,37 @@ export const MainVideo: React.FC<MainVideoProps> = (props) => {
         </TransitionSeries.Sequence>
       </TransitionSeries>
 
+      {props.showWaveform !== false && (
+        <div
+          style={{
+            position: 'absolute',
+            left: 28,
+            bottom: 34,
+            display: 'flex',
+            alignItems: 'flex-end',
+            gap: 4,
+            height: 22,
+            opacity: props.muted ? 0.25 : 0.85,
+          }}
+        >
+          {Array.from({ length: 12 }).map((_, idx) => {
+            const wave = Math.abs(Math.sin(beatPhase * Math.PI * 2 + idx * 0.65));
+            const hPx = Math.round(5 + wave * 16);
+            return (
+              <div
+                key={idx}
+                style={{
+                  width: 4,
+                  height: hPx,
+                  borderRadius: 999,
+                  backgroundColor: idx % 2 === 0 ? props.accentHex : props.secondaryHex,
+                }}
+              />
+            );
+          })}
+        </div>
+      )}
+
       <div
         style={{
           position: 'absolute',
@@ -622,12 +709,17 @@ export const MainVideo: React.FC<MainVideoProps> = (props) => {
     out["src/remotion/Root.tsx"] = """import React from 'react';
 import { Composition, type CalculateMetadataFunction } from 'remotion';
 import { MainVideo } from './MainVideo';
-import { ASPECT_DIMENSIONS, DEFAULT_VIDEO_PROPS, type MainVideoProps } from './types';
+import {
+  ASPECT_DIMENSIONS,
+  DEFAULT_VIDEO_PROPS,
+  TOTAL_VIDEO_FRAMES,
+  type MainVideoProps,
+} from './types';
 
 const calculateMetadata: CalculateMetadataFunction<MainVideoProps> = ({ props }) => {
   const dims = ASPECT_DIMENSIONS[props.aspect] ?? ASPECT_DIMENSIONS['9:16'];
   return {
-    durationInFrames: 180,
+    durationInFrames: TOTAL_VIDEO_FRAMES,
     fps: 30,
     width: dims.width,
     height: dims.height,
@@ -639,7 +731,7 @@ export const RemotionRoot: React.FC = () => {
     <Composition
       id="MainVideo"
       component={MainVideo}
-      durationInFrames={180}
+      durationInFrames={TOTAL_VIDEO_FRAMES}
       fps={30}
       width={1080}
       height={1920}
@@ -658,13 +750,25 @@ registerRoot(RemotionRoot);
 
     out["src/App.tsx"] = """import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Player, type PlayerRef } from '@remotion/player';
-import { Film, Shield, Download, Play, Pause, Sparkles } from 'lucide-react';
+import {
+  Film,
+  Shield,
+  Download,
+  Play,
+  Pause,
+  Sparkles,
+  Volume2,
+  VolumeX,
+  SlidersHorizontal,
+} from 'lucide-react';
 import { MainVideo } from './remotion/MainVideo';
 import {
   ASPECT_DIMENSIONS,
   DEFAULT_VIDEO_PROPS,
+  TOTAL_VIDEO_FRAMES,
   VIDEO_SCENES,
   type AspectPreset,
+  type MainVideoProps,
 } from './remotion/types';
 
 interface LatestRenderMeta {
@@ -679,16 +783,20 @@ export default function App() {
   const [aspect, setAspect] = useState<AspectPreset>('9:16');
   const [safeZone, setSafeZone] = useState(false);
   const [isPlaying, setIsPlaying] = useState(true);
+  const [muted, setMuted] = useState(false);
+  const [showPropsPanel, setShowPropsPanel] = useState(false);
+  const [editableProps, setEditableProps] = useState<MainVideoProps>(DEFAULT_VIDEO_PROPS);
   const [currentFrame, setCurrentFrame] = useState(0);
   const [latestRender, setLatestRender] = useState<LatestRenderMeta | null>(null);
 
   const dims = ASPECT_DIMENSIONS[aspect];
   const inputProps = useMemo(
     () => ({
-      ...DEFAULT_VIDEO_PROPS,
+      ...editableProps,
       aspect,
+      muted,
     }),
-    [aspect],
+    [editableProps, aspect, muted],
   );
 
   useEffect(() => {
@@ -728,13 +836,13 @@ export default function App() {
           </div>
           <div>
             <div className="text-xs font-bold tracking-tight flex items-center gap-1.5">
-              <span>{DEFAULT_VIDEO_PROPS.title}</span>
+              <span>{editableProps.title}</span>
               <span className="px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-300 font-mono text-[10px]">
                 REMOTION 4
               </span>
             </div>
             <div className="text-[11px] text-slate-400 font-mono">
-              {dims.width}x{dims.height} • 30fps • F {String(currentFrame).padStart(3, '0')}/180
+              {dims.width}x{dims.height} • 30fps • F {String(currentFrame).padStart(3, '0')}/{TOTAL_VIDEO_FRAMES}
             </div>
           </div>
         </div>
@@ -756,6 +864,30 @@ export default function App() {
           ))}
           <button
             type="button"
+            onClick={() => setMuted((v) => !v)}
+            className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition border flex items-center gap-1 ${'$'}{
+              !muted
+                ? 'bg-emerald-500/15 border-emerald-400/50 text-emerald-200'
+                : 'bg-white/5 border-white/10 text-slate-400'
+            }`}
+          >
+            {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+            <span>{muted ? 'Muted' : 'Audio'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowPropsPanel((v) => !v)}
+            className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition border flex items-center gap-1 ${'$'}{
+              showPropsPanel
+                ? 'bg-violet-500/25 border-violet-400/70 text-violet-200'
+                : 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10'
+            }`}
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            <span>Props</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setSafeZone((v) => !v)}
             className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition border flex items-center gap-1 ${'$'}{
               safeZone
@@ -769,22 +901,66 @@ export default function App() {
         </div>
       </header>
 
+      {showPropsPanel && (
+        <section className="border-b border-white/10 bg-[#0b0d17] px-4 py-3 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2.5">
+          <label className="flex flex-col gap-1 text-[11px] text-slate-300">
+            <span>Judul</span>
+            <input
+              type="text"
+              value={editableProps.title}
+              onChange={(e) => setEditableProps((p) => ({ ...p, title: e.target.value }))}
+              className="px-2.5 py-1.5 rounded-lg bg-white/5 border border-white/15 text-xs text-white focus:outline-none focus:border-violet-400"
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-[11px] text-slate-300">
+            <span>Subjudul</span>
+            <input
+              type="text"
+              value={editableProps.subtitle}
+              onChange={(e) => setEditableProps((p) => ({ ...p, subtitle: e.target.value }))}
+              className="px-2.5 py-1.5 rounded-lg bg-white/5 border border-white/15 text-xs text-white focus:outline-none focus:border-violet-400"
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-[11px] text-slate-300">
+            <span>CTA Label</span>
+            <input
+              type="text"
+              value={editableProps.ctaLabel}
+              onChange={(e) => setEditableProps((p) => ({ ...p, ctaLabel: e.target.value }))}
+              className="px-2.5 py-1.5 rounded-lg bg-white/5 border border-white/15 text-xs text-white focus:outline-none focus:border-violet-400"
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-[11px] text-slate-300">
+            <span>Volume BGM ({Math.round(editableProps.bgmVolume * 100)}%)</span>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={editableProps.bgmVolume}
+              onChange={(e) => setEditableProps((p) => ({ ...p, bgmVolume: Number(e.target.value) }))}
+              className="accent-violet-500 mt-1.5"
+            />
+          </label>
+        </section>
+      )}
+
       <main className="flex-1 flex flex-col items-center justify-center p-4 gap-3">
         <div
           className="relative rounded-2xl overflow-hidden border border-white/15 shadow-2xl bg-black"
           style={{
             aspectRatio: `${'$'}{dims.width} / ${'$'}{dims.height}`,
-            maxHeight: '68vh',
+            maxHeight: '66vh',
             maxWidth: '94vw',
             width: aspect === '9:16' || aspect === '4:5' ? 'auto' : 'min(820px, 94vw)',
-            height: aspect === '9:16' || aspect === '4:5' ? '64vh' : 'auto',
+            height: aspect === '9:16' || aspect === '4:5' ? '62vh' : 'auto',
           }}
         >
           <Player
             ref={playerRef}
             component={MainVideo}
             inputProps={inputProps}
-            durationInFrames={180}
+            durationInFrames={TOTAL_VIDEO_FRAMES}
             compositionWidth={dims.width}
             compositionHeight={dims.height}
             fps={30}

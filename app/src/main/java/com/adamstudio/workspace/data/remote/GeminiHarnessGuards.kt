@@ -272,7 +272,7 @@ internal class AgentDoomLoopTracker(
         private val DEFAULT_MUTATING_TOOLS = setOf(
             "workspace_init_project", "workspace_write_file", "workspace_write_files",
             "workspace_patch_file", "workspace_patch_files", "workspace_delete_file", "workspace_rollback",
-            "generate_web_asset",
+            "generate_web_asset", "generate_remotion_audio",
             "sandbox_clone_github", "sandbox_install_packages",
         )
 
@@ -937,6 +937,19 @@ internal class AgentWorkingScratchpad {
                     if (p.isNotBlank()) touchedFiles[p] = "asset ($fmt)"
                 }
             }
+            "generate_remotion_audio" -> {
+                if (result.ok) {
+                    val p = com.adamstudio.workspace.domain.WorkspaceEngine.normalizeWorkspacePath(
+                        result.json.optString("path").ifBlank { args.optString("targetPath") },
+                    )
+                    val kind = result.json.optString("kind", args.optString("kind", "bgm"))
+                    if (p.isNotBlank()) touchedFiles[p] = "audio ($kind)"
+                    val capPath = com.adamstudio.workspace.domain.WorkspaceEngine.normalizeWorkspacePath(
+                        result.json.optString("captionsPath"),
+                    )
+                    if (capPath.isNotBlank()) touchedFiles[capPath] = "captions"
+                }
+            }
             "delegate_subagent" -> {
                 if (result.ok) {
                     val role = result.json.optString("role", args.optString("role"))
@@ -1445,6 +1458,7 @@ internal class BehavioralVerificationTracker(
                     "workspace_patch_file",
                     "workspace_patch_files",
                     "generate_web_asset",
+                    "generate_remotion_audio",
                     "sandbox_install_packages",
                 ) ||
                     ((toolName == "workspace_rollback" || isSnapshotRollback) && result.json.optBoolean("changed", false)) ||
@@ -1746,6 +1760,18 @@ internal object GranularReadCacheHelper {
                     result.json.optString("path").ifBlank { args.optString("targetPath") },
                 )
                 if (p.isNotBlank()) setOf(p) else null
+            }
+            "generate_remotion_audio" -> {
+                val out = linkedSetOf<String>()
+                val p = com.adamstudio.workspace.domain.WorkspaceEngine.normalizeWorkspacePath(
+                    result.json.optString("path").ifBlank { args.optString("targetPath") },
+                )
+                if (p.isNotBlank()) out.add(p)
+                val cap = com.adamstudio.workspace.domain.WorkspaceEngine.normalizeWorkspacePath(
+                    result.json.optString("captionsPath"),
+                )
+                if (cap.isNotBlank()) out.add(cap)
+                if (out.isNotEmpty()) out else null
             }
             "delegate_subagent" -> {
                 val out = linkedSetOf<String>()
