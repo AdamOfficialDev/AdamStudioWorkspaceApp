@@ -1,6 +1,7 @@
 package com.adamstudio.workspace.data.remote
 
 import com.adamstudio.workspace.data.model.AppSettings
+import com.adamstudio.workspace.data.model.BuilderMode
 import com.adamstudio.workspace.data.model.GitHubProjectContext
 import com.adamstudio.workspace.data.model.ModelCatalog
 import com.adamstudio.workspace.data.model.TokenUsage
@@ -24,6 +25,7 @@ internal suspend fun GeminiEngine.executeWave2HarnessTool(
     vmBuildPassed: Boolean = false,
     deferVmSync: Boolean = false,
     isParallelWorker: Boolean = false,
+    builderMode: BuilderMode = BuilderMode.EMERGENT,
     offlineTtsFallback: (suspend (String) -> ByteArray?)? = null,
     onWorkspaceUpdate: (VirtualWorkspace) -> Unit,
     onUsage: (TokenUsage) -> Unit,
@@ -547,6 +549,7 @@ internal suspend fun GeminiEngine.executeWave2HarnessTool(
                 onWorkspaceUpdate = onWorkspaceUpdate,
                 onToolEvent = onToolEvent,
                 isParallelWorker = isParallelWorker,
+                builderMode = builderMode,
             )
         }
 

@@ -96,8 +96,34 @@ internal object GeminiSystemPrompts {
         "   - Ketika user meminta render/export/buat video jadi (atau setelah komposisi terverifikasi siap), panggil `sandbox_render_remotion(compositionId=\"MainVideo\", codec=\"h264\", muted=false)` untuk menjalankan `npx remotion render` beserta seluruh trek audio ke `.mp4` nyata dan mengirimnya ke chat!",
     ).joinToString("\n")
 
-    fun buildDaytonaHint(isEmergent: Boolean, includeUiFeatures: Boolean = true): String {
+    fun buildModePrimarySkills(
+        isEmergent: Boolean,
+        isReanimate: Boolean,
+        includeUiPrompts: Boolean,
+        isPureQuestionOnlyTurn: Boolean,
+    ): List<String> = listOfNotNull(
+        buildUniversalMasterSkill(includeUiCraft = includeUiPrompts && !isReanimate),
+        if (isEmergent && !isReanimate) {
+            buildEmergentAgentSkill(includeUiDesignWorkflow = includeUiPrompts && !isPureQuestionOnlyTurn)
+        } else {
+            null
+        },
+        if (isReanimate) buildReanimateSkill() else null,
+    )
+
+    fun buildDaytonaHint(
+        isEmergent: Boolean,
+        includeUiFeatures: Boolean = true,
+        isReanimate: Boolean = false,
+    ): String {
         if (!isEmergent) return ""
+        if (isReanimate) {
+            return listOf(
+                "[DAYTONA CLOUD SANDBOX AKTIF — MODE REMOTION RENDER VM]",
+                "- Preview player & render MP4 berjalan eksklusif di Daytona Cloud VM (`~/adam-app`): gunakan `sandbox_start_preview` untuk pratinjau web player (`@remotion/player`), atau `sandbox_render_remotion` untuk render still PNG / video MP4+audio nyata via `npx remotion render`.",
+                "- FREEHAND PACKAGE INSTALLATION: Bebas pasang paket Remotion/motion tambahan (mis. `@remotion/lottie`, `@remotion/three`, `three`, `@remotion/google-fonts`) via `sandbox_install_packages` dan kelola `.env` lewat `sandbox_env`.",
+            ).joinToString("\n")
+        }
         val lines = mutableListOf(
             "[DAYTONA CLOUD SANDBOX AKTIF — MODE FULL-STACK VM]",
             "- Hosting siap-pakai: panggil `sandbox_server(action=\"start_production\", alwaysOn=true, makePublic=true, startTunnel=...)` untuk build produksi, unified `/api` proxy, crash-recovery supervisor, Always-On VM, dan opsional Cloudflare Quick Tunnel.",

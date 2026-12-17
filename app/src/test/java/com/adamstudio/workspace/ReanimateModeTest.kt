@@ -612,4 +612,193 @@ class ReanimateModeTest {
         assertTrue(skill.contains("backdropFilter"))
         assertTrue(skill.contains("DILARANG keras"))
     }
+
+    @Test
+    fun reanimatePrimarySkillsAndDaytonaHintExcludeEmergentBackendAndE2eBleed() {
+        val reanimateSkills = GeminiSystemPrompts.buildModePrimarySkills(
+            isEmergent = true,
+            isReanimate = true,
+            includeUiPrompts = true,
+            isPureQuestionOnlyTurn = false,
+        ).joinToString("\n\n")
+
+        assertTrue(reanimateSkills.contains("GEMINI REANIMATE × REMOTION STUDIO"))
+        assertFalse(
+            "Reanimate primary skills must NOT include Emergent E1 workflow",
+            reanimateSkills.contains("EMERGENT E1 AUTONOMOUS"),
+        )
+        assertFalse(
+            "Reanimate primary skills must NOT include streamlined backend/API workflow",
+            reanimateSkills.contains("STREAMLINED BACKEND/LOGIC MODE"),
+        )
+        assertFalse(
+            "Reanimate primary skills must NOT require sandbox_e2e_verify",
+            reanimateSkills.contains("sandbox_e2e_verify"),
+        )
+
+        val emergentSkills = GeminiSystemPrompts.buildModePrimarySkills(
+            isEmergent = true,
+            isReanimate = false,
+            includeUiPrompts = true,
+            isPureQuestionOnlyTurn = false,
+        ).joinToString("\n\n")
+        assertTrue(emergentSkills.contains("EMERGENT E1 AUTONOMOUS APP BUILDER WORKFLOW"))
+        assertFalse(emergentSkills.contains("GEMINI REANIMATE × REMOTION STUDIO"))
+
+        val reanimateDaytonaHint = GeminiSystemPrompts.buildDaytonaHint(
+            isEmergent = true,
+            includeUiFeatures = true,
+            isReanimate = true,
+        )
+        assertTrue(reanimateDaytonaHint.contains("MODE REMOTION RENDER VM"))
+        assertTrue(reanimateDaytonaHint.contains("sandbox_render_remotion"))
+        assertFalse(reanimateDaytonaHint.contains("sandbox_e2e_verify"))
+        assertFalse(reanimateDaytonaHint.contains("start_production"))
+    }
+
+    @Test
+    fun reanimateVerificationTrackerAcceptsVerifyProjectPlusRemotionRenderWithoutBrowserScreenshot() {
+        val tracker = com.adamstudio.workspace.data.remote.BehavioralVerificationTracker(isReanimateMode = true)
+        val mutatingTools = setOf(
+            "workspace_init_project", "workspace_write_file", "workspace_write_files",
+            "workspace_patch_file", "workspace_patch_files", "workspace_delete_file",
+            "workspace_rollback", "generate_web_asset", "generate_remotion_audio",
+            "sandbox_clone_github", "sandbox_install_packages",
+        )
+        val (ws, _) = WorkspaceEngine.initProjectTemplate(
+            ws = WorkspaceEngine.createEmptyWorkspace(),
+            template = "remotion",
+            projectTitle = "Reanimate Gate Check",
+            port = 5173,
+        )
+
+        tracker.recordToolOutcome(
+            toolName = "workspace_init_project",
+            args = org.json.JSONObject().put("template", "remotion"),
+            result = com.adamstudio.workspace.data.remote.AgentToolResult(true, org.json.JSONObject().put("ok", true)),
+            mutatingTools = mutatingTools,
+        )
+        tracker.recordToolOutcome(
+            toolName = "generate_remotion_audio",
+            args = org.json.JSONObject().put("kind", "bgm"),
+            result = com.adamstudio.workspace.data.remote.AgentToolResult(
+                true,
+                org.json.JSONObject().put("ok", true).put("path", "public/audio/bgm-tech-pulse.wav"),
+            ),
+            mutatingTools = mutatingTools,
+        )
+        tracker.recordToolOutcome(
+            toolName = "workspace_write_files",
+            args = org.json.JSONObject().put(
+                "files",
+                org.json.JSONArray()
+                    .put(org.json.JSONObject().put("path", "src/remotion/MainVideo.tsx").put("content", "export const MainVideo = () => null;"))
+                    .put(org.json.JSONObject().put("path", "src/remotion/scenes/HookScene.tsx").put("content", "// fetch('/demo') snippet\nexport const HookScene = () => null;")),
+            ),
+            result = com.adamstudio.workspace.data.remote.AgentToolResult(true, org.json.JSONObject().put("ok", true)),
+            mutatingTools = mutatingTools,
+        )
+
+        assertTrue(tracker.wroteFilesInRun)
+        assertTrue(tracker.touchedRemotionInRun)
+        assertFalse(tracker.wroteUiFilesInRun)
+        assertFalse(tracker.wroteInteractiveCodeInRun)
+
+        val missingBeforeVerify = tracker.missingGateRequirements(daytonaActive = true, workspace = ws)
+        assertTrue(missingBeforeVerify.any { it.contains("workspace_verify_project") })
+        assertTrue(missingBeforeVerify.any { it.contains("sandbox_render_remotion") })
+        assertFalse(missingBeforeVerify.any { it.contains("sandbox_capture_screenshot") })
+        assertFalse(missingBeforeVerify.any { it.contains("sandbox_e2e_verify") })
+
+        tracker.recordToolOutcome(
+            toolName = "workspace_verify_project",
+            args = org.json.JSONObject().put("checkType", "all"),
+            result = com.adamstudio.workspace.data.remote.AgentToolResult(true, org.json.JSONObject().put("ok", true).put("vmBuildRan", true)),
+            mutatingTools = mutatingTools,
+        )
+        tracker.recordToolOutcome(
+            toolName = "sandbox_render_remotion",
+            args = org.json.JSONObject().put("renderType", "still"),
+            result = com.adamstudio.workspace.data.remote.AgentToolResult(true, org.json.JSONObject().put("ok", true).put("renderType", "still")),
+            mutatingTools = mutatingTools,
+        )
+
+        assertTrue(tracker.remotionRenderedInRun)
+        assertEquals(emptyList<String>(), tracker.missingGateRequirements(daytonaActive = true, workspace = ws))
+
+        // Journal round-trip preserves Remotion verification state
+        val snap = tracker.buildJournalSnapshot(
+            lastCompletedRound = 3,
+            verifyGateRetries = 0,
+            lastVerifyFailureHint = null,
+            scratchpad = com.adamstudio.workspace.data.remote.AgentWorkingScratchpad(),
+        )
+        val rehydrated = com.adamstudio.workspace.data.remote.BehavioralVerificationTracker(isReanimateMode = true).apply {
+            hydrateFromJournal(snap)
+        }
+        assertTrue(rehydrated.touchedRemotionInRun)
+        assertTrue(rehydrated.remotionRenderedInRun)
+        assertEquals(emptyList<String>(), rehydrated.missingGateRequirements(daytonaActive = true, workspace = ws))
+
+        // Subsequent mutation invalidates previous Remotion render until re-verified
+        tracker.recordToolOutcome(
+            toolName = "workspace_patch_files",
+            args = org.json.JSONObject()
+                .put("path", "src/remotion/MainVideo.tsx")
+                .put("search", "null")
+                .put("replace", "<div />"),
+            result = com.adamstudio.workspace.data.remote.AgentToolResult(true, org.json.JSONObject().put("ok", true)),
+            mutatingTools = mutatingTools,
+        )
+        assertFalse(tracker.remotionRenderedInRun)
+        assertTrue(tracker.missingGateRequirements(daytonaActive = true, workspace = ws).any { it.contains("sandbox_render_remotion") })
+
+        // Explicit edits to web player shell files (src/App.tsx + src/index.css) DO trigger browser QA
+        tracker.recordToolOutcome(
+            toolName = "workspace_write_files",
+            args = org.json.JSONObject().put(
+                "files",
+                org.json.JSONArray()
+                    .put(org.json.JSONObject().put("path", "src/App.tsx").put("content", "export default function App(){return null;}"))
+                    .put(org.json.JSONObject().put("path", "src/index.css").put("content", "body{}")),
+            ),
+            result = com.adamstudio.workspace.data.remote.AgentToolResult(true, org.json.JSONObject().put("ok", true)),
+            mutatingTools = mutatingTools,
+        )
+        assertTrue(tracker.wroteUiFilesInRun)
+        assertTrue(tracker.missingGateRequirements(daytonaActive = true, workspace = ws).any { it.contains("sandbox_capture_screenshot") })
+    }
+
+    @Test
+    fun subAgentGuidanceRespectsReanimateBuilderMode() {
+        val workerPrompt = com.adamstudio.workspace.data.remote.GeminiSubAgentRunner.buildRoleSystemPrompt(
+            role = "worker_implementer",
+            cleanScope = listOf("src/remotion/scenes/HeroScene.tsx"),
+            isParallelWorker = false,
+            builderMode = BuilderMode.REANIMATE,
+        )
+        assertTrue(workerPrompt.contains("Reanimate/Remotion"))
+        assertTrue(workerPrompt.contains("backdropFilter"))
+        assertTrue(workerPrompt.contains("src/App.tsx"))
+        assertFalse(workerPrompt.contains("Portal"))
+        assertFalse(workerPrompt.contains("4 state UI"))
+
+        val qaPrompt = com.adamstudio.workspace.data.remote.GeminiSubAgentRunner.buildRoleSystemPrompt(
+            role = "qa_reviewer",
+            cleanScope = emptyList(),
+            isParallelWorker = false,
+            builderMode = BuilderMode.REANIMATE,
+        )
+        assertTrue(qaPrompt.contains("REANIMATE/REMOTION"))
+        assertTrue(qaPrompt.contains("src/remotion/types.ts"))
+        assertFalse(qaPrompt.contains("uji E2E"))
+        assertFalse(qaPrompt.contains("4 state UI"))
+
+        val reanimateSubUi = AgentSkillRouter.buildSubAgentUiGuidance(BuilderMode.REANIMATE)
+        assertTrue(reanimateSubUi.contains("STUDIO TEMPLATE TERKUNCI"))
+        assertFalse(reanimateSubUi.contains("ANTI-STAGNANT & ANTI-TEMPLATE MANIFESTO"))
+
+        val emergentSubUi = AgentSkillRouter.buildSubAgentUiGuidance(BuilderMode.EMERGENT)
+        assertTrue(emergentSubUi.contains("ANTI-STAGNANT & ANTI-TEMPLATE MANIFESTO"))
+    }
 }

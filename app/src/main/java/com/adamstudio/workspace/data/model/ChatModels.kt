@@ -212,6 +212,8 @@ data class PersistedAgentRunJournal(
     val hasCriticalVisualBlockerInRun: Boolean = false,
     val customUiWriteBatchCount: Int = 0,
     val requiresMandatoryVisualScreenshot: Boolean = false,
+    val touchedRemotionInRun: Boolean = false,
+    val remotionRenderedInRun: Boolean = false,
     val touchedUiPathsInRun: List<String> = emptyList(),
     val softVisualPolishNotesInRun: List<String> = emptyList(),
     val beforeVisualBaseline: PersistedVisualBaseline? = null,

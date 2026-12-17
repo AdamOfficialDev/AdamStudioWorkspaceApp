@@ -136,10 +136,10 @@ internal object AgentSkillRouter {
     internal fun isFrontendScopePath(path: String): Boolean =
         frontendPathRegex.containsMatchIn(path.trim())
 
-    internal fun buildSubAgentUiGuidance(): String =
+    internal fun buildSubAgentUiGuidance(builderMode: BuilderMode = BuilderMode.EMERGENT): String =
         listOf(
-            buildUiDesignSkill(BuilderMode.EMERGENT),
-            buildFrontendModularitySkill(BuilderMode.EMERGENT),
+            buildUiDesignSkill(builderMode),
+            buildFrontendModularitySkill(builderMode),
         ).joinToString("\n\n")
 
     private fun buildUiDesignSkill(builderMode: BuilderMode): String {

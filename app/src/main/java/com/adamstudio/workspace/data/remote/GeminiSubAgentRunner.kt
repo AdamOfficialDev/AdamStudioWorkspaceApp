@@ -164,9 +164,11 @@ internal object GeminiSubAgentRunner {
         role: String,
         cleanScope: List<String> = emptyList(),
         isParallelWorker: Boolean = false,
+        builderMode: BuilderMode = BuilderMode.EMERGENT,
     ): String {
         val isWorker = role == "worker_implementer"
         val isQaOrArch = role == "qa_reviewer" || role == "architect_planner"
+        val isReanimate = builderMode == BuilderMode.REANIMATE
         val roleDirective = when (role) {
             "code_explorer" ->
                 "Kamu adalah Sub-Agent Specialist: CODE EXPLORER. Fokus memetakan arsitektur, entry point, definisi simbol (file:baris), serta alur data antar modul secara cepat dan presisi."
@@ -181,7 +183,11 @@ internal object GeminiSubAgentRunner {
                     "Kamu adalah Sub-Agent Specialist: WORKER IMPLEMENTER. Implementasikan perubahan kode secara tuntas dan bersih HANYA di dalam `scopePaths` yang diberikan (${cleanScope.joinToString(", ")}), lalu verifikasi dengan `workspace_verify_project`."
                 }
             else ->
-                "Kamu adalah Sub-Agent Specialist: QA REVIEWER. Periksa celah edge-case, konsistensi kontrak (`workspace_verify_project` dengan `checkType=\"static\"` maupun `\"all\"`), modul orphan, error/loading state UI, serta usulkan langkah uji E2E yang konkret."
+                if (isReanimate) {
+                    "Kamu adalah Sub-Agent Specialist: QA REVIEWER (REANIMATE/REMOTION). Periksa celah edge-case, konsistensi kontrak `src/remotion/types.ts` (`workspace_verify_project` dengan `checkType=\"static\"` maupun `\"all\"`), modul orphan, keamanan render CPU tanpa blur, serta kesiapan render MP4/audio."
+                } else {
+                    "Kamu adalah Sub-Agent Specialist: QA REVIEWER. Periksa celah edge-case, konsistensi kontrak (`workspace_verify_project` dengan `checkType=\"static\"` maupun `\"all\"`), modul orphan, error/loading state UI, serta usulkan langkah uji E2E yang konkret."
+                }
         }
         val boundaryLines = if (isWorker) {
             buildList {
@@ -190,14 +196,24 @@ internal object GeminiSubAgentRunner {
                 if (isParallelWorker) {
                     add("- Kamu berjalan paralel bersama worker lain pada VM yang sama: tool VM bersama (`sandbox_run_command`, `sandbox_install_packages`, `sandbox_check_project`, dan `workspace_verify_project` non-static) dinonaktifkan agar tidak saling menimpa file. Cukup edit file di `scopePaths` dan jalankan `workspace_verify_project(checkType=\"static\")` bila perlu.")
                 }
-                add("- Khusus modul UI/frontend: patuhi Design Contract, ciptakan UI/UX modern kekinian yang unik (anti-template, tidak kaku meniru proyek lain), gunakan warna harmonis Light/Dark Mode (gradien 2-warna halus yang elegan diperbolehkan; DILARANG gradien ramai 3+ warna/norak kecuali diminta user), DILARANG memakai HTML mentah browser untuk kontrol UI apa pun—pilih antara bespoke custom component ter-styling penuh (pakai Portal untuk dropdown agar tidak terpotong `overflow-hidden`) atau UI library yang memang tepat guna (bebas pasang paket npm modern apa saja via `sandbox_install_packages` tanpa memaksakan paket yang tidak perlu), tambahkan custom thin scrollbar + micro-interaction GPU-friendly variatif (`transform`/`opacity`/`clip-path`), responsif 360px–1440px tanpa overflow horizontal, serta 4 state UI (Loading, Empty, Error, Success).")
+                if (isReanimate) {
+                    add("- Khusus mode Reanimate/Remotion: fokus pada komposisi/scene di `src/remotion/*`. **DILARANG** merombak atau menulis ulang `src/App.tsx`, `src/index.css`, `src/main.tsx`, atau `index.html` (kecuali user meminta modifikasi web player). Pertahankan kontrak ekspor `src/remotion/types.ts`, pakai gradien maksimal 2 warna harmonis, animasikan hanya `transform` & `opacity` tanpa `backdropFilter`/CSS `filter: blur`/`<feGaussianBlur>`/`mixBlendMode`, patuhi Safe-Zone 9:16, dan pastikan referensi `staticFile(...)` audio valid.")
+                } else {
+                    add("- Khusus modul UI/frontend: patuhi Design Contract, ciptakan UI/UX modern kekinian yang unik (anti-template, tidak kaku meniru proyek lain), gunakan warna harmonis Light/Dark Mode (gradien 2-warna halus yang elegan diperbolehkan; DILARANG gradien ramai 3+ warna/norak kecuali diminta user), DILARANG memakai HTML mentah browser untuk kontrol UI apa pun—pilih antara bespoke custom component ter-styling penuh (pakai Portal untuk dropdown agar tidak terpotong `overflow-hidden`) atau UI library yang memang tepat guna (bebas pasang paket npm modern apa saja via `sandbox_install_packages` tanpa memaksakan paket yang tidak perlu), tambahkan custom thin scrollbar + micro-interaction GPU-friendly variatif (`transform`/`opacity`/`clip-path`), responsif 360px–1440px tanpa overflow horizontal, serta 4 state UI (Loading, Empty, Error, Success).")
+                }
                 add("- Selesaikan perubahan seefisien mungkin, verifikasi, lalu rangkum file yang diubah beserta hasil verifikasi.")
             }
         } else {
             val uiAuditLine = if (isQaOrArch) {
-                listOf(
-                    "- Untuk file UI/CSS, audit secara kritis apakah tampilan masih terasa generik/template atau kaku/seragam, apakah transisi tema Light/Dark dan animasinya kurang berkarakter, apakah ada kontrol UI yang masih memakai HTML bawaan browser, apakah ada gradien ramai 3+ warna/norak yang merusak kontras (gradien 2-warna halus yang harmonis boleh), apakah scrollbar OS default belum memakai custom thin scrollbar, animasi layout non-GPU, atau overflow horizontal, pastikan 4 state UI (Loading, Empty, Error, Success) tersedia, serta rekomendasikan library modern yang tepat guna atau custom component refactor bila perlu.",
-                )
+                if (isReanimate) {
+                    listOf(
+                        "- Khusus mode Reanimate/Remotion, audit apakah `src/App.tsx`/`src/index.css` tetap terjaga (tidak diubah tanpa permintaan), apakah kontrak ekspor `src/remotion/types.ts` utuh, apakah scene di `src/remotion/*` bebas `backdropFilter`/`filter: blur`/`<feGaussianBlur>`/`mixBlendMode` serta gradien >2 warna, apakah `staticFile(...)` mengarah ke file audio yang ada di `public/`, dan apakah `TOTAL_VIDEO_FRAMES` sinkron dengan durasi audio/voiceover.",
+                    )
+                } else {
+                    listOf(
+                        "- Untuk file UI/CSS, audit secara kritis apakah tampilan masih terasa generik/template atau kaku/seragam, apakah transisi tema Light/Dark dan animasinya kurang berkarakter, apakah ada kontrol UI yang masih memakai HTML bawaan browser, apakah ada gradien ramai 3+ warna/norak yang merusak kontras (gradien 2-warna halus yang harmonis boleh), apakah scrollbar OS default belum memakai custom thin scrollbar, animasi layout non-GPU, atau overflow horizontal, pastikan 4 state UI (Loading, Empty, Error, Success) tersedia, serta rekomendasikan library modern yang tepat guna atau custom component refactor bila perlu.",
+                    )
+                }
             } else {
                 emptyList()
             }
@@ -231,6 +247,7 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
     onWorkspaceUpdate: (VirtualWorkspace) -> Unit = {},
     onToolEvent: (ToolTraceItem) -> Unit = {},
     isParallelWorker: Boolean = false,
+    builderMode: BuilderMode = BuilderMode.EMERGENT,
 ): AgentToolResult {
     val normRole = role.trim().lowercase()
     if (normRole !in GeminiSubAgentRunner.VALID_ROLES) {
@@ -312,7 +329,14 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
         .joinToString(", ")
 
     val subSystemPrompt = buildString {
-        appendLine(GeminiSubAgentRunner.buildRoleSystemPrompt(normRole, cleanScope, isParallelWorker = effectiveParallelWorker))
+        appendLine(
+            GeminiSubAgentRunner.buildRoleSystemPrompt(
+                role = normRole,
+                cleanScope = cleanScope,
+                isParallelWorker = effectiveParallelWorker,
+                builderMode = builderMode,
+            ),
+        )
         if (workspaceInventory.isNotBlank()) {
             appendLine("\nFile Workspace (${subWorkingWs.files.size} tersimpan): $workspaceInventory")
         }
@@ -327,13 +351,13 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
         val touchesUi = cleanScope.any { AgentSkillRouter.isFrontendScopePath(it) } ||
             !subWorkingWs.plan?.designContract.isNullOrBlank() ||
             AgentSkillDomain.UI_DESIGN in AgentSkillRouter.route(
-                builderMode = BuilderMode.EMERGENT,
+                builderMode = builderMode,
                 latestUserPrompt = "$latestUserPrompt\n$cleanGoal",
                 workspace = subWorkingWs,
                 githubProject = githubProject,
             ).activeDomains
         if (touchesUi && normRole in setOf("worker_implementer", "qa_reviewer", "architect_planner")) {
-            appendLine("\n${AgentSkillRouter.buildSubAgentUiGuidance()}")
+            appendLine("\n${AgentSkillRouter.buildSubAgentUiGuidance(builderMode)}")
         }
         if (githubProject != null) {
             appendLine("\nGitHub Terhubung: ${githubProject.owner}/${githubProject.repo} (${githubProject.branch})")
@@ -568,6 +592,7 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
                     attachmentFiles = attachmentFiles,
                     settings = settings,
                     latestUserPrompt = latestUserPrompt,
+                    builderMode = builderMode,
                     onUsage = onUsage,
                     onStatus = onStatus,
                 )
@@ -590,6 +615,7 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
                             attachmentFiles = attachmentFiles,
                             settings = settings,
                             latestUserPrompt = latestUserPrompt,
+                            builderMode = builderMode,
                             onUsage = onUsage,
                             onStatus = onStatus,
                         )
@@ -758,6 +784,7 @@ private suspend fun GeminiEngine.executeSubAgentCall(
     attachmentFiles: Map<String, String>,
     settings: AppSettings,
     latestUserPrompt: String,
+    builderMode: BuilderMode = BuilderMode.EMERGENT,
     onUsage: (TokenUsage) -> Unit,
     onStatus: (String) -> Unit,
 ): AgentToolResult {
@@ -803,6 +830,7 @@ private suspend fun GeminiEngine.executeSubAgentCall(
                 preferredModel = activeModel,
                 checkpointStore = null,
                 deferVmSync = shouldDeferWorkerVmSync,
+                builderMode = builderMode,
                 onUsage = onUsage,
                 onWorkspaceUpdate = { nextWs ->
                     if (isWorkerRole) {

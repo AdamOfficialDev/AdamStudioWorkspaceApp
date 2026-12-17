@@ -984,6 +984,18 @@ internal class AgentWorkingScratchpad {
                     }
                 }
             }
+            "sandbox_render_remotion" -> {
+                val rType = result.json.optString("renderType", args.optString("renderType", "video")).ifBlank { "video" }
+                val sum = result.json.optString("summary").ifBlank { if (result.ok) "PASS" else "FAIL" }
+                val note = "sandbox_render_remotion[$rType]: ${if (result.ok) "PASS" else "FAIL"} ($sum)".take(140)
+                if (verificationNotes.size >= 6) verificationNotes.removeFirst()
+                verificationNotes.addLast(note)
+                latestVerificationError = if (result.ok) {
+                    null
+                } else {
+                    result.json.optString("error").ifBlank { sum }.take(220)
+                }
+            }
         }
     }
 
@@ -1058,6 +1070,7 @@ internal data class VisualCaptureIssueSnapshot(
 internal class BehavioralVerificationTracker(
     private val allowGradients: Boolean = true,
     private val allowMultiStopGradients: Boolean = false,
+    private val isReanimateMode: Boolean = false,
 ) {
     var wroteFilesInRun: Boolean = false
         private set
@@ -1091,6 +1104,10 @@ internal class BehavioralVerificationTracker(
         private set
     var customUiWriteBatchCount: Int = 0
         private set
+    var touchedRemotionInRun: Boolean = false
+        private set
+    var remotionRenderedInRun: Boolean = false
+        private set
 
     private var beforeVisualBaseline: VisualCaptureIssueSnapshot? = null
     private var requiresMandatoryVisualScreenshot: Boolean = false
@@ -1116,6 +1133,8 @@ internal class BehavioralVerificationTracker(
         hasCriticalVisualBlockerInRun = journal.hasCriticalVisualBlockerInRun
         customUiWriteBatchCount = journal.customUiWriteBatchCount
         requiresMandatoryVisualScreenshot = journal.requiresMandatoryVisualScreenshot
+        touchedRemotionInRun = journal.touchedRemotionInRun
+        remotionRenderedInRun = journal.remotionRenderedInRun
         touchedUiPathsInRun.clear()
         touchedUiPathsInRun.addAll(journal.touchedUiPathsInRun.take(64))
         _softVisualPolishNotesInRun.clear()
@@ -1179,6 +1198,8 @@ internal class BehavioralVerificationTracker(
             hasCriticalVisualBlockerInRun = hasCriticalVisualBlockerInRun,
             customUiWriteBatchCount = customUiWriteBatchCount,
             requiresMandatoryVisualScreenshot = requiresMandatoryVisualScreenshot,
+            touchedRemotionInRun = touchedRemotionInRun,
+            remotionRenderedInRun = remotionRenderedInRun,
             touchedUiPathsInRun = touchedUiPathsInRun.toList().take(64),
             softVisualPolishNotesInRun = _softVisualPolishNotesInRun.toList().take(24),
             beforeVisualBaseline = beforeVisualBaseline?.let { b ->
@@ -1205,6 +1226,20 @@ internal class BehavioralVerificationTracker(
     }
 
     private val uiFileRegex = Regex("""\.(tsx|jsx|html|css|scss|vue|svelte)$""", RegexOption.IGNORE_CASE)
+
+    private fun isRemotionScopedPath(rawPath: String): Boolean {
+        val norm = com.adamstudio.workspace.domain.WorkspaceEngine.normalizeWorkspacePath(rawPath)
+        return norm.startsWith("src/remotion/", ignoreCase = true) ||
+            norm.equals("remotion.config.ts", ignoreCase = true) ||
+            norm.startsWith("public/audio/", ignoreCase = true)
+    }
+
+    private fun isWebUiPath(rawPath: String): Boolean {
+        val norm = com.adamstudio.workspace.domain.WorkspaceEngine.normalizeWorkspacePath(rawPath)
+        if (!uiFileRegex.containsMatchIn(norm)) return false
+        if (isReanimateMode && isRemotionScopedPath(norm)) return false
+        return true
+    }
     private val structuralOrStyleUiPatchRegex = Regex(
         """(<[A-Za-z][^>]*>|</[A-Za-z]|/>|\bclassName\s*=|\bclass\s*=|\bstyle\s*=|\bsrc\s*=|\bhref\s*=|\bbackgroundImage\b|\burl\s*\(|\b(?:flex|grid|display|position|width|height|min-width|max-width|min-height|max-height|margin|padding|gap|overflow|z-index|font-size|background|color)\s*:|\b(?:flex|grid|block|inline|hidden|relative|absolute|fixed|sticky|w-|h-|min-w-|max-w-|min-h-|max-h-|p-|px-|py-|pt-|pb-|pl-|pr-|m-|mx-|my-|mt-|mb-|ml-|mr-|gap-|col-|row-|text-\[|bg-\[))""",
         RegexOption.IGNORE_CASE,
@@ -1348,37 +1383,83 @@ internal class BehavioralVerificationTracker(
         return false
     }
 
+    private fun extractAllTouchedPaths(toolName: String, args: JSONObject, result: AgentToolResult): List<String> {
+        return when (toolName) {
+            "workspace_write_file", "workspace_patch_file", "workspace_delete_file" -> {
+                val p = com.adamstudio.workspace.domain.WorkspaceEngine.normalizeWorkspacePath(args.optString("path"))
+                if (p.isNotBlank()) listOf(p) else emptyList()
+            }
+            "workspace_write_files", "workspace_patch_files" -> {
+                val collected = linkedSetOf<String>()
+                val singleArg = com.adamstudio.workspace.domain.WorkspaceEngine.normalizeWorkspacePath(args.optString("path"))
+                if (singleArg.isNotBlank()) collected.add(singleArg)
+                val filesArr = args.optJSONArray("files")
+                if (filesArr != null) {
+                    for (idx in 0 until filesArr.length()) {
+                        val p = com.adamstudio.workspace.domain.WorkspaceEngine.normalizeWorkspacePath(
+                            filesArr.optJSONObject(idx)?.optString("path").orEmpty(),
+                        )
+                        if (p.isNotBlank()) collected.add(p)
+                    }
+                }
+                val writtenArr = result.json.optJSONArray("written") ?: result.json.optJSONArray("patched")
+                if (writtenArr != null) {
+                    for (idx in 0 until writtenArr.length()) {
+                        val p = com.adamstudio.workspace.domain.WorkspaceEngine.normalizeWorkspacePath(
+                            writtenArr.optJSONObject(idx)?.optString("path").orEmpty(),
+                        )
+                        if (p.isNotBlank()) collected.add(p)
+                    }
+                }
+                collected.toList()
+            }
+            "delegate_subagent" -> {
+                val stagedArr = result.json.optJSONArray("stagedFiles")
+                buildList {
+                    if (stagedArr != null) {
+                        for (idx in 0 until stagedArr.length()) {
+                            val p = com.adamstudio.workspace.domain.WorkspaceEngine.normalizeWorkspacePath(stagedArr.optString(idx))
+                            if (p.isNotBlank()) add(p)
+                        }
+                    }
+                }
+            }
+            else -> emptyList()
+        }
+    }
+
     private fun extractTouchedUiPaths(toolName: String, args: JSONObject, result: AgentToolResult): List<String> {
         return when (toolName) {
             "workspace_init_project" -> {
                 val tpl = args.optString("template", "vite-react-ts")
-                if (!com.adamstudio.workspace.domain.WorkspaceEngine.isBackendOnlyTemplate(tpl)) {
+                val normTpl = com.adamstudio.workspace.domain.WorkspaceEngine.normalizeTemplateId(tpl)
+                if (normTpl != "remotion" && !com.adamstudio.workspace.domain.WorkspaceEngine.isBackendOnlyTemplate(tpl)) {
                     listOf("index.html")
                 } else {
                     emptyList()
                 }
             }
-            "generate_web_asset" -> listOf("public/web-asset")
+            "generate_web_asset" -> if (isReanimateMode) emptyList() else listOf("public/web-asset")
             "workspace_write_file", "workspace_patch_file" -> {
                 val p = args.optString("path").trim()
-                if (uiFileRegex.containsMatchIn(p)) listOf(p) else emptyList()
+                if (isWebUiPath(p)) listOf(p) else emptyList()
             }
             "workspace_write_files", "workspace_patch_files" -> {
                 val collected = linkedSetOf<String>()
                 val singleArg = args.optString("path").trim()
-                if (uiFileRegex.containsMatchIn(singleArg)) collected.add(singleArg)
+                if (isWebUiPath(singleArg)) collected.add(singleArg)
                 val filesArr = args.optJSONArray("files")
                 if (filesArr != null) {
                     for (idx in 0 until filesArr.length()) {
                         val p = filesArr.optJSONObject(idx)?.optString("path").orEmpty().trim()
-                        if (uiFileRegex.containsMatchIn(p)) collected.add(p)
+                        if (isWebUiPath(p)) collected.add(p)
                     }
                 }
                 val writtenArr = result.json.optJSONArray("written") ?: result.json.optJSONArray("patched")
                 if (writtenArr != null) {
                     for (idx in 0 until writtenArr.length()) {
                         val p = writtenArr.optJSONObject(idx)?.optString("path").orEmpty().trim()
-                        if (uiFileRegex.containsMatchIn(p)) collected.add(p)
+                        if (isWebUiPath(p)) collected.add(p)
                     }
                 }
                 collected.toList()
@@ -1392,7 +1473,7 @@ internal class BehavioralVerificationTracker(
                         if (restored != null) {
                             for (idx in 0 until restored.length()) {
                                 val p = restored.optString(idx).trim()
-                                if (uiFileRegex.containsMatchIn(p)) add(p)
+                                if (isWebUiPath(p)) add(p)
                             }
                         }
                     }
@@ -1468,11 +1549,26 @@ internal class BehavioralVerificationTracker(
         ) {
             wroteFilesInRun = true
         }
+        val touchedAllPaths = if (ok) extractAllTouchedPaths(toolName, args, result) else emptyList()
+        val initRemotionTemplate = ok &&
+            toolName == "workspace_init_project" &&
+            com.adamstudio.workspace.domain.WorkspaceEngine.normalizeTemplateId(
+                args.optString("template", "vite-react-ts"),
+            ) == "remotion"
+        val touchedRemotionAssetOrCode = ok && (
+            initRemotionTemplate ||
+                toolName == "generate_remotion_audio" ||
+                (isReanimateMode && toolName == "generate_web_asset") ||
+                touchedAllPaths.any { isRemotionScopedPath(it) }
+            )
+        if (touchedRemotionAssetOrCode) {
+            touchedRemotionInRun = true
+        }
         val directUiPaths = if (ok) extractTouchedUiPaths(toolName, args, result) else emptyList()
         val subAgentUiPaths = if (subAgentWroteFiles && stagedArr != null) {
             (0 until stagedArr.length())
                 .map { stagedArr.optString(it).trim() }
-                .filter { uiFileRegex.containsMatchIn(it) }
+                .filter { isWebUiPath(it) }
         } else {
             emptyList()
         }
@@ -1516,7 +1612,10 @@ internal class BehavioralVerificationTracker(
                 requiresMandatoryVisualScreenshot = true
             }
         }
-        if (ok && touchesInteractiveFlow(toolName, args)) {
+        val remotionOnlyMutation = isReanimateMode &&
+            touchedAllPaths.isNotEmpty() &&
+            touchedAllPaths.all { isRemotionScopedPath(it) }
+        if (ok && !remotionOnlyMutation && touchesInteractiveFlow(toolName, args)) {
             wroteInteractiveCodeInRun = true
         }
         staticOrBuildVerified = if (subAgentWroteFiles) {
@@ -1534,6 +1633,7 @@ internal class BehavioralVerificationTracker(
             vmBuildPassedInRun = false
             testPassedInRun = false
             e2ePassedInRun = false
+            remotionRenderedInRun = false
             hasSelfReviewBlockers = false
             // Visual issue from an earlier screenshot stays pending until re-verified or cleaned
         }
@@ -1661,6 +1761,9 @@ internal class BehavioralVerificationTracker(
                     }
                 }
             }
+            "sandbox_render_remotion" -> {
+                remotionRenderedInRun = ok
+            }
         }
     }
 
@@ -1700,6 +1803,9 @@ internal class BehavioralVerificationTracker(
         }
         if (daytonaActive && wroteInteractiveCodeInRun && !e2ePassedInRun && !e2eFailedInRun) {
             missing.add("Jalankan `sandbox_e2e_verify` untuk memverifikasi form/alur interaktif atau endpoint API yang baru ditulis")
+        }
+        if (daytonaActive && touchedRemotionInRun && !remotionRenderedInRun) {
+            missing.add("Jalankan `sandbox_render_remotion(renderType=\"still\")` (atau `renderType=\"video\"`) untuk memverifikasi hasil render visual komposisi Remotion sebelum selesai")
         }
         val effectiveVisualPending = visualIssuesPendingInRun && !(allowSoftPolishSkip && !hasCriticalVisualBlockerInRun)
         val effectiveBrowserQaPassed = browserQaPassedInRun || (allowSoftPolishSkip && !hasCriticalVisualBlockerInRun && _softVisualPolishNotesInRun.isNotEmpty())

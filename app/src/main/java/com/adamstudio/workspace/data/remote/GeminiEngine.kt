@@ -351,7 +351,11 @@ class GeminiEngine(
                 hasVisualTarget ||
                 hasImageReference
             )
-        val daytonaHint = GeminiSystemPrompts.buildDaytonaHint(isEmergent = isEmergent, includeUiFeatures = includeUiPrompts)
+        val daytonaHint = GeminiSystemPrompts.buildDaytonaHint(
+            isEmergent = isEmergent,
+            includeUiFeatures = includeUiPrompts,
+            isReanimate = isReanimate,
+        )
         val codeIntelHint = GeminiSystemPrompts.buildCodeIntelHint(hasCodeIntelTools)
         val preTurnVmFailureHint = GeminiSystemPrompts.buildPreTurnVmSetupFailureHint(preTurnVmSetupFailureReason)
         fun computeActiveDeclarations(extraPromptHint: String = ""): JSONArray =
@@ -401,21 +405,26 @@ class GeminiEngine(
             isRepoAlreadyClonedInVm = isRepoAlreadyClonedInVm,
         )
 
-        val sysPrompt = listOfNotNull(
-            GeminiSystemPrompts.buildUniversalMasterSkill(includeUiCraft = includeUiPrompts && !isReanimate),
-            if (isEmergent) GeminiSystemPrompts.buildEmergentAgentSkill(includeUiDesignWorkflow = includeUiPrompts && !isReanimate && !isPureQuestionOnlyTurn) else null,
-            if (isReanimate) GeminiSystemPrompts.buildReanimateSkill() else null,
-            skillRouting.systemSection.ifBlank { null },
-            projectMemorySection.ifBlank { null },
-            activePlanHint.ifBlank { null },
-            codeIntelHint.ifBlank { null },
-            daytonaHint.ifBlank { null },
-            emergentGithubCloneHint.ifBlank { null },
-            preTurnVmFailureHint.ifBlank { null },
-            sessionSystemInstruction?.takeIf { it.isNotBlank() } ?: settings.systemInstruction.takeIf { it.isNotBlank() },
-            gitHubClient.buildProjectSystemSection(githubProject).ifBlank { null },
-            preFlightHints.ifBlank { null },
-        ).joinToString("\n\n")
+        val primaryModeSkills = GeminiSystemPrompts.buildModePrimarySkills(
+            isEmergent = isEmergent,
+            isReanimate = isReanimate,
+            includeUiPrompts = includeUiPrompts,
+            isPureQuestionOnlyTurn = isPureQuestionOnlyTurn,
+        )
+        val sysPrompt = (
+            primaryModeSkills + listOfNotNull(
+                skillRouting.systemSection.ifBlank { null },
+                projectMemorySection.ifBlank { null },
+                activePlanHint.ifBlank { null },
+                codeIntelHint.ifBlank { null },
+                daytonaHint.ifBlank { null },
+                emergentGithubCloneHint.ifBlank { null },
+                preTurnVmFailureHint.ifBlank { null },
+                sessionSystemInstruction?.takeIf { it.isNotBlank() } ?: settings.systemInstruction.takeIf { it.isNotBlank() },
+                gitHubClient.buildProjectSystemSection(githubProject).ifBlank { null },
+                preFlightHints.ifBlank { null },
+            )
+            ).joinToString("\n\n")
 
         val workingContents = buildGeminiContents(messages, continueFrom)
         val declarationsEnabled = initialDeclarations.length() > 0
@@ -441,6 +450,7 @@ class GeminiEngine(
         val verificationTracker = BehavioralVerificationTracker(
             allowGradients = !forbidGradients,
             allowMultiStopGradients = allowMultiStopGradients,
+            isReanimateMode = isReanimate,
         )
         var clarificationEmitted = false
         var verifyGateRetries = 0
@@ -663,7 +673,11 @@ class GeminiEngine(
                         if (lastErrHint.isNotBlank()) append(lastErrHint)
                         append(" DILARANG mengakhiri respons sebelum verifikasi (`workspace_verify_project`")
                         if (daytonaActive) {
-                            append(" serta check test/E2E/visual QA terkait")
+                            if (isReanimate) {
+                                append(" serta `sandbox_render_remotion` untuk memastikan render komposisi Remotion berhasil")
+                            } else {
+                                append(" serta check test/E2E/visual QA terkait")
+                            }
                         }
                         append(") mengembalikan hasil lolos.")
                     }
@@ -901,6 +915,7 @@ class GeminiEngine(
                                                 preferredModel = activeModel,
                                                 checkpointStore = checkpointStore,
                                                 vmBuildPassed = verificationTracker.vmBuildPassedInRun,
+                                                builderMode = builderMode,
                                                 onUsage = ::recordFinalizedSubUsage,
                                                 onWorkspaceUpdate = { /* Read-only batch never mutates workspace */ },
                                                 onClarification = {},
@@ -1029,6 +1044,7 @@ class GeminiEngine(
                                         checkpointStore = checkpointStore,
                                         vmBuildPassed = verificationTracker.vmBuildPassedInRun,
                                         isParallelWorker = true,
+                                        builderMode = builderMode,
                                         onUsage = ::recordFinalizedSubUsage,
                                         onWorkspaceUpdate = { nextWs -> workerWsOutputs[idx] = nextWs },
                                         onClarification = {},
@@ -1259,6 +1275,7 @@ class GeminiEngine(
                                     checkpointStore = checkpointStore,
                                     vmBuildPassed = verificationTracker.vmBuildPassedInRun,
                                     deferVmSync = shouldDeferVmSync,
+                                    builderMode = builderMode,
                                     renderCacheDir = remotionRenderCacheDir,
                                     offlineTtsFallback = offlineTtsFallback,
                                     onMediaFileGenerated = { mime, filePath, fileName, badge, viewport, group, qaRoundLabel, qaMetricsSummary ->

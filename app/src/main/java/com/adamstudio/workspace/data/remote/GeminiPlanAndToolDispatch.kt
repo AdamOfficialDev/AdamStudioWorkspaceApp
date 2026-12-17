@@ -1,6 +1,7 @@
 package com.adamstudio.workspace.data.remote
 
 import com.adamstudio.workspace.data.model.AppSettings
+import com.adamstudio.workspace.data.model.BuilderMode
 import com.adamstudio.workspace.data.model.EmergentClarification
 import com.adamstudio.workspace.data.model.EmergentClarificationOption
 import com.adamstudio.workspace.data.model.EmergentClarificationQuestion
@@ -369,6 +370,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
     vmBuildPassed: Boolean = false,
     deferVmSync: Boolean = false,
     isParallelWorker: Boolean = false,
+    builderMode: BuilderMode = BuilderMode.EMERGENT,
     renderCacheDir: java.io.File? = null,
     offlineTtsFallback: (suspend (String) -> ByteArray?)? = null,
     onMediaFileGenerated: ((
@@ -1744,6 +1746,7 @@ internal suspend fun GeminiEngine.executeAgentTool(
                 vmBuildPassed = vmBuildPassed,
                 deferVmSync = deferVmSync,
                 isParallelWorker = isParallelWorker,
+                builderMode = builderMode,
                 offlineTtsFallback = offlineTtsFallback,
                 onWorkspaceUpdate = onWorkspaceUpdate,
                 onUsage = onUsage,
