@@ -39,6 +39,7 @@ import org.junit.Test
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.Files
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 
 class HybridAttachmentFilesApiTest {
@@ -249,7 +250,10 @@ class HybridAttachmentFilesApiTest {
     fun streamSingleRound_resolvesPendingFileAndReuploadsOnKeyRotation429() = runBlocking {
         val dir = createTempDir()
         val bigFile = createChunkedFile(dir, "podcast_13mb.mp3", INLINE_ATTACHMENT_MAX_BYTES + 1_000_000L)
-        val streamFileUrisSeen = mutableListOf<String>()
+        val streamAttempt = AtomicInteger(0)
+        val uploadKeysSeen = CopyOnWriteArrayList<String>()
+        val streamKeysSeen = CopyOnWriteArrayList<String>()
+        val streamFileUrisSeen = CopyOnWriteArrayList<String>()
 
         val mockHttp = OkHttpClient.Builder()
             .addInterceptor { chain ->
@@ -269,6 +273,7 @@ class HybridAttachmentFilesApiTest {
                     }
                     req.method == "POST" && path.startsWith("/upload/session/") -> {
                         val key = path.substringAfterLast('/')
+                        uploadKeysSeen.add(key)
                         val json = """{"file":{"name":"files/$key","uri":"https://generativelanguage.googleapis.com/v1beta/files/$key","mimeType":"audio/mpeg","state":"ACTIVE"}}"""
                         Response.Builder()
                             .request(req)
@@ -287,9 +292,12 @@ class HybridAttachmentFilesApiTest {
                         val filePart = parts.getJSONObject(1)
                         assertFalse(filePart.has(PENDING_FILE_UPLOAD_MARKER_KEY))
                         val fileUri = filePart.getJSONObject("fileData").getString("fileUri")
+                        streamKeysSeen.add(key)
                         streamFileUrisSeen.add(fileUri)
 
-                        if (key == "KeyFirst429") {
+                        // KeyPoolCooldownManager initializes roundRobinCursor randomly,
+                        // so trigger 429 on whichever key is tried first.
+                        if (streamAttempt.incrementAndGet() == 1) {
                             Response.Builder()
                                 .request(req)
                                 .protocol(Protocol.HTTP_1_1)
@@ -355,14 +363,14 @@ class HybridAttachmentFilesApiTest {
             },
         )
 
-        assertTrue(res.ok)
+        assertTrue("Expected retry after 429 to succeed, error=${res.errorMessage}", res.ok)
         assertEquals("Audio besar diproses", deltas.toString())
+        assertEquals(2, streamKeysSeen.size)
+        assertEquals(setOf("KeyFirst429", "KeySecondOk"), streamKeysSeen.toSet())
+        assertEquals(streamKeysSeen.toList(), uploadKeysSeen.toList())
         assertEquals(
-            listOf(
-                "https://generativelanguage.googleapis.com/v1beta/files/KeyFirst429",
-                "https://generativelanguage.googleapis.com/v1beta/files/KeySecondOk",
-            ),
-            streamFileUrisSeen,
+            streamKeysSeen.map { "https://generativelanguage.googleapis.com/v1beta/files/$it" },
+            streamFileUrisSeen.toList(),
         )
     }
 
