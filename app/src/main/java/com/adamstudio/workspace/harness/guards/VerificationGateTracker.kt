@@ -136,6 +136,9 @@ internal class BehavioralVerificationTracker(
     private val touchedUiPathsInRun = LinkedHashSet<String>()
     private val _softVisualPolishNotesInRun = mutableListOf<String>()
     val softVisualPolishNotesInRun: List<String> get() = _softVisualPolishNotesInRun.toList()
+    private val _advisoryVisualNotesInRun = mutableListOf<String>()
+    val advisoryVisualNotesInRun: List<String> get() = _advisoryVisualNotesInRun.toList()
+    val touchedNonRemotionWebUiInRun: Boolean get() = wroteUiFilesInRun
 
     fun hydrateFromJournal(journal: PersistedAgentRunJournal) {
         wroteFilesInRun = journal.wroteFilesInRun
@@ -268,7 +271,7 @@ internal class BehavioralVerificationTracker(
         RegexOption.IGNORE_CASE,
     )
     private val interactiveContentRegex = Regex(
-        """(<form\b|onSubmit=|handleSubmit\b|useActionState\b|useMutation\b|trpc\b|createTRPC|axios\.|fetch\(|/api/|express\(|FastAPI\(|sqlite|prisma|drizzle|auth/|router\.(?:get|post|put|patch|delete)\b|app\.(?:get|post|put|patch|delete)\b|@app\.(?:get|post|put|patch|delete)\b)""",
+        """(onSubmit=|handleSubmit\b|useActionState\b|useMutation\b|trpc\b|createTRPC|axios\.|fetch\s*\(\s*['"`]/api/|fetch\s*\([^)]*method\s*:|/api/|express\(|FastAPI\(|sqlite|prisma|drizzle|auth/|router\.(?:get|post|put|patch|delete)\b|app\.(?:get|post|put|patch|delete)\b|@app\.(?:get|post|put|patch|delete)\b)""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -722,9 +725,11 @@ internal class BehavioralVerificationTracker(
                         visualIssuesPendingInRun = false
                         hasCriticalVisualBlockerInRun = false
                         _softVisualPolishNotesInRun.clear()
+                        _advisoryVisualNotesInRun.clear()
                         browserQaPassedInRun = false
                     } else {
                         _softVisualPolishNotesInRun.clear()
+                        _advisoryVisualNotesInRun.clear()
                         val (hasCritical, hasSoftPolish) = if (capturesArr != null && capturesArr.length() > 0) {
                             val severe = hasSevereCaptureIssue(capturesArr)
                             val snap = extractSoftIssueSnapshot(capturesArr)
@@ -755,16 +760,16 @@ internal class BehavioralVerificationTracker(
                                 _softVisualPolishNotesInRun.add("scrollbar default OS belum custom thin scrollbar")
                             }
                             if (exceededOrRegressed(snap.unloadedFontCount, base?.unloadedFontCount)) {
-                                _softVisualPolishNotesInRun.add("${snap.unloadedFontCount} custom font belum termuat")
+                                _advisoryVisualNotesInRun.add("${snap.unloadedFontCount} custom font belum termuat")
                             }
                             if (exceededOrRegressed(snap.deadControlCount, base?.deadControlCount, minAbsolute = 2)) {
-                                _softVisualPolishNotesInRun.add("${snap.deadControlCount} kontrol/tautan placeholder (#)")
+                                _advisoryVisualNotesInRun.add("${snap.deadControlCount} kontrol/tautan placeholder (#)")
                             }
                             if (exceededOrRegressed(snap.emptySvgCount, base?.emptySvgCount, minAbsolute = 2)) {
-                                _softVisualPolishNotesInRun.add("${snap.emptySvgCount} SVG kosong")
+                                _advisoryVisualNotesInRun.add("${snap.emptySvgCount} SVG kosong")
                             }
                             if (exceededOrRegressed(snap.smallTapTargetCount, base?.smallTapTargetCount, minAbsolute = 3)) {
-                                _softVisualPolishNotesInRun.add("${snap.smallTapTargetCount} target sentuh mobile < 44px")
+                                _advisoryVisualNotesInRun.add("${snap.smallTapTargetCount} target sentuh mobile < 44px")
                             }
                             (severe || criticalRegressionOrNew) to _softVisualPolishNotesInRun.isNotEmpty()
                         } else {

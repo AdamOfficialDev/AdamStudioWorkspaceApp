@@ -1,0 +1,165 @@
+import React from 'react';
+import { AbsoluteFill, interpolate, spring, useCurrentFrame, useVideoConfig } from 'remotion';
+import { evolvePath } from '@remotion/paths';
+import { noise2D } from '@remotion/noise';
+import type { MainVideoProps } from '../types';
+
+export const HookScene: React.FC<MainVideoProps> = ({
+  title,
+  subtitle,
+  badgeText,
+  accentHex,
+  secondaryHex,
+}) => {
+  const frame = useCurrentFrame();
+  const { fps, width, height } = useVideoConfig();
+  const isPortrait = height >= width;
+  const baseUnit = Math.min(width, height);
+
+  const cameraScale = interpolate(frame, [0, 65], [1.045, 1], {
+    extrapolateLeft: 'clamp',
+    extrapolateRight: 'clamp',
+  });
+  const floatX = noise2D('hook-float-x', frame / 45, 0) * baseUnit * 0.008;
+  const floatY = noise2D('hook-float-y', 0, frame / 45) * baseUnit * 0.008;
+
+  const badgeScale = spring({
+    frame,
+    fps,
+    config: { damping: 14, stiffness: 170, mass: 0.85 },
+  });
+  const subOpacity = interpolate(frame, [14, 28], [0, 1], {
+    extrapolateLeft: 'clamp',
+    extrapolateRight: 'clamp',
+  });
+  const subY = interpolate(frame, [14, 28], [24, 0], {
+    extrapolateLeft: 'clamp',
+    extrapolateRight: 'clamp',
+  });
+
+  const underlineProgress = interpolate(frame, [10, 42], [0, 1], {
+    extrapolateLeft: 'clamp',
+    extrapolateRight: 'clamp',
+  });
+  const accentCurve = 'M 6 10 Q 110 2 214 10';
+  const evolvedCurve = evolvePath(underlineProgress, accentCurve);
+
+  const words = (title || 'Remotion Studio').trim().split(/\s+/).slice(0, 10);
+
+  return (
+    <AbsoluteFill
+      style={{
+        justifyContent: 'center',
+        alignItems: 'center',
+        paddingLeft: baseUnit * 0.08,
+        paddingRight: isPortrait ? baseUnit * 0.12 : baseUnit * 0.08,
+        paddingBottom: isPortrait ? baseUnit * 0.14 : 0,
+        transform: `scale(${cameraScale}) translate3d(${floatX}px, ${floatY}px, 0)`,
+      }}
+    >
+      <div
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          textAlign: 'center',
+          gap: baseUnit * 0.026,
+          maxWidth: width * 0.86,
+        }}
+      >
+        <div
+          style={{
+            transform: `scale(${0.75 + badgeScale * 0.25})`,
+            opacity: badgeScale,
+            padding: `${baseUnit * 0.014}px ${baseUnit * 0.032}px`,
+            borderRadius: 999,
+            border: `1.5px solid ${accentHex}88`,
+            background: `${accentHex}24`,
+            color: '#e9d5ff',
+            fontSize: Math.round(baseUnit * 0.028),
+            fontWeight: 700,
+            letterSpacing: '0.14em',
+            textTransform: 'uppercase',
+          }}
+        >
+          {badgeText}
+        </div>
+
+        <h1
+          style={{
+            margin: 0,
+            display: 'flex',
+            flexWrap: 'wrap',
+            justifyContent: 'center',
+            gap: `${Math.round(baseUnit * 0.014)}px ${Math.round(baseUnit * 0.022)}px`,
+            fontSize: Math.round(baseUnit * (isPortrait ? 0.084 : 0.076)),
+            lineHeight: 1.05,
+            fontWeight: 800,
+            letterSpacing: '-0.035em',
+            color: '#ffffff',
+          }}
+        >
+          {words.map((word, idx) => {
+            const wordSpring = spring({
+              frame: Math.max(0, frame - 4 - idx * 3),
+              fps,
+              config: { damping: 13, stiffness: 165, mass: 0.82 },
+            });
+            const isHighlightWord = idx === words.length - 1 && words.length > 1;
+            return (
+              <span
+                key={`${word}-${idx}`}
+                style={{
+                  display: 'inline-block',
+                  opacity: wordSpring,
+                  color: isHighlightWord ? secondaryHex : '#ffffff',
+                  transform: `translateY(${(1 - wordSpring) * 34}px) scale(${0.9 + wordSpring * 0.1})`,
+                }}
+              >
+                {word}
+              </span>
+            );
+          })}
+        </h1>
+
+        <p
+          style={{
+            margin: 0,
+            fontSize: Math.round(baseUnit * 0.034),
+            lineHeight: 1.4,
+            fontWeight: 500,
+            color: '#cbd5e1',
+            maxWidth: width * 0.74,
+            opacity: subOpacity,
+            transform: `translateY(${subY}px)`,
+          }}
+        >
+          {subtitle}
+        </p>
+
+        <svg
+          width={Math.round(baseUnit * 0.28)}
+          height={16}
+          viewBox="0 0 220 14"
+          style={{ overflow: 'visible', marginTop: baseUnit * 0.008 }}
+        >
+          <defs>
+            <linearGradient id="hookUnderlineGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+              <stop offset="0%" stopColor={accentHex} />
+              <stop offset="100%" stopColor={secondaryHex} />
+            </linearGradient>
+          </defs>
+          <path
+            d={accentCurve}
+            fill="none"
+            stroke="url(#hookUnderlineGrad)"
+            strokeWidth={5}
+            strokeLinecap="round"
+            strokeDasharray={evolvedCurve.strokeDasharray}
+            strokeDashoffset={evolvedCurve.strokeDashoffset}
+          />
+        </svg>
+      </div>
+    </AbsoluteFill>
+  );
+};

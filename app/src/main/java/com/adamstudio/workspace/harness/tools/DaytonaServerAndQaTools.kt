@@ -702,7 +702,7 @@ internal object SandboxCaptureScreenshotTool : HarnessTool {
     override val name: String = "sandbox_capture_screenshot"
 
     override fun isExposed(caps: HarnessCapabilities): Boolean =
-        caps.isEmergent && caps.daytonaActive && !caps.isReanimate
+        caps.isEmergent && caps.daytonaActive && (!caps.isReanimate || caps.allowReanimateShellOverride || caps.touchedNonRemotionWebUi)
 
     override fun declaration(caps: HarnessCapabilities): JSONObject = toolDecl(
         "sandbox_capture_screenshot",
@@ -1120,7 +1120,7 @@ internal object SandboxE2eVerifyTool : HarnessTool {
     override val name: String = "sandbox_e2e_verify"
 
     override fun isExposed(caps: HarnessCapabilities): Boolean =
-        caps.isEmergent && caps.daytonaActive && !caps.isReanimate
+        caps.isEmergent && caps.daytonaActive && (!caps.isReanimate || caps.allowReanimateShellOverride || caps.touchedNonRemotionWebUi)
 
     override fun declaration(caps: HarnessCapabilities): JSONObject = toolDecl(
         "sandbox_e2e_verify",

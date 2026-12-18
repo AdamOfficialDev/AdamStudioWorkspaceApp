@@ -125,7 +125,7 @@ internal object AgentSkillRouter {
     internal fun isPureQuestionOnlyPrompt(prompt: String, hasVisualTarget: Boolean = false): Boolean =
         !hasVisualTarget &&
             pureQuestionOnlyRegex.containsMatchIn(prompt.trim()) &&
-            !Regex("""\b(buat|buatkan|ubah|edit|perbaiki|fix|bangun|tambah|refactor|clone|klon)\b""", RegexOption.IGNORE_CASE)
+            !Regex("""\b(buat|buatkan|bikinkan|bikin|ubah|edit|perbaiki|fix|bangun|tambah|rapikan|rapihin|modif|modifikasi|migrasi|refactor|clone|klon)\b""", RegexOption.IGNORE_CASE)
                 .containsMatchIn(prompt.trim())
 
     internal fun isFrontendScopePath(path: String): Boolean =
@@ -161,7 +161,7 @@ internal object AgentSkillRouter {
             "  • Warm Organic / UMKM / Culinary / Lifestyle: palet earthy/hangat yang membumi, fotografi/ilustrasi organik rasio proporsional, komponen custom bertekstur/rounded lembut, alur belanja/reservasi cepat.",
             "  • Swiss Grid / Brutalist / Architectural Portfolio: tipografi bold terstruktur, garis pembatas tegas, micro-snap animation presisi tanpa ornamentasi berlebihan.",
             "- REFINED 2-COLOR GRADIENT & LIGHT/DARK HARMONY (ELEGAN, ANTI-NORAK): Gunakan surface solid berlapis sebagai fondasi utama; gradien **2-warna halus yang harmonis** antara Light Mode & Dark Mode (mis. radial spotlight lembut di belakang hero, subtle duotone wash, atau 1px border sheen memakai `oklch`/`color-mix`) **DIPERBOLEHKAN & DIANJURKAN** bila memperkuat kedalaman visual! Sebaliknya, **DILARANG keras** gradien ramai **3+ warna / pelangi / cyber-neon norak** yang bertabrakan atau merusak kontras teks (< 4.5:1) — serta patuhi 0% gradien apabila user secara eksplisit meminta warna solid saja.",
-            "- FIT-FOR-PURPOSE PACKAGE VS BESPOKE CUSTOM CRAFT (ANTI-SPAM LIBRARY): Jangan pernah memaksakan memasang library yang sama di setiap proyek (mis. jangan pasang `sonner`, `cmdk`, `vaul`, atau `framer-motion` kalau proyek tidak benar-benar membutuhkannya!). Pilih secara cerdas dari seluruh ekosistem npm:",
+            "- FIT-FOR-PURPOSE PACKAGE VS BESPOKE CUSTOM CRAFT (ADAPTIVE ECOSYSTEM ADOPTION & ANTI-SPAM LIBRARY): Jangan pernah memaksakan memasang library yang sama di setiap proyek (mis. jangan pasang `sonner`, `cmdk`, `vaul`, atau `framer-motion` kalau proyek tidak benar-benar membutuhkannya!). Pilih secara cerdas dari seluruh ekosistem npm:",
             "  • Untuk kontrol inti brand (`Button`, `TextInput`, `Switch`, `Tabs`, `Card`), **berkreasi membuat bespoke custom component** di `src/components/ui/` dengan state hover/focus/active yang unik jauh lebih berkarakter daripada menyalin tampilan default yang sama terus-menerus.",
             "  • Untuk kebutuhan kompleks, pilih library terbaik yang paling pas dari seluruh npm (contoh: animasi bisa pakai CSS modern/`@starting-style`/View Transitions API, `motion`, `gsap`, atau `lenis`; primitive aksesibel bisa `@base-ui/react`, `react-aria-components`, `@radix-ui/*`, atau `@ark-ui/react`; chart bisa `recharts`, `echarts`, `@visx/*`; 3D bisa `three`/`@react-three/fiber`; rich text `tiptap`/`lexical`; carousel `embla-carousel-react`)—tidak terbatas pada contoh di atas!",
             "- VARIASI ANIMASI & TRANSISI LIGHT/DARK MODE (WAJIB BERBEDA TIAP PROYEK): Jika website menyediakan toggle Light Mode ↔ Dark Mode, **DILARANG memakai animasi transisi yang selalu sama**! Pilih gaya transisi yang menyatu dengan karakter brand, misalnya: (1) View Transitions API `document.startViewTransition` dengan radial `clip-path` menyebar dari koordinat tombol klik, (2) directional curtain/wipe transition editorial, (3) crisp instant architectural snap + morphing toggle icon, atau (4) smooth `color-scheme` CSS variable crossfade terstruktur. Hal yang sama berlaku untuk scroll-reveal, hover kartu, dan transisi tab/filter.",
@@ -177,9 +177,9 @@ internal object AgentSkillRouter {
         if (builderMode == BuilderMode.REANIMATE) {
             return listOf(
                 "## SKILL: REMOTION COMPOSITION MODULARITY & TEMPLATE CONTRACT",
-                "- Pertahankan Halaman Studio Terkunci: Jangan mengubah/menulis ulang `src/App.tsx`, `src/index.css`, `src/main.tsx`, atau `index.html` kecuali user meminta modifikasi web player.",
-                "- Modularitas Adegan Video (`src/remotion/`): Pecah setiap adegan video secara bersih ke `src/remotion/scenes/*.tsx`, orkestrasi timeline + audio + subtitle di `src/remotion/MainVideo.tsx`, simpan timing narasi di `src/remotion/captions.ts`, serta registrasi di `src/remotion/Root.tsx` & `src/remotion/index.ts`.",
-                "- Jaga Kontrak Ekspor `src/remotion/types.ts`: Pastikan `AspectPreset`, `MainVideoProps`, `ASPECT_DIMENSIONS`, `DEFAULT_VIDEO_PROPS` (minimal `title`, `subtitle`, `badgeText`, `ctaLabel`, `accentHex`, `secondaryHex`, `aspect`, `bgmPath`, `bgmVolume`, `sfxVolume`, `voiceoverPath`, `voiceoverVolume`, `showCaptions`, `muted`, `showWaveform`), `VIDEO_SCENES`, dan `TOTAL_VIDEO_FRAMES` tetap diekspor valid agar template `src/App.tsx` langsung terhubung tanpa perlu diubah.",
+                "- Pertahankan Halaman Studio Terkunci: Shell player (`src/App.tsx`, `src/index.css`, `src/main.tsx`, `vite.config.ts`, `index.html`) dikunci otomatis oleh runtime kecuali user meminta ubah tampilan web player.",
+                "- Modularitas Adegan Video (`src/remotion/`): Pecah adegan ke `src/remotion/scenes/*.tsx`, orkestrasi timeline + audio + subtitle di `src/remotion/MainVideo.tsx`, timing narasi di `src/remotion/captions.ts`, serta registrasi di `src/remotion/Root.tsx` & `src/remotion/index.ts`.",
+                "- Jaga Kontrak Ekspor `src/remotion/types.ts`: Pastikan `AspectPreset`, `MainVideoProps`, `ASPECT_DIMENSIONS`, `DEFAULT_VIDEO_PROPS` (`title`, `subtitle`, `badgeText`, `ctaLabel`, `accentHex`, `secondaryHex`, `aspect`, `bgmPath`, `bgmVolume`, `sfxVolume`, `voiceoverPath`, `voiceoverVolume`, `showCaptions`, `muted`, `showWaveform`), `VIDEO_SCENES`, dan `TOTAL_VIDEO_FRAMES` tetap diekspor valid agar player `src/App.tsx` tersinkron tanpa perlu diubah.",
             ).joinToString("\n")
         }
         return listOf(

@@ -134,6 +134,8 @@ internal suspend fun executeSegmentedToolCalls(
     callbacks: GeminiStreamCallbacks,
 ): JSONArray {
     val responseParts = JSONArray()
+    val allowReanimateShellOverride = builderMode == BuilderMode.REANIMATE &&
+        isReanimateShellOverrideRequested(latestUserPrompt)
     var pendingVmSync = false
     var pendingSyncWarning: String? = null
 
@@ -279,6 +281,7 @@ internal suspend fun executeSegmentedToolCalls(
                                             checkpointStore = checkpointStore,
                                             vmBuildPassed = verificationTracker.vmBuildPassedInRun,
                                             builderMode = builderMode,
+                                            allowReanimateShellOverride = allowReanimateShellOverride,
                                             onUsage = recordFinalizedSubUsage,
                                             onWorkspaceUpdate = { /* Read-only batch never mutates workspace */ },
                                             onClarification = {},
@@ -411,6 +414,7 @@ internal suspend fun executeSegmentedToolCalls(
                                     vmBuildPassed = verificationTracker.vmBuildPassedInRun,
                                     isParallelWorker = true,
                                     builderMode = builderMode,
+                                    allowReanimateShellOverride = allowReanimateShellOverride,
                                     onUsage = recordFinalizedSubUsage,
                                     onWorkspaceUpdate = { nextWs -> workerWsOutputs[idx] = nextWs },
                                     onClarification = {},
@@ -642,6 +646,7 @@ internal suspend fun executeSegmentedToolCalls(
                                 vmBuildPassed = verificationTracker.vmBuildPassedInRun,
                                 deferVmSync = shouldDeferVmSync,
                                 builderMode = builderMode,
+                                allowReanimateShellOverride = allowReanimateShellOverride,
                                 renderCacheDir = remotionRenderCacheDir,
                                 offlineTtsFallback = offlineTtsFallback,
                                 onMediaFileGenerated = { mime, filePath, fileName, badge, viewport, group, qaRoundLabel, qaMetricsSummary ->

@@ -1,6 +1,8 @@
 package com.adamstudio.workspace.harness.tools
 
+import com.adamstudio.workspace.data.model.BuilderMode
 import com.adamstudio.workspace.data.model.VirtualWorkspace
+import com.adamstudio.workspace.data.remote.hasRemotionProjectManifest
 import com.adamstudio.workspace.domain.WorkspaceEngine
 import com.adamstudio.workspace.domain.WorkspaceToolHelpers
 import com.adamstudio.workspace.domain.resolveHtmlLang
@@ -10,6 +12,7 @@ import com.adamstudio.workspace.harness.core.AgentToolResult
 import com.adamstudio.workspace.harness.core.HarnessCapabilities
 import com.adamstudio.workspace.harness.core.HarnessTool
 import com.adamstudio.workspace.harness.core.HarnessToolContext
+import com.adamstudio.workspace.harness.core.isLockedReanimateShellPath
 import com.adamstudio.workspace.harness.core.toolDecl
 import org.json.JSONArray
 import org.json.JSONObject
@@ -233,6 +236,31 @@ internal object WorkspaceInitProjectTool : HarnessTool {
     }
 }
 
+private fun reanimateLockedShellError(
+    ws: VirtualWorkspace,
+    ctx: HarnessToolContext,
+    paths: List<String>,
+): AgentToolResult? {
+    if (ctx.builderMode != BuilderMode.REANIMATE || ctx.allowReanimateShellOverride) return null
+    val hasRemotionShell = hasRemotionProjectManifest(ws.files, ws.vmFileTree)
+    if (!hasRemotionShell) return null
+    val blocked = paths.filter { path ->
+        isLockedReanimateShellPath(path) && (ws.files.containsKey(path) || path in ws.vmFileTree)
+    }
+    if (blocked.isEmpty()) return null
+    val msg = "File template Remotion Studio terkunci di Mode Reanimate: ${blocked.joinToString(", ")}. " +
+        "Fokuskan perubahan ke 'src/remotion/*' (types.ts, MainVideo.tsx, scenes/*, captions.ts) atau minta user izin eksplisit untuk memodifikasi UI web player."
+    return AgentToolResult(
+        false,
+        JSONObject()
+            .put("ok", false)
+            .put("lockedShellBlocked", true)
+            .put("blockedPaths", JSONArray(blocked))
+            .put("error", msg)
+            .put("summary", "Shell Reanimate terkunci: ${blocked.first()}"),
+    )
+}
+
 internal object WorkspaceWriteFilesTool : HarnessTool {
     override val name: String = "workspace_write_files"
     override val aliases: Set<String> = setOf("workspace_write_file", "workspace_delete_file")
@@ -286,6 +314,7 @@ internal object WorkspaceWriteFilesTool : HarnessTool {
         if (p.isBlank()) {
             return AgentToolResult(false, JSONObject().put("error", "Path file wajib diisi dan tidak boleh memakai segmen `..` atau `.git`."))
         }
+        reanimateLockedShellError(ws, ctx, listOf(p))?.let { return it }
         val isManualConfigBeforeInit = !ws.files.containsKey("package.json") && !ws.files.containsKey("requirements.txt") &&
             p in setOf("package.json", "vite.config.ts", "vite.config.js", "tsconfig.json", "tailwind.config.js", "postcss.config.js")
         val rawNextWs = WorkspaceEngine.upsertWorkspaceFile(ws, p, content)
@@ -325,6 +354,7 @@ internal object WorkspaceWriteFilesTool : HarnessTool {
         ctx: HarnessToolContext,
     ): AgentToolResult {
         val p = WorkspaceEngine.normalizeWorkspacePath(args.optString("path"))
+        reanimateLockedShellError(ws, ctx, listOf(p))?.let { return it }
         val impactedBeforeDelete = WorkspaceToolHelpers.findFileDependents(ws.files, listOf(p))[p].orEmpty()
         val rawNextWs = WorkspaceEngine.removeWorkspaceFile(ws, p)
         val (nextWs, vmSyncWarn) = WorkspaceMutationResultHelper.syncAndCommit(
@@ -408,6 +438,7 @@ internal object WorkspaceWriteFilesTool : HarnessTool {
         if (touchedPaths.isEmpty()) {
             return AgentToolResult(false, JSONObject().put("error", "Tidak ada path file yang valid di 'files'."))
         }
+        reanimateLockedShellError(ws, ctx, touchedPaths)?.let { return it }
         val (nextWs, vmSyncWarn) = WorkspaceMutationResultHelper.syncAndCommit(
             runtime = ctx.runtime,
             rawNextWs = rawNextWs,
@@ -522,6 +553,7 @@ internal object WorkspacePatchFilesTool : HarnessTool {
         ctx: HarnessToolContext,
     ): AgentToolResult {
         val p = WorkspaceEngine.normalizeWorkspacePath(args.optString("path"))
+        reanimateLockedShellError(ws, ctx, listOf(p))?.let { return it }
         val existing = resolveFileContent(ws, p, ctx)
             ?: return AgentToolResult(false, JSONObject().put("error", "File $p tidak ditemukan di workspace maupun Daytona VM."))
         val patchesArr = args.optJSONArray("patches")
@@ -597,6 +629,11 @@ internal object WorkspacePatchFilesTool : HarnessTool {
         val patchFailures = mutableListOf<String>()
         val inlineWarnings = mutableListOf<String>()
         val detailsArr = JSONArray()
+
+        val requestedPatchPaths = (0 until arr.length()).mapNotNull { i ->
+            WorkspaceEngine.normalizeWorkspacePath(arr.optJSONObject(i)?.optString("path").orEmpty()).takeIf { it.isNotBlank() }
+        }
+        reanimateLockedShellError(ws, ctx, requestedPatchPaths)?.let { return it }
 
         for (i in 0 until arr.length()) {
             val item = arr.optJSONObject(i) ?: continue

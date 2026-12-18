@@ -130,8 +130,9 @@ internal object HarnessOrchestrator {
         val isPureQuestionOnlyTurn = !hasVisualTarget &&
             Regex("""^(apa\s+itu|jelaskan|bagaimana\s+cara|kenapa|mengapa|what\s+is|how\s+does|explain|audit\s+saja|review\s+saja)\b""", RegexOption.IGNORE_CASE)
                 .containsMatchIn(latestUserPrompt.trim()) &&
-            !Regex("""\b(buat|buatkan|ubah|edit|perbaiki|fix|bangun|tambah|refactor|clone|klon)\b""", RegexOption.IGNORE_CASE)
+            !Regex("""\b(buat|buatkan|bikinkan|bikin|ubah|edit|perbaiki|fix|bangun|tambah|rapikan|rapihin|modif|modifikasi|migrasi|refactor|clone|klon)\b""", RegexOption.IGNORE_CASE)
                 .containsMatchIn(latestUserPrompt.trim())
+        val allowReanimateShellOverride = isReanimate && isReanimateShellOverrideRequested(latestUserPrompt)
 
         val vmBootstrap = PreTurnVmBootstrapper.preparePreTurnSandboxAndClone(
             runtime = runtime,
@@ -189,6 +190,12 @@ internal object HarnessOrchestrator {
         )
         val codeIntelHint = GeminiSystemPrompts.buildCodeIntelHint(hasCodeIntelTools)
         val preTurnVmFailureHint = GeminiSystemPrompts.buildPreTurnVmSetupFailureHint(preTurnVmSetupFailureReason)
+        val verificationTracker = BehavioralVerificationTracker(
+            allowGradients = !WorkspaceToolHelpers.isGradientForbiddenByUser(latestUserPrompt),
+            allowMultiStopGradients = !WorkspaceToolHelpers.isGradientForbiddenByUser(latestUserPrompt) &&
+                WorkspaceToolHelpers.isGradientRequestedByUser(latestUserPrompt),
+            isReanimateMode = isReanimate,
+        )
         fun computeActiveDeclarations(wsNow: VirtualWorkspace?, extraPromptHint: String = ""): JSONArray =
             GeminiSystemPrompts.computeActiveDeclarations(
                 wsNow = wsNow,
@@ -201,6 +208,8 @@ internal object HarnessOrchestrator {
                 latestUserPrompt = latestUserPrompt,
                 extraPromptHint = extraPromptHint,
                 isReanimate = isReanimate,
+                allowReanimateShellOverride = allowReanimateShellOverride,
+                touchedNonRemotionWebUi = verificationTracker.touchedNonRemotionWebUiInRun,
             )
 
         val initialDeclarations = computeActiveDeclarations(currentWorkspace)
@@ -262,14 +271,6 @@ internal object HarnessOrchestrator {
         val readCache = HashMap<String, JSONObject>()
         val doomLoopTracker = AgentDoomLoopTracker(DEFAULT_MUTATING_TOOLS)
         val scratchpad = AgentWorkingScratchpad()
-        val forbidGradients = WorkspaceToolHelpers.isGradientForbiddenByUser(latestUserPrompt)
-        val allowMultiStopGradients = !forbidGradients &&
-            WorkspaceToolHelpers.isGradientRequestedByUser(latestUserPrompt)
-        val verificationTracker = BehavioralVerificationTracker(
-            allowGradients = !forbidGradients,
-            allowMultiStopGradients = allowMultiStopGradients,
-            isReanimateMode = isReanimate,
-        )
         val execState = RoundToolExecutionState(currentWorkspace = currentWorkspace)
         var verifyGateRetries = 0
         val activeModel = ModelCatalog.normalizeModelIdInput(model).ifBlank { ModelCatalog.DEFAULT_MODEL_ID }
@@ -499,6 +500,10 @@ internal object HarnessOrchestrator {
                             }
                         }
                         append(") mengembalikan hasil lolos.")
+                        val advisory = verificationTracker.advisoryVisualNotesInRun
+                        if (advisory.isNotEmpty()) {
+                            append(" [Catatan audit non-blocker: ${advisory.joinToString(", ")}]")
+                        }
                     }
                     workingContents.put(
                         JSONObject()

@@ -58,6 +58,27 @@ internal data class SingleRoundResult(
     val retryable: Boolean = false,
 )
 
+internal val LOCKED_REANIMATE_SHELL_PATHS: Set<String> = setOf(
+    "src/app.tsx",
+    "src/index.css",
+    "src/main.tsx",
+    "vite.config.ts",
+    "index.html",
+)
+
+internal fun isLockedReanimateShellPath(rawPath: String): Boolean {
+    val norm = rawPath.trim().replace('\\', '/').trimStart('/').lowercase()
+    return norm in LOCKED_REANIMATE_SHELL_PATHS
+}
+
+private val reanimateShellOverrideRegex = Regex(
+    """\b(ubah|edit|ganti|modifikasi|rombak|perbaiki|custom|customize|update|tambahkan|desain\s+ulang)\b[\s\S]{0,60}\b(web\s*player|player\s*ui|player\s*web|halaman\s*web|app\.tsx|src/app\.tsx|index\.css|src/index\.css|main\.tsx|vite\.config|index\.html|tampilan\s*player|kontrol\s*player|ui\s*player)\b|\b(src/app\.tsx|src/index\.css)\b""",
+    RegexOption.IGNORE_CASE,
+)
+
+internal fun isReanimateShellOverrideRequested(prompt: String): Boolean =
+    prompt.isNotBlank() && reanimateShellOverrideRegex.containsMatchIn(prompt)
+
 internal data class HarnessCapabilities(
     val workspace: VirtualWorkspace?,
     val isEmergent: Boolean,
@@ -69,6 +90,8 @@ internal data class HarnessCapabilities(
     val latestUserPrompt: String,
     val extraPromptHint: String = "",
     val isReanimate: Boolean = false,
+    val allowReanimateShellOverride: Boolean = isReanimateShellOverrideRequested(latestUserPrompt),
+    val touchedNonRemotionWebUi: Boolean = false,
 ) {
     val hasWorkspaceNow: Boolean
         get() = workspace != null && (
@@ -114,6 +137,7 @@ internal data class HarnessToolContext(
     val deferVmSync: Boolean = false,
     val isParallelWorker: Boolean = false,
     val builderMode: BuilderMode = BuilderMode.EMERGENT,
+    val allowReanimateShellOverride: Boolean = isReanimateShellOverrideRequested(latestUserPrompt),
     val renderCacheDir: File? = null,
     val offlineTtsFallback: (suspend (String) -> ByteArray?)? = null,
     val onMediaFileGenerated: ((
