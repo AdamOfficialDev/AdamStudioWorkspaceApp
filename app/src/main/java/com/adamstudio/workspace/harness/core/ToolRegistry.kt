@@ -23,6 +23,7 @@ import com.adamstudio.workspace.harness.tools.SandboxRenderRemotionTool
 import com.adamstudio.workspace.harness.tools.SandboxRunCommandTool
 import com.adamstudio.workspace.harness.tools.SandboxServerTool
 import com.adamstudio.workspace.harness.tools.SandboxSyncVmTool
+import com.adamstudio.workspace.harness.tools.SandboxVideoClipperTool
 import com.adamstudio.workspace.harness.tools.WebResearchTool
 import com.adamstudio.workspace.harness.tools.WorkspaceInitProjectTool
 import com.adamstudio.workspace.harness.tools.WorkspacePatchFilesTool
@@ -70,6 +71,7 @@ internal object HarnessToolRegistry {
         SandboxDbInspectTool,
         SandboxSyncVmTool,
         SandboxRenderRemotionTool,
+        SandboxVideoClipperTool,
         // Sub-Agent Specialist Delegation
         DelegateSubAgentTool,
     )

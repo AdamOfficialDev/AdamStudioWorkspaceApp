@@ -34,6 +34,11 @@ internal fun isActionAwareMutatingToolCall(
         "sandbox_sync_vm" -> args.optString("direction", "pull").trim().lowercase() == "pull"
         "sandbox_env" -> args.optString("action", "list").trim().lowercase() in setOf("set", "unset")
         "sandbox_git" -> args.optString("action", "status").trim().lowercase() == "checkout"
+        "sandbox_video_clipper" -> {
+            val act = args.optString("action", "").trim().lowercase()
+            act in setOf("upload_attachment", "cut_clip") ||
+                (act == "transcribe" && args.optBoolean("writeCaptionsTs", false))
+        }
         else -> false
     }
 }
@@ -553,6 +558,10 @@ internal class BehavioralVerificationTracker(
             (stagedArr?.length() ?: 0) > 0 || result.json.optBoolean("workspaceUpdated", false)
             )
         val isSnapshotRollback = toolName == "workspace_snapshot" && isWorkspaceSnapshotRollback(args)
+        val isClipperWorkspaceWrite = toolName == "sandbox_video_clipper" && (
+            args.optString("action", "").trim().lowercase() == "cut_clip" ||
+                (args.optString("action", "").trim().lowercase() == "transcribe" && args.optBoolean("writeCaptionsTs", false))
+            )
         if (ok && (
                 toolName in setOf(
                     "workspace_init_project",
@@ -564,6 +573,7 @@ internal class BehavioralVerificationTracker(
                     "generate_remotion_audio",
                     "sandbox_install_packages",
                 ) ||
+                    isClipperWorkspaceWrite ||
                     ((toolName == "workspace_rollback" || isSnapshotRollback) && result.json.optBoolean("changed", false)) ||
                     (toolName == "sandbox_sync_vm" && args.optString("direction", "pull").trim().lowercase() == "pull" && result.json.optInt("pulledCount", 0) > 0) ||
                     subAgentWroteFiles
@@ -580,11 +590,15 @@ internal class BehavioralVerificationTracker(
         val touchedRemotionAssetOrCode = ok && (
             initRemotionTemplate ||
                 toolName == "generate_remotion_audio" ||
+                isClipperWorkspaceWrite ||
                 (isReanimateMode && toolName == "generate_web_asset") ||
                 touchedAllPaths.any { isRemotionScopedPath(it) }
             )
         if (touchedRemotionAssetOrCode) {
             touchedRemotionInRun = true
+            if (isClipperWorkspaceWrite) {
+                remotionRenderedInRun = false
+            }
         }
         val directUiPaths = if (ok) extractTouchedUiPaths(toolName, args, result) else emptyList()
         val subAgentUiPaths = if (subAgentWroteFiles && stagedArr != null) {

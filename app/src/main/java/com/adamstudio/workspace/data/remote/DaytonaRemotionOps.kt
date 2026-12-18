@@ -350,11 +350,15 @@ function walk(p){
   const st=fs.statSync(p);
   if(st.isDirectory()){
     for(const name of fs.readdirSync(p).sort()){
-      if(name==='renders'||name==='node_modules'||name==='.git'||name==='.remotion'||name==='out'||name==='dist') continue;
+      if(name==='renders'||name==='.adam-media'||name==='raw'||name==='node_modules'||name==='.git'||name==='.remotion'||name==='out'||name==='dist') continue;
       walk(path.join(p,name));
     }
   } else {
-    h.update(p); h.update(':'); h.update(String(st.size)); h.update(':'); h.update(fs.readFileSync(p)); h.update('\n');
+    if(st.size > 2*1024*1024){
+      h.update(p); h.update(':'); h.update(String(st.size)); h.update(':'); h.update(String(Math.trunc(st.mtimeMs))); h.update('\n');
+    } else {
+      h.update(p); h.update(':'); h.update(String(st.size)); h.update(':'); h.update(fs.readFileSync(p)); h.update('\n');
+    }
   }
 }
 walk('package.json'); walk('remotion.config.ts'); walk('remotion.config.mjs'); walk('src'); walk('public');

@@ -1163,6 +1163,131 @@ exit 1
         val names = (0 until decls.length()).map { decls.getJSONObject(it).getString("name") }
         assertTrue("Reanimate mode must expose emergent_ask_clarification", "emergent_ask_clarification" in names)
     }
+
+    @Test
+    fun remotionTemplateIncludesProMotionPackAndDirectorProfiles() {
+        val (ws, createdPaths) = WorkspaceEngine.initProjectTemplate(
+            ws = WorkspaceEngine.createEmptyWorkspace(),
+            template = "remotion",
+            projectTitle = "Pro Motion Pack Check",
+            port = 5173,
+        )
+        assertTrue(createdPaths.contains("src/remotion/director.ts"))
+
+        val pkg = org.json.JSONObject(ws.files.getValue("package.json").content)
+        val deps = pkg.getJSONObject("dependencies")
+        val requiredProMotion = listOf(
+            "@remotion/captions",
+            "@remotion/layout-utils",
+            "@remotion/animation-utils",
+            "@remotion/sfx",
+        )
+        val remotionVersion = deps.getString("remotion")
+        requiredProMotion.forEach { pkgName ->
+            assertTrue("Expected $pkgName in dependencies", deps.has(pkgName))
+            assertEquals("Expected $pkgName pinned to $remotionVersion", remotionVersion, deps.getString(pkgName))
+        }
+
+        val directorTs = ws.files["src/remotion/director.ts"]?.content.orEmpty()
+        listOf(
+            "education:",
+            "meme:",
+            "podcast:",
+            "cinematic:",
+            "createTikTokStyleCaptions",
+            "fitText",
+            "makeTransform",
+            "export function getDirectorProfile(",
+            "export function buildCaptionPages(",
+            "export function getActiveCaptionPage(",
+            "export function fitTextToWidth(",
+            "export function buildCameraTransform(",
+        ).forEach { token ->
+            assertTrue("Expected '$token' in src/remotion/director.ts", directorTs.contains(token))
+        }
+
+        val typesTs = ws.files["src/remotion/types.ts"]?.content.orEmpty()
+        assertTrue(typesTs.contains("export type VideoGenreProfile = 'education' | 'meme' | 'podcast' | 'cinematic';"))
+        assertTrue(typesTs.contains("genreProfile: VideoGenreProfile;"))
+        assertTrue(typesTs.contains("genreProfile: 'education',"))
+
+        val mainVideo = ws.files["src/remotion/MainVideo.tsx"]?.content.orEmpty()
+        assertTrue(mainVideo.contains("buildCaptionPages"))
+        assertTrue(mainVideo.contains("getActiveCaptionPage"))
+        assertTrue(mainVideo.contains("getDirectorProfile"))
+        assertTrue(mainVideo.contains("profile.bgmDuckFactor"))
+        assertTrue(mainVideo.contains("profile.sfxVolumeScale"))
+        assertTrue(mainVideo.contains("hasVoiceover ? rawBgmVol * 0.42 : rawBgmVol"))
+
+        val hookScene = ws.files["src/remotion/scenes/HookScene.tsx"]?.content.orEmpty()
+        val showcaseScene = ws.files["src/remotion/scenes/ShowcaseScene.tsx"]?.content.orEmpty()
+        val ctaScene = ws.files["src/remotion/scenes/CtaScene.tsx"]?.content.orEmpty()
+        listOf(hookScene, showcaseScene, ctaScene).forEach { src ->
+            assertTrue("Expected getDirectorProfile usage in starter scene", src.contains("getDirectorProfile"))
+            assertTrue("Expected fitTextToWidth usage in starter scene", src.contains("fitTextToWidth"))
+        }
+        assertTrue(hookScene.contains("buildCameraTransform"))
+
+        // No unresolved template placeholders across generated src/ files
+        ws.files.filterKeys { it.startsWith("src/") }.forEach { (path, file) ->
+            assertFalse("Unresolved placeholder in $path", Regex("""\{\{[A-Z0-9_]+\}\}""").containsMatchIn(file.content))
+        }
+
+        val (ok, report) = com.adamstudio.workspace.domain.WorkspaceToolHelpers.verifyWorkspaceProject(ws.files)
+        assertTrue("Remotion Pro Motion template must verify cleanly: $report", ok)
+        val warnings = report["warnings"] as? List<*> ?: emptyList<Any>()
+        assertFalse(
+            "Expected zero gradient warnings, got: $warnings",
+            warnings.any { it.toString().contains("gradasi", ignoreCase = true) },
+        )
+    }
+
+    @Test
+    fun reanimatePromptDocumentsProMotionPackAndCpuSafeGuards() {
+        val skill = GeminiSystemPrompts.buildReanimateSkill()
+        listOf(
+            "@remotion/captions",
+            "@remotion/layout-utils",
+            "@remotion/animation-utils",
+            "@remotion/sfx",
+            "VideoGenreProfile",
+            "src/remotion/director.ts",
+            "fitTextToWidth",
+            "CameraMotionBlur",
+            "vineBoom",
+        ).forEach { token ->
+            assertTrue("Expected '$token' in buildReanimateSkill()", skill.contains(token))
+        }
+
+        val routing = AgentSkillRouter.route(
+            builderMode = BuilderMode.REANIMATE,
+            latestUserPrompt = "Buatkan video edukasi 9:16 tentang cara kerja compiler",
+            workspace = null,
+            githubProject = null,
+        )
+        listOf(
+            "@remotion/captions",
+            "@remotion/animation-utils",
+            "VideoGenreProfile",
+            "genreProfile",
+            "src/remotion/director.ts",
+            "fitTextToWidth",
+            "buildCaptionPages",
+            "buildCameraTransform",
+        ).forEach { token ->
+            assertTrue("Expected '$token' in REANIMATE routed skill", routing.systemSection.contains(token))
+        }
+
+        val workerPrompt = com.adamstudio.workspace.data.remote.GeminiSubAgentRunner.buildRoleSystemPrompt(
+            role = "worker_implementer",
+            cleanScope = listOf("src/remotion/scenes/HookScene.tsx"),
+            isParallelWorker = false,
+            builderMode = BuilderMode.REANIMATE,
+        )
+        assertTrue(workerPrompt.contains("src/remotion/director.ts"))
+        assertTrue(workerPrompt.contains("genreProfile"))
+    }
 }
+
 
 

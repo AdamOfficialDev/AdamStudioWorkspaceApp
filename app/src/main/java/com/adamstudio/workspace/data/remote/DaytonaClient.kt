@@ -31,18 +31,26 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 class DaytonaClient(
-    private val httpClient: OkHttpClient = OkHttpClient.Builder()
+    internal val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
         .connectTimeout(25, TimeUnit.SECONDS)
         .readTimeout(260, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
         .build(),
 ) {
-    private val activeCalls: MutableSet<Call> = ConcurrentHashMap.newKeySet()
+    internal val activeCalls: MutableSet<Call> = ConcurrentHashMap.newKeySet()
     internal val toolboxUrlCache = ConcurrentHashMap<String, String>()
+    internal val homeDirCache = ConcurrentHashMap<String, String>()
+    internal val uploadedRawMediaCache = ConcurrentHashMap<String, String>()
     internal val verifiedActiveSandboxAt = ConcurrentHashMap<String, Long>()
     internal val syncedFileHashes = ConcurrentHashMap<String, Pair<String, Map<String, String>>>()
     internal val lastConfirmedSyncAt = ConcurrentHashMap<String, Pair<String, Long>>()
+
+    internal fun uploadHttpClient(): OkHttpClient = httpClient.newBuilder()
+        .writeTimeout(600, TimeUnit.SECONDS)
+        .readTimeout(300, TimeUnit.SECONDS)
+        .callTimeout(0, TimeUnit.SECONDS)
+        .build()
 
     fun cancelActiveRequests() {
         activeCalls.toList().forEach { call ->
@@ -52,6 +60,8 @@ class DaytonaClient(
 
     fun invalidateSandboxCache(sandboxId: String) {
         toolboxUrlCache.remove(sandboxId)
+        homeDirCache.remove(sandboxId)
+        uploadedRawMediaCache.keys.removeIf { it.startsWith("$sandboxId|") }
         verifiedActiveSandboxAt.remove(sandboxId)
         syncedFileHashes.remove(sandboxId)
         lastConfirmedSyncAt.remove(sandboxId)
@@ -75,11 +85,14 @@ class DaytonaClient(
         return contentSha256Hex(content)
     }
 
-    private fun isProtectedVmRuntimePath(cleanPath: String): Boolean {
+    internal fun isProtectedVmRuntimePath(cleanPath: String): Boolean {
         val name = cleanPath.substringAfterLast('/')
         return name == ".env" ||
             name.startsWith(".env.") ||
             name.startsWith(".adam-") ||
+            cleanPath.startsWith(".adam-media/") ||
+            cleanPath.startsWith("public/clips/") ||
+            cleanPath.startsWith("public/renders/") ||
             name in setOf("package-lock.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb")
     }
 

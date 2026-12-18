@@ -17,9 +17,17 @@ import type { MainVideoProps } from './types';
 import { CTA_SCENE_DURATION } from './types';
 import { VOICEOVER_AUDIO_PATH, VOICEOVER_CAPTIONS } from './captions';
 import { formatTimecode, getVideoLayoutMetrics } from './layout';
+import {
+  DEFAULT_VIDEO_FONT_FAMILY,
+  buildCaptionPages,
+  getActiveCaptionPage,
+  getDirectorProfile,
+} from './director';
 import { HookScene } from './scenes/HookScene';
 import { ShowcaseScene } from './scenes/ShowcaseScene';
 import { CtaScene } from './scenes/CtaScene';
+import { ClipCompositor } from './ClipCompositor';
+import { DEFAULT_EDL, getActiveEdlClip, type EdlClipSpec } from './edl';
 
 const AMBIENT_PARTICLES = [
   { id: 'p1', x: 0.16, y: 0.22, size: 6, speed: 46, sec: false },
@@ -30,7 +38,7 @@ const AMBIENT_PARTICLES = [
   { id: 'p6', x: 0.62, y: 0.82, size: 6, speed: 44, sec: true },
 ];
 
-export const MainVideo: React.FC<MainVideoProps> = (props) => {
+const MotionMainVideo: React.FC<MainVideoProps> = (props) => {
   const frame = useCurrentFrame();
   const { durationInFrames, fps, width, height } = useVideoConfig();
   const progress = Math.min(1, Math.max(0, frame / Math.max(1, durationInFrames - 1)));
@@ -39,10 +47,14 @@ export const MainVideo: React.FC<MainVideoProps> = (props) => {
   const bgmSrc = (props.bgmPath ?? '').trim();
   const voPath = (props.voiceoverPath ?? VOICEOVER_AUDIO_PATH).trim();
   const hasVoiceover = voPath.length > 0;
+  const profile = getDirectorProfile(props.genreProfile);
   const rawBgmVol = props.muted ? 0 : Math.max(0, Math.min(1, props.bgmVolume ?? 0.42));
-  const bgmVol = hasVoiceover ? rawBgmVol * 0.42 : rawBgmVol;
+  const defaultDuckedBgm = hasVoiceover ? rawBgmVol * 0.42 : rawBgmVol;
+  const bgmVol = hasVoiceover ? rawBgmVol * profile.bgmDuckFactor : defaultDuckedBgm;
   const voVol = props.muted ? 0 : Math.max(0, Math.min(1, props.voiceoverVolume ?? 0.96));
-  const sfxVol = props.muted ? 0 : Math.max(0, Math.min(1, props.sfxVolume ?? 0.55));
+  const sfxVol = props.muted
+    ? 0
+    : Math.max(0, Math.min(1, (props.sfxVolume ?? 0.55) * profile.sfxVolumeScale));
 
   const hasCaptionTrack = props.showCaptions !== false && VOICEOVER_CAPTIONS.length > 0;
   const layout = getVideoLayoutMetrics(width, height, props.layoutMode ?? 'standard', {
@@ -62,13 +74,17 @@ export const MainVideo: React.FC<MainVideoProps> = (props) => {
       })
     : null;
 
-  const activeCueIdx = VOICEOVER_CAPTIONS.findIndex(
-    (c) => frame >= c.startFrame && frame <= c.endFrame,
+  const captionPages = React.useMemo(
+    () => buildCaptionPages(VOICEOVER_CAPTIONS, profile.id),
+    [profile.id],
   );
-  const captionGroupStart = activeCueIdx >= 0 ? Math.floor(activeCueIdx / 3) * 3 : -1;
-  const captionWindow = captionGroupStart >= 0
-    ? VOICEOVER_CAPTIONS.slice(captionGroupStart, captionGroupStart + 3)
-    : [];
+  const activeCaptionPage = hasCaptionTrack
+    ? getActiveCaptionPage(captionPages, frame, fps)
+    : null;
+  const currentMs = (frame / Math.max(1, fps)) * 1000;
+  const captionTextShadow = profile.captionStroke
+    ? '3px 0 0 #020617, -3px 0 0 #020617, 0 3px 0 #020617, 0 -3px 0 #020617, 2px 2px 0 #020617, -2px 2px 0 #020617, 2px -2px 0 #020617, -2px -2px 0 #020617'
+    : undefined;
 
   const sheenX = interpolate(frame % 90, [0, 90], [-width * 0.6, width * 1.4]);
   const currentTimecode = formatTimecode(frame, fps);
@@ -79,7 +95,7 @@ export const MainVideo: React.FC<MainVideoProps> = (props) => {
     <AbsoluteFill
       style={{
         backgroundColor: '#07080f',
-        fontFamily: 'Inter, -apple-system, BlinkMacSystemFont, sans-serif',
+        fontFamily: DEFAULT_VIDEO_FONT_FAMILY,
         overflow: 'hidden',
         boxSizing: 'border-box',
       }}
@@ -225,7 +241,7 @@ export const MainVideo: React.FC<MainVideoProps> = (props) => {
         </TransitionSeries.Sequence>
       </TransitionSeries>
 
-      {hasCaptionTrack && captionWindow.length > 0 && (
+      {hasCaptionTrack && activeCaptionPage && activeCaptionPage.tokens.length > 0 && (
         <div
           style={{
             position: 'absolute',
@@ -254,28 +270,34 @@ export const MainVideo: React.FC<MainVideoProps> = (props) => {
                 justifyContent: 'center',
                 alignItems: 'center',
                 gap: layout.captionGap,
-                padding: `${layout.captionPaddingY}px ${layout.captionPaddingX}px`,
+                padding: profile.captionStroke
+                  ? `${Math.round(layout.captionPaddingY * 0.6)}px ${Math.round(layout.captionPaddingX * 0.6)}px`
+                  : `${layout.captionPaddingY}px ${layout.captionPaddingX}px`,
                 borderRadius: layout.captionRadius,
-                backgroundColor: 'rgba(7, 8, 15, 0.88)',
-                border: `1.5px solid ${props.accentHex}77`,
+                backgroundColor: profile.captionBg,
+                border: profile.captionStroke ? 'none' : `1.5px solid ${props.accentHex}77`,
               }}
             >
-              {captionWindow.map((cue, idx) => {
-                const globalIdx = captionGroupStart + idx;
-                const isActive = globalIdx === activeCueIdx;
+              {activeCaptionPage.tokens.map((token, idx) => {
+                const label = token.text.trim();
+                if (!label) return null;
+                const isActive = currentMs >= token.fromMs && currentMs <= token.toMs;
                 return (
                   <span
-                    key={`${cue.startFrame}-${idx}`}
+                    key={`${token.fromMs}-${idx}`}
                     style={{
+                      display: 'inline-block',
                       fontSize: layout.captionFontSize,
-                      fontWeight: 800,
-                      letterSpacing: '-0.02em',
+                      fontWeight: profile.captionFontWeight,
+                      letterSpacing: profile.captionLetterSpacing,
+                      textTransform: profile.captionUppercase ? 'uppercase' : 'none',
                       lineHeight: 1.15,
-                      color: isActive ? '#ffffff' : '#94a3b8',
-                      transform: isActive ? 'scale(1.06)' : 'scale(1)',
+                      color: isActive ? '#ffffff' : profile.captionStroke ? '#f8fafc' : '#94a3b8',
+                      textShadow: captionTextShadow,
+                      transform: `scale(${isActive ? profile.captionActiveScale : 1})`,
                     }}
                   >
-                    {cue.text}
+                    {label}
                   </span>
                 );
               })}
@@ -389,4 +411,79 @@ export const MainVideo: React.FC<MainVideoProps> = (props) => {
       </div>
     </AbsoluteFill>
   );
+};
+
+const EdlClipMainVideo: React.FC<MainVideoProps & { clip: EdlClipSpec }> = ({ clip, ...props }) => {
+  const { durationInFrames } = useVideoConfig();
+  const bgmSrc = (props.bgmPath ?? '').trim();
+  const voPath = (props.voiceoverPath ?? VOICEOVER_AUDIO_PATH).trim();
+  const hasVoiceover = voPath.length > 0;
+  const profile = getDirectorProfile(props.genreProfile ?? clip.genreProfile);
+  const rawBgmVol = props.muted ? 0 : Math.max(0, Math.min(1, props.bgmVolume ?? 0.42));
+  const bgmVol = rawBgmVol * profile.bgmDuckFactor * 0.5;
+  const voVol = props.muted ? 0 : Math.max(0, Math.min(1, props.voiceoverVolume ?? 0.96));
+  const effectiveCaptions =
+    clip.captions && clip.captions.length > 0 ? clip.captions : VOICEOVER_CAPTIONS;
+  const fadeInEnd = Math.min(8, Math.max(1, durationInFrames * 0.15));
+  const fadeOutStart = Math.max(
+    fadeInEnd + 0.01,
+    durationInFrames - Math.min(10, Math.max(1, durationInFrames * 0.18)),
+  );
+  const safeEnd = Math.max(fadeOutStart + 0.01, durationInFrames);
+
+  return (
+    <AbsoluteFill style={{ backgroundColor: '#05070d' }}>
+      <ClipCompositor
+        edl={DEFAULT_EDL}
+        clipId={clip.id}
+        useProxy={Boolean(props.useProxy)}
+        layoutMode={props.layoutMode ?? clip.layoutMode}
+        genreProfile={props.genreProfile ?? clip.genreProfile}
+        accentHex={props.accentHex}
+        secondaryHex={props.secondaryHex}
+        muted={Boolean(props.muted)}
+        sfxVolume={props.sfxVolume}
+        captions={effectiveCaptions}
+        showCaptions={props.showCaptions !== false}
+        showHud={false}
+      />
+      {bgmSrc && bgmVol > 0.001 ? (
+        <Sequence from={0} durationInFrames={durationInFrames}>
+          <Audio
+            src={staticFile(bgmSrc)}
+            loop
+            volume={(f) =>
+              bgmVol *
+              interpolate(f, [0, fadeInEnd, fadeOutStart, safeEnd], [0, 1, 1, 0.05], {
+                extrapolateLeft: 'clamp',
+                extrapolateRight: 'clamp',
+              })
+            }
+          />
+        </Sequence>
+      ) : null}
+      {hasVoiceover && voVol > 0.001 ? (
+        <Sequence from={0} durationInFrames={durationInFrames}>
+          <Audio
+            src={staticFile(voPath)}
+            volume={(f) =>
+              voVol *
+              interpolate(f, [0, Math.min(4, fadeInEnd), fadeOutStart, safeEnd], [0, 1, 1, 0], {
+                extrapolateLeft: 'clamp',
+                extrapolateRight: 'clamp',
+              })
+            }
+          />
+        </Sequence>
+      ) : null}
+    </AbsoluteFill>
+  );
+};
+
+export const MainVideo: React.FC<MainVideoProps> = (props) => {
+  const activeEdlClip = getActiveEdlClip(DEFAULT_EDL, props.activeClipId);
+  if (activeEdlClip && activeEdlClip.segments.length > 0) {
+    return <EdlClipMainVideo {...props} clip={activeEdlClip} />;
+  }
+  return <MotionMainVideo {...props} />;
 };

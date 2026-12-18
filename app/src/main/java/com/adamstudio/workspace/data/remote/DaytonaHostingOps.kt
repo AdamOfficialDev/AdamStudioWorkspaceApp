@@ -615,14 +615,40 @@ const mimeTypes = {
   '.mov': 'video/quicktime',
 };
 
+let activeRenderChild = null;
+let renderCancelRequested = false;
 let renderJob = {
   status: 'idle',
   progress: 0,
   stage: '',
   error: null,
+  clipId: null,
   latest: null,
+  output: null,
+  rendersByClip: {},
   updatedAt: 0,
 };
+
+function sanitizeRenderSlug(raw) {
+  return String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+}
+
+function readExistingRendersByClip(pubRendersDir) {
+  try {
+    const metaPath = path.join(pubRendersDir, 'latest.json');
+    if (!fs.existsSync(metaPath)) return {};
+    const parsed = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+    if (!parsed || typeof parsed.rendersByClip !== 'object' || !parsed.rendersByClip) return {};
+    return Object.fromEntries(Object.entries(parsed.rendersByClip).slice(-50));
+  } catch {
+    return {};
+  }
+}
 
 function sendJson(res, statusCode, data) {
   res.writeHead(statusCode, {
@@ -666,9 +692,13 @@ function startRemotionRenderJob(payload) {
   const codec = codecRaw === 'vp8' || codecRaw === 'webm' ? 'vp8' : 'h264';
   const ext = codec === 'vp8' ? 'webm' : 'mp4';
   const mime = codec === 'vp8' ? 'video/webm' : 'video/mp4';
-  const inputProps = (payload && typeof payload.props === 'object' && payload.props) ? payload.props : {};
+  const rawProps = (payload && typeof payload.props === 'object' && payload.props) ? payload.props : {};
+  const inputProps = { ...rawProps, useProxy: false };
+  const clipIdRaw = String(payload?.clipId || inputProps.activeClipId || '').trim();
+  const clipId = clipIdRaw.length > 0 ? clipIdRaw : null;
+  const safeSlug = sanitizeRenderSlug(payload?.outputSlug || clipIdRaw);
   const mutedFlag = Boolean(inputProps.muted);
-  const outName = `mainvideo-custom.${'$'}{ext}`;
+  const outName = safeSlug ? `clip-${'$'}{safeSlug}.${'$'}{ext}` : `mainvideo-custom.${'$'}{ext}`;
   const outDir = path.join(appDir, 'out');
   const pubRendersDir = path.join(appDir, 'public', 'renders');
   const distRendersDir = path.join(distDir, 'renders');
@@ -700,12 +730,16 @@ function startRemotionRenderJob(payload) {
     cliArgs.push('--muted');
   }
 
+  renderCancelRequested = false;
   renderJob = {
     status: 'rendering',
     progress: 5,
-    stage: 'Menyiapkan render Remotion di VM…',
+    stage: clipId ? `Menyiapkan render klip ${'$'}{clipId}…` : 'Menyiapkan render Remotion di VM…',
     error: null,
+    clipId,
     latest: renderJob.latest,
+    output: renderJob.output,
+    rendersByClip: renderJob.rendersByClip,
     updatedAt: Date.now(),
   };
 
@@ -714,6 +748,7 @@ function startRemotionRenderJob(payload) {
     env: { ...process.env, CI: 'true' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
+  activeRenderChild = child;
 
   const handleLog = (buf) => {
     const txt = buf.toString('utf8');
@@ -745,24 +780,60 @@ function startRemotionRenderJob(payload) {
   });
 
   child.on('error', (err) => {
+    if (activeRenderChild === child) activeRenderChild = null;
+    if (renderCancelRequested) {
+      renderJob = {
+        status: 'idle',
+        progress: 0,
+        stage: 'Render dibatalkan',
+        error: null,
+        clipId: null,
+        latest: renderJob.latest,
+        output: renderJob.output,
+        rendersByClip: renderJob.rendersByClip,
+        updatedAt: Date.now(),
+      };
+      return;
+    }
     renderJob = {
       status: 'error',
       progress: 0,
       stage: 'Render gagal dijalankan',
       error: err.message || 'Spawn error',
+      clipId,
       latest: renderJob.latest,
+      output: renderJob.output,
+      rendersByClip: renderJob.rendersByClip,
       updatedAt: Date.now(),
     };
   });
 
   child.on('close', (code) => {
+    if (activeRenderChild === child) activeRenderChild = null;
+    if (renderCancelRequested) {
+      renderJob = {
+        status: 'idle',
+        progress: 0,
+        stage: 'Render dibatalkan',
+        error: null,
+        clipId: null,
+        latest: renderJob.latest,
+        output: renderJob.output,
+        rendersByClip: renderJob.rendersByClip,
+        updatedAt: Date.now(),
+      };
+      return;
+    }
     if (code !== 0 || !fs.existsSync(outFile)) {
       renderJob = {
         status: 'error',
         progress: 0,
         stage: 'Render gagal',
         error: tailErr.trim() || `npx remotion exited with code ${'$'}{code}`,
+        clipId,
         latest: renderJob.latest,
+        output: renderJob.output,
+        rendersByClip: renderJob.rendersByClip,
         updatedAt: Date.now(),
       };
       return;
@@ -778,13 +849,19 @@ function startRemotionRenderJob(payload) {
         sizeBytes: st.size,
         sizeLabel,
         compositionId: compId,
+        clipId,
         codec,
         renderType: 'video',
         mimeType: mime,
         renderedAt: Date.now(),
         renderedProps: inputProps,
       };
-      const latestJson = JSON.stringify(latest, null, 2);
+      const mergedByClip = { ...readExistingRendersByClip(pubRendersDir), ...renderJob.rendersByClip };
+      if (clipId) {
+        mergedByClip[clipId] = { ...latest };
+      }
+      const trimmedByClip = Object.fromEntries(Object.entries(mergedByClip).slice(-50));
+      const latestJson = JSON.stringify({ ...latest, rendersByClip: trimmedByClip }, null, 2);
       fs.writeFileSync(path.join(pubRendersDir, 'latest.json'), latestJson, 'utf8');
       if (fs.existsSync(distDir)) {
         fs.mkdirSync(distRendersDir, { recursive: true });
@@ -796,7 +873,10 @@ function startRemotionRenderJob(payload) {
         progress: 100,
         stage: 'Selesai',
         error: null,
+        clipId,
         latest,
+        output: latest,
+        rendersByClip: trimmedByClip,
         updatedAt: Date.now(),
       };
     } catch (err) {
@@ -805,13 +885,25 @@ function startRemotionRenderJob(payload) {
         progress: 0,
         stage: 'Gagal menyimpan output render',
         error: err.message || 'Write error',
+        clipId,
         latest: renderJob.latest,
+        output: renderJob.output,
+        rendersByClip: renderJob.rendersByClip,
         updatedAt: Date.now(),
       };
     }
   });
 
   return { started: true, alreadyRunning: false, job: renderJob };
+}
+
+function cancelRemotionRenderJob() {
+  if (renderJob.status === 'rendering' && activeRenderChild) {
+    renderCancelRequested = true;
+    try { activeRenderChild.kill('SIGTERM'); } catch {}
+    return { ok: true, cancelled: true, job: renderJob };
+  }
+  return { ok: true, cancelled: false, job: renderJob };
 }
 
 function isApiPath(urlPath) {
@@ -871,11 +963,11 @@ function serveStatic(req, res) {
     res.end('Forbidden');
     return;
   }
-  if (cleanRel.startsWith('renders/')) {
-    const publicRenderCandidate = path.resolve(appDir, 'public', cleanRel);
+  if (cleanRel.startsWith('renders/') || cleanRel.startsWith('clips/')) {
+    const publicMediaCandidate = path.resolve(appDir, 'public', cleanRel);
     const pubBase = path.resolve(appDir, 'public');
-    if (publicRenderCandidate.startsWith(pubBase + path.sep) && fs.existsSync(publicRenderCandidate) && fs.statSync(publicRenderCandidate).isFile()) {
-      target = publicRenderCandidate;
+    if (publicMediaCandidate.startsWith(pubBase + path.sep) && fs.existsSync(publicMediaCandidate) && fs.statSync(publicMediaCandidate).isFile()) {
+      target = publicMediaCandidate;
     }
   }
   if (fs.existsSync(target) && fs.statSync(target).isDirectory()) {
@@ -990,6 +1082,9 @@ const server = http.createServer(async (req, res) => {
     } catch (err) {
       return sendJson(res, 400, { error: err?.message || 'Invalid JSON body' });
     }
+  }
+  if (!apiPort && urlPath === '/api/remotion-render/cancel' && req.method === 'POST') {
+    return sendJson(res, 200, cancelRemotionRenderJob());
   }
   if (!apiPort && urlPath === '/api/remotion-render/status' && req.method === 'GET') {
     return sendJson(res, 200, renderJob);

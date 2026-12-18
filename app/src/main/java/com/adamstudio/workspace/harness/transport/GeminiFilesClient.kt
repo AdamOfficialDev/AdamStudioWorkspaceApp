@@ -24,7 +24,7 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.coroutineContext
 
 internal const val INLINE_ATTACHMENT_MAX_BYTES = 12_000_000L
-internal const val FILES_API_ATTACHMENT_MAX_BYTES = 100_000_000L
+internal const val FILES_API_ATTACHMENT_MAX_BYTES = 200_000_000L
 internal const val PENDING_FILE_UPLOAD_MARKER_KEY = "__adamPendingFileUpload"
 
 internal data class UploadedGeminiFile(
@@ -44,7 +44,7 @@ private data class FileUploadCacheKey(
 )
 
 /**
- * Streams large media/document attachments (> 12 MB up to 100 MB) to Gemini's official
+ * Streams large media/document attachments (> 12 MB up to 200 MB) to Gemini's official
  * Resumable Files API (`/upload/v1beta/files`) without buffering files into memory or
  * inflating payloads with Base64. Caches `(keyFingerprint, file)` entries so multi-round
  * agent runs do not re-upload, while key rotation automatically re-uploads for the active key.

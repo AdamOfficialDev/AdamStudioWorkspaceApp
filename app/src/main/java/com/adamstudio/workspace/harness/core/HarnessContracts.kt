@@ -1,6 +1,7 @@
 package com.adamstudio.workspace.harness.core
 
 import com.adamstudio.workspace.data.model.AppSettings
+import com.adamstudio.workspace.data.model.Attachment
 import com.adamstudio.workspace.data.model.BuilderMode
 import com.adamstudio.workspace.data.model.EmergentClarification
 import com.adamstudio.workspace.data.model.EmergentPlan
@@ -60,6 +61,7 @@ internal data class SingleRoundResult(
 
 internal val LOCKED_REANIMATE_SHELL_PATHS: Set<String> = setOf(
     "src/app.tsx",
+    "src/components/clipselectorpanel.tsx",
     "src/index.css",
     "src/main.tsx",
     "vite.config.ts",
@@ -72,7 +74,7 @@ internal fun isLockedReanimateShellPath(rawPath: String): Boolean {
 }
 
 private val reanimateShellOverrideRegex = Regex(
-    """\b(ubah|edit|ganti|modifikasi|rombak|perbaiki|custom|customize|update|tambahkan|desain\s+ulang)\b[\s\S]{0,60}\b(web\s*player|player\s*ui|player\s*web|halaman\s*web|app\.tsx|src/app\.tsx|index\.css|src/index\.css|main\.tsx|vite\.config|index\.html|tampilan\s*player|kontrol\s*player|ui\s*player)\b|\b(src/app\.tsx|src/index\.css)\b""",
+    """\b(ubah|edit|ganti|modifikasi|rombak|perbaiki|custom|customize|update|tambahkan|desain\s+ulang)\b[\s\S]{0,60}\b(web\s*player|player\s*ui|player\s*web|halaman\s*web|app\.tsx|src/app\.tsx|clipselectorpanel\.tsx|index\.css|src/index\.css|main\.tsx|vite\.config|index\.html|tampilan\s*player|kontrol\s*player|ui\s*player)\b|\b(src/app\.tsx|src/components/clipselectorpanel\.tsx|src/index\.css)\b""",
     RegexOption.IGNORE_CASE,
 )
 
@@ -92,6 +94,7 @@ internal data class HarnessCapabilities(
     val isReanimate: Boolean = false,
     val allowReanimateShellOverride: Boolean = isReanimateShellOverrideRequested(latestUserPrompt),
     val touchedNonRemotionWebUi: Boolean = false,
+    val hasVideoAttachment: Boolean = false,
 ) {
     val hasWorkspaceNow: Boolean
         get() = workspace != null && (
@@ -126,6 +129,7 @@ internal data class HarnessToolContext(
     val workspace: VirtualWorkspace?,
     val githubProject: GitHubProjectContext?,
     val attachmentFiles: Map<String, String>,
+    val mediaAttachments: List<Attachment> = emptyList(),
     val settings: AppSettings,
     val latestUserPrompt: String = "",
     val isResumeTurn: Boolean = false,

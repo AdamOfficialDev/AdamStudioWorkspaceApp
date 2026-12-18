@@ -5,6 +5,7 @@ import { makeCircle, makeStar } from '@remotion/shapes';
 import type { MainVideoProps } from '../types';
 import { VOICEOVER_CAPTIONS } from '../captions';
 import { getSceneStageStyle, getSectionStackStyle, getVideoLayoutMetrics } from '../layout';
+import { fitTextToWidth, getDirectorProfile } from '../director';
 
 const ORBIT_CIRCLE = makeCircle({ radius: 132 });
 const ACCENT_STAR = makeStar({ points: 4, innerRadius: 4, outerRadius: 11 });
@@ -14,6 +15,7 @@ export const CtaScene: React.FC<MainVideoProps> = ({
   accentHex,
   secondaryHex,
   layoutMode,
+  genreProfile,
   showCaptions,
 }) => {
   const frame = useCurrentFrame();
@@ -21,11 +23,33 @@ export const CtaScene: React.FC<MainVideoProps> = ({
   const hasCaptions = showCaptions !== false && VOICEOVER_CAPTIONS.length > 0;
   const layout = getVideoLayoutMetrics(width, height, layoutMode ?? 'standard', { hasCaptions });
   const { baseUnit } = layout;
+  const profile = getDirectorProfile(genreProfile);
+
+  const ctaSubtitle = 'Ready for TikTok, Reels & YouTube';
+  const baseSubtitleSize = Math.round(baseUnit * 0.044);
+  const subtitleFontSize = fitTextToWidth({
+    text: ctaSubtitle,
+    withinWidth: Math.round(layout.contentMaxWidth * 0.94),
+    fontWeight: 700,
+    minFontSize: Math.round(baseUnit * 0.026),
+    maxFontSize: baseSubtitleSize,
+    fallbackFontSize: baseSubtitleSize,
+  });
+  const pillPadX = Math.round(baseUnit * 0.048);
+  const basePillSize = Math.round(baseUnit * 0.032);
+  const pillFontSize = fitTextToWidth({
+    text: ctaLabel || 'Render MP4 Ready',
+    withinWidth: Math.max(120, Math.round(layout.contentMaxWidth * 0.9) - pillPadX * 2),
+    fontWeight: 800,
+    minFontSize: Math.round(baseUnit * 0.02),
+    maxFontSize: basePillSize,
+    fallbackFontSize: basePillSize,
+  });
 
   const pop = spring({
     frame,
     fps,
-    config: { damping: 12, stiffness: 165 },
+    config: profile.springConfig,
   });
   const counterVal = Math.round(
     interpolate(frame, [0, 28], [0, 60], {
@@ -95,21 +119,21 @@ export const CtaScene: React.FC<MainVideoProps> = ({
         </div>
         <div
           style={{
-            fontSize: Math.round(baseUnit * 0.044),
+            fontSize: subtitleFontSize,
             fontWeight: 700,
             color: '#f8fafc',
           }}
         >
-          Ready for TikTok, Reels & YouTube
+          {ctaSubtitle}
         </div>
         <div
           style={{
             marginTop: Math.round(baseUnit * 0.01),
-            padding: `${Math.round(baseUnit * 0.02)}px ${Math.round(baseUnit * 0.048)}px`,
+            padding: `${Math.round(baseUnit * 0.02)}px ${pillPadX}px`,
             borderRadius: 999,
             background: `linear-gradient(135deg, ${accentHex}, ${secondaryHex})`,
             color: '#ffffff',
-            fontSize: Math.round(baseUnit * 0.032),
+            fontSize: pillFontSize,
             fontWeight: 800,
             transform: `scale(${pillPulse})`,
           }}

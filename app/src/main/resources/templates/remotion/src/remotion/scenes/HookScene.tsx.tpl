@@ -5,6 +5,7 @@ import { noise2D } from '@remotion/noise';
 import type { MainVideoProps } from '../types';
 import { VOICEOVER_CAPTIONS } from '../captions';
 import { getSceneStageStyle, getSectionStackStyle, getVideoLayoutMetrics } from '../layout';
+import { buildCameraTransform, fitTextToWidth, getDirectorProfile } from '../director';
 
 export const HookScene: React.FC<MainVideoProps> = ({
   title,
@@ -13,6 +14,7 @@ export const HookScene: React.FC<MainVideoProps> = ({
   accentHex,
   secondaryHex,
   layoutMode,
+  genreProfile,
   showCaptions,
 }) => {
   const frame = useCurrentFrame();
@@ -21,17 +23,29 @@ export const HookScene: React.FC<MainVideoProps> = ({
   const layout = getVideoLayoutMetrics(width, height, layoutMode ?? 'standard', { hasCaptions });
   const { baseUnit, isPortrait } = layout;
 
-  const cameraScale = interpolate(frame, [0, 65], [1.045, 1], {
-    extrapolateLeft: 'clamp',
-    extrapolateRight: 'clamp',
+  const profile = getDirectorProfile(genreProfile);
+
+  const cameraScale = interpolate(
+    frame,
+    [0, 65],
+    [profile.cameraPushStart, profile.cameraPushEnd],
+    {
+      extrapolateLeft: 'clamp',
+      extrapolateRight: 'clamp',
+    },
+  );
+  const floatX = noise2D('hook-float-x', frame / 45, 0) * baseUnit * profile.floatAmplitude;
+  const floatY = noise2D('hook-float-y', 0, frame / 45) * baseUnit * profile.floatAmplitude;
+  const cameraTransform = buildCameraTransform({
+    scale: cameraScale,
+    offsetX: floatX,
+    offsetY: floatY,
   });
-  const floatX = noise2D('hook-float-x', frame / 45, 0) * baseUnit * 0.008;
-  const floatY = noise2D('hook-float-y', 0, frame / 45) * baseUnit * 0.008;
 
   const badgeScale = spring({
     frame,
     fps,
-    config: { damping: 14, stiffness: 170, mass: 0.85 },
+    config: profile.springConfig,
   });
   const subOpacity = interpolate(frame, [14, 28], [0, 1], {
     extrapolateLeft: 'clamp',
@@ -50,6 +64,20 @@ export const HookScene: React.FC<MainVideoProps> = ({
   const evolvedCurve = evolvePath(underlineProgress, accentCurve);
 
   const words = (title || 'Remotion Studio').trim().split(/\s+/).slice(0, 10);
+  const longestWord = words.reduce(
+    (best, word) => (word.length > best.length ? word : best),
+    words[0] ?? 'Remotion',
+  );
+  const baseTitleSize = Math.round(baseUnit * (isPortrait ? 0.084 : 0.076));
+  const titleFontSize = fitTextToWidth({
+    text: longestWord,
+    withinWidth: Math.round(layout.contentMaxWidth * 0.96),
+    fontWeight: 800,
+    letterSpacing: '-0.035em',
+    minFontSize: Math.round(baseUnit * 0.042),
+    maxFontSize: baseTitleSize,
+    fallbackFontSize: baseTitleSize,
+  });
 
   return (
     <AbsoluteFill style={getSceneStageStyle(layout)}>
@@ -58,7 +86,7 @@ export const HookScene: React.FC<MainVideoProps> = ({
           ...getSectionStackStyle(layout, 1),
           textAlign: 'center',
           gap: Math.round(baseUnit * 0.026),
-          transform: `scale(${cameraScale}) translate3d(${floatX}px, ${floatY}px, 0)`,
+          transform: cameraTransform,
         }}
       >
         <div
@@ -86,7 +114,7 @@ export const HookScene: React.FC<MainVideoProps> = ({
             flexWrap: 'wrap',
             justifyContent: 'center',
             gap: `${Math.round(baseUnit * 0.014)}px ${Math.round(baseUnit * 0.022)}px`,
-            fontSize: Math.round(baseUnit * (isPortrait ? 0.084 : 0.076)),
+            fontSize: titleFontSize,
             lineHeight: 1.05,
             fontWeight: 800,
             letterSpacing: '-0.035em',
@@ -97,7 +125,7 @@ export const HookScene: React.FC<MainVideoProps> = ({
             const wordSpring = spring({
               frame: Math.max(0, frame - 4 - idx * 3),
               fps,
-              config: { damping: 13, stiffness: 165, mass: 0.82 },
+              config: profile.springConfig,
             });
             const isHighlightWord = idx === words.length - 1 && words.length > 1;
             return (

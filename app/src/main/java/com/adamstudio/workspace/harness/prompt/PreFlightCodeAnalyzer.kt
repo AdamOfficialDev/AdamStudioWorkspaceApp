@@ -1,9 +1,11 @@
 package com.adamstudio.workspace.harness.prompt
 
 import com.adamstudio.workspace.data.model.AppSettings
+import com.adamstudio.workspace.data.model.Attachment
 import com.adamstudio.workspace.data.model.ChatMessage
 import com.adamstudio.workspace.data.model.GitHubProjectContext
 import com.adamstudio.workspace.data.model.VirtualWorkspace
+import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.domain.WorkspaceEngine
 import com.adamstudio.workspace.domain.WorkspaceToolHelpers
 import com.adamstudio.workspace.harness.core.HarnessRuntime
@@ -29,6 +31,35 @@ internal fun collectTextAttachmentsMap(messages: List<ChatMessage>): Map<String,
         }
     }
     return map
+}
+
+internal fun collectMediaAttachments(messages: List<ChatMessage>): List<Attachment> {
+    val byId = LinkedHashMap<String, Attachment>()
+    for (m in messages) {
+        if (!m.role.equals("user", ignoreCase = true)) continue
+        m.attachments.orEmpty().forEach { att ->
+            val isVideo = att.kind.equals("video", ignoreCase = true) ||
+                att.mimeType.startsWith("video/", ignoreCase = true)
+            if (isVideo && att.id.isNotBlank()) {
+                byId[att.id] = att
+            }
+        }
+    }
+    return byId.values.toList()
+}
+
+internal fun buildRawVideoAttachmentsHint(videoAttachments: List<Attachment>): String {
+    if (videoAttachments.isEmpty()) return ""
+    return buildString {
+        appendLine("[LAMPIRAN VIDEO MENTAH TERSEDIA UNTUK AI VIDEO CLIPPER]")
+        appendLine("User melampirkan ${videoAttachments.size} video mentah. Gunakan tool `sandbox_video_clipper` (`upload_attachment` -> `probe` -> `transcribe` -> `cut_clip`) untuk memprosesnya di Daytona VM — JANGAN menyuruh user mengunggah ulang secara manual dan JANGAN menyalin base64 video ke kode.")
+        for (att in videoAttachments) {
+            val sizeLabel = if (att.size > 0L) StudioFormatUtils.formatBytes(att.size) else "ukuran tidak diketahui"
+            val durLabel = att.durationSec?.takeIf { it > 0 }?.let { ", ~${it}s" }.orEmpty()
+            val name = att.name.ifBlank { "video.mp4" }
+            appendLine("- attachmentId=`${att.id}` | name=`$name` | mime=`${att.mimeType}` | size=$sizeLabel$durLabel")
+        }
+    }.trimEnd()
 }
 
 internal fun buildCombinedInMemoryFileMap(

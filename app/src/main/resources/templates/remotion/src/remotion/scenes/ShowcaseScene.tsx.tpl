@@ -5,6 +5,7 @@ import { noise2D } from '@remotion/noise';
 import type { MainVideoProps } from '../types';
 import { VOICEOVER_CAPTIONS } from '../captions';
 import { getSceneStageStyle, getSectionStackStyle, getVideoLayoutMetrics } from '../layout';
+import { fitTextToWidth, getDirectorProfile } from '../director';
 
 const HIGHLIGHTS = [
   { tag: '01', label: 'Spring Physics', detail: 'Kurva gerak kinetik & 3D tilt presisi', useSecondary: false },
@@ -16,6 +17,7 @@ export const ShowcaseScene: React.FC<MainVideoProps> = ({
   accentHex,
   secondaryHex,
   layoutMode,
+  genreProfile,
   showCaptions,
 }) => {
   const frame = useCurrentFrame();
@@ -23,11 +25,24 @@ export const ShowcaseScene: React.FC<MainVideoProps> = ({
   const hasCaptions = showCaptions !== false && VOICEOVER_CAPTIONS.length > 0;
   const layout = getVideoLayoutMetrics(width, height, layoutMode ?? 'standard', { hasCaptions });
   const { baseUnit, isLandscape } = layout;
+  const profile = getDirectorProfile(genreProfile);
+
+  const headingText = 'Engineered Frame by Frame';
+  const baseHeadingSize = Math.round(baseUnit * 0.056);
+  const headingFontSize = fitTextToWidth({
+    text: headingText,
+    withinWidth: Math.round(layout.contentMaxWidth * 0.96),
+    fontWeight: 800,
+    letterSpacing: '-0.03em',
+    minFontSize: Math.round(baseUnit * 0.032),
+    maxFontSize: baseHeadingSize,
+    fallbackFontSize: baseHeadingSize,
+  });
 
   const headingIn = spring({
     frame,
     fps,
-    config: { damping: 16, stiffness: 165 },
+    config: profile.springConfig,
   });
   const traceProgress = interpolate(frame, [2, 34], [0, 1], {
     extrapolateLeft: 'clamp',
@@ -56,14 +71,14 @@ export const ShowcaseScene: React.FC<MainVideoProps> = ({
             style={{
               opacity: headingIn,
               transform: `translateY(${(1 - headingIn) * Math.round(baseUnit * 0.022)}px)`,
-              fontSize: Math.round(baseUnit * 0.056),
+              fontSize: headingFontSize,
               fontWeight: 800,
               letterSpacing: '-0.03em',
               lineHeight: 1.1,
               color: '#f8fafc',
             }}
           >
-            Engineered Frame by Frame
+            {headingText}
           </div>
           <svg
             width={Math.round(baseUnit * 0.34)}
@@ -95,7 +110,7 @@ export const ShowcaseScene: React.FC<MainVideoProps> = ({
             const enter = spring({
               frame: Math.max(0, frame - delay),
               fps,
-              config: { damping: 14, stiffness: 155, mass: 0.9 },
+              config: profile.springConfig,
             });
             const barWidth = interpolate(frame - delay, [6, 36], [12, 100], {
               extrapolateLeft: 'clamp',

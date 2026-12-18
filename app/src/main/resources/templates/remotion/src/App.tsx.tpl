@@ -18,11 +18,27 @@ import {
   Shield,
   SlidersHorizontal,
   Sparkles,
+  Square,
   Sun,
   Type,
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import {
+  ClipSelectorPanel,
+  type BatchRenderState,
+  type ClipJobStatus,
+  type ClipRenderMeta,
+} from './components/ClipSelectorPanel';
+import {
+  DEFAULT_EDL,
+  getActiveEdlClip,
+  getEdlFps,
+  getEdlSegmentTimeline,
+  getEdlTotalFrames,
+  hasEdlClipProxy,
+  sortEdlClipsByHook,
+} from './remotion/edl';
 import { MainVideo } from './remotion/MainVideo';
 import {
   ASPECT_DIMENSIONS,
@@ -31,15 +47,10 @@ import {
   VIDEO_SCENES,
   type AspectPreset,
   type MainVideoProps,
+  type SceneMarker,
 } from './remotion/types';
 
-interface LatestRenderMeta {
-  fileName: string;
-  publicUrl: string;
-  sizeLabel?: string;
-  compositionId?: string;
-  renderedProps?: Partial<MainVideoProps> | null;
-}
+type LatestRenderMeta = ClipRenderMeta;
 
 interface RenderJobState {
   status: 'idle' | 'rendering' | 'done' | 'error';
@@ -47,7 +58,17 @@ interface RenderJobState {
   stage?: string;
   message?: string;
   error?: string | null;
+  clipId?: string | null;
+  latest?: LatestRenderMeta | null;
   output?: LatestRenderMeta | null;
+  rendersByClip?: Record<string, LatestRenderMeta>;
+}
+
+interface StartRenderResponse extends RenderJobState {
+  ok?: boolean;
+  started?: boolean;
+  alreadyRunning?: boolean;
+  job?: RenderJobState;
 }
 
 type InspectorTab = 'style' | 'controls' | 'scenes';
@@ -61,17 +82,17 @@ const STUDIO_PALETTES = [
   { id: 'amber-coral', name: 'Amber × Coral', accent: '#f59e0b', secondary: '#f43f5e' },
 ] as const;
 
-function formatClock(frames: number): string {
-  const totalSec = Math.max(0, Math.floor(frames / FPS));
+function formatClock(frames: number, fps = FPS): string {
+  const totalSec = Math.max(0, Math.floor(frames / Math.max(1, fps)));
   const mins = Math.floor(totalSec / 60);
   const secs = totalSec % 60;
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
-function getSceneIndexForFrame(frame: number): number {
+function getMarkerIndexForFrame(frame: number, markers: readonly SceneMarker[]): number {
   let idx = 0;
-  for (let i = 0; i < VIDEO_SCENES.length; i += 1) {
-    if (frame >= (VIDEO_SCENES[i]?.from ?? 0)) {
+  for (let i = 0; i < markers.length; i += 1) {
+    if (frame >= (markers[i]?.from ?? 0)) {
       idx = i;
     }
   }
@@ -88,6 +109,9 @@ function serializeComparableProps(p: Partial<MainVideoProps> | null | undefined)
     accentHex: (merged.accentHex || '').toLowerCase(),
     secondaryHex: (merged.secondaryHex || '').toLowerCase(),
     aspect: merged.aspect,
+    layoutMode: merged.layoutMode ?? 'standard',
+    genreProfile: merged.genreProfile ?? 'education',
+    activeClipId: merged.activeClipId ?? '',
     bgmPath: merged.bgmPath,
     bgmVolume: Number(merged.bgmVolume ?? 0.42).toFixed(2),
     sfxVolume: Number(merged.sfxVolume ?? 0.55).toFixed(2),
@@ -151,11 +175,15 @@ const ThemeToggleButton = memo(function ThemeToggleButton() {
 const StudioPlayerCanvas = memo(function StudioPlayerCanvas({
   playerRef,
   inputProps,
+  durationInFrames,
+  fps,
   width,
   height,
 }: {
   playerRef: React.RefObject<PlayerRef>;
   inputProps: MainVideoProps;
+  durationInFrames: number;
+  fps: number;
   width: number;
   height: number;
 }) {
@@ -164,10 +192,10 @@ const StudioPlayerCanvas = memo(function StudioPlayerCanvas({
       ref={playerRef}
       component={MainVideo}
       inputProps={inputProps}
-      durationInFrames={TOTAL_VIDEO_FRAMES}
+      durationInFrames={Math.max(1, durationInFrames)}
       compositionWidth={width}
       compositionHeight={height}
-      fps={FPS}
+      fps={Math.max(1, fps)}
       controls
       loop
       numberOfSharedAudioTags={6}
@@ -178,13 +206,21 @@ const StudioPlayerCanvas = memo(function StudioPlayerCanvas({
 
 const PlaybackControlsAndScenes = memo(function PlaybackControlsAndScenes({
   playerRef,
+  durationInFrames,
+  fps,
+  markers,
   accentHex,
   secondaryHex,
 }: {
   playerRef: React.RefObject<PlayerRef>;
+  durationInFrames: number;
+  fps: number;
+  markers: readonly SceneMarker[];
   accentHex: string;
   secondaryHex: string;
 }) {
+  const safeDuration = Math.max(1, durationInFrames);
+  const safeFps = Math.max(1, fps);
   const [isPlaying, setIsPlaying] = useState(false);
   const [activeSceneIdx, setActiveSceneIdx] = useState(0);
   const activeSceneIdxRef = useRef(0);
@@ -195,6 +231,8 @@ const PlaybackControlsAndScenes = memo(function PlaybackControlsAndScenes({
   useEffect(() => {
     let cleanup: (() => void) | null = null;
     let rafHandle = 0;
+    activeSceneIdxRef.current = 0;
+    setActiveSceneIdx(0);
 
     const bindPlayer = () => {
       const player = playerRef.current;
@@ -204,18 +242,18 @@ const PlaybackControlsAndScenes = memo(function PlaybackControlsAndScenes({
       }
 
       const syncTelemetry = (frameValue: number) => {
-        const clamped = Math.max(0, Math.min(TOTAL_VIDEO_FRAMES, Math.round(frameValue)));
+        const clamped = Math.max(0, Math.min(safeDuration, Math.round(frameValue)));
         if (timeReadoutRef.current) {
-          timeReadoutRef.current.textContent = `${formatClock(clamped)} / ${formatClock(TOTAL_VIDEO_FRAMES)}`;
+          timeReadoutRef.current.textContent = `${formatClock(clamped, safeFps)} / ${formatClock(safeDuration, safeFps)}`;
         }
         if (frameReadoutRef.current) {
-          frameReadoutRef.current.textContent = `F ${String(clamped).padStart(3, '0')}/${TOTAL_VIDEO_FRAMES}`;
+          frameReadoutRef.current.textContent = `F ${String(clamped).padStart(3, '0')}/${safeDuration}`;
         }
         if (progressBarRef.current) {
-          const ratio = Math.min(1, Math.max(0, clamped / Math.max(1, TOTAL_VIDEO_FRAMES)));
+          const ratio = Math.min(1, Math.max(0, clamped / Math.max(1, safeDuration)));
           progressBarRef.current.style.transform = `scaleX(${ratio})`;
         }
-        const nextScene = getSceneIndexForFrame(clamped);
+        const nextScene = getMarkerIndexForFrame(clamped, markers);
         if (nextScene !== activeSceneIdxRef.current) {
           activeSceneIdxRef.current = nextScene;
           setActiveSceneIdx(nextScene);
@@ -248,7 +286,7 @@ const PlaybackControlsAndScenes = memo(function PlaybackControlsAndScenes({
       if (rafHandle) window.cancelAnimationFrame(rafHandle);
       cleanup?.();
     };
-  }, [playerRef]);
+  }, [playerRef, safeDuration, safeFps, markers]);
 
   const togglePlay = useCallback(() => {
     const player = playerRef.current;
@@ -268,9 +306,9 @@ const PlaybackControlsAndScenes = memo(function PlaybackControlsAndScenes({
       if (!player) return;
       const rect = e.currentTarget.getBoundingClientRect();
       const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / Math.max(1, rect.width)));
-      player.seekTo(Math.round(ratio * Math.max(1, TOTAL_VIDEO_FRAMES - 1)));
+      player.seekTo(Math.round(ratio * Math.max(1, safeDuration - 1)));
     },
-    [playerRef],
+    [playerRef, safeDuration],
   );
 
   const gradientBg = useMemo(
@@ -313,16 +351,16 @@ const PlaybackControlsAndScenes = memo(function PlaybackControlsAndScenes({
 
         <div className="shrink-0 text-right font-mono tabular-nums leading-tight">
           <div ref={timeReadoutRef} className="text-[11px] font-semibold text-[var(--ink)]">
-            00:00 / {formatClock(TOTAL_VIDEO_FRAMES)}
+            00:00 / {formatClock(safeDuration, safeFps)}
           </div>
           <div ref={frameReadoutRef} className="text-[10px] text-[var(--ink-muted)]">
-            F 000/{TOTAL_VIDEO_FRAMES}
+            F 000/{safeDuration}
           </div>
         </div>
       </div>
 
       <div className="studio-no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5 snap-x">
-        {VIDEO_SCENES.map((sc, idx) => {
+        {markers.map((sc, idx) => {
           const isCurrent = idx === activeSceneIdx;
           return (
             <button
@@ -355,14 +393,72 @@ const PlaybackControlsAndScenes = memo(function PlaybackControlsAndScenes({
 export default function App() {
   const playerRef = useRef<PlayerRef>(null);
   const pollTimeoutRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+  const batchCancelRef = useRef(false);
+  const resolvePendingPollRef = useRef<((job: RenderJobState) => void) | null>(null);
+
+  const edlClips = useMemo(() => sortEdlClipsByHook(DEFAULT_EDL.clips), []);
+  const hasEdlClips = edlClips.length > 0;
+  const initialClip = useMemo(
+    () => (hasEdlClips ? (getActiveEdlClip(DEFAULT_EDL) ?? edlClips[0] ?? null) : null),
+    [hasEdlClips, edlClips],
+  );
+
   const [aspect, setAspect] = useState<AspectPreset>(DEFAULT_VIDEO_PROPS.aspect ?? '9:16');
-  const [safeZone, setSafeZone] = useState(false);
+  const [safeZone, setSafeZone] = useState(
+    (initialClip?.layoutMode ?? DEFAULT_VIDEO_PROPS.layoutMode) === 'social',
+  );
   const [muted, setMuted] = useState(Boolean(DEFAULT_VIDEO_PROPS.muted));
   const [activeTab, setActiveTab] = useState<InspectorTab>('style');
-  const [editableProps, setEditableProps] = useState<MainVideoProps>(DEFAULT_VIDEO_PROPS);
+  const [activeClipId, setActiveClipId] = useState<string | null>(() => initialClip?.id ?? null);
+  const [useProxy, setUseProxy] = useState<boolean>(() => hasEdlClipProxy(initialClip));
+  const [selectedClipIds, setSelectedClipIds] = useState<string[]>(() => edlClips.map((c) => c.id));
+  const [editableProps, setEditableProps] = useState<MainVideoProps>(() => ({
+    ...DEFAULT_VIDEO_PROPS,
+    ...(initialClip?.genreProfile ? { genreProfile: initialClip.genreProfile } : {}),
+    ...(initialClip?.layoutMode ? { layoutMode: initialClip.layoutMode } : {}),
+  }));
   const [latestRender, setLatestRender] = useState<LatestRenderMeta | null>(null);
+  const [rendersByClip, setRendersByClip] = useState<Record<string, LatestRenderMeta>>({});
+  const [clipJobStatuses, setClipJobStatuses] = useState<Record<string, ClipJobStatus>>({});
+  const [batchState, setBatchState] = useState<BatchRenderState>({
+    active: false,
+    total: 0,
+    completed: 0,
+    failed: 0,
+    currentIndex: 0,
+    currentClipId: null,
+    summary: null,
+  });
   const [audioReady, setAudioReady] = useState(false);
   const [renderJob, setRenderJob] = useState<RenderJobState>({ status: 'idle' });
+
+  const activeClip = useMemo(
+    () =>
+      hasEdlClips
+        ? (getActiveEdlClip(DEFAULT_EDL, activeClipId ?? undefined) ?? edlClips[0] ?? null)
+        : null,
+    [hasEdlClips, activeClipId, edlClips],
+  );
+  const activeClipHasProxy = useMemo(() => hasEdlClipProxy(activeClip), [activeClip]);
+  const effectiveFps = hasEdlClips ? getEdlFps(DEFAULT_EDL, FPS) : FPS;
+  const effectiveDurationFrames = useMemo(
+    () =>
+      hasEdlClips && activeClip
+        ? getEdlTotalFrames(activeClip, effectiveFps, TOTAL_VIDEO_FRAMES)
+        : TOTAL_VIDEO_FRAMES,
+    [hasEdlClips, activeClip, effectiveFps],
+  );
+  const timelineMarkers = useMemo<SceneMarker[]>(() => {
+    if (!hasEdlClips || !activeClip) return VIDEO_SCENES;
+    const segs = getEdlSegmentTimeline(activeClip, effectiveFps);
+    if (segs.length === 0) return VIDEO_SCENES;
+    return segs.map((item, idx) => ({
+      name: item.segment.label?.trim() || `Segmen ${idx + 1}`,
+      from: item.fromFrame,
+      durationInFrames: item.durationInFrames,
+    }));
+  }, [hasEdlClips, activeClip, effectiveFps]);
 
   const dims = ASPECT_DIMENSIONS[aspect] ?? ASPECT_DIMENSIONS['9:16'];
   const isPortrait = dims.height >= dims.width;
@@ -379,14 +475,26 @@ export default function App() {
       ...editableProps,
       aspect,
       muted,
+      ...(activeClip
+        ? {
+            activeClipId: activeClip.id,
+            useProxy: activeClipHasProxy && useProxy,
+          }
+        : {}),
     }),
-    [editableProps, aspect, muted],
+    [editableProps, aspect, muted, activeClip, activeClipHasProxy, useProxy],
   );
 
+  const activeRenderMeta = activeClip ? (rendersByClip[activeClip.id] ?? null) : latestRender;
+
   const isPreviewDirty = useMemo(() => {
+    if (activeClip) {
+      if (!activeRenderMeta?.publicUrl) return true;
+      return serializeComparableProps(inputProps) !== serializeComparableProps(activeRenderMeta.renderedProps);
+    }
     const baseline = latestRender?.renderedProps ?? DEFAULT_VIDEO_PROPS;
     return serializeComparableProps(inputProps) !== serializeComparableProps(baseline);
-  }, [inputProps, latestRender]);
+  }, [activeClip, activeRenderMeta, inputProps, latestRender]);
 
   const paletteOptions = useMemo(() => {
     const defAccent = (DEFAULT_VIDEO_PROPS.accentHex || '#6366f1').toLowerCase();
@@ -440,7 +548,18 @@ export default function App() {
     fetch('/renders/latest.json')
       .then((res) => (res.ok ? res.json() : null))
       .then((data: LatestRenderMeta | null) => {
-        if (active && data && data.publicUrl) setLatestRender(data);
+        if (!active || !data) return;
+        if (data.publicUrl) setLatestRender(data);
+        const map: Record<string, LatestRenderMeta> =
+          data.rendersByClip && typeof data.rendersByClip === 'object'
+            ? { ...data.rendersByClip }
+            : {};
+        if (data.clipId && data.publicUrl && !map[data.clipId]) {
+          map[data.clipId] = data;
+        }
+        if (Object.keys(map).length > 0) {
+          setRendersByClip(map);
+        }
       })
       .catch(() => {});
     return () => {
@@ -449,86 +568,347 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
+      batchCancelRef.current = true;
       if (pollTimeoutRef.current !== null) {
         window.clearTimeout(pollTimeoutRef.current);
       }
+      resolvePendingPollRef.current = null;
     };
   }, []);
 
-  const scheduleStatusPoll = useCallback((autoDownloadOnFinish: boolean) => {
-    if (pollTimeoutRef.current !== null) {
-      window.clearTimeout(pollTimeoutRef.current);
-    }
-    const tick = async () => {
-      try {
-        const res = await fetch('/api/remotion-render/status');
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = (await res.json()) as RenderJobState;
-        setRenderJob(data);
-        if (data.status === 'rendering') {
-          pollTimeoutRef.current = window.setTimeout(tick, 900);
-          return;
+  const waitForRenderCompletion = useCallback(
+    (
+      expectedClipId: string | null,
+      onProgress: (job: RenderJobState) => void,
+    ): Promise<RenderJobState> =>
+      new Promise((resolve) => {
+        if (pollTimeoutRef.current !== null) {
+          window.clearTimeout(pollTimeoutRef.current);
         }
-        if (data.status === 'done' && data.output?.publicUrl) {
-          setLatestRender(data.output);
+        const finish = (state: RenderJobState) => {
+          if (resolvePendingPollRef.current === finish) {
+            resolvePendingPollRef.current = null;
+          }
+          resolve(state);
+        };
+        resolvePendingPollRef.current = finish;
+
+        const tick = async () => {
+          if (!mountedRef.current) {
+            finish({ status: 'idle', stage: 'Render dibatalkan' });
+            return;
+          }
+          try {
+            const res = await fetch('/api/remotion-render/status');
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            const raw = (await res.json()) as RenderJobState;
+            const resolvedOutput = raw.output ?? raw.latest ?? null;
+            const normalized: RenderJobState = {
+              ...raw,
+              output: resolvedOutput,
+              latest: resolvedOutput,
+              clipId: raw.clipId ?? expectedClipId,
+            };
+            if (mountedRef.current) {
+              onProgress(normalized);
+            }
+            if (normalized.status === 'rendering') {
+              pollTimeoutRef.current = window.setTimeout(tick, 900);
+              return;
+            }
+            finish(normalized);
+          } catch (err) {
+            finish({
+              status: 'error',
+              clipId: expectedClipId,
+              error: err instanceof Error ? err.message : 'Gagal memantau status render',
+            });
+          }
+        };
+        pollTimeoutRef.current = window.setTimeout(tick, 700);
+      }),
+    [],
+  );
+
+  const runSingleRender = useCallback(
+    async (
+      targetProps: MainVideoProps,
+      clipId: string | null,
+      autoDownloadOnFinish: boolean,
+    ): Promise<{ ok: boolean; cancelled: boolean; error?: string }> => {
+      const renderProps: MainVideoProps = { ...targetProps, useProxy: false };
+      setRenderJob({
+        status: 'rendering',
+        progress: 5,
+        clipId,
+        stage: clipId ? `Mengirim render klip ${clipId}…` : 'Mengirim setelan preview…',
+        message: 'Merender MP4 sesuai setelan preview…',
+      });
+      if (clipId) {
+        setClipJobStatuses((prev) => ({
+          ...prev,
+          [clipId]: { status: 'rendering', progress: 5, error: null },
+        }));
+      }
+      try {
+        const res = await fetch('/api/remotion-render', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            compositionId: 'MainVideo',
+            codec: 'h264',
+            ...(clipId ? { clipId } : {}),
+            props: renderProps,
+          }),
+        });
+        const raw = (await res.json().catch(() => ({}))) as StartRenderResponse;
+        const jobPayload: RenderJobState = raw.job ?? raw;
+        if (!res.ok) {
+          const msg = raw.error || jobPayload.error || `Gagal memulai render (HTTP ${res.status})`;
+          if (mountedRef.current) {
+            setRenderJob({ status: 'error', clipId, error: msg });
+            if (clipId) {
+              setClipJobStatuses((prev) => ({ ...prev, [clipId]: { status: 'error', error: msg } }));
+            }
+          }
+          return { ok: false, cancelled: false, error: msg };
+        }
+        if (raw.alreadyRunning && jobPayload.clipId && clipId && jobPayload.clipId !== clipId) {
+          const msg = `Render lain (${jobPayload.clipId}) masih berjalan di VM.`;
+          if (mountedRef.current) {
+            setRenderJob({ status: 'error', clipId, error: msg });
+            setClipJobStatuses((prev) => ({ ...prev, [clipId]: { status: 'error', error: msg } }));
+          }
+          return { ok: false, cancelled: false, error: msg };
+        }
+        if (mountedRef.current) {
+          setRenderJob({
+            status: jobPayload.status || 'rendering',
+            progress: jobPayload.progress ?? 8,
+            clipId: jobPayload.clipId ?? clipId,
+            stage: jobPayload.stage || 'Rendering H.264 + Audio…',
+            message: jobPayload.message,
+          });
+        }
+
+        const finalJob = await waitForRenderCompletion(clipId, (progressJob) => {
+          setRenderJob(progressJob);
+          if (clipId && progressJob.status === 'rendering') {
+            setClipJobStatuses((prev) => ({
+              ...prev,
+              [clipId]: { status: 'rendering', progress: progressJob.progress ?? 8, error: null },
+            }));
+          }
+        });
+
+        if (!mountedRef.current) {
+          return { ok: false, cancelled: true };
+        }
+        if (finalJob.status === 'idle') {
+          setRenderJob(finalJob);
+          if (clipId) {
+            setClipJobStatuses((prev) => ({ ...prev, [clipId]: { status: 'idle' } }));
+          }
+          return { ok: false, cancelled: true };
+        }
+        const outMeta = finalJob.output ?? finalJob.latest ?? null;
+        if (finalJob.status === 'done' && outMeta?.publicUrl) {
+          const savedMeta: LatestRenderMeta = {
+            ...outMeta,
+            clipId: outMeta.clipId ?? clipId,
+            renderedProps: outMeta.renderedProps ?? renderProps,
+          };
+          setRenderJob(finalJob);
+          setLatestRender(savedMeta);
+          if (finalJob.rendersByClip || clipId) {
+            setRendersByClip((prev) => ({
+              ...prev,
+              ...(finalJob.rendersByClip ?? {}),
+              ...(clipId ? { [clipId]: savedMeta } : {}),
+            }));
+          }
+          if (clipId) {
+            setClipJobStatuses((prev) => ({
+              ...prev,
+              [clipId]: { status: 'done', progress: 100, error: null },
+            }));
+          }
           if (autoDownloadOnFinish) {
-            triggerFileDownload(data.output);
+            triggerFileDownload(savedMeta);
+          }
+          return { ok: true, cancelled: false };
+        }
+        const errMsg = finalJob.error || 'Render gagal, coba lagi.';
+        setRenderJob({ status: 'error', clipId, error: errMsg });
+        if (clipId) {
+          setClipJobStatuses((prev) => ({ ...prev, [clipId]: { status: 'error', error: errMsg } }));
+        }
+        return { ok: false, cancelled: false, error: errMsg };
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : 'Koneksi ke endpoint render gagal';
+        if (mountedRef.current) {
+          setRenderJob({ status: 'error', clipId, error: errMsg });
+          if (clipId) {
+            setClipJobStatuses((prev) => ({ ...prev, [clipId]: { status: 'error', error: errMsg } }));
           }
         }
-      } catch (err) {
-        setRenderJob({
-          status: 'error',
-          error: err instanceof Error ? err.message : 'Gagal memantau status render',
-        });
+        return { ok: false, cancelled: false, error: errMsg };
       }
-    };
-    pollTimeoutRef.current = window.setTimeout(tick, 700);
-  }, []);
+    },
+    [waitForRenderCompletion],
+  );
+
+  const isRendering = renderJob.status === 'rendering' || batchState.active;
 
   const handleRenderAndDownload = useCallback(async () => {
-    if (!isPreviewDirty && latestRender?.publicUrl) {
-      triggerFileDownload(latestRender);
+    if (isRendering) return;
+    if (!isPreviewDirty && activeRenderMeta?.publicUrl) {
+      triggerFileDownload(activeRenderMeta);
       return;
     }
-    setRenderJob({
-      status: 'rendering',
-      progress: 5,
-      stage: 'Mengirim setelan preview…',
-      message: 'Merender MP4 sesuai setelan preview…',
-    });
-    try {
-      const res = await fetch('/api/remotion-render', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          compositionId: 'MainVideo',
-          codec: 'h264',
-          props: inputProps,
-        }),
-      });
-      const data = (await res.json().catch(() => ({}))) as RenderJobState & { ok?: boolean };
-      if (!res.ok) {
-        setRenderJob({
-          status: 'error',
-          error: data.error || `Gagal memulai render (HTTP ${res.status})`,
-        });
-        return;
+    batchCancelRef.current = false;
+    setBatchState((prev) => ({ ...prev, summary: null }));
+    await runSingleRender(inputProps, activeClip?.id ?? null, true);
+  }, [isRendering, isPreviewDirty, activeRenderMeta, runSingleRender, inputProps, activeClip]);
+
+  const handleStartBatchRender = useCallback(async () => {
+    if (isRendering || !hasEdlClips) return;
+    const queue = edlClips.filter((c) => selectedClipIds.includes(c.id));
+    if (queue.length === 0) return;
+
+    batchCancelRef.current = false;
+    setClipJobStatuses((prev) => {
+      const next = { ...prev };
+      for (const clip of queue) {
+        next[clip.id] = { status: 'queued', progress: 0, error: null };
       }
-      setRenderJob({
-        status: data.status || 'rendering',
-        progress: data.progress ?? 8,
-        stage: data.stage || 'Rendering H.264 + Audio…',
-        message: data.message,
+      return next;
+    });
+
+    let completed = 0;
+    let failed = 0;
+    for (let i = 0; i < queue.length; i += 1) {
+      if (batchCancelRef.current || !mountedRef.current) break;
+      const clip = queue[i];
+      if (!clip) continue;
+      setBatchState({
+        active: true,
+        total: queue.length,
+        completed,
+        failed,
+        currentIndex: i,
+        currentClipId: clip.id,
+        summary: null,
       });
-      scheduleStatusPoll(true);
-    } catch (err) {
-      setRenderJob({
-        status: 'error',
-        error: err instanceof Error ? err.message : 'Koneksi ke endpoint render gagal',
+      const clipProps: MainVideoProps = {
+        ...editableProps,
+        aspect,
+        muted,
+        activeClipId: clip.id,
+        useProxy: false,
+        genreProfile: clip.genreProfile ?? editableProps.genreProfile,
+        layoutMode: clip.layoutMode ?? editableProps.layoutMode,
+      };
+      const outcome = await runSingleRender(clipProps, clip.id, false);
+      if (outcome.cancelled || batchCancelRef.current) {
+        break;
+      }
+      if (outcome.ok) {
+        completed += 1;
+      } else {
+        failed += 1;
+      }
+    }
+
+    if (!mountedRef.current) return;
+    if (batchCancelRef.current) {
+      setClipJobStatuses((prev) => {
+        const next = { ...prev };
+        for (const clip of queue) {
+          if (next[clip.id]?.status === 'queued' || next[clip.id]?.status === 'rendering') {
+            next[clip.id] = { status: 'idle' };
+          }
+        }
+        return next;
       });
     }
-  }, [inputProps, isPreviewDirty, latestRender, scheduleStatusPoll]);
+    const summary = batchCancelRef.current
+      ? `Batch dibatalkan (${completed}/${queue.length} klip selesai).`
+      : failed > 0
+        ? `Batch selesai: ${completed}/${queue.length} klip siap, ${failed} gagal.`
+        : `Batch selesai: semua ${completed} klip siap diunduh di kartu masing-masing.`;
+    setBatchState({
+      active: false,
+      total: queue.length,
+      completed,
+      failed,
+      currentIndex: 0,
+      currentClipId: null,
+      summary,
+    });
+  }, [isRendering, hasEdlClips, edlClips, selectedClipIds, editableProps, aspect, muted, runSingleRender]);
+
+  const handleCancelRender = useCallback(async () => {
+    batchCancelRef.current = true;
+    if (pollTimeoutRef.current !== null) {
+      window.clearTimeout(pollTimeoutRef.current);
+      pollTimeoutRef.current = null;
+    }
+    await fetch('/api/remotion-render/cancel', { method: 'POST' }).catch(() => {});
+    const cancelledState: RenderJobState = {
+      status: 'idle',
+      progress: 0,
+      stage: 'Render dibatalkan',
+      error: null,
+      clipId: null,
+    };
+    resolvePendingPollRef.current?.(cancelledState);
+    if (!mountedRef.current) return;
+    setRenderJob(cancelledState);
+    setClipJobStatuses((prev) => {
+      const next: Record<string, ClipJobStatus> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        next[k] = v.status === 'queued' || v.status === 'rendering' ? { status: 'idle' } : v;
+      }
+      return next;
+    });
+  }, []);
+
+  const handleSelectClip = useCallback(
+    (nextClipId: string) => {
+      const found = edlClips.find((c) => c.id === nextClipId);
+      if (!found) return;
+      setActiveClipId(found.id);
+      setUseProxy(hasEdlClipProxy(found));
+      setEditableProps((prev) => ({
+        ...prev,
+        genreProfile: found.genreProfile ?? prev.genreProfile,
+        layoutMode: found.layoutMode ?? prev.layoutMode,
+      }));
+      if (found.layoutMode) {
+        setSafeZone(found.layoutMode === 'social');
+      }
+      window.requestAnimationFrame(() => {
+        playerRef.current?.seekTo(0);
+      });
+    },
+    [edlClips],
+  );
+
+  const handleToggleSelectClip = useCallback((clipId: string) => {
+    setSelectedClipIds((prev) =>
+      prev.includes(clipId) ? prev.filter((id) => id !== clipId) : [...prev, clipId],
+    );
+  }, []);
+
+  const handleToggleSelectAll = useCallback(() => {
+    setSelectedClipIds((prev) =>
+      prev.length === edlClips.length ? [] : edlClips.map((c) => c.id),
+    );
+  }, [edlClips]);
 
   const handleAspectChange = useCallback((nextAspect: AspectPreset) => {
     const player = playerRef.current;
@@ -544,10 +924,19 @@ export default function App() {
   }, []);
 
   const handleResetProps = useCallback(() => {
-    setEditableProps(DEFAULT_VIDEO_PROPS);
+    setEditableProps({
+      ...DEFAULT_VIDEO_PROPS,
+      ...(initialClip?.genreProfile ? { genreProfile: initialClip.genreProfile } : {}),
+      ...(initialClip?.layoutMode ? { layoutMode: initialClip.layoutMode } : {}),
+    });
     setAspect(DEFAULT_VIDEO_PROPS.aspect ?? '9:16');
     setMuted(Boolean(DEFAULT_VIDEO_PROPS.muted));
-  }, []);
+    if (initialClip) {
+      setActiveClipId(initialClip.id);
+      setUseProxy(hasEdlClipProxy(initialClip));
+      window.requestAnimationFrame(() => playerRef.current?.seekTo(0));
+    }
+  }, [initialClip]);
 
   const rootStyle = useMemo(
     () =>
@@ -557,8 +946,6 @@ export default function App() {
       }) as React.CSSProperties,
     [accentHex, secondaryHex],
   );
-
-  const isRendering = renderJob.status === 'rendering';
 
   return (
     <div style={rootStyle} className="min-h-dvh bg-[var(--bg)] text-[var(--ink)] flex flex-col">
@@ -582,7 +969,8 @@ export default function App() {
               </span>
             </div>
             <div className="text-[11px] text-[var(--ink-muted)] font-mono tabular-nums truncate">
-              {dims.width}×{dims.height} • {FPS}fps • {(TOTAL_VIDEO_FRAMES / FPS).toFixed(1)}s
+              {dims.width}×{dims.height} • {effectiveFps}fps • {(effectiveDurationFrames / effectiveFps).toFixed(1)}s
+              {activeClip ? ` • ${activeClip.title}` : ''}
             </div>
           </div>
         </div>
@@ -597,14 +985,14 @@ export default function App() {
             aria-label={
               isRendering
                 ? 'Sedang merender MP4'
-                : isPreviewDirty || !latestRender
+                : isPreviewDirty || !activeRenderMeta
                   ? 'Render & Download MP4 sesuai preview'
-                  : `Download ${latestRender.fileName}`
+                  : `Download ${activeRenderMeta.fileName}`
             }
           >
             {isRendering ? (
               <Loader2 className="w-4 h-4 shrink-0 animate-spin" />
-            ) : isPreviewDirty || !latestRender ? (
+            ) : isPreviewDirty || !activeRenderMeta ? (
               <RefreshCw className="w-4 h-4 shrink-0" />
             ) : (
               <Download className="w-4 h-4 shrink-0" />
@@ -612,7 +1000,7 @@ export default function App() {
             <span className="hidden sm:inline">
               {isRendering
                 ? `Render ${renderJob.progress ?? 0}%`
-                : isPreviewDirty || !latestRender
+                : isPreviewDirty || !activeRenderMeta
                   ? 'Render & Download'
                   : 'Download MP4'}
             </span>
@@ -698,6 +1086,8 @@ export default function App() {
               <StudioPlayerCanvas
                 playerRef={playerRef}
                 inputProps={inputProps}
+                durationInFrames={effectiveDurationFrames}
+                fps={effectiveFps}
                 width={dims.width}
                 height={dims.height}
               />
@@ -718,10 +1108,38 @@ export default function App() {
 
             <PlaybackControlsAndScenes
               playerRef={playerRef}
+              durationInFrames={effectiveDurationFrames}
+              fps={effectiveFps}
+              markers={timelineMarkers}
               accentHex={accentHex}
               secondaryHex={secondaryHex}
             />
           </div>
+
+          {hasEdlClips && (
+            <ClipSelectorPanel
+              clips={edlClips}
+              activeClipId={activeClip?.id ?? null}
+              fps={effectiveFps}
+              fallbackFrames={TOTAL_VIDEO_FRAMES}
+              activeClipHasProxy={activeClipHasProxy}
+              useProxy={useProxy}
+              onToggleProxy={() => setUseProxy((v) => !v)}
+              onSelectClip={handleSelectClip}
+              selectedClipIds={selectedClipIds}
+              onToggleSelectClip={handleToggleSelectClip}
+              onToggleSelectAll={handleToggleSelectAll}
+              rendersByClip={rendersByClip}
+              clipJobStatuses={clipJobStatuses}
+              batchState={batchState}
+              isRendering={isRendering}
+              onStartBatchRender={handleStartBatchRender}
+              onCancelRender={handleCancelRender}
+              onDownloadClip={triggerFileDownload}
+              accentHex={accentHex}
+              twoColorGradient={twoColorGradient}
+            />
+          )}
 
           <div className="studio-panel rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 flex flex-col gap-2.5 shadow-soft">
             <div className="flex items-center justify-between gap-3">
@@ -735,44 +1153,63 @@ export default function App() {
                 <div className="min-w-0">
                   <div className="text-xs font-bold text-[var(--ink)] truncate">
                     {isRendering
-                      ? `Merender MP4 Sesuai Preview (${renderJob.progress ?? 0}%)`
-                      : isPreviewDirty || !latestRender
-                        ? 'Setelan Preview Berubah — Render MP4 Baru'
-                        : `Video MP4 Sinkron (${latestRender.fileName})`}
+                      ? batchState.active
+                        ? `Batch Render ${Math.min(batchState.total, batchState.currentIndex + 1)}/${batchState.total} (${renderJob.progress ?? 0}%)`
+                        : `Merender MP4 Sesuai Preview (${renderJob.progress ?? 0}%)`
+                      : isPreviewDirty || !activeRenderMeta
+                        ? activeClip
+                          ? `Siap Render Klip: ${activeClip.title}`
+                          : 'Setelan Preview Berubah — Render MP4 Baru'
+                        : `Video MP4 Sinkron (${activeRenderMeta.fileName})`}
                   </div>
                   <div className="text-[11px] text-[var(--ink-muted)] truncate">
                     {isRendering
                       ? (renderJob.stage || 'Menjalankan Remotion CLI…')
                       : renderJob.status === 'error'
                         ? (renderJob.error || 'Render gagal, coba lagi.')
-                        : isPreviewDirty || !latestRender
-                          ? `Warna ${accentHex}, rasio ${aspect}, waveform ${inputProps.showWaveform ? 'on' : 'off'}, caption ${inputProps.showCaptions ? 'on' : 'off'}`
-                          : `${latestRender.sizeLabel ? `${latestRender.sizeLabel} • ` : ''}Komposisi ${latestRender.compositionId || 'MainVideo'} • H.264 + Audio`}
+                        : isPreviewDirty || !activeRenderMeta
+                          ? `Warna ${accentHex}, rasio ${aspect}${activeClip && activeClipHasProxy ? ', export Full HD' : ''}, waveform ${inputProps.showWaveform ? 'on' : 'off'}, caption ${inputProps.showCaptions ? 'on' : 'off'}`
+                          : `${activeRenderMeta.sizeLabel ? `${activeRenderMeta.sizeLabel} • ` : ''}Komposisi ${activeRenderMeta.compositionId || 'MainVideo'} • H.264 + Audio`}
                   </div>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={handleRenderAndDownload}
-                disabled={isRendering}
-                style={{ background: twoColorGradient }}
-                className="shrink-0 min-h-[44px] sm:min-h-[38px] px-3.5 rounded-xl text-white text-xs font-semibold flex items-center gap-1.5 active:scale-[0.98] disabled:opacity-75"
-              >
-                {isRendering ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : isPreviewDirty || !latestRender ? (
-                  <RefreshCw className="w-3.5 h-3.5" />
-                ) : (
-                  <Download className="w-3.5 h-3.5" />
+              <div className="flex items-center gap-1.5 shrink-0">
+                {isRendering && (
+                  <button
+                    type="button"
+                    onClick={handleCancelRender}
+                    aria-label="Batalkan render MP4"
+                    className="min-h-[44px] sm:min-h-[38px] px-3 rounded-xl border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 text-xs font-semibold flex items-center gap-1.5 active:scale-[0.98]"
+                  >
+                    <Square className="w-3 h-3" />
+                    <span className="hidden sm:inline">Batal</span>
+                  </button>
                 )}
-                <span>
-                  {isRendering
-                    ? 'Merender…'
-                    : isPreviewDirty || !latestRender
-                      ? 'Render & Unduh'
-                      : 'Simpan MP4'}
-                </span>
-              </button>
+                <button
+                  type="button"
+                  onClick={handleRenderAndDownload}
+                  disabled={isRendering}
+                  style={{ background: twoColorGradient }}
+                  className="shrink-0 min-h-[44px] sm:min-h-[38px] px-3.5 rounded-xl text-white text-xs font-semibold flex items-center gap-1.5 active:scale-[0.98] disabled:opacity-75"
+                >
+                  {isRendering ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : isPreviewDirty || !activeRenderMeta ? (
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  ) : (
+                    <Download className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {isRendering
+                      ? 'Merender…'
+                      : isPreviewDirty || !activeRenderMeta
+                        ? activeClip
+                          ? 'Render Klip Ini'
+                          : 'Render & Unduh'
+                        : 'Simpan MP4'}
+                  </span>
+                </button>
+              </div>
             </div>
             {isRendering && (
               <div className="w-full h-1.5 rounded-full bg-[var(--surface-subtle)] overflow-hidden">
@@ -834,7 +1271,7 @@ export default function App() {
               }`}
             >
               <Layers className="w-3.5 h-3.5" />
-              <span>Scene</span>
+              <span>{hasEdlClips ? 'Segmen' : 'Scene'}</span>
             </button>
           </div>
 
@@ -1032,15 +1469,19 @@ export default function App() {
             <div className="flex items-center justify-between gap-2 mb-3">
               <div className="flex items-center gap-2 text-xs font-bold text-[var(--ink)]">
                 <Layers className="w-4 h-4 text-[var(--ink-muted)]" />
-                <span>Struktur {VIDEO_SCENES.length} Adegan</span>
+                <span>
+                  {hasEdlClips
+                    ? `Struktur ${timelineMarkers.length} Segmen`
+                    : `Struktur ${timelineMarkers.length} Adegan`}
+                </span>
               </div>
               <span className="text-[11px] font-mono tabular-nums text-[var(--ink-muted)]">
-                {TOTAL_VIDEO_FRAMES}f • {(TOTAL_VIDEO_FRAMES / FPS).toFixed(1)}s
+                {effectiveDurationFrames}f • {(effectiveDurationFrames / effectiveFps).toFixed(1)}s
               </span>
             </div>
 
             <div className="space-y-1.5">
-              {VIDEO_SCENES.map((sc, idx) => {
+              {timelineMarkers.map((sc, idx) => {
                 const start = sc.from ?? 0;
                 const dur = sc.durationInFrames ?? 60;
                 return (
@@ -1062,7 +1503,7 @@ export default function App() {
                       </span>
                     </div>
                     <span className="font-mono text-[11px] tabular-nums text-[var(--ink-muted)] shrink-0">
-                      {start}f • {(dur / FPS).toFixed(1)}s
+                      {start}f • {(dur / effectiveFps).toFixed(1)}s
                     </span>
                   </button>
                 );

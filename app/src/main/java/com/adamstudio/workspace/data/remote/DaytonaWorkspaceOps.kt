@@ -20,7 +20,7 @@ private val binaryExtensions = setOf(
     "png", "jpg", "jpeg", "webp", "gif", "ico", "bmp", "tiff",
     "woff", "woff2", "ttf", "otf", "eot",
     "pdf", "zip", "gz", "tar", "7z", "rar",
-    "mp3", "mp4", "wav", "ogg", "webm", "wasm", "exe", "bin",
+    "mp3", "mp4", "wav", "ogg", "webm", "mov", "mkv", "m4v", "avi", "mpeg", "mpg", "3gp", "wasm", "exe", "bin",
 )
 private val prioritySyncRegex = Regex(
     """^(package\.json|tsconfig.*\.json|vite\.config\..*|next\.config\..*|tailwind\.config\..*|postcss\.config\..*|index\.html|src/|app/|pages/|components/|lib/|hooks/|api/|server/)""",

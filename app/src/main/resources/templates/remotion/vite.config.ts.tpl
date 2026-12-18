@@ -3,7 +3,7 @@ import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import path from 'path';
 import fs from 'fs';
-import { spawn } from 'child_process';
+import { spawn, type ChildProcess } from 'child_process';
 import type { IncomingMessage, ServerResponse } from 'http';
 
 interface RenderJobState {
@@ -11,18 +11,55 @@ interface RenderJobState {
   progress: number;
   stage: string;
   error: string | null;
+  clipId: string | null;
   latest: Record<string, unknown> | null;
+  output: Record<string, unknown> | null;
+  rendersByClip: Record<string, Record<string, unknown>>;
   updatedAt: number;
 }
 
+const sanitizeRenderSlug = (raw: unknown): string =>
+  String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+
+const readExistingRendersByClip = (
+  pubRendersDir: string,
+): Record<string, Record<string, unknown>> => {
+  try {
+    const metaPath = path.join(pubRendersDir, 'latest.json');
+    if (!fs.existsSync(metaPath)) return {};
+    const parsed = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as {
+      rendersByClip?: unknown;
+    };
+    if (!parsed || typeof parsed.rendersByClip !== 'object' || !parsed.rendersByClip) {
+      return {};
+    }
+    const entries = Object.entries(
+      parsed.rendersByClip as Record<string, Record<string, unknown>>,
+    ).slice(-50);
+    return Object.fromEntries(entries);
+  } catch {
+    return {};
+  }
+};
+
 function remotionRenderBridgePlugin(): Plugin {
   const rootDir = __dirname;
+  let activeChild: ChildProcess | null = null;
+  let cancelRequested = false;
   let job: RenderJobState = {
     status: 'idle',
     progress: 0,
     stage: '',
     error: null,
+    clipId: null,
     latest: null,
+    output: null,
+    rendersByClip: {},
     updatedAt: 0,
   };
 
@@ -67,11 +104,15 @@ function remotionRenderBridgePlugin(): Plugin {
     const codec = codecRaw === 'vp8' || codecRaw === 'webm' ? 'vp8' : 'h264';
     const ext = codec === 'vp8' ? 'webm' : 'mp4';
     const mime = codec === 'vp8' ? 'video/webm' : 'video/mp4';
-    const inputProps =
+    const rawProps =
       payload?.props && typeof payload.props === 'object'
         ? (payload.props as Record<string, unknown>)
         : {};
-    const outName = `mainvideo-custom.${ext}`;
+    const inputProps: Record<string, unknown> = { ...rawProps, useProxy: false };
+    const clipIdRaw = String(payload?.clipId || inputProps.activeClipId || '').trim();
+    const clipId = clipIdRaw.length > 0 ? clipIdRaw : null;
+    const safeSlug = sanitizeRenderSlug(payload?.outputSlug || clipIdRaw);
+    const outName = safeSlug ? `clip-${safeSlug}.${ext}` : `mainvideo-custom.${ext}`;
     const outDir = path.join(rootDir, 'out');
     const pubRendersDir = path.join(rootDir, 'public', 'renders');
     const distDir = path.join(rootDir, 'dist');
@@ -108,12 +149,16 @@ function remotionRenderBridgePlugin(): Plugin {
       cliArgs.push('--muted');
     }
 
+    cancelRequested = false;
     job = {
       status: 'rendering',
       progress: 5,
-      stage: 'Menyiapkan render sesuai setting Preview…',
+      stage: clipId ? `Menyiapkan render klip ${clipId}…` : 'Menyiapkan render sesuai setting Preview…',
       error: null,
+      clipId,
       latest: job.latest,
+      output: job.output,
+      rendersByClip: job.rendersByClip,
       updatedAt: Date.now(),
     };
 
@@ -122,6 +167,7 @@ function remotionRenderBridgePlugin(): Plugin {
       env: { ...process.env, CI: 'true' },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
+    activeChild = child;
 
     const handleLog = (buf: Buffer) => {
       const txt = buf.toString('utf8');
@@ -153,24 +199,60 @@ function remotionRenderBridgePlugin(): Plugin {
     });
 
     child.on('error', (err) => {
+      if (activeChild === child) activeChild = null;
+      if (cancelRequested) {
+        job = {
+          status: 'idle',
+          progress: 0,
+          stage: 'Render dibatalkan',
+          error: null,
+          clipId: null,
+          latest: job.latest,
+          output: job.output,
+          rendersByClip: job.rendersByClip,
+          updatedAt: Date.now(),
+        };
+        return;
+      }
       job = {
         status: 'error',
         progress: 0,
         stage: 'Render gagal dijalankan',
         error: err.message || 'Spawn error',
+        clipId,
         latest: job.latest,
+        output: job.output,
+        rendersByClip: job.rendersByClip,
         updatedAt: Date.now(),
       };
     });
 
     child.on('close', (code) => {
+      if (activeChild === child) activeChild = null;
+      if (cancelRequested) {
+        job = {
+          status: 'idle',
+          progress: 0,
+          stage: 'Render dibatalkan',
+          error: null,
+          clipId: null,
+          latest: job.latest,
+          output: job.output,
+          rendersByClip: job.rendersByClip,
+          updatedAt: Date.now(),
+        };
+        return;
+      }
       if (code !== 0 || !fs.existsSync(outFile)) {
         job = {
           status: 'error',
           progress: 0,
           stage: 'Render gagal',
           error: tailErr.trim() || `npx remotion keluar dengan kode ${code}`,
+          clipId,
           latest: job.latest,
+          output: job.output,
+          rendersByClip: job.rendersByClip,
           updatedAt: Date.now(),
         };
         return;
@@ -180,19 +262,28 @@ function remotionRenderBridgePlugin(): Plugin {
         const st = fs.statSync(pubFile);
         const kb = st.size / 1024;
         const sizeLabel = kb >= 1024 ? `${(kb / 1024).toFixed(2)} MB` : `${Math.max(1, Math.round(kb))} KB`;
-        const latest = {
+        const latest: Record<string, unknown> = {
           fileName: outName,
           publicUrl: `/renders/${outName}?v=${Date.now()}`,
           sizeBytes: st.size,
           sizeLabel,
           compositionId: compId,
+          clipId,
           codec,
           renderType: 'video',
           mimeType: mime,
           renderedAt: Date.now(),
           renderedProps: inputProps,
         };
-        const latestJson = JSON.stringify(latest, null, 2);
+        const mergedByClip: Record<string, Record<string, unknown>> = {
+          ...readExistingRendersByClip(pubRendersDir),
+          ...job.rendersByClip,
+        };
+        if (clipId) {
+          mergedByClip[clipId] = { ...latest };
+        }
+        const trimmedByClip = Object.fromEntries(Object.entries(mergedByClip).slice(-50));
+        const latestJson = JSON.stringify({ ...latest, rendersByClip: trimmedByClip }, null, 2);
         fs.writeFileSync(path.join(pubRendersDir, 'latest.json'), latestJson, 'utf8');
         if (fs.existsSync(distDir)) {
           fs.mkdirSync(distRendersDir, { recursive: true });
@@ -204,7 +295,10 @@ function remotionRenderBridgePlugin(): Plugin {
           progress: 100,
           stage: 'Selesai',
           error: null,
+          clipId,
           latest,
+          output: latest,
+          rendersByClip: trimmedByClip,
           updatedAt: Date.now(),
         };
       } catch (err) {
@@ -213,7 +307,10 @@ function remotionRenderBridgePlugin(): Plugin {
           progress: 0,
           stage: 'Gagal menyimpan output render',
           error: err instanceof Error ? err.message : 'Write error',
+          clipId,
           latest: job.latest,
+          output: job.output,
+          rendersByClip: job.rendersByClip,
           updatedAt: Date.now(),
         };
       }
@@ -222,7 +319,20 @@ function remotionRenderBridgePlugin(): Plugin {
     return { started: true, alreadyRunning: false, job };
   };
 
-  const attachApi = (middlewares: { use: (fn: (req: IncomingMessage, res: ServerResponse, next: () => void) => void) => void }, servePublicRenders: boolean) => {
+  const cancelRender = () => {
+    if (job.status === 'rendering' && activeChild) {
+      cancelRequested = true;
+      try {
+        activeChild.kill('SIGTERM');
+      } catch {
+        // Ignore if child already exited
+      }
+      return { ok: true, cancelled: true, job };
+    }
+    return { ok: true, cancelled: false, job };
+  };
+
+  const attachApi = (middlewares: { use: (fn: (req: IncomingMessage, res: ServerResponse, next: () => void) => void) => void }, servePublicMedia: boolean) => {
     middlewares.use(async (req, res, next) => {
       const urlPath = (req.url || '/').split('?')[0];
       if (urlPath === '/api/remotion-render' && req.method === 'POST') {
@@ -235,19 +345,36 @@ function remotionRenderBridgePlugin(): Plugin {
         }
         return;
       }
+      if (urlPath === '/api/remotion-render/cancel' && req.method === 'POST') {
+        sendJson(res, 200, cancelRender());
+        return;
+      }
       if (urlPath === '/api/remotion-render/status' && req.method === 'GET') {
         sendJson(res, 200, job);
         return;
       }
-      if (servePublicRenders && urlPath.startsWith('/renders/')) {
-        const cleanRel = urlPath.replace(/^\/+/, '');
+      if (servePublicMedia && (urlPath.startsWith('/renders/') || urlPath.startsWith('/clips/'))) {
+        let decodedPath = urlPath;
+        try {
+          decodedPath = decodeURIComponent(urlPath);
+        } catch {
+          sendJson(res, 400, { error: 'Bad Request' });
+          return;
+        }
+        const cleanRel = decodedPath.replace(/^\/+/, '');
         const pubBase = path.resolve(rootDir, 'public');
         const target = path.resolve(pubBase, cleanRel);
         if (target.startsWith(pubBase + path.sep) && fs.existsSync(target) && fs.statSync(target).isFile()) {
           const ext = path.extname(target).toLowerCase();
           const ctype = ext === '.json'
             ? 'application/json; charset=utf-8'
-            : (ext === '.webm' ? 'video/webm' : (ext === '.mp4' ? 'video/mp4' : 'application/octet-stream'));
+            : ext === '.webm'
+              ? 'video/webm'
+              : ext === '.mp4'
+                ? 'video/mp4'
+                : ext === '.mov'
+                  ? 'video/quicktime'
+                  : 'application/octet-stream';
           const st = fs.statSync(target);
           const total = st.size;
           const headers = {

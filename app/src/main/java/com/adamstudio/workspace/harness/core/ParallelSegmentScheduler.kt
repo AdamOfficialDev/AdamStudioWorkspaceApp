@@ -1,6 +1,7 @@
 package com.adamstudio.workspace.harness.core
 
 import com.adamstudio.workspace.data.model.AppSettings
+import com.adamstudio.workspace.data.model.Attachment
 import com.adamstudio.workspace.data.model.BuilderMode
 import com.adamstudio.workspace.data.model.GitHubProjectContext
 import com.adamstudio.workspace.data.model.TokenUsage
@@ -113,6 +114,7 @@ internal suspend fun executeSegmentedToolCalls(
     state: RoundToolExecutionState,
     githubProject: GitHubProjectContext?,
     attachmentFiles: Map<String, String>,
+    mediaAttachments: List<Attachment> = emptyList(),
     settings: AppSettings,
     builderMode: BuilderMode,
     isEmergent: Boolean,
@@ -272,6 +274,7 @@ internal suspend fun executeSegmentedToolCalls(
                                             workspace = wsSnapshot,
                                             githubProject = githubProject,
                                             attachmentFiles = attachmentFiles,
+                                            mediaAttachments = mediaAttachments,
                                             settings = settings,
                                             latestUserPrompt = latestUserPrompt,
                                             isResumeTurn = isResumeTurn,
@@ -404,6 +407,7 @@ internal suspend fun executeSegmentedToolCalls(
                                     workspace = wsSnapshot,
                                     githubProject = githubProject,
                                     attachmentFiles = attachmentFiles,
+                                    mediaAttachments = mediaAttachments,
                                     settings = settings,
                                     latestUserPrompt = latestUserPrompt,
                                     isResumeTurn = isResumeTurn,
@@ -636,6 +640,7 @@ internal suspend fun executeSegmentedToolCalls(
                                 workspace = state.currentWorkspace,
                                 githubProject = githubProject,
                                 attachmentFiles = attachmentFiles,
+                                mediaAttachments = mediaAttachments,
                                 settings = settings,
                                 latestUserPrompt = latestUserPrompt,
                                 isResumeTurn = isResumeTurn,

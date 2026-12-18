@@ -1,0 +1,564 @@
+import React, { useMemo } from 'react';
+import {
+  AbsoluteFill,
+  Audio,
+  OffthreadVideo,
+  Sequence,
+  interpolate,
+  spring,
+  useCurrentFrame,
+  useVideoConfig,
+} from 'remotion';
+import type { WordCaptionCue } from './captions';
+import {
+  DEFAULT_VIDEO_FONT_FAMILY,
+  buildCaptionPages,
+  buildCameraTransform,
+  fitTextToWidth,
+  getActiveCaptionPage,
+  getDirectorProfile,
+} from './director';
+import {
+  type EdlCalloutEvent,
+  type EdlDocument,
+  computeEdlCameraState,
+  getActiveEdlClip,
+  getEdlSegmentTimeline,
+  getEdlTotalFrames,
+  resolveEdlReframeFocus,
+} from './edl';
+import {
+  LottieOrPresetStickerOverlay,
+  RoughAnnotationOverlay,
+  resolveEdlMediaSrc,
+} from './GenreOverlays';
+import { getSceneStageStyle, getVideoLayoutMetrics } from './layout';
+import type { VideoGenreProfile, VideoLayoutMode } from './types';
+
+export interface ClipCompositorProps {
+  edl: EdlDocument;
+  clipId?: string;
+  useProxy?: boolean;
+  layoutMode?: VideoLayoutMode;
+  genreProfile?: VideoGenreProfile;
+  accentHex?: string;
+  secondaryHex?: string;
+  muted?: boolean;
+  videoVolume?: number;
+  sfxVolume?: number;
+  captions?: readonly WordCaptionCue[];
+  showCaptions?: boolean;
+  showHud?: boolean;
+  fontFamily?: string;
+  emptyLabel?: string;
+}
+
+interface CalloutCardProps {
+  callout: EdlCalloutEvent;
+  durationInFrames: number;
+  accentHex: string;
+  maxWidth: number;
+  baseUnit: number;
+  fontFamily: string;
+  damping: number;
+  stiffness: number;
+  mass: number;
+}
+
+const CalloutCard: React.FC<CalloutCardProps> = ({
+  callout,
+  durationInFrames,
+  accentHex,
+  maxWidth,
+  baseUnit,
+  fontFamily,
+  damping,
+  stiffness,
+  mass,
+}) => {
+  const localFrame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+  const enter = spring({
+    frame: localFrame,
+    fps,
+    config: { damping, stiffness, mass },
+  });
+  const fadeOut = interpolate(
+    localFrame,
+    [Math.max(1, durationInFrames - 6), Math.max(2, durationInFrames)],
+    [1, 0],
+    { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' },
+  );
+  const opacity = Math.min(1, enter) * fadeOut;
+  const translateY = interpolate(enter, [0, 1], [18, 0], {
+    extrapolateLeft: 'clamp',
+    extrapolateRight: 'clamp',
+  });
+  const scaleVal = interpolate(enter, [0, 1], [0.94, 1], {
+    extrapolateLeft: 'clamp',
+    extrapolateRight: 'clamp',
+  });
+
+  const padX = Math.max(18, Math.round(baseUnit * 0.032));
+  const padY = Math.max(12, Math.round(baseUnit * 0.02));
+  const cardMaxWidth = Math.max(220, Math.round(maxWidth * 0.92));
+  const textFontSize = fitTextToWidth({
+    text: callout.text,
+    withinWidth: Math.max(160, cardMaxWidth - padX * 2),
+    fontFamily,
+    fontWeight: 800,
+    minFontSize: Math.max(18, Math.round(baseUnit * 0.028)),
+    maxFontSize: Math.max(24, Math.round(baseUnit * 0.044)),
+    fallbackFontSize: Math.max(20, Math.round(baseUnit * 0.034)),
+  });
+  const badgeFontSize = Math.max(12, Math.round(baseUnit * 0.017));
+  const borderColor = callout.accentHex?.trim() || accentHex;
+
+  return (
+    <div
+      style={{
+        maxWidth: cardMaxWidth,
+        backgroundColor: 'rgba(11, 15, 28, 0.94)',
+        border: `2px solid ${borderColor}`,
+        borderRadius: Math.max(14, Math.round(baseUnit * 0.022)),
+        padding: `${padY}px ${padX}px`,
+        boxShadow: '0 8px 20px rgba(0, 0, 0, 0.35)',
+        opacity,
+        transform: `translateY(${translateY.toFixed(1)}px) scale(${scaleVal.toFixed(3)})`,
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        textAlign: 'center',
+        gap: Math.max(6, Math.round(baseUnit * 0.01)),
+        fontFamily,
+      }}
+    >
+      {callout.badge && callout.badge.trim().length > 0 ? (
+        <span
+          style={{
+            fontSize: badgeFontSize,
+            fontWeight: 800,
+            letterSpacing: '0.08em',
+            textTransform: 'uppercase',
+            color: borderColor,
+          }}
+        >
+          {callout.badge.trim()}
+        </span>
+      ) : null}
+      <span
+        style={{
+          fontSize: textFontSize,
+          fontWeight: 800,
+          lineHeight: 1.2,
+          color: '#f8fafc',
+        }}
+      >
+        {callout.text}
+      </span>
+    </div>
+  );
+};
+
+export const ClipCompositor: React.FC<ClipCompositorProps> = ({
+  edl,
+  clipId,
+  useProxy = false,
+  layoutMode,
+  genreProfile,
+  accentHex = '#6366f1',
+  secondaryHex = '#06b6d4',
+  muted = false,
+  videoVolume = 1,
+  sfxVolume = 0.7,
+  captions = [],
+  showCaptions = true,
+  showHud = true,
+  fontFamily = DEFAULT_VIDEO_FONT_FAMILY,
+  emptyLabel = 'Belum ada klip EDL aktif.',
+}) => {
+  const frame = useCurrentFrame();
+  const { width, height, fps, durationInFrames } = useVideoConfig();
+
+  const clip = useMemo(() => getActiveEdlClip(edl, clipId), [edl, clipId]);
+  const timeline = useMemo(() => getEdlSegmentTimeline(clip, fps), [clip, fps]);
+  const totalFrames = useMemo(
+    () => getEdlTotalFrames(clip, fps, durationInFrames),
+    [clip, fps, durationInFrames],
+  );
+
+  const effectiveLayoutMode: VideoLayoutMode =
+    layoutMode ?? clip?.layoutMode ?? 'standard';
+  const effectiveGenre: VideoGenreProfile =
+    genreProfile ?? clip?.genreProfile ?? 'education';
+  const profile = useMemo(
+    () => getDirectorProfile(effectiveGenre),
+    [effectiveGenre],
+  );
+
+  const effectiveCaptions =
+    clip?.captions && clip.captions.length > 0 ? clip.captions : captions;
+  const hasCaptionCues = showCaptions && effectiveCaptions.length > 0;
+  const layout = useMemo(
+    () =>
+      getVideoLayoutMetrics(width, height, effectiveLayoutMode, {
+        hasCaptions: hasCaptionCues,
+        showHud,
+      }),
+    [width, height, effectiveLayoutMode, hasCaptionCues, showHud],
+  );
+  const stageStyle = useMemo(() => getSceneStageStyle(layout), [layout]);
+
+  const captionPages = useMemo(
+    () => (hasCaptionCues ? buildCaptionPages(effectiveCaptions, effectiveGenre) : []),
+    [hasCaptionCues, effectiveCaptions, effectiveGenre],
+  );
+  const activePage = hasCaptionCues
+    ? getActiveCaptionPage(captionPages, frame, fps)
+    : null;
+
+  const activeSegment = timeline.find(
+    (item) => frame >= item.fromFrame && frame < item.fromFrame + item.durationInFrames,
+  );
+  const activeSegZoom = activeSegment?.segment.reframe?.zoom ?? 1;
+
+  const camera = computeEdlCameraState(
+    clip,
+    frame,
+    fps,
+    totalFrames,
+    layout.baseUnit,
+    activeSegZoom,
+  );
+
+  if (!clip || timeline.length === 0) {
+    return (
+      <AbsoluteFill
+        style={{
+          ...stageStyle,
+          backgroundColor: '#070a14',
+          fontFamily,
+        }}
+      >
+        <div
+          style={{
+            padding: `${Math.round(layout.baseUnit * 0.028)}px ${Math.round(layout.baseUnit * 0.04)}px`,
+            borderRadius: Math.round(layout.baseUnit * 0.024),
+            backgroundColor: 'rgba(15, 23, 42, 0.92)',
+            border: `1.5px solid ${accentHex}`,
+            color: '#e2e8f0',
+            fontSize: Math.max(18, Math.round(layout.baseUnit * 0.03)),
+            fontWeight: 700,
+            textAlign: 'center',
+          }}
+        >
+          {emptyLabel}
+        </div>
+      </AbsoluteFill>
+    );
+  }
+
+  const safeMasterVol = Math.max(0, Math.min(1, videoVolume));
+  const safeSfxVol = Math.max(0, Math.min(1, sfxVolume * profile.sfxVolumeScale));
+  const currentMs = (Math.max(0, frame) / Math.max(1, fps)) * 1000;
+  const sfxEvents = clip.sfxEvents ?? [];
+  const callouts = clip.callouts ?? [];
+  const annotations = clip.annotations ?? [];
+  const stickers = clip.stickers ?? [];
+  const zoomEvents = clip.zoomEvents ?? [];
+  const showLetterbox = Boolean(clip.genreEffects?.letterbox) && !layout.isPortrait;
+  const showZoomFlash =
+    Boolean(clip.genreEffects?.flashOnZoom) &&
+    zoomEvents.some((ev) => {
+      if (!ev) return false;
+      const startF = Math.max(0, Math.round(ev.fromSec * fps));
+      const diff = frame - startF;
+      return diff === 0 || diff === 1;
+    });
+
+  return (
+    <AbsoluteFill style={{ backgroundColor: '#05070d', overflow: 'hidden' }}>
+      <AbsoluteFill
+        style={{
+          transform: buildCameraTransform(camera),
+          transformOrigin: 'center center',
+        }}
+      >
+        {timeline.map((item) => {
+          const seg = item.segment;
+          const mediaPath =
+            useProxy && seg.proxyPath && seg.proxyPath.trim().length > 0
+              ? seg.proxyPath
+              : seg.sourcePath;
+          const localTimeSec =
+            Math.max(0, (frame - item.fromFrame) / Math.max(1, fps)) * item.playbackRate +
+            Math.max(0, seg.trimBeforeSec || 0);
+          const { focusX, focusY } = resolveEdlReframeFocus(seg.reframe, localTimeSec);
+          const segVol =
+            muted || seg.muted
+              ? 0
+              : Math.max(0, Math.min(1, (seg.volume ?? 1) * safeMasterVol));
+          return (
+            <Sequence
+              key={seg.id || `seg-${item.index}`}
+              from={item.fromFrame}
+              durationInFrames={item.durationInFrames}
+            >
+              <OffthreadVideo
+                src={resolveEdlMediaSrc(mediaPath)}
+                trimBefore={item.trimBeforeFrames}
+                durationInFrames={item.durationInFrames}
+                playbackRate={item.playbackRate}
+                volume={segVol}
+                muted={segVol <= 0}
+                style={{
+                  width: '100%',
+                  height: '100%',
+                  objectFit: seg.reframe?.objectFit ?? 'cover',
+                  objectPosition: `${(focusX * 100).toFixed(1)}% ${(focusY * 100).toFixed(1)}%`,
+                }}
+              />
+            </Sequence>
+          );
+        })}
+      </AbsoluteFill>
+
+      <AbsoluteFill
+        style={{
+          background: 'linear-gradient(to bottom, rgba(5, 7, 13, 0.14), rgba(5, 7, 13, 0.62))',
+          pointerEvents: 'none',
+        }}
+      />
+
+      {showLetterbox ? (
+        <>
+          <div
+            style={{
+              position: 'absolute',
+              top: 0,
+              left: 0,
+              right: 0,
+              height: '8%',
+              backgroundColor: '#000000',
+              pointerEvents: 'none',
+            }}
+          />
+          <div
+            style={{
+              position: 'absolute',
+              bottom: 0,
+              left: 0,
+              right: 0,
+              height: '8%',
+              backgroundColor: '#000000',
+              pointerEvents: 'none',
+            }}
+          />
+        </>
+      ) : null}
+
+      {showZoomFlash ? (
+        <AbsoluteFill
+          style={{
+            backgroundColor: 'rgba(255, 255, 255, 0.34)',
+            pointerEvents: 'none',
+          }}
+        />
+      ) : null}
+
+      {annotations.map((annotation, idx) => {
+        const fromF = Math.max(0, Math.round(annotation.fromSec * fps));
+        const durF = Math.max(4, Math.round(annotation.durationSec * fps));
+        return (
+          <Sequence
+            key={annotation.id || `ann-${idx}`}
+            from={fromF}
+            durationInFrames={durF}
+          >
+            <AbsoluteFill style={{ pointerEvents: 'none' }}>
+              <RoughAnnotationOverlay
+                annotation={annotation}
+                index={idx}
+                durationInFrames={durF}
+                canvasWidth={width}
+                canvasHeight={height}
+                baseUnit={layout.baseUnit}
+                accentHex={accentHex}
+                fontFamily={fontFamily}
+              />
+            </AbsoluteFill>
+          </Sequence>
+        );
+      })}
+
+      {stickers.map((sticker, idx) => {
+        const fromF = Math.max(0, Math.round(sticker.fromSec * fps));
+        const durF = Math.max(4, Math.round(sticker.durationSec * fps));
+        return (
+          <Sequence
+            key={sticker.id || `sticker-${idx}`}
+            from={fromF}
+            durationInFrames={durF}
+          >
+            <AbsoluteFill style={{ pointerEvents: 'none' }}>
+              <LottieOrPresetStickerOverlay
+                sticker={sticker}
+                durationInFrames={durF}
+                canvasWidth={width}
+                canvasHeight={height}
+                baseUnit={layout.baseUnit}
+                accentHex={accentHex}
+                secondaryHex={secondaryHex}
+                fontFamily={fontFamily}
+                damping={profile.springConfig.damping}
+                stiffness={profile.springConfig.stiffness}
+                mass={profile.springConfig.mass}
+              />
+            </AbsoluteFill>
+          </Sequence>
+        );
+      })}
+
+      {callouts.map((callout, idx) => {
+        const fromF = Math.max(0, Math.round(callout.fromSec * fps));
+        const durF = Math.max(4, Math.round(callout.durationSec * fps));
+        const justify =
+          callout.position === 'top'
+            ? 'flex-start'
+            : callout.position === 'bottom'
+              ? 'flex-end'
+              : 'center';
+        return (
+          <Sequence
+            key={callout.id || `callout-${idx}`}
+            from={fromF}
+            durationInFrames={durF}
+          >
+            <AbsoluteFill
+              style={{
+                ...stageStyle,
+                justifyContent: justify,
+                pointerEvents: 'none',
+              }}
+            >
+              <CalloutCard
+                callout={callout}
+                durationInFrames={durF}
+                accentHex={accentHex}
+                maxWidth={layout.contentMaxWidth}
+                baseUnit={layout.baseUnit}
+                fontFamily={fontFamily}
+                damping={profile.springConfig.damping}
+                stiffness={profile.springConfig.stiffness}
+                mass={profile.springConfig.mass}
+              />
+            </AbsoluteFill>
+          </Sequence>
+        );
+      })}
+
+      {activePage ? (
+        <div
+          style={{
+            position: 'absolute',
+            left: layout.paddingLeft,
+            right: layout.paddingRight,
+            bottom: layout.captionBottom,
+            display: 'flex',
+            justifyContent: 'center',
+            pointerEvents: 'none',
+            fontFamily,
+          }}
+        >
+          <div
+            style={{
+              maxWidth: layout.contentMaxWidth,
+              backgroundColor: profile.captionBg,
+              borderRadius: layout.captionRadius,
+              padding: profile.captionStroke
+                ? `${Math.round(layout.captionPaddingY * 0.5)}px ${Math.round(layout.captionPaddingX * 0.5)}px`
+                : `${layout.captionPaddingY}px ${layout.captionPaddingX}px`,
+              border: profile.captionStroke
+                ? 'none'
+                : '1.5px solid rgba(255, 255, 255, 0.16)',
+              display: 'flex',
+              flexWrap: 'wrap',
+              justifyContent: 'center',
+              alignItems: 'center',
+              gap: layout.captionGap,
+              textAlign: 'center',
+            }}
+          >
+            {activePage.tokens.map((tok, tIdx) => {
+              const isActive = currentMs >= tok.fromMs && currentMs <= tok.toMs;
+              const rawText = tok.text.trim();
+              if (!rawText) return null;
+              const displayText = profile.captionUppercase
+                ? rawText.toUpperCase()
+                : rawText;
+              const fontSize = Math.round(
+                layout.captionFontSize * (isActive ? profile.captionActiveScale : 1),
+              );
+              return (
+                <span
+                  key={`${activePage.startMs}-${tIdx}`}
+                  style={{
+                    fontSize,
+                    fontWeight: profile.captionFontWeight,
+                    letterSpacing: profile.captionLetterSpacing,
+                    lineHeight: 1.15,
+                    color: isActive ? secondaryHex : '#ffffff',
+                    textShadow: profile.captionStroke
+                      ? '2px 2px 0 #000000, -2px -2px 0 #000000, 2px -2px 0 #000000, -2px 2px 0 #000000'
+                      : 'none',
+                  }}
+                >
+                  {displayText}
+                </span>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
+
+      {!muted && safeSfxVol > 0
+        ? sfxEvents.map((ev, idx) => {
+            if (!ev.src || !ev.src.trim()) return null;
+            const fromF = Math.max(0, Math.round(ev.fromSec * fps));
+            const durF = Math.max(
+              4,
+              Math.round((ev.durationSec ?? 1.2) * fps),
+            );
+            const evBaseVol = Math.max(
+              0,
+              Math.min(1, (ev.volume ?? 0.85) * safeSfxVol),
+            );
+            return (
+              <Sequence
+                key={ev.id || `sfx-${idx}`}
+                from={fromF}
+                durationInFrames={durF}
+              >
+                <Audio
+                  src={resolveEdlMediaSrc(ev.src)}
+                  volume={(f) => {
+                    const fadeIn = interpolate(f, [0, 1], [0.2, 1], {
+                      extrapolateLeft: 'clamp',
+                      extrapolateRight: 'clamp',
+                    });
+                    const fadeOut = interpolate(
+                      f,
+                      [Math.max(1, durF - 3), durF],
+                      [1, 0],
+                      { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' },
+                    );
+                    return evBaseVol * fadeIn * fadeOut;
+                  }}
+                />
+              </Sequence>
+            );
+          })
+        : null}
+    </AbsoluteFill>
+  );
+};

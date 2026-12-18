@@ -29,6 +29,8 @@ import com.adamstudio.workspace.harness.prompt.AgentSkillDomain
 import com.adamstudio.workspace.harness.prompt.AgentSkillRouter
 import com.adamstudio.workspace.harness.prompt.GeminiSystemPrompts
 import com.adamstudio.workspace.harness.prompt.buildPreFlightCodeHints
+import com.adamstudio.workspace.harness.prompt.buildRawVideoAttachmentsHint
+import com.adamstudio.workspace.harness.prompt.collectMediaAttachments
 import com.adamstudio.workspace.harness.prompt.collectTextAttachmentsMap
 import com.adamstudio.workspace.harness.prompt.resolveEmergentToolExposure
 import com.adamstudio.workspace.harness.singleturn.runDemoSseStream
@@ -98,6 +100,7 @@ internal object HarnessOrchestrator {
         var currentWorkspace = workspaceInitial ?: if (isEmergent) WorkspaceEngine.createEmptyWorkspace() else null
         val hasGitHubTools = githubProject != null && githubProject.agenticToolsEnabled
         val attachmentFiles = collectTextAttachmentsMap(messages)
+        val mediaAttachments = collectMediaAttachments(messages)
         val hasLargeAttachment = attachmentFiles.values.any { text ->
             text.length > 3500 || text.count { it == '\n' } > 80
         }
@@ -250,6 +253,7 @@ internal object HarnessOrchestrator {
             includeUiPrompts = includeUiPrompts,
             isPureQuestionOnlyTurn = isPureQuestionOnlyTurn,
         )
+        val rawVideoHint = if (isReanimate) buildRawVideoAttachmentsHint(mediaAttachments) else ""
         val sysPrompt = (
             primaryModeSkills + listOfNotNull(
                 skillRouting.systemSection.ifBlank { null },
@@ -257,6 +261,7 @@ internal object HarnessOrchestrator {
                 activePlanHint.ifBlank { null },
                 codeIntelHint.ifBlank { null },
                 daytonaHint.ifBlank { null },
+                rawVideoHint.ifBlank { null },
                 emergentGithubCloneHint.ifBlank { null },
                 preTurnVmFailureHint.ifBlank { null },
                 sessionSystemInstruction?.takeIf { it.isNotBlank() } ?: settings.systemInstruction.takeIf { it.isNotBlank() },
@@ -568,6 +573,7 @@ internal object HarnessOrchestrator {
                 state = execState,
                 githubProject = githubProject,
                 attachmentFiles = attachmentFiles,
+                mediaAttachments = mediaAttachments,
                 settings = settings,
                 builderMode = builderMode,
                 isEmergent = isEmergent,

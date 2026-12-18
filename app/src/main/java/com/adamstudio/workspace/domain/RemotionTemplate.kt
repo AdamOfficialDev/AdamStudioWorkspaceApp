@@ -33,6 +33,13 @@ internal fun remotionTemplateFilesMap(
         .put("@remotion/paths", REMOTION_VERSION)
         .put("@remotion/noise", REMOTION_VERSION)
         .put("@remotion/light-leaks", REMOTION_VERSION)
+        .put("@remotion/captions", REMOTION_VERSION)
+        .put("@remotion/layout-utils", REMOTION_VERSION)
+        .put("@remotion/animation-utils", REMOTION_VERSION)
+        .put("@remotion/sfx", REMOTION_VERSION)
+        .put("@remotion/lottie", REMOTION_VERSION)
+        .put("lottie-web", "^5.12.2")
+        .put("roughjs", "^4.6.6")
         .put("lucide-react", "^0.475.0")
         .put("clsx", "^2.1.1")
         .put("tailwind-merge", "^3.0.1")
@@ -198,6 +205,10 @@ input[type='range'].studio-range::-moz-range-thumb {
         mapOf("ESCAPED_TITLE" to escapedTitle),
     )
     out["src/remotion/layout.ts"] = TemplateResourceLoader.load("remotion/src/remotion/layout.ts.tpl")
+    out["src/remotion/director.ts"] = TemplateResourceLoader.load("remotion/src/remotion/director.ts.tpl")
+    out["src/remotion/edl.ts"] = TemplateResourceLoader.load("remotion/src/remotion/edl.ts.tpl")
+    out["src/remotion/GenreOverlays.tsx"] = TemplateResourceLoader.load("remotion/src/remotion/GenreOverlays.tsx.tpl")
+    out["src/remotion/ClipCompositor.tsx"] = TemplateResourceLoader.load("remotion/src/remotion/ClipCompositor.tsx.tpl")
     out["src/remotion/scenes/HookScene.tsx"] = TemplateResourceLoader.load("remotion/src/remotion/scenes/HookScene.tsx.tpl")
     out["src/remotion/scenes/ShowcaseScene.tsx"] = TemplateResourceLoader.load("remotion/src/remotion/scenes/ShowcaseScene.tsx.tpl")
     out["src/remotion/scenes/CtaScene.tsx"] = TemplateResourceLoader.load("remotion/src/remotion/scenes/CtaScene.tsx.tpl")
@@ -205,6 +216,7 @@ input[type='range'].studio-range::-moz-range-thumb {
     out["src/remotion/Root.tsx"] = """import React from 'react';
 import { Composition, type CalculateMetadataFunction } from 'remotion';
 import { MainVideo } from './MainVideo';
+import { DEFAULT_EDL, getActiveEdlClip, getEdlFps, getEdlTotalFrames } from './edl';
 import {
   ASPECT_DIMENSIONS,
   DEFAULT_VIDEO_PROPS,
@@ -214,9 +226,12 @@ import {
 
 const calculateMetadata: CalculateMetadataFunction<MainVideoProps> = ({ props }) => {
   const dims = ASPECT_DIMENSIONS[props.aspect] ?? ASPECT_DIMENSIONS['9:16'];
+  const edlFps = getEdlFps(DEFAULT_EDL);
+  const activeClip = getActiveEdlClip(DEFAULT_EDL, props.activeClipId);
+  const hasClip = Boolean(activeClip && activeClip.segments.length > 0);
   return {
-    durationInFrames: TOTAL_VIDEO_FRAMES,
-    fps: 30,
+    durationInFrames: hasClip ? getEdlTotalFrames(activeClip, edlFps, TOTAL_VIDEO_FRAMES) : TOTAL_VIDEO_FRAMES,
+    fps: hasClip ? edlFps : 30,
     width: dims.width,
     height: dims.height,
   };
@@ -242,6 +257,9 @@ import { RemotionRoot } from './Root';
 
 registerRoot(RemotionRoot);
 """
+    out["src/components/ClipSelectorPanel.tsx"] = TemplateResourceLoader.load(
+        "remotion/src/components/ClipSelectorPanel.tsx.tpl",
+    )
     out["src/App.tsx"] = TemplateResourceLoader.load("remotion/src/App.tsx.tpl")
     out["src/main.tsx"] = """import React from 'react';
 import ReactDOM from 'react-dom/client';

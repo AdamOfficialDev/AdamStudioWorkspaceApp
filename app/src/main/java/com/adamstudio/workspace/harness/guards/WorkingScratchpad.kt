@@ -333,6 +333,27 @@ internal class AgentWorkingScratchpad {
                     result.json.optString("error").ifBlank { sum }.take(220)
                 }
             }
+            "sandbox_video_clipper" -> {
+                val act = args.optString("action", result.json.optString("action")).trim().lowercase()
+                if (result.ok) {
+                    when (act) {
+                        "upload_attachment" -> {
+                            val rp = result.json.optString("remotePath").trim()
+                            if (rp.isNotBlank()) inspectedFiles[rp] = "raw-video"
+                        }
+                        "cut_clip" -> {
+                            val outPath = WorkspaceEngine.normalizeWorkspacePath(result.json.optString("outputRelPath"))
+                            if (outPath.isNotBlank()) touchedFiles[outPath] = "video-clip"
+                            val proxyPath = WorkspaceEngine.normalizeWorkspacePath(result.json.optString("proxyRelPath"))
+                            if (proxyPath.isNotBlank()) touchedFiles[proxyPath] = "video-proxy"
+                        }
+                        "transcribe" -> {
+                            val capPath = WorkspaceEngine.normalizeWorkspacePath(result.json.optString("captionsPath"))
+                            if (capPath.isNotBlank()) touchedFiles[capPath] = "whisper-captions"
+                        }
+                    }
+                }
+            }
         }
     }
 

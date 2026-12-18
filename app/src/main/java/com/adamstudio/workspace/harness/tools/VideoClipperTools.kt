@@ -1,0 +1,751 @@
+package com.adamstudio.workspace.harness.tools
+
+import com.adamstudio.workspace.data.local.StudioRepository
+import com.adamstudio.workspace.data.model.VirtualWorkspace
+import com.adamstudio.workspace.data.remote.ALLOWED_WHISPER_MODELS
+import com.adamstudio.workspace.data.remote.ClipSegmentSpec
+import com.adamstudio.workspace.data.remote.DAYTONA_RAW_MEDIA_DIR_NAME
+import com.adamstudio.workspace.data.remote.DAYTONA_RAW_MEDIA_MAX_BYTES
+import com.adamstudio.workspace.data.remote.checkRemoteFileSize
+import com.adamstudio.workspace.data.remote.computeNonSilentSegments
+import com.adamstudio.workspace.data.remote.cutAndNormalizeClipInSandbox
+import com.adamstudio.workspace.data.remote.detectScenesInSandbox
+import com.adamstudio.workspace.data.remote.hasRemotionProjectManifest
+import com.adamstudio.workspace.data.remote.inferMediaExtensionFromMime
+import com.adamstudio.workspace.data.remote.listVmMediaInSandbox
+import com.adamstudio.workspace.data.remote.probeVideoInSandbox
+import com.adamstudio.workspace.data.remote.resolveSandboxHomeDir
+import com.adamstudio.workspace.data.remote.sanitizeClipOutputName
+import com.adamstudio.workspace.data.remote.sanitizeRawMediaFileName
+import com.adamstudio.workspace.data.remote.trackFacesInSandbox
+import com.adamstudio.workspace.data.remote.transcribeVideoWithWhisperInSandbox
+import com.adamstudio.workspace.data.remote.uploadBytesStreaming
+import com.adamstudio.workspace.data.remote.uploadFileStreaming
+import com.adamstudio.workspace.domain.RemotionAudioGenerator
+import com.adamstudio.workspace.domain.RemotionCaptionCue
+import com.adamstudio.workspace.domain.StudioFormatUtils
+import com.adamstudio.workspace.domain.WorkspaceEngine
+import com.adamstudio.workspace.harness.automation.syncWorkspaceWriteThroughToVm
+import com.adamstudio.workspace.harness.core.AgentToolResult
+import com.adamstudio.workspace.harness.core.HarnessCapabilities
+import com.adamstudio.workspace.harness.core.HarnessTool
+import com.adamstudio.workspace.harness.core.HarnessToolContext
+import com.adamstudio.workspace.harness.core.isLockedReanimateShellPath
+import com.adamstudio.workspace.harness.core.toolDecl
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.Base64
+import java.util.Locale
+import kotlin.math.ceil
+import kotlin.math.max
+import kotlin.math.roundToLong
+
+private const val MAX_RETURNED_WHISPER_WORDS = 1500
+
+internal object SandboxVideoClipperTool : HarnessTool {
+    override val name: String = "sandbox_video_clipper"
+
+    override fun isExposed(caps: HarnessCapabilities): Boolean {
+        if (!caps.isEmergent || !caps.daytonaActive) return false
+        val ws = caps.workspace
+        return caps.isReanimate || (ws != null && hasRemotionProjectManifest(ws.files, ws.vmFileTree))
+    }
+
+    override fun isCacheableReadOnly(toolName: String, args: JSONObject): Boolean {
+        val act = args.optString("action", "").trim().lowercase(Locale.US)
+        return act == "list_attachments" || act == "list_vm_media"
+    }
+
+    override fun isReadOnly(toolName: String, args: JSONObject): Boolean {
+        val act = args.optString("action", "").trim().lowercase(Locale.US)
+        return act == "list_attachments" ||
+            act == "list_vm_media" ||
+            act == "probe" ||
+            act == "detect_scenes" ||
+            act == "track_faces"
+    }
+
+    override fun isParallelizable(toolName: String, args: JSONObject): Boolean {
+        val act = args.optString("action", "").trim().lowercase(Locale.US)
+        return act == "list_attachments" || act == "list_vm_media"
+    }
+
+    override fun isMutating(toolName: String, args: JSONObject): Boolean {
+        val act = args.optString("action", "").trim().lowercase(Locale.US)
+        return act == "upload_attachment" ||
+            act == "cut_clip" ||
+            (act == "transcribe" && args.optBoolean("writeCaptionsTs", false))
+    }
+
+    override fun requiresFreshVmBeforeExecution(toolName: String, args: JSONObject): Boolean = false
+
+    override fun summarizeArgs(toolName: String, args: JSONObject): String {
+        val act = args.optString("action", "list_attachments").trim().lowercase(Locale.US)
+        return when (act) {
+            "upload_attachment" -> "upload ${args.optString("attachmentId").ifBlank { "video" }}"
+            "probe" -> "probe ${args.optString("remotePath").substringAfterLast('/')}"
+            "detect_scenes" -> "scenes ${args.optString("remotePath").substringAfterLast('/')}"
+            "track_faces" -> "faces ${args.optString("remotePath").substringAfterLast('/')}"
+            "transcribe" -> "transcribe (${args.optString("model", "base")})"
+            "cut_clip" -> "cut ${args.optString("outputName", "clip_01.mp4")}"
+            else -> act
+        }
+    }
+
+    override fun declaration(caps: HarnessCapabilities): JSONObject = toolDecl(
+        "sandbox_video_clipper",
+        "Bridge video mentah (streaming multipart upload hingga 200 MB ke \$HOME/.adam-media di Daytona VM) & mesin clipper FFmpeg + faster-whisper + PySceneDetect + MediaPipe (probe metadata/silence, deteksi potongan adegan, face-track auto-reframe ter-smoothing, transkrip per-kata, potong & normalisasi CFR 30fps / -14 LUFS ke public/clips/<out>.mp4).",
+        """{"type":"OBJECT","properties":{"action":{"type":"STRING","enum":["list_attachments","upload_attachment","list_vm_media","probe","detect_scenes","track_faces","transcribe","cut_clip"],"description":"Aksi clipper yang dijalankan."},"attachmentId":{"type":"STRING","description":"Untuk upload_attachment: ID lampiran video dari pesan user (otomatis jika hanya ada 1 video)."},"remotePath":{"type":"STRING","description":"Untuk probe/detect_scenes/track_faces/transcribe/cut_clip: path absolut di ${'$'}HOME/.adam-media/... atau relatif .adam-media/... / public/clips/..."},"genreProfile":{"type":"STRING","enum":["education","meme","podcast","cinematic"],"description":"Opsional untuk probe/cut_clip: menentukan ambang silence default (meme=0.20s, podcast=0.35s, education=0.45s, cinematic=0.90s)."},"noiseDb":{"type":"NUMBER","description":"Untuk probe: ambang kebisingan silencedetect dB (default -32)."},"minSilenceSec":{"type":"NUMBER","description":"Untuk probe: durasi hening minimal detik (override genreProfile)."},"paddingSec":{"type":"NUMBER","description":"Padding lembut di sekitar potongan hening (default 0.08 detik)."},"threshold":{"type":"NUMBER","description":"Untuk detect_scenes: ambang ContentDetector PySceneDetect 5-90 (default 27)."},"minSceneLenSec":{"type":"NUMBER","description":"Untuk detect_scenes: durasi adegan minimal detik (default 0.6)."},"sampleFps":{"type":"NUMBER","description":"Untuk track_faces: laju sampling MediaPipe 1-10 fps (default 3.0)."},"minConfidence":{"type":"NUMBER","description":"Untuk track_faces: ambang kepercayaan wajah 0.15-0.95 (default 0.5)."},"emaAlpha":{"type":"NUMBER","description":"Untuk track_faces: faktor EMA smoothing 0.05-1.0 (default 0.24)."},"deadzoneX":{"type":"NUMBER","description":"Untuk track_faces: deadzone horizontal 0-0.25 agar kamera tidak goyang (default 0.045)."},"deadzoneY":{"type":"NUMBER","description":"Untuk track_faces: deadzone vertikal 0-0.25 (default 0.06)."},"sceneCutTimesSec":{"type":"ARRAY","items":{"type":"NUMBER"},"description":"Untuk track_faces: daftar detik potongan adegan (dari detect_scenes) agar perpindahan kamera snap tajam antar pembicara."},"model":{"type":"STRING","enum":["tiny","base","small"],"description":"Untuk transcribe: model faster-whisper CPU int8 (default 'base')."},"language":{"type":"STRING","description":"Opsional kode bahasa ISO (mis. 'id', 'en'). Kosongkan untuk deteksi otomatis."},"startSec":{"type":"NUMBER","description":"Awal rentang detik (detect_scenes/track_faces/transcribe/cut_clip)."},"endSec":{"type":"NUMBER","description":"Akhir rentang detik (detect_scenes/track_faces/transcribe/cut_clip)."},"writeCaptionsTs":{"type":"BOOLEAN","description":"Untuk transcribe: tulis hasil timestamp ke src/remotion/captions.ts (audioPath='')."},"shiftByStartSec":{"type":"BOOLEAN","description":"Untuk transcribe: geser timestamp mundur sebesar startSec agar mulai dari 0."},"targetCaptionsPath":{"type":"STRING","description":"Opsional path tujuan captions TS di bawah src/remotion/ (default 'src/remotion/captions.ts')."},"outputName":{"type":"STRING","description":"Untuk cut_clip: nama file output di public/clips/ (mis. 'clip_01.mp4')."},"segments":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"startSec":{"type":"NUMBER"},"endSec":{"type":"NUMBER"}},"required":["startSec","endSec"]},"description":"Untuk cut_clip: daftar segmen [startSec, endSec] yang digabung (jump-cut)."},"trimSilences":{"type":"BOOLEAN","description":"Untuk cut_clip dengan startSec/endSec: otomatis buang jeda hening sebelum memotong."},"fps":{"type":"INTEGER","description":"Target frame rate CFR output (default 30)."},"normalizeLoudness":{"type":"BOOLEAN","description":"Normalisasi audio ke targetLufs via loudnorm (default true)."},"targetLufs":{"type":"NUMBER","description":"Target loudness LUFS (default -14)."},"makeProxy":{"type":"BOOLEAN","description":"Buat proxy preview ringan 480px di public/clips/<out>_proxy.mp4 (default false)."},"maxWidth":{"type":"INTEGER","description":"Opsional batas lebar maksimum output video (320-3840)."}},"required":["action"]}""",
+    )
+
+    override suspend fun execute(
+        toolName: String,
+        args: JSONObject,
+        ctx: HarnessToolContext,
+    ): AgentToolResult {
+        val action = args.optString("action", "").trim().lowercase(Locale.US)
+        if (action == "list_attachments") {
+            return handleListAttachments(ctx)
+        }
+        val settings = ctx.settings
+        if (settings.daytonaApiKey.isBlank()) {
+            return AgentToolResult(false, JSONObject().put("ok", false).put("error", "DAYTONA_API_KEY belum diisi."))
+        }
+        return when (action) {
+            "upload_attachment" -> handleUploadAttachment(args, ctx)
+            "list_vm_media" -> handleListVmMedia(ctx)
+            "probe" -> handleProbe(args, ctx)
+            "detect_scenes" -> handleDetectScenes(args, ctx)
+            "track_faces" -> handleTrackFaces(args, ctx)
+            "transcribe" -> handleTranscribe(args, ctx)
+            "cut_clip" -> handleCutClip(args, ctx)
+            else -> AgentToolResult(
+                false,
+                JSONObject().put("ok", false).put("error", "Action sandbox_video_clipper tidak dikenal: $action"),
+            )
+        }
+    }
+
+    private fun handleListAttachments(ctx: HarnessToolContext): AgentToolResult {
+        val arr = JSONArray()
+        for (att in ctx.mediaAttachments) {
+            val diskFile = att.previewUri?.takeIf { it.startsWith("/") }?.let(::File)
+            val effectiveSize = when {
+                diskFile != null && diskFile.exists() -> diskFile.length()
+                att.size > 0L -> att.size
+                else -> 0L
+            }
+            arr.put(
+                JSONObject()
+                    .put("attachmentId", att.id)
+                    .put("name", att.name)
+                    .put("mimeType", att.mimeType)
+                    .put("sizeBytes", effectiveSize)
+                    .put("sizeLabel", if (effectiveSize > 0L) StudioFormatUtils.formatBytes(effectiveSize) else "unknown")
+                    .put("durationSec", att.durationSec ?: JSONObject.NULL)
+                    .put("hasDiskFile", diskFile != null && diskFile.exists())
+                    .put("hasInlineData", !att.data.isNullOrBlank())
+                    .put("exceedsMaxLimit", effectiveSize > DAYTONA_RAW_MEDIA_MAX_BYTES),
+            )
+        }
+        return AgentToolResult(
+            true,
+            JSONObject()
+                .put("ok", true)
+                .put("action", "list_attachments")
+                .put("count", arr.length())
+                .put("maxUploadBytes", DAYTONA_RAW_MEDIA_MAX_BYTES)
+                .put("attachments", arr)
+                .put("summary", "${arr.length()} video mentah tersedia"),
+        )
+    }
+
+    private suspend fun ensureSandbox(ctx: HarnessToolContext): Result<Pair<VirtualWorkspace, String>> {
+        val ws = ctx.workspace ?: WorkspaceEngine.createEmptyWorkspace()
+        val settings = ctx.settings
+        val ensured = ctx.runtime.daytonaClient.ensureSandbox(
+            sandboxId = ws.daytonaSandboxId,
+            projectId = ws.projectId.orEmpty(),
+            apiKey = settings.daytonaApiKey,
+            apiUrl = settings.daytonaApiUrl,
+        )
+        return ensured.map { id ->
+            val updated = if (ws.daytonaSandboxId != id) {
+                ws.copy(daytonaSandboxId = id, vmBacked = true).also(ctx.onWorkspaceUpdate)
+            } else {
+                ws
+            }
+            updated to id
+        }
+    }
+
+    private suspend fun handleUploadAttachment(args: JSONObject, ctx: HarnessToolContext): AgentToolResult {
+        val requestedId = args.optString("attachmentId", "").trim()
+        val att = when {
+            requestedId.isNotBlank() -> ctx.mediaAttachments.firstOrNull { it.id == requestedId }
+            ctx.mediaAttachments.size == 1 -> ctx.mediaAttachments.first()
+            ctx.mediaAttachments.isEmpty() -> return err("Tidak ada lampiran video mentah di percakapan ini.")
+            else -> return err("Ada ${ctx.mediaAttachments.size} video. Sertakan parameter 'attachmentId' yang spesifik.")
+        } ?: return err("Lampiran video dengan attachmentId='$requestedId' tidak ditemukan.")
+
+        val diskFile = att.previewUri
+            ?.takeIf { it.startsWith("/") }
+            ?.let(::File)
+            ?.takeIf { it.exists() && it.isFile }
+
+        val inlineBytes: ByteArray? = if (diskFile == null) {
+            val b64 = att.data?.takeIf { it.isNotBlank() }
+                ?: runCatching { StudioRepository.readAttachmentBase64(att) }.getOrNull()
+            b64?.takeIf { it.isNotBlank() }?.let { raw ->
+                runCatching { Base64.getMimeDecoder().decode(raw.replace(Regex("\\s+"), "")) }.getOrNull()
+            }
+        } else {
+            null
+        }
+
+        if (diskFile == null && inlineBytes == null) {
+            return err("Sumber file lokal untuk attachmentId='${att.id}' (${att.name}) tidak ditemukan di perangkat.")
+        }
+        val totalBytes = diskFile?.length() ?: inlineBytes!!.size.toLong()
+        if (totalBytes <= 0L) {
+            return err("File video '${att.name}' kosong (0 byte).")
+        }
+        if (totalBytes > DAYTONA_RAW_MEDIA_MAX_BYTES) {
+            return err(
+                "Ukuran video (${StudioFormatUtils.formatBytes(totalBytes)}) melebihi batas upload 200 MB.",
+            )
+        }
+
+        val (_, sandboxId) = ensureSandbox(ctx).getOrElse { return err("Gagal menyiapkan Daytona VM: ${it.message}") }
+        val daytona = ctx.runtime.daytonaClient
+        val settings = ctx.settings
+        val home = daytona.resolveSandboxHomeDir(
+            sandboxId = sandboxId,
+            apiKey = settings.daytonaApiKey,
+            apiUrl = settings.daytonaApiUrl,
+        ).getOrElse { return err("Gagal membaca HOME sandbox: ${it.message}") }
+
+        val ext = inferMediaExtensionFromMime(att.mimeType)
+        val safeFile = sanitizeRawMediaFileName(att.name, att.id, ext)
+        val remotePath = "$home/$DAYTONA_RAW_MEDIA_DIR_NAME/$safeFile"
+        val mtime = diskFile?.lastModified() ?: 0L
+        val cacheKey = "$sandboxId|${att.id}|$totalBytes|$mtime"
+
+        val cached = daytona.uploadedRawMediaCache[cacheKey]
+        if (cached == remotePath) {
+            val remoteSize = daytona.checkRemoteFileSize(
+                sandboxId = sandboxId,
+                remotePath = remotePath,
+                apiKey = settings.daytonaApiKey,
+                apiUrl = settings.daytonaApiUrl,
+            )
+            if (remoteSize == totalBytes) {
+                return AgentToolResult(
+                    true,
+                    JSONObject()
+                        .put("ok", true)
+                        .put("action", "upload_attachment")
+                        .put("attachmentId", att.id)
+                        .put("sandboxId", sandboxId)
+                        .put("remotePath", remotePath)
+                        .put("fileName", safeFile)
+                        .put("bytesUploaded", totalBytes)
+                        .put("reusedCache", true)
+                        .put("summary", "Video sudah ada di VM (${StudioFormatUtils.formatBytes(totalBytes)})"),
+                )
+            }
+            daytona.uploadedRawMediaCache.remove(cacheKey)
+        }
+
+        ctx.onStatus("Mengunggah video mentah ke Daytona VM (${StudioFormatUtils.formatBytes(totalBytes)})…")
+        val progressCb: (Long, Long) -> Unit = { written, total ->
+            val pct = if (total > 0L) ((written * 100L) / total).coerceIn(0L, 100L) else 0L
+            ctx.onStatus("Mengunggah $safeFile ($pct%)…")
+        }
+        val uploadRes = if (diskFile != null) {
+            daytona.uploadFileStreaming(
+                sandboxId = sandboxId,
+                localFile = diskFile,
+                remotePath = remotePath,
+                mimeType = att.mimeType.ifBlank { "video/mp4" },
+                apiKey = settings.daytonaApiKey,
+                apiUrl = settings.daytonaApiUrl,
+                onProgress = progressCb,
+            )
+        } else {
+            daytona.uploadBytesStreaming(
+                sandboxId = sandboxId,
+                bytes = inlineBytes!!,
+                remotePath = remotePath,
+                mimeType = att.mimeType.ifBlank { "video/mp4" },
+                apiKey = settings.daytonaApiKey,
+                apiUrl = settings.daytonaApiUrl,
+                onProgress = progressCb,
+            )
+        }.getOrElse { return err("Upload video gagal: ${it.message}") }
+
+        daytona.uploadedRawMediaCache[cacheKey] = uploadRes.remotePath
+        return AgentToolResult(
+            true,
+            JSONObject()
+                .put("ok", true)
+                .put("action", "upload_attachment")
+                .put("attachmentId", att.id)
+                .put("sandboxId", sandboxId)
+                .put("remotePath", uploadRes.remotePath)
+                .put("fileName", safeFile)
+                .put("bytesUploaded", uploadRes.bytesUploaded)
+                .put("reusedCache", false)
+                .put("summary", "Terunggah: $safeFile (${StudioFormatUtils.formatBytes(uploadRes.bytesUploaded)})"),
+        )
+    }
+
+    private suspend fun handleListVmMedia(ctx: HarnessToolContext): AgentToolResult {
+        val (_, sandboxId) = ensureSandbox(ctx).getOrElse { return err("Gagal menyiapkan Daytona VM: ${it.message}") }
+        val settings = ctx.settings
+        val items = ctx.runtime.daytonaClient.listVmMediaInSandbox(
+            sandboxId = sandboxId,
+            apiKey = settings.daytonaApiKey,
+            apiUrl = settings.daytonaApiUrl,
+        ).getOrElse { return err("Gagal membaca daftar media VM: ${it.message}") }
+        val arr = JSONArray()
+        for (it in items) {
+            arr.put(
+                JSONObject()
+                    .put("name", it.name)
+                    .put("path", it.path)
+                    .put("sizeBytes", it.sizeBytes)
+                    .put("modifiedEpochSec", it.modifiedEpochSec)
+                    .put("scope", it.scope),
+            )
+        }
+        return AgentToolResult(
+            true,
+            JSONObject()
+                .put("ok", true)
+                .put("action", "list_vm_media")
+                .put("count", arr.length())
+                .put("items", arr)
+                .put("summary", "${arr.length()} file media di VM"),
+        )
+    }
+
+    private fun defaultSilenceForGenre(genreProfile: String): Double = when (genreProfile.trim().lowercase(Locale.US)) {
+        "meme" -> 0.20
+        "podcast" -> 0.35
+        "education" -> 0.45
+        "cinematic" -> 0.90
+        else -> 0.35
+    }
+
+    private suspend fun handleProbe(args: JSONObject, ctx: HarnessToolContext): AgentToolResult {
+        val remotePath = args.optString("remotePath", "").trim()
+        if (remotePath.isBlank()) return err("Parameter 'remotePath' wajib diisi.")
+        val noiseDb = if (args.has("noiseDb") && !args.isNull("noiseDb")) args.optDouble("noiseDb", -32.0) else -32.0
+        val genre = args.optString("genreProfile", "")
+        val minSilenceSec = if (args.has("minSilenceSec") && !args.isNull("minSilenceSec")) {
+            args.optDouble("minSilenceSec", defaultSilenceForGenre(genre))
+        } else {
+            defaultSilenceForGenre(genre)
+        }
+        val paddingSec = if (args.has("paddingSec") && !args.isNull("paddingSec")) args.optDouble("paddingSec", 0.08) else 0.08
+
+        val (_, sandboxId) = ensureSandbox(ctx).getOrElse { return err("Gagal menyiapkan Daytona VM: ${it.message}") }
+        ctx.onStatus("Menganalisis metadata & jeda hening video…")
+        val probe = ctx.runtime.daytonaClient.probeVideoInSandbox(
+            sandboxId = sandboxId,
+            remotePath = remotePath,
+            noiseDb = noiseDb,
+            minSilenceSec = minSilenceSec,
+            apiKey = ctx.settings.daytonaApiKey,
+            apiUrl = ctx.settings.daytonaApiUrl,
+        ).getOrElse { return err("Probe video gagal: ${it.message}") }
+
+        val nonSilent = computeNonSilentSegments(
+            durationSec = probe.durationSec,
+            silences = probe.silences,
+            startSec = 0.0,
+            endSec = probe.durationSec,
+            paddingSec = paddingSec,
+        )
+        val silArr = JSONArray().apply {
+            for (s in probe.silences) {
+                put(JSONObject().put("startSec", s.startSec).put("endSec", s.endSec).put("durationSec", s.durationSec))
+            }
+        }
+        val nonSilArr = JSONArray().apply {
+            for (seg in nonSilent) {
+                put(JSONObject().put("startSec", seg.startSec).put("endSec", seg.endSec))
+            }
+        }
+        return AgentToolResult(
+            true,
+            JSONObject()
+                .put("ok", true)
+                .put("action", "probe")
+                .put("remotePath", probe.remotePath)
+                .put("sizeBytes", probe.sizeBytes)
+                .put("durationSec", probe.durationSec)
+                .put("width", probe.width)
+                .put("height", probe.height)
+                .put("rotation", probe.rotation)
+                .put("videoCodec", probe.videoCodec)
+                .put("audioCodec", probe.audioCodec ?: JSONObject.NULL)
+                .put("hasAudio", probe.hasAudio)
+                .put("avgFps", probe.avgFps)
+                .put("rFps", probe.rFps)
+                .put("isVfr", probe.isVfr)
+                .put("minSilenceSecUsed", minSilenceSec)
+                .put("silences", silArr)
+                .put("silenceCount", silArr.length())
+                .put("nonSilentSegments", nonSilArr)
+                .put(
+                    "summary",
+                    "${probe.width}x${probe.height} • ${probe.durationSec}s • ${probe.avgFps}fps${if (probe.isVfr) " (VFR)" else ""} • ${probe.silences.size} jeda",
+                ),
+        )
+    }
+
+    private suspend fun handleTranscribe(args: JSONObject, ctx: HarnessToolContext): AgentToolResult {
+        val remotePath = args.optString("remotePath", "").trim()
+        if (remotePath.isBlank()) return err("Parameter 'remotePath' wajib diisi.")
+        val model = args.optString("model", "base").trim().lowercase(Locale.US).ifBlank { "base" }
+        if (model !in ALLOWED_WHISPER_MODELS) {
+            return err("Model Whisper '$model' tidak didukung. Pilih: tiny, base, atau small.")
+        }
+        val language = args.optString("language", "").trim().takeIf { it.isNotBlank() }
+        val startSec = if (args.has("startSec") && !args.isNull("startSec")) args.optDouble("startSec") else null
+        val endSec = if (args.has("endSec") && !args.isNull("endSec")) args.optDouble("endSec") else null
+        val writeCaptionsTs = args.optBoolean("writeCaptionsTs", false)
+        val shiftByStartSec = args.optBoolean("shiftByStartSec", false)
+        val fps = args.optInt("fps", 30).coerceIn(15, 60)
+        val rawCapPath = args.optString("targetCaptionsPath", "src/remotion/captions.ts")
+            .trim().replace('\\', '/').trimStart('/').ifBlank { "src/remotion/captions.ts" }
+        if (writeCaptionsTs) {
+            if (!rawCapPath.startsWith("src/remotion/") || !rawCapPath.endsWith(".ts") ||
+                rawCapPath.contains("..") || isLockedReanimateShellPath(rawCapPath)
+            ) {
+                return err("targetCaptionsPath harus berupa file .ts di dalam src/remotion/.")
+            }
+        }
+
+        val (ws, sandboxId) = ensureSandbox(ctx).getOrElse { return err("Gagal menyiapkan Daytona VM: ${it.message}") }
+        ctx.onStatus("Mentranskripsi audio dengan faster-whisper ($model)…")
+        val res = ctx.runtime.daytonaClient.transcribeVideoWithWhisperInSandbox(
+            sandboxId = sandboxId,
+            remotePath = remotePath,
+            modelName = model,
+            language = language,
+            startSec = startSec,
+            endSec = endSec,
+            apiKey = ctx.settings.daytonaApiKey,
+            apiUrl = ctx.settings.daytonaApiUrl,
+        ).getOrElse {
+            return err("Transkripsi Whisper gagal (jangan mengarang timestamp palsu): ${it.message}")
+        }
+
+        val shift = if (shiftByStartSec && startSec != null && startSec.isFinite() && startSec > 0.0) startSec else 0.0
+        var writtenCaptionsPath: String? = null
+        var syncWarn: String? = null
+        if (writeCaptionsTs) {
+            val cues = res.words.map { w ->
+                val sMs = max(0L, ((w.startSec - shift) * 1000.0).roundToLong())
+                val eMs = max(sMs + 20L, ((w.endSec - shift) * 1000.0).roundToLong())
+                RemotionCaptionCue(text = w.text, startMs = sMs, endMs = eMs)
+            }
+            val maxEndMs = cues.maxOfOrNull { it.endMs } ?: 0L
+            val durFrames = if (maxEndMs > 0L) ceil((maxEndMs / 1000.0) * fps).toInt() else 0
+            val capTs = RemotionAudioGenerator.buildCaptionsTsFile(
+                cues = cues,
+                fps = fps,
+                audioPath = "",
+                durationFrames = durFrames,
+            )
+            val updatedWs = WorkspaceEngine.upsertWorkspaceFile(ws, rawCapPath, capTs)
+            val (syncedWs, warn) = if (ctx.deferVmSync) {
+                updatedWs to null
+            } else {
+                syncWorkspaceWriteThroughToVm(
+                    runtime = ctx.runtime,
+                    ws = updatedWs,
+                    settings = ctx.settings,
+                    onStatus = ctx.onStatus,
+                )
+            }
+            ctx.onWorkspaceUpdate(syncedWs)
+            writtenCaptionsPath = rawCapPath
+            syncWarn = warn
+        }
+
+        val shownWords = res.words.take(MAX_RETURNED_WHISPER_WORDS)
+        val wordsArr = JSONArray().apply {
+            for (w in shownWords) {
+                val s = max(0.0, w.startSec - shift)
+                val e = max(s + 0.02, w.endSec - shift)
+                put(JSONObject().put("text", w.text).put("startSec", (s * 1000.0).roundToLong() / 1000.0).put("endSec", (e * 1000.0).roundToLong() / 1000.0))
+            }
+        }
+        val out = JSONObject()
+            .put("ok", true)
+            .put("action", "transcribe")
+            .put("model", res.model)
+            .put("language", res.language)
+            .put("durationSec", res.durationSec)
+            .put("text", res.text)
+            .put("captionsCount", res.words.size)
+            .put("truncatedWords", res.words.size > shownWords.size)
+            .put("words", wordsArr)
+            .put("summary", "Transkrip ${res.language.ifBlank { "auto" }}: ${res.words.size} kata (${res.model})")
+        if (writtenCaptionsPath != null) {
+            out.put("captionsPath", writtenCaptionsPath)
+        }
+        if (!syncWarn.isNullOrBlank()) {
+            out.put("syncWarning", syncWarn)
+        }
+        return AgentToolResult(true, out)
+    }
+
+    private suspend fun handleCutClip(args: JSONObject, ctx: HarnessToolContext): AgentToolResult {
+        val remotePath = args.optString("remotePath", "").trim()
+        if (remotePath.isBlank()) return err("Parameter 'remotePath' wajib diisi.")
+        val outputName = sanitizeClipOutputName(args.optString("outputName"), "clip_01")
+        val outputRelPath = "public/clips/$outputName"
+        val makeProxy = args.optBoolean("makeProxy", false)
+        val proxyRelPath = if (makeProxy) "public/clips/${outputName.removeSuffix(".mp4")}_proxy.mp4" else null
+        val fps = args.optInt("fps", 30).coerceIn(15, 60)
+        val normalizeLoudness = args.optBoolean("normalizeLoudness", true)
+        val targetLufs = if (args.has("targetLufs") && !args.isNull("targetLufs")) args.optDouble("targetLufs", -14.0) else -14.0
+        val maxWidth = if (args.has("maxWidth") && !args.isNull("maxWidth")) args.optInt("maxWidth", 0).takeIf { it > 0 } else null
+
+        val (ws, sandboxId) = ensureSandbox(ctx).getOrElse { return err("Gagal menyiapkan Daytona VM: ${it.message}") }
+        val daytona = ctx.runtime.daytonaClient
+        val settings = ctx.settings
+
+        val explicitSegsArr = args.optJSONArray("segments")
+        val segments: List<ClipSegmentSpec> = if (explicitSegsArr != null && explicitSegsArr.length() > 0) {
+            buildList(explicitSegsArr.length()) {
+                for (i in 0 until explicitSegsArr.length()) {
+                    val obj = explicitSegsArr.optJSONObject(i) ?: continue
+                    val s = obj.optDouble("startSec", Double.NaN)
+                    val e = obj.optDouble("endSec", Double.NaN)
+                    if (s.isFinite() && e.isFinite() && e > s) {
+                        add(ClipSegmentSpec(max(0.0, s), e))
+                    }
+                }
+            }
+        } else if (args.has("startSec") && args.has("endSec")) {
+            val s = args.optDouble("startSec", Double.NaN)
+            val e = args.optDouble("endSec", Double.NaN)
+            if (!s.isFinite() || !e.isFinite() || e <= s) {
+                return err("startSec dan endSec harus angka valid dengan endSec > startSec.")
+            }
+            if (args.optBoolean("trimSilences", false)) {
+                val genre = args.optString("genreProfile", "")
+                val minSil = if (args.has("minSilenceSec") && !args.isNull("minSilenceSec")) {
+                    args.optDouble("minSilenceSec", defaultSilenceForGenre(genre))
+                } else {
+                    defaultSilenceForGenre(genre)
+                }
+                val noiseDb = if (args.has("noiseDb") && !args.isNull("noiseDb")) args.optDouble("noiseDb", -32.0) else -32.0
+                val pad = if (args.has("paddingSec") && !args.isNull("paddingSec")) args.optDouble("paddingSec", 0.08) else 0.08
+                ctx.onStatus("Mendeteksi jeda hening sebelum memotong klip…")
+                val probe = daytona.probeVideoInSandbox(
+                    sandboxId = sandboxId,
+                    remotePath = remotePath,
+                    noiseDb = noiseDb,
+                    minSilenceSec = minSil,
+                    apiKey = settings.daytonaApiKey,
+                    apiUrl = settings.daytonaApiUrl,
+                ).getOrElse { return err("Probe silence sebelum cut_clip gagal: ${it.message}") }
+                computeNonSilentSegments(probe.durationSec, probe.silences, max(0.0, s), e, pad)
+            } else {
+                listOf(ClipSegmentSpec(max(0.0, s), e))
+            }
+        } else {
+            return err("Berikan 'segments' atau pasangan 'startSec' dan 'endSec'.")
+        }
+
+        if (segments.isEmpty()) {
+            return err("Tidak ada segmen valid untuk dipotong.")
+        }
+
+        ctx.onStatus("Memotong & menormalisasi $outputName (CFR ${fps}fps)…")
+        val cut = daytona.cutAndNormalizeClipInSandbox(
+            sandboxId = sandboxId,
+            remotePath = remotePath,
+            outputRelPath = outputRelPath,
+            segments = segments,
+            fps = fps,
+            normalizeLoudness = normalizeLoudness,
+            targetLufs = targetLufs,
+            makeProxy = makeProxy,
+            proxyRelPath = proxyRelPath,
+            maxWidth = maxWidth,
+            apiKey = settings.daytonaApiKey,
+            apiUrl = settings.daytonaApiUrl,
+        ).getOrElse { return err("Potong klip gagal: ${it.message}") }
+
+        val nextTree = (ws.vmFileTree + listOfNotNull(cut.outputRelPath, cut.proxyRelPath)).distinct().sorted()
+        ctx.onWorkspaceUpdate(ws.copy(daytonaSandboxId = sandboxId, vmBacked = true, vmFileTree = nextTree))
+
+        val out = JSONObject()
+            .put("ok", true)
+            .put("action", "cut_clip")
+            .put("outputRelPath", cut.outputRelPath)
+            .put("staticFileArg", cut.outputRelPath.removePrefix("public/"))
+            .put("outputSizeBytes", cut.outputSizeBytes)
+            .put("durationSec", cut.durationSec)
+            .put("width", cut.width)
+            .put("height", cut.height)
+            .put("fps", cut.fps)
+            .put("hasAudio", cut.hasAudio)
+            .put("segmentCount", segments.size)
+            .put(
+                "summary",
+                "Klip $outputName siap (${cut.durationSec}s, ${StudioFormatUtils.formatBytes(cut.outputSizeBytes)}, ${cut.fps}fps)",
+            )
+        if (!cut.proxyRelPath.isNullOrBlank()) {
+            out.put("proxyRelPath", cut.proxyRelPath)
+            out.put("proxyStaticFileArg", cut.proxyRelPath.removePrefix("public/"))
+            out.put("proxySizeBytes", cut.proxySizeBytes ?: 0L)
+        }
+        return AgentToolResult(true, out)
+    }
+
+    private suspend fun handleDetectScenes(args: JSONObject, ctx: HarnessToolContext): AgentToolResult {
+        val remotePath = args.optString("remotePath", "").trim()
+        if (remotePath.isBlank()) return err("Parameter 'remotePath' wajib diisi.")
+        val threshold = if (args.has("threshold") && !args.isNull("threshold")) args.optDouble("threshold", 27.0) else 27.0
+        val minSceneLenSec = if (args.has("minSceneLenSec") && !args.isNull("minSceneLenSec")) args.optDouble("minSceneLenSec", 0.6) else 0.6
+        val startSec = if (args.has("startSec") && !args.isNull("startSec")) args.optDouble("startSec") else null
+        val endSec = if (args.has("endSec") && !args.isNull("endSec")) args.optDouble("endSec") else null
+
+        val (_, sandboxId) = ensureSandbox(ctx).getOrElse { return err("Gagal menyiapkan Daytona VM: ${it.message}") }
+        ctx.onStatus("Mendeteksi potongan adegan dengan PySceneDetect…")
+        val res = ctx.runtime.daytonaClient.detectScenesInSandbox(
+            sandboxId = sandboxId,
+            remotePath = remotePath,
+            threshold = threshold,
+            minSceneLenSec = minSceneLenSec,
+            startSec = startSec,
+            endSec = endSec,
+            apiKey = ctx.settings.daytonaApiKey,
+            apiUrl = ctx.settings.daytonaApiUrl,
+        ).getOrElse { return err("Deteksi adegan gagal: ${it.message}") }
+
+        val scenesArr = JSONArray().apply {
+            for (sc in res.scenes) {
+                put(
+                    JSONObject()
+                        .put("index", sc.index)
+                        .put("startSec", sc.startSec)
+                        .put("endSec", sc.endSec)
+                        .put("durationSec", sc.durationSec)
+                        .put("startFrame", sc.startFrame)
+                        .put("endFrame", sc.endFrame),
+                )
+            }
+        }
+        val cutsArr = JSONArray().apply { res.cutTimesSec.forEach { put(it) } }
+        return AgentToolResult(
+            true,
+            JSONObject()
+                .put("ok", true)
+                .put("action", "detect_scenes")
+                .put("remotePath", res.remotePath)
+                .put("detector", res.detector)
+                .put("threshold", res.threshold)
+                .put("durationSec", res.durationSec)
+                .put("sceneCount", res.scenes.size)
+                .put("scenes", scenesArr)
+                .put("cutTimesSec", cutsArr)
+                .put("summary", "${res.scenes.size} adegan terdeteksi (${res.detector})"),
+        )
+    }
+
+    private suspend fun handleTrackFaces(args: JSONObject, ctx: HarnessToolContext): AgentToolResult {
+        val remotePath = args.optString("remotePath", "").trim()
+        if (remotePath.isBlank()) return err("Parameter 'remotePath' wajib diisi.")
+        val sampleFps = if (args.has("sampleFps") && !args.isNull("sampleFps")) args.optDouble("sampleFps", 3.0) else 3.0
+        val minConfidence = if (args.has("minConfidence") && !args.isNull("minConfidence")) args.optDouble("minConfidence", 0.5) else 0.5
+        val emaAlpha = if (args.has("emaAlpha") && !args.isNull("emaAlpha")) args.optDouble("emaAlpha", 0.24) else 0.24
+        val deadzoneX = if (args.has("deadzoneX") && !args.isNull("deadzoneX")) args.optDouble("deadzoneX", 0.045) else 0.045
+        val deadzoneY = if (args.has("deadzoneY") && !args.isNull("deadzoneY")) args.optDouble("deadzoneY", 0.06) else 0.06
+        val startSec = if (args.has("startSec") && !args.isNull("startSec")) args.optDouble("startSec") else null
+        val endSec = if (args.has("endSec") && !args.isNull("endSec")) args.optDouble("endSec") else null
+        val cutsArrIn = args.optJSONArray("sceneCutTimesSec")
+        val sceneCuts = if (cutsArrIn != null) {
+            buildList(cutsArrIn.length()) {
+                for (i in 0 until cutsArrIn.length()) {
+                    val v = cutsArrIn.optDouble(i, Double.NaN)
+                    if (v.isFinite() && v > 0.0) add(v)
+                }
+            }
+        } else {
+            emptyList()
+        }
+
+        val (_, sandboxId) = ensureSandbox(ctx).getOrElse { return err("Gagal menyiapkan Daytona VM: ${it.message}") }
+        ctx.onStatus("Melacak wajah pembicara dengan MediaPipe (${sampleFps} fps)…")
+        val res = ctx.runtime.daytonaClient.trackFacesInSandbox(
+            sandboxId = sandboxId,
+            remotePath = remotePath,
+            sampleFps = sampleFps,
+            startSec = startSec,
+            endSec = endSec,
+            minConfidence = minConfidence,
+            emaAlpha = emaAlpha,
+            deadzoneX = deadzoneX,
+            deadzoneY = deadzoneY,
+            sceneCutTimesSec = sceneCuts,
+            apiKey = ctx.settings.daytonaApiKey,
+            apiUrl = ctx.settings.daytonaApiUrl,
+        ).getOrElse {
+            return err("Pelacakan wajah gagal (jangan mengarang koordinat wajah palsu): ${it.message}")
+        }
+
+        val kfArr = JSONArray().apply {
+            for (kf in res.keyframes) {
+                put(
+                    JSONObject()
+                        .put("timeSec", kf.timeSec)
+                        .put("focusX", kf.focusX)
+                        .put("focusY", kf.focusY)
+                        .put("confidence", kf.confidence),
+                )
+            }
+        }
+        val firstKf = res.keyframes.firstOrNull()
+        val reframeObj = JSONObject()
+            .put("focusX", firstKf?.focusX ?: 0.5)
+            .put("focusY", firstKf?.focusY ?: 0.38)
+            .put("objectFit", "cover")
+            .put("keyframes", kfArr)
+
+        return AgentToolResult(
+            true,
+            JSONObject()
+                .put("ok", true)
+                .put("action", "track_faces")
+                .put("remotePath", res.remotePath)
+                .put("backend", res.backend)
+                .put("sampleFps", res.sampleFps)
+                .put("durationSec", res.durationSec)
+                .put("width", res.width)
+                .put("height", res.height)
+                .put("sampleCount", res.sampleCount)
+                .put("detectedCount", res.detectedCount)
+                .put("keyframeCount", res.keyframes.size)
+                .put("keyframes", kfArr)
+                .put("reframe", reframeObj)
+                .put(
+                    "summary",
+                    "${res.detectedCount}/${res.sampleCount} frame terdeteksi -> ${res.keyframes.size} keyframe (${res.backend})",
+                ),
+        )
+    }
+
+    private fun err(message: String): AgentToolResult =
+        AgentToolResult(false, JSONObject().put("ok", false).put("error", message))
+}

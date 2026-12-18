@@ -2,6 +2,7 @@ import { VOICEOVER_AUDIO_PATH, VOICEOVER_DURATION_FRAMES } from './captions';
 
 export type AspectPreset = '9:16' | '16:9' | '1:1' | '4:5';
 export type VideoLayoutMode = 'standard' | 'social';
+export type VideoGenreProfile = 'education' | 'meme' | 'podcast' | 'cinematic';
 
 export interface SceneMarker {
   name: string;
@@ -18,6 +19,7 @@ export interface MainVideoProps {
   secondaryHex: string;
   aspect: AspectPreset;
   layoutMode: VideoLayoutMode;
+  genreProfile: VideoGenreProfile;
   bgmPath: string;
   bgmVolume: number;
   sfxVolume: number;
@@ -26,6 +28,8 @@ export interface MainVideoProps {
   showCaptions: boolean;
   muted: boolean;
   showWaveform: boolean;
+  activeClipId?: string;
+  useProxy?: boolean;
 }
 
 export const ASPECT_DIMENSIONS: Record<AspectPreset, { width: number; height: number; label: string }> = {
@@ -44,6 +48,7 @@ export const DEFAULT_VIDEO_PROPS: MainVideoProps = {
   secondaryHex: '#06b6d4',
   aspect: '9:16',
   layoutMode: 'standard',
+  genreProfile: 'education',
   bgmPath: 'audio/bgm-pulse.wav',
   bgmVolume: 0.42,
   sfxVolume: 0.55,

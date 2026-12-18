@@ -1,0 +1,1382 @@
+package com.adamstudio.workspace.data.remote
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.MultipartBody
+import okhttp3.Request
+import okhttp3.RequestBody
+import okio.Buffer
+import okio.BufferedSink
+import okio.source
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+import java.util.Base64
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToLong
+
+const val DAYTONA_RAW_MEDIA_MAX_BYTES: Long = 200_000_000L
+const val DAYTONA_RAW_MEDIA_DIR_NAME: String = ".adam-media"
+
+private const val UPLOAD_CHUNK_BYTES: Long = 64L * 1024L
+private const val UPLOAD_FLUSH_INTERVAL_BYTES: Long = 1024L * 1024L
+private const val PROGRESS_THROTTLE_MS: Long = 250L
+
+private val ALLOWED_MEDIA_EXTENSIONS: Set<String> = setOf(
+    "mp4", "mov", "webm", "mkv", "m4v", "avi", "mpeg", "mpg", "3gp",
+    "mp3", "wav", "m4a", "ogg", "aac",
+)
+
+val ALLOWED_WHISPER_MODELS: Set<String> = setOf("tiny", "base", "small")
+
+private const val PROBE_START_MARKER = "__ADAM_PROBE_START__"
+private const val PROBE_END_MARKER = "__ADAM_PROBE_END__"
+private const val WHISPER_START_MARKER = "__ADAM_WHISPER_START__"
+private const val WHISPER_END_MARKER = "__ADAM_WHISPER_END__"
+private const val CLIP_START_MARKER = "__ADAM_CLIP_START__"
+private const val CLIP_END_MARKER = "__ADAM_CLIP_END__"
+private const val MEDIA_LIST_START_MARKER = "__ADAM_MEDIA_LIST_START__"
+private const val MEDIA_LIST_END_MARKER = "__ADAM_MEDIA_LIST_END__"
+
+data class DaytonaMediaUploadResult(
+    val remotePath: String,
+    val bytesUploaded: Long,
+    val reusedCache: Boolean = false,
+    val toolboxBaseUrl: String? = null,
+)
+
+data class SilenceInterval(
+    val startSec: Double,
+    val endSec: Double,
+    val durationSec: Double,
+)
+
+data class DaytonaVideoProbeResult(
+    val remotePath: String,
+    val sizeBytes: Long,
+    val durationSec: Double,
+    val width: Int,
+    val height: Int,
+    val rotation: Int,
+    val videoCodec: String,
+    val audioCodec: String?,
+    val hasAudio: Boolean,
+    val avgFps: Double,
+    val rFps: Double,
+    val isVfr: Boolean,
+    val silences: List<SilenceInterval>,
+)
+
+data class WhisperWord(
+    val text: String,
+    val startSec: Double,
+    val endSec: Double,
+)
+
+data class DaytonaWhisperResult(
+    val model: String,
+    val language: String,
+    val durationSec: Double,
+    val text: String,
+    val words: List<WhisperWord>,
+    val captionsCount: Int,
+)
+
+data class ClipSegmentSpec(
+    val startSec: Double,
+    val endSec: Double,
+)
+
+data class DaytonaClipCutResult(
+    val outputRelPath: String,
+    val outputSizeBytes: Long,
+    val durationSec: Double,
+    val width: Int,
+    val height: Int,
+    val fps: Double,
+    val hasAudio: Boolean,
+    val proxyRelPath: String? = null,
+    val proxySizeBytes: Long? = null,
+)
+
+data class VmMediaEntry(
+    val name: String,
+    val path: String,
+    val sizeBytes: Long,
+    val modifiedEpochSec: Long,
+    val scope: String,
+)
+
+private fun round3(value: Double): Double = (value * 1000.0).roundToLong() / 1000.0
+
+private fun fmtDouble(value: Double, decimals: Int = 3): String =
+    String.format(Locale.US, "%.${decimals}f", value)
+
+fun sanitizeRawMediaFileName(
+    raw: String?,
+    attachmentId: String,
+    defaultExt: String = "mp4",
+): String {
+    val cleanDefaultExt = defaultExt.lowercase(Locale.US)
+        .filter { it in 'a'..'z' || it in '0'..'9' }
+        .takeIf { it in ALLOWED_MEDIA_EXTENSIONS } ?: "mp4"
+    val base = raw.orEmpty()
+        .replace('\\', '/')
+        .substringAfterLast('/')
+        .trim()
+    val dotIdx = base.lastIndexOf('.')
+    val rawStem = if (dotIdx > 0) base.substring(0, dotIdx) else base
+    val rawExt = if (dotIdx > 0 && dotIdx < base.length - 1) base.substring(dotIdx + 1) else ""
+    val ext = rawExt.lowercase(Locale.US)
+        .filter { it in 'a'..'z' || it in '0'..'9' }
+        .takeIf { it in ALLOWED_MEDIA_EXTENSIONS } ?: cleanDefaultExt
+    val stem = rawStem
+        .replace(Regex("[^A-Za-z0-9_-]+"), "_")
+        .replace(Regex("_+"), "_")
+        .trim('_', '-')
+        .take(40)
+        .ifBlank { "video" }
+    val idTag = attachmentId
+        .filter { it.isLetterOrDigit() }
+        .lowercase(Locale.US)
+        .takeLast(10)
+        .ifBlank { Integer.toHexString(abs(attachmentId.hashCode())).take(8) }
+    return "${stem}_${idTag}.$ext"
+}
+
+fun sanitizeClipOutputName(
+    raw: String?,
+    defaultBase: String = "clip_01",
+): String {
+    val base = raw.orEmpty()
+        .replace('\\', '/')
+        .substringAfterLast('/')
+        .trim()
+    val withoutExt = if (base.lowercase(Locale.US).endsWith(".mp4")) {
+        base.dropLast(4)
+    } else {
+        base
+    }
+    val stem = withoutExt
+        .replace(Regex("[^A-Za-z0-9_-]+"), "_")
+        .replace(Regex("_+"), "_")
+        .trim('_', '-')
+        .take(48)
+        .ifBlank {
+            defaultBase.replace(Regex("[^A-Za-z0-9_-]+"), "_").ifBlank { "clip_01" }
+        }
+    return "$stem.mp4"
+}
+
+fun inferMediaExtensionFromMime(mimeType: String?): String = when (mimeType?.lowercase(Locale.US)?.substringBefore(';')?.trim()) {
+    "video/quicktime" -> "mov"
+    "video/webm" -> "webm"
+    "video/x-matroska" -> "mkv"
+    "video/x-m4v" -> "m4v"
+    "video/x-msvideo" -> "avi"
+    "video/mpeg" -> "mpeg"
+    "video/3gpp" -> "3gp"
+    "audio/mpeg" -> "mp3"
+    "audio/wav", "audio/x-wav" -> "wav"
+    "audio/mp4", "audio/x-m4a" -> "m4a"
+    "audio/ogg" -> "ogg"
+    else -> "mp4"
+}
+
+fun validateRemoteMediaPath(rawPath: String, homeDir: String): Result<String> {
+    val home = homeDir.trim().replace('\\', '/').trimEnd('/')
+    if (!home.startsWith("/") || home.length < 2 || home.contains('\u0000') ||
+        home.any { it.code < 0x20 || it.code == 0x7F }
+    ) {
+        return Result.failure(IllegalArgumentException("Direktori home sandbox tidak valid."))
+    }
+    val homeSegs = home.split('/').filter { it.isNotEmpty() }
+    if (homeSegs.any { it == ".." || it == "." }) {
+        return Result.failure(IllegalArgumentException("Direktori home sandbox mengandung traversal."))
+    }
+
+    val trimmed = rawPath.trim()
+    if (trimmed.isBlank()) {
+        return Result.failure(IllegalArgumentException("Path media remote tidak boleh kosong."))
+    }
+    if (trimmed.contains('\u0000') || trimmed.any { it.code < 0x20 || it.code == 0x7F }) {
+        return Result.failure(IllegalArgumentException("Path media remote mengandung karakter kontrol tidak valid."))
+    }
+    if (trimmed.contains('\\')) {
+        return Result.failure(IllegalArgumentException("Path media remote tidak boleh mengandung backslash."))
+    }
+
+    val expanded = when {
+        trimmed.startsWith("~/") -> "$home/${trimmed.removePrefix("~/")}"
+        trimmed.startsWith("/") -> trimmed
+        trimmed.startsWith("$DAYTONA_RAW_MEDIA_DIR_NAME/") -> "$home/$trimmed"
+        trimmed.startsWith("public/") -> "$home/adam-app/$trimmed"
+        else -> return Result.failure(
+            IllegalArgumentException("Path media relatif harus diawali '$DAYTONA_RAW_MEDIA_DIR_NAME/' atau 'public/'."),
+        )
+    }
+
+    val rawSegments = expanded.split('/').filter { it.isNotEmpty() }
+    if (rawSegments.any { it == ".." || it == "." }) {
+        return Result.failure(IllegalArgumentException("Path media remote mengandung path traversal ('..')."))
+    }
+    val normalized = "/" + rawSegments.joinToString("/")
+    val allowedRawPrefix = "$home/$DAYTONA_RAW_MEDIA_DIR_NAME/"
+    val allowedPublicPrefix = "$home/adam-app/public/"
+    val isAllowed = (normalized.startsWith(allowedRawPrefix) && normalized.length > allowedRawPrefix.length) ||
+        (normalized.startsWith(allowedPublicPrefix) && normalized.length > allowedPublicPrefix.length)
+    if (!isAllowed) {
+        return Result.failure(
+            IllegalArgumentException("Path media harus berada di dalam $allowedRawPrefix atau $allowedPublicPrefix."),
+        )
+    }
+    return Result.success(normalized)
+}
+
+fun computeNonSilentSegments(
+    durationSec: Double,
+    silences: List<SilenceInterval>,
+    startSec: Double = 0.0,
+    endSec: Double? = null,
+    paddingSec: Double = 0.08,
+    minSegmentSec: Double = 0.15,
+): List<ClipSegmentSpec> {
+    if (!durationSec.isFinite() || durationSec <= 0.0) return emptyList()
+    val winStart = startSec.coerceIn(0.0, durationSec)
+    val winEnd = (endSec ?: durationSec).coerceIn(winStart, durationSec)
+    if (winEnd - winStart < 0.05) return emptyList()
+    val pad = paddingSec.coerceAtLeast(0.0)
+    val minSeg = minSegmentSec.coerceAtLeast(0.05)
+
+    val rawCuts = ArrayList<Pair<Double, Double>>(silences.size)
+    for (sil in silences) {
+        if (!sil.startSec.isFinite() || !sil.endSec.isFinite()) continue
+        if (sil.endSec <= winStart || sil.startSec >= winEnd) continue
+        val cutStart = max(winStart, sil.startSec + pad)
+        val cutEnd = min(winEnd, sil.endSec - pad)
+        if (cutEnd - cutStart >= 0.04) {
+            rawCuts.add(cutStart to cutEnd)
+        }
+    }
+    if (rawCuts.isEmpty()) {
+        return listOf(ClipSegmentSpec(round3(winStart), round3(winEnd)))
+    }
+    rawCuts.sortBy { it.first }
+    val mergedCuts = ArrayList<Pair<Double, Double>>(rawCuts.size)
+    for ((cs, ce) in rawCuts) {
+        if (mergedCuts.isEmpty()) {
+            mergedCuts.add(cs to ce)
+        } else {
+            val last = mergedCuts.last()
+            if (cs <= last.second + 0.02) {
+                mergedCuts[mergedCuts.lastIndex] = last.first to max(last.second, ce)
+            } else {
+                mergedCuts.add(cs to ce)
+            }
+        }
+    }
+
+    val kept = ArrayList<ClipSegmentSpec>(mergedCuts.size + 1)
+    var cursor = winStart
+    for ((cs, ce) in mergedCuts) {
+        if (cs - cursor >= minSeg) {
+            kept.add(ClipSegmentSpec(round3(cursor), round3(cs)))
+        }
+        cursor = max(cursor, ce)
+    }
+    if (winEnd - cursor >= minSeg) {
+        kept.add(ClipSegmentSpec(round3(cursor), round3(winEnd)))
+    }
+
+    if (kept.isEmpty()) {
+        return listOf(ClipSegmentSpec(round3(winStart), round3(winEnd)))
+    }
+    return kept
+}
+
+fun buildEnsureFfmpegSnippet(requirePython: Boolean = true): String {
+    val pyPkg = if (requirePython) " python3" else ""
+    val pyCheck = if (requirePython) {
+        """
+if ! command -v python3 >/dev/null 2>&1; then _NEED_PKGS=1; fi"""
+    } else {
+        ""
+    }
+    val pyVerify = if (requirePython) {
+        """
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "ERROR: python3 tidak tersedia di sandbox."
+  exit 1
+fi"""
+    } else {
+        ""
+    }
+    return """
+export PATH="/usr/local/bin:${'$'}HOME/.local/bin:${'$'}PATH"
+_NEED_PKGS=0
+if ! command -v ffmpeg >/dev/null 2>&1; then _NEED_PKGS=1; fi
+if ! command -v ffprobe >/dev/null 2>&1; then _NEED_PKGS=1; fi$pyCheck
+if [ "${'$'}_NEED_PKGS" = "1" ] && command -v apt-get >/dev/null 2>&1; then
+  if [ "${'$'}(id -u)" = "0" ]; then
+    apt-get update -qq >/dev/null 2>&1 && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ffmpeg$pyPkg >/dev/null 2>&1 || true
+  elif command -v sudo >/dev/null 2>&1; then
+    sudo -n apt-get update -qq >/dev/null 2>&1 && sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ffmpeg$pyPkg >/dev/null 2>&1 || true
+  fi
+fi
+if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
+  echo "ERROR: ffmpeg/ffprobe tidak tersedia dan gagal dipasang otomatis di sandbox."
+  exit 1
+fi$pyVerify
+""".trimIndent()
+}
+
+fun buildVideoProbeAndSilenceScript(
+    remotePathB64: String,
+    noiseDb: Double = -32.0,
+    minSilenceSec: Double = 0.35,
+): String {
+    val cleanB64 = remotePathB64.filter { it.isLetterOrDigit() || it == '+' || it == '/' || it == '=' }
+    val clampedNoise = noiseDb.coerceIn(-60.0, -10.0)
+    val clampedMinSil = minSilenceSec.coerceIn(0.08, 5.0)
+    return """
+set -e
+${buildEnsureFfmpegSnippet(requirePython = true)}
+export ADAM_PATH_B64='$cleanB64'
+export ADAM_NOISE_DB='${fmtDouble(clampedNoise, 1)}'
+export ADAM_MIN_SIL='${fmtDouble(clampedMinSil, 3)}'
+python3 - <<'PYEOF'
+import base64, json, os, re, subprocess, sys
+
+def parse_rate(val):
+    if not val:
+        return 0.0
+    s = str(val).strip()
+    if '/' in s:
+        a, b = s.split('/', 1)
+        try:
+            den = float(b)
+            return float(a) / den if den != 0.0 else 0.0
+        except Exception:
+            return 0.0
+    try:
+        return float(s)
+    except Exception:
+        return 0.0
+
+path = base64.b64decode(os.environ['ADAM_PATH_B64']).decode('utf-8')
+noise_db = os.environ['ADAM_NOISE_DB']
+min_sil = os.environ['ADAM_MIN_SIL']
+
+if not os.path.isfile(path):
+    print(f'ERROR: File video tidak ditemukan: {path}')
+    sys.exit(1)
+
+size_bytes = os.path.getsize(path)
+probe_cmd = ['ffprobe', '-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', path]
+probe = subprocess.run(probe_cmd, capture_output=True, text=True)
+if probe.returncode != 0:
+    print(f'ERROR: ffprobe gagal: {probe.stderr.strip()}')
+    sys.exit(1)
+
+data = json.loads(probe.stdout or '{}')
+fmt = data.get('format') or {}
+streams = data.get('streams') or []
+v_stream = next((s for s in streams if s.get('codec_type') == 'video'), None)
+a_stream = next((s for s in streams if s.get('codec_type') == 'audio'), None)
+
+duration = 0.0
+try:
+    duration = float(fmt.get('duration') or (v_stream or {}).get('duration') or (a_stream or {}).get('duration') or 0.0)
+except Exception:
+    duration = 0.0
+
+width = int((v_stream or {}).get('width') or 0)
+height = int((v_stream or {}).get('height') or 0)
+rotation = 0
+if v_stream:
+    tags = v_stream.get('tags') or {}
+    if 'rotate' in tags:
+        try:
+            rotation = int(float(tags['rotate']))
+        except Exception:
+            rotation = 0
+    if rotation == 0:
+        for sd in (v_stream.get('side_data_list') or []):
+            if 'rotation' in sd:
+                try:
+                    rotation = int(float(sd['rotation']))
+                    break
+                except Exception:
+                    pass
+
+avg_fps = round(parse_rate((v_stream or {}).get('avg_frame_rate')), 3)
+r_fps = round(parse_rate((v_stream or {}).get('r_frame_rate')), 3)
+is_vfr = bool(avg_fps > 0.0 and r_fps > 0.0 and (abs(r_fps - avg_fps) > 0.5 or r_fps > 120.0))
+v_codec = str((v_stream or {}).get('codec_name') or '')
+a_codec = str(a_stream.get('codec_name') or '') if a_stream else ''
+has_audio = a_stream is not None
+
+silences = []
+if has_audio:
+    sil_cmd = [
+        'ffmpeg', '-hide_banner', '-nostats', '-i', path,
+        '-af', f'silencedetect=noise={noise_db}dB:d={min_sil}',
+        '-f', 'null', '-',
+    ]
+    sil_proc = subprocess.run(sil_cmd, capture_output=True, text=True)
+    cur_start = None
+    re_start = re.compile(r'silence_start:\s*([-0-9.]+)')
+    re_end = re.compile(r'silence_end:\s*([-0-9.]+)(?:\s*\|\s*silence_duration:\s*([-0-9.]+))?')
+    for line in (sil_proc.stderr or '').splitlines():
+        ms = re_start.search(line)
+        if ms:
+            try:
+                cur_start = max(0.0, float(ms.group(1)))
+            except Exception:
+                cur_start = None
+            continue
+        me = re_end.search(line)
+        if me:
+            try:
+                end_v = float(me.group(1))
+                dur_v = float(me.group(2)) if me.group(2) else (end_v - cur_start if cur_start is not None else 0.0)
+                st_v = cur_start if cur_start is not None else max(0.0, end_v - dur_v)
+                if end_v > st_v:
+                    silences.append({
+                        'startSec': round(st_v, 3),
+                        'endSec': round(end_v, 3),
+                        'durationSec': round(max(0.0, dur_v), 3),
+                    })
+            except Exception:
+                pass
+            cur_start = None
+    if cur_start is not None and duration > cur_start:
+        silences.append({
+            'startSec': round(cur_start, 3),
+            'endSec': round(duration, 3),
+            'durationSec': round(duration - cur_start, 3),
+        })
+
+out = {
+    'remotePath': path,
+    'sizeBytes': size_bytes,
+    'durationSec': round(duration, 3),
+    'width': width,
+    'height': height,
+    'rotation': rotation,
+    'videoCodec': v_codec,
+    'audioCodec': a_codec if has_audio else None,
+    'hasAudio': has_audio,
+    'avgFps': avg_fps,
+    'rFps': r_fps,
+    'isVfr': is_vfr,
+    'silences': silences,
+}
+print('$PROBE_START_MARKER')
+print(json.dumps(out, ensure_ascii=False))
+print('$PROBE_END_MARKER')
+PYEOF
+""".trimIndent()
+}
+
+fun buildWhisperTranscribeScript(
+    remotePathB64: String,
+    modelName: String = "base",
+    language: String? = null,
+    startSec: Double? = null,
+    endSec: Double? = null,
+): String {
+    val cleanB64 = remotePathB64.filter { it.isLetterOrDigit() || it == '+' || it == '/' || it == '=' }
+    val safeModel = modelName.trim().lowercase(Locale.US).takeIf { it in ALLOWED_WHISPER_MODELS } ?: "base"
+    val safeLang = language.orEmpty().trim().lowercase(Locale.US).filter { it in 'a'..'z' }.take(8)
+    val startStr = startSec?.takeIf { it.isFinite() && it >= 0.0 }?.let { fmtDouble(it, 3) }.orEmpty()
+    val endStr = endSec?.takeIf { it.isFinite() && it > 0.0 }?.let { fmtDouble(it, 3) }.orEmpty()
+    return """
+set -e
+${buildEnsureFfmpegSnippet(requirePython = true)}
+VENV_DIR="${'$'}HOME/.adam-whisper-venv"
+PY_BIN=""
+if [ -x "${'$'}VENV_DIR/bin/python" ] && "${'$'}VENV_DIR/bin/python" -c "import faster_whisper" >/dev/null 2>&1; then
+  PY_BIN="${'$'}VENV_DIR/bin/python"
+elif python3 -c "import faster_whisper" >/dev/null 2>&1; then
+  PY_BIN="python3"
+else
+  if [ ! -x "${'$'}VENV_DIR/bin/python" ]; then
+    if ! python3 -m venv "${'$'}VENV_DIR" >/dev/null 2>&1; then
+      if command -v apt-get >/dev/null 2>&1; then
+        if [ "${'$'}(id -u)" = "0" ]; then
+          apt-get update -qq >/dev/null 2>&1 && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3-venv python3-pip >/dev/null 2>&1 || true
+        elif command -v sudo >/dev/null 2>&1; then
+          sudo -n apt-get update -qq >/dev/null 2>&1 && sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3-venv python3-pip >/dev/null 2>&1 || true
+        fi
+        python3 -m venv "${'$'}VENV_DIR" >/dev/null 2>&1 || true
+      fi
+    fi
+  fi
+  if [ -x "${'$'}VENV_DIR/bin/pip" ]; then
+    echo "Installing faster-whisper into sandbox venv..."
+    "${'$'}VENV_DIR/bin/pip" install --quiet --no-cache-dir faster-whisper 2>&1 || true
+    if "${'$'}VENV_DIR/bin/python" -c "import faster_whisper" >/dev/null 2>&1; then
+      PY_BIN="${'$'}VENV_DIR/bin/python"
+    fi
+  fi
+  if [ -z "${'$'}PY_BIN" ]; then
+    echo "Installing faster-whisper via user pip fallback..."
+    python3 -m pip install --user --break-system-packages --quiet --no-cache-dir faster-whisper 2>&1 \
+      || python3 -m pip install --user --quiet --no-cache-dir faster-whisper 2>&1 || true
+    if python3 -c "import faster_whisper" >/dev/null 2>&1; then
+      PY_BIN="python3"
+    fi
+  fi
+fi
+if [ -z "${'$'}PY_BIN" ]; then
+  echo "ERROR: faster-whisper gagal dipasang di sandbox."
+  exit 1
+fi
+export ADAM_PATH_B64='$cleanB64'
+export ADAM_WHISPER_MODEL='$safeModel'
+export ADAM_WHISPER_LANG='$safeLang'
+export ADAM_START_SEC='$startStr'
+export ADAM_END_SEC='$endStr'
+"${'$'}PY_BIN" - <<'PYEOF'
+import base64, json, os, subprocess, sys, tempfile
+from faster_whisper import WhisperModel
+
+path = base64.b64decode(os.environ['ADAM_PATH_B64']).decode('utf-8')
+model_name = os.environ['ADAM_WHISPER_MODEL'] or 'base'
+lang = os.environ['ADAM_WHISPER_LANG'] or None
+start_raw = os.environ['ADAM_START_SEC'].strip()
+end_raw = os.environ['ADAM_END_SEC'].strip()
+offset = float(start_raw) if start_raw else 0.0
+end_val = float(end_raw) if end_raw else None
+
+if not os.path.isfile(path):
+    print(f'ERROR: File video tidak ditemukan: {path}')
+    sys.exit(1)
+
+if end_val is not None and end_val <= offset:
+    print('ERROR: endSec harus lebih besar dari startSec.')
+    sys.exit(1)
+
+fd, wav_path = tempfile.mkstemp(prefix='adam_whisper_', suffix='.wav')
+os.close(fd)
+try:
+    cmd = ['ffmpeg', '-y', '-v', 'error', '-i', path]
+    if offset > 0.0:
+        cmd += ['-ss', f'{offset:.3f}']
+    if end_val is not None:
+        cmd += ['-to', f'{end_val:.3f}']
+    cmd += ['-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', wav_path]
+    ext = subprocess.run(cmd, capture_output=True, text=True)
+    if ext.returncode != 0 or not os.path.isfile(wav_path) or os.path.getsize(wav_path) < 100:
+        print(f'ERROR: Gagal mengekstrak audio 16kHz WAV: {ext.stderr.strip()}')
+        sys.exit(1)
+
+    model = WhisperModel(model_name, device='cpu', compute_type='int8')
+    segments_iter, info = model.transcribe(
+        wav_path,
+        language=lang,
+        word_timestamps=True,
+        vad_filter=True,
+    )
+    words = []
+    full_parts = []
+    for seg in segments_iter:
+        seg_text = (seg.text or '').strip()
+        if seg_text:
+            full_parts.append(seg_text)
+        seg_words = getattr(seg, 'words', None)
+        if seg_words:
+            for w in seg_words:
+                wt = (getattr(w, 'word', '') or '').strip()
+                if not wt:
+                    continue
+                ws = max(0.0, float(w.start) + offset)
+                we = max(ws + 0.02, float(w.end) + offset)
+                words.append({'text': wt, 'startSec': round(ws, 3), 'endSec': round(we, 3)})
+        elif seg_text:
+            ws = max(0.0, float(seg.start) + offset)
+            we = max(ws + 0.05, float(seg.end) + offset)
+            words.append({'text': seg_text, 'startSec': round(ws, 3), 'endSec': round(we, 3)})
+
+    out = {
+        'model': model_name,
+        'language': str(getattr(info, 'language', '') or (lang or '')),
+        'durationSec': round(float(getattr(info, 'duration', 0.0) or 0.0), 3),
+        'text': ' '.join(full_parts).strip(),
+        'words': words,
+        'captionsCount': len(words),
+    }
+    print('$WHISPER_START_MARKER')
+    print(json.dumps(out, ensure_ascii=False))
+    print('$WHISPER_END_MARKER')
+finally:
+    if os.path.exists(wav_path):
+        try:
+            os.remove(wav_path)
+        except Exception:
+            pass
+PYEOF
+""".trimIndent()
+}
+
+fun buildClipCutNormalizeScript(
+    remotePathB64: String,
+    outputRelPathB64: String,
+    proxyRelPathB64: String?,
+    segmentsJsonB64: String,
+    fps: Int = 30,
+    normalizeLoudness: Boolean = true,
+    targetLufs: Double = -14.0,
+    makeProxy: Boolean = false,
+    maxWidth: Int? = null,
+): String {
+    val cleanSrcB64 = remotePathB64.filter { it.isLetterOrDigit() || it == '+' || it == '/' || it == '=' }
+    val cleanOutB64 = outputRelPathB64.filter { it.isLetterOrDigit() || it == '+' || it == '/' || it == '=' }
+    val cleanProxyB64 = proxyRelPathB64.orEmpty().filter { it.isLetterOrDigit() || it == '+' || it == '/' || it == '=' }
+    val cleanSegsB64 = segmentsJsonB64.filter { it.isLetterOrDigit() || it == '+' || it == '/' || it == '=' }
+    val clampedFps = fps.coerceIn(15, 60)
+    val clampedLufs = targetLufs.coerceIn(-24.0, -8.0)
+    val clampedMaxW = maxWidth?.coerceIn(320, 3840)?.let { (it / 2) * 2 } ?: 0
+    return """
+set -e
+${buildEnsureFfmpegSnippet(requirePython = true)}
+export ADAM_SRC_B64='$cleanSrcB64'
+export ADAM_OUT_REL_B64='$cleanOutB64'
+export ADAM_PROXY_REL_B64='$cleanProxyB64'
+export ADAM_SEGS_B64='$cleanSegsB64'
+export ADAM_FPS='$clampedFps'
+export ADAM_NORM_LOUD='${if (normalizeLoudness) "1" else "0"}'
+export ADAM_TARGET_LUFS='${fmtDouble(clampedLufs, 1)}'
+export ADAM_MAKE_PROXY='${if (makeProxy && cleanProxyB64.isNotBlank()) "1" else "0"}'
+export ADAM_MAX_WIDTH='$clampedMaxW'
+python3 - <<'PYEOF'
+import base64, json, os, subprocess, sys, tempfile
+
+def parse_rate(val):
+    if not val:
+        return 0.0
+    s = str(val).strip()
+    if '/' in s:
+        a, b = s.split('/', 1)
+        try:
+            den = float(b)
+            return float(a) / den if den != 0.0 else 0.0
+        except Exception:
+            return 0.0
+    try:
+        return float(s)
+    except Exception:
+        return 0.0
+
+home = os.path.expanduser('~')
+app_dir = os.path.join(home, 'adam-app')
+src = base64.b64decode(os.environ['ADAM_SRC_B64']).decode('utf-8')
+out_rel = base64.b64decode(os.environ['ADAM_OUT_REL_B64']).decode('utf-8').lstrip('/')
+proxy_rel_b64 = os.environ['ADAM_PROXY_REL_B64'].strip()
+proxy_rel = base64.b64decode(proxy_rel_b64).decode('utf-8').lstrip('/') if proxy_rel_b64 else ''
+segments = json.loads(base64.b64decode(os.environ['ADAM_SEGS_B64']).decode('utf-8'))
+fps = int(os.environ['ADAM_FPS'])
+norm_loud = os.environ['ADAM_NORM_LOUD'] == '1'
+target_lufs = os.environ['ADAM_TARGET_LUFS']
+make_proxy = os.environ['ADAM_MAKE_PROXY'] == '1' and bool(proxy_rel)
+max_width = int(os.environ['ADAM_MAX_WIDTH'])
+
+if not os.path.isfile(src):
+    print(f'ERROR: File sumber video tidak ditemukan: {src}')
+    sys.exit(1)
+
+if not isinstance(segments, list) or len(segments) == 0:
+    print('ERROR: Daftar segments kosong.')
+    sys.exit(1)
+
+clean_segs = []
+for seg in segments:
+    s = max(0.0, float(seg['startSec']))
+    e = float(seg['endSec'])
+    if e - s >= 0.04:
+        clean_segs.append((round(s, 3), round(e, 3)))
+if not clean_segs:
+    print('ERROR: Tidak ada segmen valid (durasi >= 0.04s).')
+    sys.exit(1)
+
+out_abs = os.path.join(app_dir, out_rel)
+os.makedirs(os.path.dirname(out_abs), exist_ok=True)
+proxy_abs = os.path.join(app_dir, proxy_rel) if make_proxy else ''
+if proxy_abs:
+    os.makedirs(os.path.dirname(proxy_abs), exist_ok=True)
+
+pr = subprocess.run(
+    ['ffprobe', '-v', 'error', '-print_format', 'json', '-show_streams', src],
+    capture_output=True, text=True,
+)
+if pr.returncode != 0:
+    print(f'ERROR: ffprobe sumber gagal: {pr.stderr.strip()}')
+    sys.exit(1)
+streams = (json.loads(pr.stdout or '{}')).get('streams') or []
+has_video = any(s.get('codec_type') == 'video' for s in streams)
+has_audio = any(s.get('codec_type') == 'audio' for s in streams)
+if not has_video:
+    print('ERROR: File sumber tidak memiliki stream video.')
+    sys.exit(1)
+
+fc_lines = []
+for i, (s, e) in enumerate(clean_segs):
+    fc_lines.append(f'[0:v]trim=start={s:.3f}:end={e:.3f},setpts=PTS-STARTPTS[v{i}]')
+    if has_audio:
+        fc_lines.append(f'[0:a]atrim=start={s:.3f}:end={e:.3f},asetpts=PTS-STARTPTS[a{i}]')
+
+if len(clean_segs) == 1:
+    v_in = '[v0]'
+    a_in = '[a0]'
+else:
+    if has_audio:
+        pairs = ''.join(f'[v{i}][a{i}]' for i in range(len(clean_segs)))
+        fc_lines.append(f'{pairs}concat=n={len(clean_segs)}:v=1:a=1[vc][ac]')
+        v_in, a_in = '[vc]', '[ac]'
+    else:
+        vs = ''.join(f'[v{i}]' for i in range(len(clean_segs)))
+        fc_lines.append(f'{vs}concat=n={len(clean_segs)}:v=1:a=0[vc]')
+        v_in, a_in = '[vc]', ''
+
+scale_expr = f"scale='trunc(min({max_width},iw)/2)*2':-2" if max_width > 0 else "scale=trunc(iw/2)*2:trunc(ih/2)*2"
+fc_lines.append(f'{v_in}fps={fps},{scale_expr},format=yuv420p[vout]')
+if has_audio:
+    if norm_loud:
+        fc_lines.append(f'{a_in}loudnorm=I={target_lufs}:TP=-1.5:LRA=11,aresample=48000[aout]')
+    else:
+        fc_lines.append(f'{a_in}aresample=48000[aout]')
+
+fd, fc_path = tempfile.mkstemp(prefix='adam_fc_', suffix='.txt')
+with os.fdopen(fd, 'w', encoding='utf-8') as f:
+    f.write(';\n'.join(fc_lines))
+
+try:
+    cmd = [
+        'ffmpeg', '-y', '-v', 'error', '-i', src,
+        '-filter_complex_script', fc_path,
+        '-map', '[vout]',
+    ]
+    if has_audio:
+        cmd += ['-map', '[aout]']
+    cmd += [
+        '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '19',
+        '-pix_fmt', 'yuv420p', '-movflags', '+faststart',
+    ]
+    if has_audio:
+        cmd += ['-c:a', 'aac', '-b:a', '128k']
+    else:
+        cmd += ['-an']
+    cmd.append(out_abs)
+    run = subprocess.run(cmd, capture_output=True, text=True)
+    if run.returncode != 0 or not os.path.isfile(out_abs):
+        print(f'ERROR: ffmpeg cut_clip gagal: {run.stderr.strip()}')
+        sys.exit(1)
+
+    proxy_size = None
+    if make_proxy and proxy_abs:
+        pcmd = [
+            'ffmpeg', '-y', '-v', 'error', '-i', out_abs,
+            '-vf', "scale='trunc(min(480,iw)/2)*2':-2,format=yuv420p",
+            '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '28',
+            '-movflags', '+faststart',
+        ]
+        if has_audio:
+            pcmd += ['-c:a', 'aac', '-b:a', '64k']
+        else:
+            pcmd += ['-an']
+        pcmd.append(proxy_abs)
+        prun = subprocess.run(pcmd, capture_output=True, text=True)
+        if prun.returncode == 0 and os.path.isfile(proxy_abs):
+            proxy_size = os.path.getsize(proxy_abs)
+        else:
+            proxy_rel = ''
+            proxy_size = None
+
+    opr = subprocess.run(
+        ['ffprobe', '-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', out_abs],
+        capture_output=True, text=True,
+    )
+    odata = json.loads(opr.stdout or '{}') if opr.returncode == 0 else {}
+    ofmt = odata.get('format') or {}
+    ostreams = odata.get('streams') or []
+    ov = next((s for s in ostreams if s.get('codec_type') == 'video'), None) or {}
+    oa = next((s for s in ostreams if s.get('codec_type') == 'audio'), None)
+    out_dur = float(ofmt.get('duration') or ov.get('duration') or sum(e - s for s, e in clean_segs))
+    out_fps = round(parse_rate(ov.get('avg_frame_rate')) or float(fps), 3)
+
+    res = {
+        'outputRelPath': out_rel,
+        'outputSizeBytes': os.path.getsize(out_abs),
+        'durationSec': round(out_dur, 3),
+        'width': int(ov.get('width') or 0),
+        'height': int(ov.get('height') or 0),
+        'fps': out_fps,
+        'hasAudio': oa is not None,
+        'proxyRelPath': proxy_rel if proxy_size is not None else None,
+        'proxySizeBytes': proxy_size,
+    }
+    print('$CLIP_START_MARKER')
+    print(json.dumps(res, ensure_ascii=False))
+    print('$CLIP_END_MARKER')
+finally:
+    if os.path.exists(fc_path):
+        try:
+            os.remove(fc_path)
+        except Exception:
+            pass
+PYEOF
+""".trimIndent()
+}
+
+internal fun extractMarkedJson(
+    raw: String,
+    startMarker: String,
+    endMarker: String,
+    label: String,
+): Result<JSONObject> {
+    val startIdx = raw.lastIndexOf(startMarker)
+    if (startIdx < 0) {
+        val tail = raw.trim().takeLast(400).ifBlank { "output kosong" }
+        return Result.failure(IllegalStateException("Marker $label tidak ditemukan di output VM: $tail"))
+    }
+    val payloadStart = startIdx + startMarker.length
+    val endIdx = raw.indexOf(endMarker, payloadStart)
+    if (endIdx < 0) {
+        return Result.failure(IllegalStateException("Marker penutup $label tidak ditemukan di output VM."))
+    }
+    val body = raw.substring(payloadStart, endIdx).trim()
+    return runCatching { JSONObject(body) }
+        .recoverCatching { throw IllegalStateException("JSON $label tidak valid: ${it.message}") }
+}
+
+fun parseVideoProbeOutput(raw: String): Result<DaytonaVideoProbeResult> {
+    return extractMarkedJson(raw, PROBE_START_MARKER, PROBE_END_MARKER, "probe").mapCatching { obj ->
+        val silArr = obj.optJSONArray("silences") ?: JSONArray()
+        val silences = buildList(silArr.length()) {
+            for (i in 0 until silArr.length()) {
+                val item = silArr.optJSONObject(i) ?: continue
+                add(
+                    SilenceInterval(
+                        startSec = item.optDouble("startSec", 0.0),
+                        endSec = item.optDouble("endSec", 0.0),
+                        durationSec = item.optDouble("durationSec", 0.0),
+                    ),
+                )
+            }
+        }
+        val audioCodec = if (obj.isNull("audioCodec")) null else obj.optString("audioCodec").ifBlank { null }
+        DaytonaVideoProbeResult(
+            remotePath = obj.optString("remotePath"),
+            sizeBytes = obj.optLong("sizeBytes", 0L),
+            durationSec = obj.optDouble("durationSec", 0.0),
+            width = obj.optInt("width", 0),
+            height = obj.optInt("height", 0),
+            rotation = obj.optInt("rotation", 0),
+            videoCodec = obj.optString("videoCodec"),
+            audioCodec = audioCodec,
+            hasAudio = obj.optBoolean("hasAudio", audioCodec != null),
+            avgFps = obj.optDouble("avgFps", 0.0),
+            rFps = obj.optDouble("rFps", 0.0),
+            isVfr = obj.optBoolean("isVfr", false),
+            silences = silences,
+        )
+    }
+}
+
+fun parseWhisperOutput(raw: String): Result<DaytonaWhisperResult> {
+    return extractMarkedJson(raw, WHISPER_START_MARKER, WHISPER_END_MARKER, "whisper").mapCatching { obj ->
+        val wordsArr = obj.optJSONArray("words") ?: JSONArray()
+        val words = buildList(wordsArr.length()) {
+            for (i in 0 until wordsArr.length()) {
+                val item = wordsArr.optJSONObject(i) ?: continue
+                val text = item.optString("text").trim()
+                if (text.isEmpty()) continue
+                add(
+                    WhisperWord(
+                        text = text,
+                        startSec = item.optDouble("startSec", 0.0),
+                        endSec = item.optDouble("endSec", 0.0),
+                    ),
+                )
+            }
+        }
+        DaytonaWhisperResult(
+            model = obj.optString("model", "base"),
+            language = obj.optString("language", ""),
+            durationSec = obj.optDouble("durationSec", 0.0),
+            text = obj.optString("text", ""),
+            words = words,
+            captionsCount = obj.optInt("captionsCount", words.size),
+        )
+    }
+}
+
+fun parseClipCutOutput(raw: String): Result<DaytonaClipCutResult> {
+    return extractMarkedJson(raw, CLIP_START_MARKER, CLIP_END_MARKER, "clip").mapCatching { obj ->
+        val proxyRel = if (obj.isNull("proxyRelPath")) null else obj.optString("proxyRelPath").ifBlank { null }
+        val proxySize = if (obj.isNull("proxySizeBytes")) null else obj.optLong("proxySizeBytes", -1L).takeIf { it >= 0L }
+        DaytonaClipCutResult(
+            outputRelPath = obj.optString("outputRelPath"),
+            outputSizeBytes = obj.optLong("outputSizeBytes", 0L),
+            durationSec = obj.optDouble("durationSec", 0.0),
+            width = obj.optInt("width", 0),
+            height = obj.optInt("height", 0),
+            fps = obj.optDouble("fps", 30.0),
+            hasAudio = obj.optBoolean("hasAudio", false),
+            proxyRelPath = proxyRel,
+            proxySizeBytes = proxySize,
+        )
+    }
+}
+
+private fun File.asStreamingRequestBody(
+    mediaType: MediaType,
+    onProgress: ((bytesWritten: Long, totalBytes: Long) -> Unit)? = null,
+): RequestBody {
+    val file = this
+    val total = file.length()
+    return object : RequestBody() {
+        override fun contentType(): MediaType = mediaType
+        override fun contentLength(): Long = total
+        override fun isOneShot(): Boolean = false
+
+        override fun writeTo(sink: BufferedSink) {
+            var written = 0L
+            var sinceFlush = 0L
+            var lastEmit = 0L
+            val buffer = Buffer()
+            file.source().use { source ->
+                while (true) {
+                    val read = source.read(buffer, UPLOAD_CHUNK_BYTES)
+                    if (read == -1L) break
+                    sink.write(buffer, read)
+                    written += read
+                    sinceFlush += read
+                    if (sinceFlush >= UPLOAD_FLUSH_INTERVAL_BYTES) {
+                        sink.flush()
+                        sinceFlush = 0L
+                    }
+                    if (onProgress != null) {
+                        val now = System.currentTimeMillis()
+                        if (now - lastEmit >= PROGRESS_THROTTLE_MS || written >= total) {
+                            lastEmit = now
+                            onProgress(written, total)
+                        }
+                    }
+                }
+            }
+            sink.flush()
+            onProgress?.invoke(written, total)
+        }
+    }
+}
+
+private fun ByteArray.asChunkedRequestBody(
+    mediaType: MediaType,
+    onProgress: ((bytesWritten: Long, totalBytes: Long) -> Unit)? = null,
+): RequestBody {
+    val bytes = this
+    val total = bytes.size.toLong()
+    return object : RequestBody() {
+        override fun contentType(): MediaType = mediaType
+        override fun contentLength(): Long = total
+        override fun isOneShot(): Boolean = false
+
+        override fun writeTo(sink: BufferedSink) {
+            val chunk = UPLOAD_CHUNK_BYTES.toInt()
+            var offset = 0
+            var lastEmit = 0L
+            while (offset < bytes.size) {
+                val len = min(chunk, bytes.size - offset)
+                sink.write(bytes, offset, len)
+                offset += len
+                if (onProgress != null) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastEmit >= PROGRESS_THROTTLE_MS || offset >= bytes.size) {
+                        lastEmit = now
+                        onProgress(offset.toLong(), total)
+                    }
+                }
+            }
+            sink.flush()
+            onProgress?.invoke(total, total)
+        }
+    }
+}
+
+suspend fun DaytonaClient.resolveSandboxHomeDir(
+    sandboxId: String,
+    toolboxBaseUrl: String? = null,
+    apiKey: String,
+    apiUrl: String? = null,
+): Result<String> = suspendRunCatching {
+    homeDirCache[sandboxId]?.let { return@suspendRunCatching it }
+    val res = execCommand(
+        sandboxId = sandboxId,
+        toolboxBaseUrl = toolboxBaseUrl,
+        command = "mkdir -p \"\$HOME/$DAYTONA_RAW_MEDIA_DIR_NAME\" && printf '__ADAM_HOME__%s__ADAM_HOME__' \"\$HOME\"",
+        timeoutSec = 30,
+        apiKey = apiKey,
+        apiUrl = apiUrl,
+    )
+    val start = res.output.indexOf("__ADAM_HOME__")
+    val end = if (start >= 0) res.output.indexOf("__ADAM_HOME__", start + 13) else -1
+    val home = if (start >= 0 && end > start) {
+        res.output.substring(start + 13, end).trim().trimEnd('/')
+    } else {
+        ""
+    }
+    if (!home.startsWith("/") || home.length < 2) {
+        error("Gagal membaca direktori HOME sandbox: ${res.output.take(200)}")
+    }
+    homeDirCache[sandboxId] = home
+    home
+}
+
+private suspend fun DaytonaClient.uploadRequestBodyMultipart(
+    sandboxId: String,
+    validatedRemotePath: String,
+    fileName: String,
+    totalBytes: Long,
+    fileBody: RequestBody,
+    apiKey: String,
+    apiUrl: String? = null,
+    toolboxBaseUrl: String? = null,
+): Result<DaytonaMediaUploadResult> = suspendRunCatching {
+    val base = normalizeBaseUrl(apiUrl)
+    val tb = toolboxBaseUrl ?: resolveToolboxBaseUrl(sandboxId, apiKey, base)
+    val encId = URLEncoder.encode(sandboxId, "UTF-8")
+    val encPath = URLEncoder.encode(validatedRemotePath, "UTF-8")
+    val endpoints = listOf(
+        "$tb/files/upload?path=$encPath",
+        "$tb/files/upload-v2?path=$encPath",
+        "$base/toolbox/$encId/toolbox/files/upload?path=$encPath",
+    ).distinct()
+    val client = uploadHttpClient()
+    var lastError = "Gagal mengunggah media ke Daytona Toolbox."
+    for (ep in endpoints) {
+        val multipart = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart("file", fileName, fileBody)
+            .build()
+        val req = Request.Builder()
+            .url(ep)
+            .addHeader("Authorization", "Bearer ${apiKey.trim()}")
+            .addHeader("Accept", "application/json")
+            .post(multipart)
+            .build()
+        val (code, raw) = withContext(Dispatchers.IO) {
+            client.newCall(req).executeCancellable(activeCalls) { resp ->
+                resp.code to resp.body?.string().orEmpty()
+            }
+        }
+        if (code in 200..299) {
+            verifiedActiveSandboxAt[sandboxId] = System.currentTimeMillis()
+            return@suspendRunCatching DaytonaMediaUploadResult(
+                remotePath = validatedRemotePath,
+                bytesUploaded = totalBytes,
+                reusedCache = false,
+                toolboxBaseUrl = tb,
+            )
+        }
+        lastError = extractErrorMessage(raw, code)
+        if (code != 404 && code != 405) {
+            throw IllegalStateException("Upload gagal (HTTP $code): $lastError")
+        }
+    }
+    throw IllegalStateException("Endpoint upload Daytona tidak tersedia: $lastError")
+}
+
+suspend fun DaytonaClient.uploadFileStreaming(
+    sandboxId: String,
+    localFile: File,
+    remotePath: String,
+    mimeType: String = "application/octet-stream",
+    apiKey: String,
+    apiUrl: String? = null,
+    toolboxBaseUrl: String? = null,
+    onProgress: ((bytesWritten: Long, totalBytes: Long) -> Unit)? = null,
+): Result<DaytonaMediaUploadResult> {
+    if (!localFile.exists() || !localFile.isFile) {
+        return Result.failure(IllegalArgumentException("File lokal tidak ditemukan: ${localFile.name}"))
+    }
+    val size = localFile.length()
+    if (size <= 0L) {
+        return Result.failure(IllegalArgumentException("File lokal kosong (0 byte)."))
+    }
+    if (size > DAYTONA_RAW_MEDIA_MAX_BYTES) {
+        val mb = size / (1024L * 1024L)
+        return Result.failure(
+            IllegalArgumentException("Ukuran file (${mb} MB) melebihi batas upload 200 MB."),
+        )
+    }
+    val home = resolveSandboxHomeDir(sandboxId, toolboxBaseUrl, apiKey, apiUrl)
+        .getOrElse { return Result.failure(it) }
+    val validated = validateRemoteMediaPath(remotePath, home)
+        .getOrElse { return Result.failure(it) }
+    val fileName = validated.substringAfterLast('/')
+    val mediaType = mimeType.toMediaTypeOrNull() ?: "application/octet-stream".toMediaTypeOrNull()!!
+    return uploadRequestBodyMultipart(
+        sandboxId = sandboxId,
+        validatedRemotePath = validated,
+        fileName = fileName,
+        totalBytes = size,
+        fileBody = localFile.asStreamingRequestBody(mediaType, onProgress),
+        apiKey = apiKey,
+        apiUrl = apiUrl,
+        toolboxBaseUrl = toolboxBaseUrl,
+    )
+}
+
+suspend fun DaytonaClient.uploadBytesStreaming(
+    sandboxId: String,
+    bytes: ByteArray,
+    remotePath: String,
+    mimeType: String = "application/octet-stream",
+    apiKey: String,
+    apiUrl: String? = null,
+    toolboxBaseUrl: String? = null,
+    onProgress: ((bytesWritten: Long, totalBytes: Long) -> Unit)? = null,
+): Result<DaytonaMediaUploadResult> {
+    val size = bytes.size.toLong()
+    if (size <= 0L) {
+        return Result.failure(IllegalArgumentException("Data media kosong (0 byte)."))
+    }
+    if (size > DAYTONA_RAW_MEDIA_MAX_BYTES) {
+        return Result.failure(IllegalArgumentException("Ukuran data melebihi batas upload 200 MB."))
+    }
+    val home = resolveSandboxHomeDir(sandboxId, toolboxBaseUrl, apiKey, apiUrl)
+        .getOrElse { return Result.failure(it) }
+    val validated = validateRemoteMediaPath(remotePath, home)
+        .getOrElse { return Result.failure(it) }
+    val fileName = validated.substringAfterLast('/')
+    val mediaType = mimeType.toMediaTypeOrNull() ?: "application/octet-stream".toMediaTypeOrNull()!!
+    return uploadRequestBodyMultipart(
+        sandboxId = sandboxId,
+        validatedRemotePath = validated,
+        fileName = fileName,
+        totalBytes = size,
+        fileBody = bytes.asChunkedRequestBody(mediaType, onProgress),
+        apiKey = apiKey,
+        apiUrl = apiUrl,
+        toolboxBaseUrl = toolboxBaseUrl,
+    )
+}
+
+suspend fun DaytonaClient.checkRemoteFileSize(
+    sandboxId: String,
+    toolboxBaseUrl: String? = null,
+    remotePath: String,
+    apiKey: String,
+    apiUrl: String? = null,
+): Long? = suspendRunCatching {
+    val b64 = toB64(remotePath)
+    val cmd = "P=\"\$(printf '%s' '$b64' | base64 -d)\"; if [ -f \"\$P\" ]; then stat -c '%s' \"\$P\" 2>/dev/null || wc -c < \"\$P\"; else echo -1; fi"
+    val res = execCommand(
+        sandboxId = sandboxId,
+        toolboxBaseUrl = toolboxBaseUrl,
+        command = cmd,
+        timeoutSec = 20,
+        apiKey = apiKey,
+        apiUrl = apiUrl,
+    )
+    res.output.trim().lines().lastOrNull()?.trim()?.toLongOrNull()?.takeIf { it >= 0L }
+}.getOrNull()
+
+suspend fun DaytonaClient.listVmMediaInSandbox(
+    sandboxId: String,
+    toolboxBaseUrl: String? = null,
+    apiKey: String,
+    apiUrl: String? = null,
+): Result<List<VmMediaEntry>> = suspendRunCatching {
+    val script = """
+python3 - <<'PYEOF'
+import json, os
+home = os.path.expanduser('~')
+items = []
+for scope, rel in [('raw', '$DAYTONA_RAW_MEDIA_DIR_NAME'), ('clip', 'adam-app/public/clips')]:
+    d = os.path.join(home, rel)
+    if not os.path.isdir(d):
+        continue
+    for name in sorted(os.listdir(d)):
+        p = os.path.join(d, name)
+        if not os.path.isfile(p):
+            continue
+        st = os.stat(p)
+        display_path = f'public/clips/{name}' if scope == 'clip' else p
+        items.append({
+            'name': name,
+            'path': display_path,
+            'sizeBytes': int(st.st_size),
+            'modifiedEpochSec': int(st.st_mtime),
+            'scope': scope,
+        })
+print('$MEDIA_LIST_START_MARKER')
+print(json.dumps({'items': items}, ensure_ascii=False))
+print('$MEDIA_LIST_END_MARKER')
+PYEOF
+""".trimIndent()
+    val res = execCommand(
+        sandboxId = sandboxId,
+        toolboxBaseUrl = toolboxBaseUrl,
+        command = script,
+        timeoutSec = 30,
+        apiKey = apiKey,
+        apiUrl = apiUrl,
+    )
+    val obj = extractMarkedJson(res.output, MEDIA_LIST_START_MARKER, MEDIA_LIST_END_MARKER, "media_list")
+        .getOrThrow()
+    val arr = obj.optJSONArray("items") ?: JSONArray()
+    buildList(arr.length()) {
+        for (i in 0 until arr.length()) {
+            val it = arr.optJSONObject(i) ?: continue
+            add(
+                VmMediaEntry(
+                    name = it.optString("name"),
+                    path = it.optString("path"),
+                    sizeBytes = it.optLong("sizeBytes", 0L),
+                    modifiedEpochSec = it.optLong("modifiedEpochSec", 0L),
+                    scope = it.optString("scope", "raw"),
+                ),
+            )
+        }
+    }
+}
+
+suspend fun DaytonaClient.probeVideoInSandbox(
+    sandboxId: String,
+    remotePath: String,
+    noiseDb: Double = -32.0,
+    minSilenceSec: Double = 0.35,
+    apiKey: String,
+    apiUrl: String? = null,
+    toolboxBaseUrl: String? = null,
+    onProgressOutput: ((String) -> Unit)? = null,
+): Result<DaytonaVideoProbeResult> {
+    val home = resolveSandboxHomeDir(sandboxId, toolboxBaseUrl, apiKey, apiUrl)
+        .getOrElse { return Result.failure(it) }
+    val validated = validateRemoteMediaPath(remotePath, home)
+        .getOrElse { return Result.failure(it) }
+    val script = buildVideoProbeAndSilenceScript(
+        remotePathB64 = Base64.getEncoder().encodeToString(validated.toByteArray(StandardCharsets.UTF_8)),
+        noiseDb = noiseDb,
+        minSilenceSec = minSilenceSec,
+    )
+    return suspendRunCatching {
+        val exec = execCommandResilient(
+            sandboxId = sandboxId,
+            toolboxBaseUrl = toolboxBaseUrl,
+            command = script,
+            timeoutSec = 180,
+            apiKey = apiKey,
+            apiUrl = apiUrl,
+            onProgressOutput = onProgressOutput,
+        )
+        parseVideoProbeOutput(exec.output).getOrThrow()
+    }
+}
+
+suspend fun DaytonaClient.transcribeVideoWithWhisperInSandbox(
+    sandboxId: String,
+    remotePath: String,
+    modelName: String = "base",
+    language: String? = null,
+    startSec: Double? = null,
+    endSec: Double? = null,
+    apiKey: String,
+    apiUrl: String? = null,
+    toolboxBaseUrl: String? = null,
+    onProgressOutput: ((String) -> Unit)? = null,
+): Result<DaytonaWhisperResult> {
+    val home = resolveSandboxHomeDir(sandboxId, toolboxBaseUrl, apiKey, apiUrl)
+        .getOrElse { return Result.failure(it) }
+    val validated = validateRemoteMediaPath(remotePath, home)
+        .getOrElse { return Result.failure(it) }
+    val script = buildWhisperTranscribeScript(
+        remotePathB64 = Base64.getEncoder().encodeToString(validated.toByteArray(StandardCharsets.UTF_8)),
+        modelName = modelName,
+        language = language,
+        startSec = startSec,
+        endSec = endSec,
+    )
+    return suspendRunCatching {
+        val exec = execCommandResilient(
+            sandboxId = sandboxId,
+            toolboxBaseUrl = toolboxBaseUrl,
+            command = script,
+            timeoutSec = 480,
+            apiKey = apiKey,
+            apiUrl = apiUrl,
+            onProgressOutput = onProgressOutput,
+        )
+        parseWhisperOutput(exec.output).getOrThrow()
+    }
+}
+
+suspend fun DaytonaClient.cutAndNormalizeClipInSandbox(
+    sandboxId: String,
+    remotePath: String,
+    outputRelPath: String,
+    segments: List<ClipSegmentSpec>,
+    fps: Int = 30,
+    normalizeLoudness: Boolean = true,
+    targetLufs: Double = -14.0,
+    makeProxy: Boolean = false,
+    proxyRelPath: String? = null,
+    maxWidth: Int? = null,
+    apiKey: String,
+    apiUrl: String? = null,
+    toolboxBaseUrl: String? = null,
+    onProgressOutput: ((String) -> Unit)? = null,
+): Result<DaytonaClipCutResult> {
+    if (segments.isEmpty()) {
+        return Result.failure(IllegalArgumentException("Daftar segmen tidak boleh kosong."))
+    }
+    val home = resolveSandboxHomeDir(sandboxId, toolboxBaseUrl, apiKey, apiUrl)
+        .getOrElse { return Result.failure(it) }
+    val validatedSrc = validateRemoteMediaPath(remotePath, home)
+        .getOrElse { return Result.failure(it) }
+    val cleanOutRel = outputRelPath.trim().replace('\\', '/').trimStart('/')
+    if (!cleanOutRel.startsWith("public/clips/") || cleanOutRel.contains("..") || cleanOutRel.contains('\u0000')) {
+        return Result.failure(IllegalArgumentException("outputRelPath harus berada di dalam public/clips/."))
+    }
+    val cleanProxyRel = proxyRelPath?.trim()?.replace('\\', '/')?.trimStart('/')
+        ?.takeIf { makeProxy && it.startsWith("public/clips/") && !it.contains("..") && !it.contains('\u0000') }
+    val segsJson = JSONArray().apply {
+        for (seg in segments) {
+            put(JSONObject().put("startSec", round3(seg.startSec)).put("endSec", round3(seg.endSec)))
+        }
+    }.toString()
+    val enc = Base64.getEncoder()
+    val script = buildClipCutNormalizeScript(
+        remotePathB64 = enc.encodeToString(validatedSrc.toByteArray(StandardCharsets.UTF_8)),
+        outputRelPathB64 = enc.encodeToString(cleanOutRel.toByteArray(StandardCharsets.UTF_8)),
+        proxyRelPathB64 = cleanProxyRel?.let { enc.encodeToString(it.toByteArray(StandardCharsets.UTF_8)) },
+        segmentsJsonB64 = enc.encodeToString(segsJson.toByteArray(StandardCharsets.UTF_8)),
+        fps = fps,
+        normalizeLoudness = normalizeLoudness,
+        targetLufs = targetLufs,
+        makeProxy = makeProxy && cleanProxyRel != null,
+        maxWidth = maxWidth,
+    )
+    return suspendRunCatching {
+        val exec = execCommandResilient(
+            sandboxId = sandboxId,
+            toolboxBaseUrl = toolboxBaseUrl,
+            command = script,
+            timeoutSec = 360,
+            apiKey = apiKey,
+            apiUrl = apiUrl,
+            onProgressOutput = onProgressOutput,
+        )
+        parseClipCutOutput(exec.output).getOrThrow()
+    }
+}
