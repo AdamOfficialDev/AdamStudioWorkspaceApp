@@ -70,3 +70,12 @@
 # DiffUtils & Vico
 -dontwarn com.github.difflib.**
 -dontwarn com.patrykandpatrick.vico.**
+
+# Prevent R8 from collapsing large Kotlin suspend state machines into oversized DEX methods
+# that trigger ART VerifyError (copy-reference register/type mismatch) on release APKs.
+-keepclassmembers,allowobfuscation class com.adamstudio.workspace.ui.viewmodel.coordinators.StreamingRunExecutor {
+    <methods>;
+}
+-keepclassmembers,allowobfuscation class com.adamstudio.workspace.ui.viewmodel.coordinators.StreamingRunSession {
+    <methods>;
+}
