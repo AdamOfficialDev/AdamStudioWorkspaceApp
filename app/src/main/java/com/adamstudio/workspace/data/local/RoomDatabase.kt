@@ -542,7 +542,13 @@ class StudioRepository(
         val allowedDir = attachmentsDir
         val hydratedMessages = conversation.messages.map { msg ->
             val atts = msg.attachments?.map { att ->
-                if (att.data == null && !att.previewUri.isNullOrBlank()) {
+                val diskSize = att.previewUri
+                    ?.takeIf { it.startsWith("/") }
+                    ?.let { File(it) }
+                    ?.takeIf { it.exists() && it.isFile }
+                    ?.length()
+                    ?: att.size
+                if (att.data == null && !att.previewUri.isNullOrBlank() && diskSize in 1L..1_400_000L) {
                     val b64 = readAttachmentBase64(att, allowedDir)
                     if (b64 != null && b64.length <= 1_800_000) att.copy(data = b64) else att
                 } else {
@@ -701,6 +707,7 @@ class StudioRepository(
             val file = File(path)
             if (allowedDir != null && !isFileInsideDirectory(file, allowedDir)) return null
             if (!file.exists() || !file.isFile) return null
+            if (file.length() > 16_000_000L) return null
             return runCatching {
                 java.util.Base64.getEncoder().encodeToString(file.readBytes())
             }.getOrNull()

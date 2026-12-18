@@ -13,6 +13,7 @@ import com.adamstudio.workspace.domain.ContextManagerEngine
 import com.adamstudio.workspace.domain.RemotionAudioGenerator
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.harness.core.HarnessRuntime
+import com.adamstudio.workspace.harness.transport.INLINE_ATTACHMENT_MAX_BYTES
 import com.adamstudio.workspace.harness.transport.extractGeminiErrorMessage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -37,6 +38,9 @@ internal object SingleTurnAiService {
         if (attachment.kind == "text" && !attachment.textContent.isNullOrBlank()) {
             parts.put(JSONObject().put("text", attachment.textContent))
         } else if (attachment.mimeType.isNotBlank()) {
+            if (attachment.data.isNullOrBlank() && attachment.size > INLINE_ATTACHMENT_MAX_BYTES) {
+                return@withContext null
+            }
             val b64 = attachment.data?.takeIf { it.isNotBlank() } ?: StudioRepository.readAttachmentBase64(attachment)
             if (b64.isNullOrBlank()) return@withContext null
             parts.put(

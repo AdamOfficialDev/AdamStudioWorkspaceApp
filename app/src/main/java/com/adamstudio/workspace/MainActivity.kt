@@ -167,6 +167,8 @@ class MainActivity : FragmentActivity() {
                             arrayOf(
                                 "application/pdf",
                                 "audio/*",
+                                "application/ogg",
+                                "video/*",
                                 "text/*",
                                 "application/json",
                             )

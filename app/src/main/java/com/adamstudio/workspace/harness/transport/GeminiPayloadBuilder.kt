@@ -47,14 +47,31 @@ internal fun buildGeminiContents(messages: List<ChatMessage>, continueFrom: Stri
                 parts.put(JSONObject().put("text", "\n\n[Attached File: ${att.name}]\n```\n$textBody\n```"))
             } else if (att.mimeType.isNotBlank()) {
                 if (isLatestUserTurn) {
-                    val b64 = att.data?.takeIf { it.isNotBlank() } ?: StudioRepository.readAttachmentBase64(att)
-                    if (!b64.isNullOrBlank()) {
+                    val localFile = att.previewUri
+                        ?.takeIf { it.startsWith("/") }
+                        ?.let { java.io.File(it) }
+                        ?.takeIf { it.exists() && it.isFile }
+                    val needsFilesApi = att.data.isNullOrBlank() &&
+                        localFile != null &&
+                        (att.size > INLINE_ATTACHMENT_MAX_BYTES || localFile.length() > INLINE_ATTACHMENT_MAX_BYTES)
+                    if (needsFilesApi) {
                         parts.put(
-                            JSONObject().put(
-                                "inlineData",
-                                JSONObject().put("mimeType", att.mimeType).put("data", b64),
+                            GeminiFilesClient.buildPendingUploadMarker(
+                                localPath = localFile!!.absolutePath,
+                                mimeType = att.mimeType,
+                                displayName = att.name,
                             ),
                         )
+                    } else {
+                        val b64 = att.data?.takeIf { it.isNotBlank() } ?: StudioRepository.readAttachmentBase64(att)
+                        if (!b64.isNullOrBlank()) {
+                            parts.put(
+                                JSONObject().put(
+                                    "inlineData",
+                                    JSONObject().put("mimeType", att.mimeType).put("data", b64),
+                                ),
+                            )
+                        }
                     }
                 } else {
                     val kbLabel = if (att.size > 0L) "${maxOf(1L, att.size / 1024L)} KB" else "tersimpan"

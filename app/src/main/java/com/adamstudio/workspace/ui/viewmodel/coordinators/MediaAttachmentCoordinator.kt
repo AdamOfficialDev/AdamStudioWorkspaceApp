@@ -8,11 +8,14 @@ import androidx.core.content.IntentCompat
 import com.adamstudio.workspace.audio.AndroidSpeechHelper
 import com.adamstudio.workspace.audio.StudioTtsController
 import com.adamstudio.workspace.audio.WavAudioRecorder
+import com.adamstudio.workspace.data.local.StudioRepository
 import com.adamstudio.workspace.data.model.Attachment
 import com.adamstudio.workspace.data.model.SttMode
 import com.adamstudio.workspace.data.remote.GeminiEngine
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.domain.StudioImageCompressor
+import com.adamstudio.workspace.harness.transport.FILES_API_ATTACHMENT_MAX_BYTES
+import com.adamstudio.workspace.harness.transport.INLINE_ATTACHMENT_MAX_BYTES
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -21,8 +24,22 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.io.InputStream
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicLong
+
+private sealed interface AttachmentLoadOutcome {
+    data class Loaded(val attachment: Attachment) : AttachmentLoadOutcome
+    data class Failed(val reason: String) : AttachmentLoadOutcome
+}
+
+private const val MAX_IMAGE_SOURCE_BYTES = 25_000_000L
+private const val MAX_IMAGE_FINAL_BYTES = 3_500_000
+private const val MAX_TEXT_READ_BYTES = 1_000_000
+private const val STREAM_BUFFER_BYTES = 32 * 1024
 
 /**
  * Coordinates audio recording/STT, TTS playback, prompt enhancement,
@@ -247,26 +264,42 @@ internal class MediaAttachmentCoordinator(
         val originKey = host.currentSessionKey()
         val targetModel = host.conversations.value.find { it.id == originKey }?.model ?: host.activeModelId.value
         host.scope.launch {
-            val loaded = withContext(Dispatchers.IO) {
-                uris.take(6).mapNotNull { readAttachmentFromUri(it) }
+            val outcomes = withContext(Dispatchers.IO) {
+                uris.take(6).map { readAttachmentFromUri(it) }
             }
+            val loaded = outcomes.filterIsInstance<AttachmentLoadOutcome.Loaded>().map { it.attachment }
+            val failures = outcomes.filterIsInstance<AttachmentLoadOutcome.Failed>()
             if (loaded.isEmpty()) {
-                host.showToast("File tidak dapat dibaca atau melewati batas ukuran aman")
+                host.showToast(failures.firstOrNull()?.reason ?: "File tidak dapat dibaca atau format tidak didukung")
                 return@launch
             }
             host.mutateComposerStateFor(originKey) { cur ->
                 cur.copy(attachments = (cur.attachments + loaded).take(8))
             }
             val webpCount = loaded.count { it.mimeType.equals("image/webp", ignoreCase = true) }
-            val toastText = when {
-                webpCount == loaded.size -> "$webpCount gambar dikonversi otomatis ke WebP"
-                webpCount > 0 -> "${loaded.size} lampiran ditambahkan ($webpCount dioptimalkan ke WebP)"
-                else -> "${loaded.size} lampiran ditambahkan"
+            val filesApiCount = loaded.count { it.data == null && !it.previewUri.isNullOrBlank() && it.size > INLINE_ATTACHMENT_MAX_BYTES }
+            val baseToast = when {
+                filesApiCount > 0 && loaded.size == 1 ->
+                    "${loaded.first().name} siap diunggah via Files API saat dikirim"
+                filesApiCount > 0 ->
+                    "${loaded.size} lampiran ditambahkan ($filesApiCount via Files API)"
+                webpCount == loaded.size ->
+                    "$webpCount gambar dikonversi otomatis ke WebP"
+                webpCount > 0 ->
+                    "${loaded.size} lampiran ditambahkan ($webpCount dioptimalkan ke WebP)"
+                else ->
+                    "${loaded.size} lampiran ditambahkan"
             }
-            host.showToast(toastText)
+            val fullToast = if (failures.isNotEmpty()) {
+                "$baseToast (${failures.size} file dilewati: ${failures.first().reason})"
+            } else {
+                baseToast
+            }
+            host.showToast(fullToast)
             val cfg = host.settings.value
             if (!cfg.demoMode && cfg.apiKey.isNotBlank()) {
                 loaded.forEach { att ->
+                    if (att.data.isNullOrBlank() && att.size > INLINE_ATTACHMENT_MAX_BYTES) return@forEach
                     launch {
                         val exact = geminiEngine.countAttachmentTokensExact(
                             model = targetModel,
@@ -341,33 +374,54 @@ internal class MediaAttachmentCoordinator(
         intent.action = Intent.ACTION_MAIN
     }
 
-    private fun readAttachmentFromUri(uri: Uri): Attachment? {
+    private fun resolveAttachmentsDirectory(): File {
+        val dir = StudioRepository.registeredAttachmentsDir
+            ?: File(host.application.filesDir, "attachments")
+        if (!dir.exists()) dir.mkdirs()
+        return dir
+    }
+
+    private fun readAttachmentFromUri(uri: Uri): AttachmentLoadOutcome {
         val cr = host.application.contentResolver
         var fileName = "attachment"
-        var size = 0L
+        var reportedSize = -1L
         runCatching {
-            cr.query(uri, null, null, null, null)?.use { cursor ->
+            cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
                 if (cursor.moveToFirst()) {
                     val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                     val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
-                    if (nameIdx >= 0) fileName = cursor.getString(nameIdx) ?: fileName
-                    if (sizeIdx >= 0) size = cursor.getLong(sizeIdx)
+                    if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
+                        fileName = cursor.getString(nameIdx)?.takeIf { it.isNotBlank() } ?: fileName
+                    }
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                        reportedSize = cursor.getLong(sizeIdx)
+                    }
                 }
             }
         }
-        val mime = cr.getType(uri) ?: "application/octet-stream"
+        val rawMime = cr.getType(uri)?.substringBefore(';')?.trim()?.lowercase().orEmpty()
         val ext = fileName.substringAfterLast('.', "").lowercase()
-        val rawBytes = runCatching {
-            cr.openInputStream(uri)?.use { it.readBytes() }
-        }.getOrNull() ?: return null
-        if (size == 0L) size = rawBytes.size.toLong()
 
-        val textExts = setOf("txt", "md", "ts", "tsx", "js", "jsx", "json", "py", "css", "html", "sql", "yaml", "yml", "sh", "csv", "xml", "kt", "java")
+        val imageExts = setOf("jpg", "jpeg", "png", "webp", "bmp", "heic", "heif", "gif")
+        val videoExts = setOf("mp4", "webm", "mov", "mkv", "3gp", "3gpp", "m4v", "avi", "mpeg", "mpg")
+        val audioExts = setOf("mp3", "wav", "ogg", "oga", "opus", "m4a", "aac", "flac", "amr", "weba")
+        val textExts = setOf(
+            "txt", "md", "ts", "tsx", "js", "jsx", "json", "py", "css",
+            "html", "sql", "yaml", "yml", "sh", "csv", "xml", "kt", "java",
+        )
+
         return when {
-            mime.startsWith("image/") || ext in setOf("jpg", "jpeg", "png", "webp", "bmp", "heic", "heif") -> {
+            rawMime.startsWith("image/") || ext in imageExts -> {
+                if (reportedSize > MAX_IMAGE_SOURCE_BYTES) {
+                    return AttachmentLoadOutcome.Failed("Gambar '$fileName' terlalu besar (maks 25 MB)")
+                }
+                val rawBytes = readBoundedBytes(cr, uri, MAX_IMAGE_SOURCE_BYTES)
+                    ?: return AttachmentLoadOutcome.Failed("Gambar '$fileName' gagal dibaca atau terlalu besar")
+                if (rawBytes.isEmpty()) return AttachmentLoadOutcome.Failed("Gambar '$fileName' kosong")
+                val resolvedMime = if (rawMime.startsWith("image/")) rawMime else "image/jpeg"
                 val compressed = StudioImageCompressor.compressImageBytesToWebp(
                     rawBytes = rawBytes,
-                    sourceMime = mime,
+                    sourceMime = resolvedMime,
                     maxLongestSidePx = 1600,
                     maxTargetBytes = 900_000,
                 )
@@ -379,7 +433,9 @@ internal class MediaAttachmentCoordinator(
                 val h: Int
                 val b64: String
                 if (compressed != null) {
-                    if (compressed.bytes.size > 3_500_000) return null
+                    if (compressed.bytes.size > MAX_IMAGE_FINAL_BYTES) {
+                        return AttachmentLoadOutcome.Failed("Gambar '$fileName' tetap > 3.5 MB setelah kompresi")
+                    }
                     finalBytes = compressed.bytes
                     finalMime = compressed.mimeType
                     finalName = if (compressed.mimeType == "image/webp") "$baseName.webp" else fileName
@@ -387,78 +443,279 @@ internal class MediaAttachmentCoordinator(
                     h = compressed.height
                     b64 = compressed.base64
                 } else {
-                    if (rawBytes.size > 3_500_000) return null
+                    if (rawBytes.size > MAX_IMAGE_FINAL_BYTES) {
+                        return AttachmentLoadOutcome.Failed("Gambar '$fileName' gagal dikompresi ke bawah 3.5 MB")
+                    }
                     finalBytes = rawBytes
-                    finalMime = mime
+                    finalMime = resolvedMime
                     finalName = fileName
                     w = 0
                     h = 0
                     b64 = Base64.encodeToString(rawBytes, Base64.NO_WRAP)
                 }
-                Attachment(
-                    id = StudioFormatUtils.generateId(),
-                    kind = "image",
-                    name = finalName,
-                    mimeType = finalMime,
-                    size = finalBytes.size.toLong(),
-                    data = b64,
-                    tokenCount = StudioFormatUtils.estimateAttachmentTokensLocal(
-                        "image",
-                        finalBytes.size.toLong(),
-                        width = w,
-                        height = h,
+                AttachmentLoadOutcome.Loaded(
+                    Attachment(
+                        id = StudioFormatUtils.generateId(),
+                        kind = "image",
+                        name = finalName,
+                        mimeType = finalMime,
+                        size = finalBytes.size.toLong(),
+                        data = b64,
+                        tokenCount = StudioFormatUtils.estimateAttachmentTokensLocal(
+                            "image",
+                            finalBytes.size.toLong(),
+                            width = w,
+                            height = h,
+                        ),
                     ),
                 )
             }
-            mime.startsWith("video/") || ext in setOf("mp4", "webm", "mov") -> {
-                if (rawBytes.size > 3_200_000) return null
-                Attachment(
-                    id = StudioFormatUtils.generateId(),
+
+            rawMime.startsWith("video/") || ext in videoExts -> {
+                val resolvedMime = resolveVideoMime(rawMime, ext)
+                loadHybridMediaAttachment(
+                    uri = uri,
                     kind = "video",
-                    name = fileName,
-                    mimeType = if (mime.startsWith("video/")) mime else "video/mp4",
-                    size = rawBytes.size.toLong(),
-                    data = Base64.encodeToString(rawBytes, Base64.NO_WRAP),
-                    tokenCount = StudioFormatUtils.estimateAttachmentTokensLocal("video", rawBytes.size.toLong()),
+                    fileName = fileName,
+                    ext = ext.ifBlank { "mp4" },
+                    mimeType = resolvedMime,
+                    reportedSize = reportedSize,
                 )
             }
-            mime.startsWith("audio/") || ext in setOf("mp3", "wav", "ogg", "m4a") -> {
-                if (rawBytes.size > 3_200_000) return null
-                Attachment(
-                    id = StudioFormatUtils.generateId(),
+
+            rawMime.startsWith("audio/") || rawMime == "application/ogg" || ext in audioExts -> {
+                val resolvedMime = resolveAudioMime(rawMime, ext)
+                loadHybridMediaAttachment(
+                    uri = uri,
                     kind = "audio",
-                    name = fileName,
-                    mimeType = if (mime.startsWith("audio/")) mime else "audio/mpeg",
-                    size = rawBytes.size.toLong(),
-                    data = Base64.encodeToString(rawBytes, Base64.NO_WRAP),
-                    tokenCount = StudioFormatUtils.estimateAttachmentTokensLocal("audio", rawBytes.size.toLong()),
+                    fileName = fileName,
+                    ext = ext.ifBlank { "mp3" },
+                    mimeType = resolvedMime,
+                    reportedSize = reportedSize,
                 )
             }
-            mime == "application/pdf" || ext == "pdf" -> {
-                if (rawBytes.size > 3_200_000) return null
-                Attachment(
-                    id = StudioFormatUtils.generateId(),
+
+            rawMime == "application/pdf" || ext == "pdf" -> {
+                loadHybridMediaAttachment(
+                    uri = uri,
                     kind = "pdf",
-                    name = fileName,
+                    fileName = fileName,
+                    ext = "pdf",
                     mimeType = "application/pdf",
-                    size = rawBytes.size.toLong(),
-                    data = Base64.encodeToString(rawBytes, Base64.NO_WRAP),
-                    tokenCount = StudioFormatUtils.estimateAttachmentTokensLocal("pdf", rawBytes.size.toLong()),
+                    reportedSize = reportedSize,
                 )
             }
-            mime.startsWith("text/") || ext in textExts -> {
-                val txt = String(rawBytes, StandardCharsets.UTF_8).take(120_000)
-                Attachment(
-                    id = StudioFormatUtils.generateId(),
-                    kind = "text",
-                    name = fileName,
-                    mimeType = if (mime.startsWith("text/")) mime else "text/plain",
-                    size = txt.length.toLong(),
-                    textContent = txt,
-                    tokenCount = StudioFormatUtils.estimateAttachmentTokensLocal("text", txt.length.toLong(), textContent = txt),
+
+            rawMime.startsWith("text/") || rawMime == "application/json" || ext in textExts -> {
+                val textBytes = readTextHeadBytes(cr, uri, MAX_TEXT_READ_BYTES)
+                    ?: return AttachmentLoadOutcome.Failed("File teks '$fileName' gagal dibaca")
+                val txt = String(textBytes, StandardCharsets.UTF_8).take(120_000)
+                val resolvedMime = when {
+                    rawMime.startsWith("text/") || rawMime == "application/json" -> rawMime
+                    else -> "text/plain"
+                }
+                AttachmentLoadOutcome.Loaded(
+                    Attachment(
+                        id = StudioFormatUtils.generateId(),
+                        kind = "text",
+                        name = fileName,
+                        mimeType = resolvedMime,
+                        size = txt.length.toLong(),
+                        textContent = txt,
+                        tokenCount = StudioFormatUtils.estimateAttachmentTokensLocal(
+                            "text",
+                            txt.length.toLong(),
+                            textContent = txt,
+                        ),
+                    ),
                 )
             }
-            else -> null
+
+            else -> AttachmentLoadOutcome.Failed("Format '$fileName' (${rawMime.ifBlank { ext }}) tidak didukung")
+        }
+    }
+
+    private fun resolveVideoMime(rawMime: String, ext: String): String {
+        if (rawMime.startsWith("video/")) return rawMime
+        return when (ext) {
+            "webm" -> "video/webm"
+            "mov" -> "video/quicktime"
+            "mkv" -> "video/x-matroska"
+            "3gp", "3gpp" -> "video/3gpp"
+            "avi" -> "video/x-msvideo"
+            "mpeg", "mpg" -> "video/mpeg"
+            else -> "video/mp4"
+        }
+    }
+
+    private fun resolveAudioMime(rawMime: String, ext: String): String {
+        if (rawMime.startsWith("audio/")) return rawMime
+        if (rawMime == "application/ogg") return "audio/ogg"
+        return when (ext) {
+            "wav" -> "audio/wav"
+            "ogg", "oga", "opus" -> "audio/ogg"
+            "m4a" -> "audio/mp4"
+            "aac" -> "audio/aac"
+            "flac" -> "audio/flac"
+            "amr" -> "audio/amr"
+            "weba" -> "audio/webm"
+            else -> "audio/mpeg"
+        }
+    }
+
+    private fun readBoundedBytes(
+        cr: android.content.ContentResolver,
+        uri: Uri,
+        maxBytes: Long,
+    ): ByteArray? = runCatching {
+        cr.openInputStream(uri)?.use { input ->
+            val buf = ByteArray(STREAM_BUFFER_BYTES)
+            val out = ByteArrayOutputStream()
+            var total = 0L
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > maxBytes) return null
+                out.write(buf, 0, n)
+            }
+            out.toByteArray()
+        }
+    }.getOrNull()
+
+    private fun readTextHeadBytes(
+        cr: android.content.ContentResolver,
+        uri: Uri,
+        maxBytes: Int,
+    ): ByteArray? = runCatching {
+        cr.openInputStream(uri)?.use { input ->
+            val buf = ByteArray(STREAM_BUFFER_BYTES)
+            val out = ByteArrayOutputStream()
+            var remaining = maxBytes
+            while (remaining > 0) {
+                val n = input.read(buf, 0, minOf(buf.size, remaining))
+                if (n < 0) break
+                out.write(buf, 0, n)
+                remaining -= n
+            }
+            out.toByteArray()
+        }
+    }.getOrNull()
+
+    private fun loadHybridMediaAttachment(
+        uri: Uri,
+        kind: String,
+        fileName: String,
+        ext: String,
+        mimeType: String,
+        reportedSize: Long,
+    ): AttachmentLoadOutcome {
+        val maxMb = FILES_API_ATTACHMENT_MAX_BYTES / (1024 * 1024)
+        if (reportedSize > FILES_API_ATTACHMENT_MAX_BYTES) {
+            val sizeMb = reportedSize / (1024.0 * 1024.0)
+            return AttachmentLoadOutcome.Failed(
+                "'$fileName' (${String.format(java.util.Locale.US, "%.1f", sizeMb)} MB) melebihi batas $maxMb MB",
+            )
+        }
+        val cr = host.application.contentResolver
+        val attId = StudioFormatUtils.generateId()
+        val safeExt = ext.takeIf { it.matches(Regex("[a-z0-9]{1,8}")) } ?: "bin"
+
+        var targetFile: File? = null
+        var diskStream: FileOutputStream? = null
+        var memBuffer: ByteArrayOutputStream? = if (reportedSize > INLINE_ATTACHMENT_MAX_BYTES) {
+            null
+        } else {
+            ByteArrayOutputStream()
+        }
+
+        fun openDiskSpill(): FileOutputStream {
+            val dir = resolveAttachmentsDirectory()
+            val f = File(dir, "${StudioRepository.safeStorageId(attId)}.$safeExt")
+            targetFile = f
+            return FileOutputStream(f)
+        }
+
+        return try {
+            val input: InputStream = cr.openInputStream(uri)
+                ?: return AttachmentLoadOutcome.Failed("Tidak dapat membuka '$fileName'")
+            var totalBytes = 0L
+            input.use { stream ->
+                val buf = ByteArray(STREAM_BUFFER_BYTES)
+                if (memBuffer == null) {
+                    diskStream = openDiskSpill()
+                }
+                while (true) {
+                    val read = stream.read(buf)
+                    if (read < 0) break
+                    totalBytes += read
+                    if (totalBytes > FILES_API_ATTACHMENT_MAX_BYTES) {
+                        runCatching { diskStream?.close() }
+                        runCatching { targetFile?.delete() }
+                        return AttachmentLoadOutcome.Failed("'$fileName' melebihi batas maksimal $maxMb MB")
+                    }
+                    val activeDisk = diskStream
+                    if (activeDisk != null) {
+                        activeDisk.write(buf, 0, read)
+                    } else {
+                        val activeMem = memBuffer!!
+                        if (totalBytes > INLINE_ATTACHMENT_MAX_BYTES) {
+                            val newDisk = openDiskSpill()
+                            diskStream = newDisk
+                            val accumulated = activeMem.toByteArray()
+                            memBuffer = null
+                            if (accumulated.isNotEmpty()) {
+                                newDisk.write(accumulated)
+                            }
+                            newDisk.write(buf, 0, read)
+                        } else {
+                            activeMem.write(buf, 0, read)
+                        }
+                    }
+                }
+                diskStream?.flush()
+            }
+            runCatching { diskStream?.close() }
+            diskStream = null
+
+            if (totalBytes <= 0L) {
+                runCatching { targetFile?.delete() }
+                return AttachmentLoadOutcome.Failed("'$fileName' kosong atau 0 byte")
+            }
+
+            val savedDiskFile = targetFile
+            if (savedDiskFile != null) {
+                AttachmentLoadOutcome.Loaded(
+                    Attachment(
+                        id = attId,
+                        kind = kind,
+                        name = fileName,
+                        mimeType = mimeType,
+                        size = totalBytes,
+                        data = null,
+                        previewUri = savedDiskFile.absolutePath,
+                        tokenCount = StudioFormatUtils.estimateAttachmentTokensLocal(kind, totalBytes),
+                        tokenExact = false,
+                    ),
+                )
+            } else {
+                val inlineBytes = memBuffer!!.toByteArray()
+                AttachmentLoadOutcome.Loaded(
+                    Attachment(
+                        id = attId,
+                        kind = kind,
+                        name = fileName,
+                        mimeType = mimeType,
+                        size = inlineBytes.size.toLong(),
+                        data = Base64.encodeToString(inlineBytes, Base64.NO_WRAP),
+                        tokenCount = StudioFormatUtils.estimateAttachmentTokensLocal(kind, inlineBytes.size.toLong()),
+                    ),
+                )
+            }
+        } catch (t: Throwable) {
+            runCatching { diskStream?.close() }
+            runCatching { targetFile?.delete() }
+            AttachmentLoadOutcome.Failed("Gagal memuat '$fileName': ${t.message ?: "akses ditolak"}")
         }
     }
 

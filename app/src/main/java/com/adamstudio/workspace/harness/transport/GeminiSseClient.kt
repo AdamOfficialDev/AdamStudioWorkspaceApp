@@ -90,8 +90,55 @@ internal suspend fun GeminiSseClientStreamSingleRound(
             attempt += 1
             val cand = usable[keyIndex % usable.size]
 
+            val roundContents = if (GeminiFilesClient.containsPendingFileUpload(contents)) {
+                val resolved = GeminiFilesClient.resolvePendingFileUploadParts(
+                    runtime = runtime,
+                    contents = contents,
+                    apiKey = cand.key,
+                    geminiBaseUrl = normalizedBaseUrl,
+                    onStatus = callbacks::onStatus,
+                )
+                resolved.getOrElse { err ->
+                    if (err is CancellationException) throw err
+                    val errMsg = err.message ?: "Gagal mengunggah lampiran via Gemini Files API."
+                    lastError = errMsg
+                    val isPermanent = errMsg.contains("tidak ditemukan", ignoreCase = true) ||
+                        errMsg.contains("melebihi batas", ignoreCase = true) ||
+                        errMsg.contains("File kosong", ignoreCase = true) ||
+                        errMsg.contains("belum mendukung endpoint /upload/v1beta/files", ignoreCase = true)
+                    if (isPermanent) {
+                        lastRetryable = false
+                        break
+                    }
+                    val isBadUploadKey = Regex("""\((?:401|403)\)|api[_ ]?key""", RegexOption.IGNORE_CASE).containsMatchIn(errMsg)
+                    val isRateLimited = errMsg.contains("(429)")
+                    runtime.keyPoolManager.recordCooldown(
+                        apiKey = cand.key,
+                        durationMs = if (isBadUploadKey) 900_000L else if (isRateLimited) 60_000L else 15_000L,
+                        reason = if (isBadUploadKey) "invalid_key" else if (isRateLimited) "rate_limit" else "files_upload_error",
+                        statusCode = if (isBadUploadKey) 403 else if (isRateLimited) 429 else 502,
+                        model = currentModel,
+                        message = errMsg,
+                        scope = if (isRateLimited) "model" else "global",
+                    )
+                    keyIndex += 1
+                    lastRetryable = true
+                    if (usable.size > 1 && attempt < maxAttempts) {
+                        callbacks.onStatus("${cand.label} gagal upload lampiran. Merotasi ke ${usable[keyIndex % usable.size].label}…")
+                        delay(300L)
+                        continue
+                    } else if (attempt < maxAttempts) {
+                        delay(800L)
+                        continue
+                    }
+                    break
+                }
+            } else {
+                contents
+            }
+
             val payload = buildGeminiPayload(
-                contents = contents,
+                contents = roundContents,
                 systemInstruction = systemInstruction,
                 maxOutputTokens = maxOutputTokens,
                 includeThoughts = includeThoughts && currentThinking != ThinkingLevel.OFF,
