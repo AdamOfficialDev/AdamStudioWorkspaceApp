@@ -1067,5 +1067,102 @@ exit 1
         assertTrue("Expected real npm diagnostic, got: $summary", summary != null && summary.contains("ETARGET"))
         assertFalse(summary!!.contains("A complete log"))
     }
+
+    @Test
+    fun remotionTemplateSupportsStandardAndSocialLayoutModesWithUnifiedAudioHud() {
+        val (ws, createdPaths) = WorkspaceEngine.initProjectTemplate(
+            ws = WorkspaceEngine.createEmptyWorkspace(),
+            template = "remotion",
+            projectTitle = "Layout Contract Check",
+            port = 5173,
+        )
+        assertTrue(createdPaths.contains("src/remotion/layout.ts"))
+
+        val typesTs = ws.files["src/remotion/types.ts"]?.content.orEmpty()
+        assertTrue(typesTs.contains("export type VideoLayoutMode = 'standard' | 'social';"))
+        assertTrue(typesTs.contains("layoutMode: VideoLayoutMode;"))
+        assertTrue(typesTs.contains("layoutMode: 'standard',"))
+
+        val layoutTs = ws.files["src/remotion/layout.ts"]?.content.orEmpty()
+        assertTrue(layoutTs.contains("export function getVideoLayoutMetrics("))
+        assertTrue(layoutTs.contains("export function getSceneStageStyle("))
+        assertTrue(layoutTs.contains("export function getSectionStackStyle("))
+        assertTrue(layoutTs.contains("export function formatTimecode("))
+        assertTrue(layoutTs.contains("const isSocialSafeZone = mode === 'social' && isPortrait;"))
+        assertTrue(layoutTs.contains("const paddingLeft = isSocialSafeZone ? Math.round(baseUnit * 0.06) : symmetricPad;"))
+        assertTrue(layoutTs.contains("const paddingRight = isSocialSafeZone ? Math.round(baseUnit * 0.15) : symmetricPad;"))
+
+        val mainVideo = ws.files["src/remotion/MainVideo.tsx"]?.content.orEmpty()
+        val hookScene = ws.files["src/remotion/scenes/HookScene.tsx"]?.content.orEmpty()
+        val showcaseScene = ws.files["src/remotion/scenes/ShowcaseScene.tsx"]?.content.orEmpty()
+        val ctaScene = ws.files["src/remotion/scenes/CtaScene.tsx"]?.content.orEmpty()
+
+        listOf(mainVideo, hookScene, showcaseScene, ctaScene).forEach { src ->
+            assertTrue("Expected shared layout helper usage", src.contains("getVideoLayoutMetrics"))
+            assertFalse("Must remove legacy asymmetric 0.12 portrait padding", src.contains("baseUnit * 0.12"))
+            assertFalse("Must remove legacy asymmetric 0.14 portrait padding", src.contains("baseUnit * 0.14"))
+            assertFalse("Must avoid backdropFilter for CPU render speed", src.contains("backdropFilter"))
+            assertFalse("Must avoid feGaussianBlur for CPU render speed", src.contains("feGaussianBlur"))
+        }
+
+        // Unified Audio HUD replaces hardcoded tiny pixel offsets
+        assertFalse(mainVideo.contains("left: 28,"))
+        assertFalse(mainVideo.contains("bottom: 34,"))
+        assertFalse(mainVideo.contains("bottom: 20,"))
+        assertFalse(mainVideo.contains("height: 26,"))
+        assertFalse(mainVideo.contains("width: 4,"))
+        assertTrue(mainVideo.contains("formatTimecode"))
+        assertTrue(mainVideo.contains("flex: 1,"))
+        assertTrue(mainVideo.contains("tabular-nums"))
+        assertTrue(mainVideo.contains("scaleX(\${progress})"))
+        assertTrue(mainVideo.contains("paddingLeft: layout.paddingLeft"))
+        assertTrue(mainVideo.contains("paddingRight: layout.paddingRight"))
+        assertTrue(mainVideo.contains("maxWidth: layout.contentMaxWidth"))
+        assertTrue(showcaseScene.contains("isLandscape ? 'row' : 'column'"))
+
+        val (ok, report) = com.adamstudio.workspace.domain.WorkspaceToolHelpers.verifyWorkspaceProject(ws.files)
+        assertTrue("Remotion template with layout.ts must verify cleanly: $report", ok)
+    }
+
+    @Test
+    fun reanimatePromptEnforcesClarifyFirstLayoutModeAndAntiDuplicateHud() {
+        val skill = GeminiSystemPrompts.buildReanimateSkill()
+        assertTrue(skill.contains("emergent_ask_clarification"))
+        assertTrue(skill.contains("video_layout_mode"))
+        assertTrue(skill.contains("layoutMode: 'standard'"))
+        assertTrue(skill.contains("layoutMode: 'social'"))
+        assertTrue(skill.contains("TikTok"))
+        assertTrue(skill.contains("video biasa"))
+        assertTrue(skill.contains("src/remotion/layout.ts"))
+        assertTrue(skill.contains("VideoLayoutMode"))
+
+        val routing = AgentSkillRouter.route(
+            builderMode = BuilderMode.REANIMATE,
+            latestUserPrompt = "Buatkan video 9:16 tentang cara melatih AI",
+            workspace = null,
+            githubProject = null,
+        )
+        assertTrue(routing.systemSection.contains("getVideoLayoutMetrics"))
+        assertTrue(routing.systemSection.contains("paddingLeft === paddingRight"))
+        assertTrue(routing.systemSection.contains("flex: 1"))
+        assertTrue(routing.systemSection.contains("tabular-nums"))
+        assertTrue(routing.systemSection.contains("VideoLayoutMode"))
+        assertTrue(routing.systemSection.contains("TIME"))
+
+        val decls = GeminiSystemPrompts.computeActiveDeclarations(
+            wsNow = null,
+            isEmergent = true,
+            daytonaActive = true,
+            githubProject = null,
+            hasGitHubTools = false,
+            hasLargeAttachment = false,
+            isPureBackendTask = false,
+            latestUserPrompt = "Buatkan video 9:16 tentang cara melatih AI",
+            isReanimate = true,
+        )
+        val names = (0 until decls.length()).map { decls.getJSONObject(it).getString("name") }
+        assertTrue("Reanimate mode must expose emergent_ask_clarification", "emergent_ask_clarification" in names)
+    }
 }
+
 

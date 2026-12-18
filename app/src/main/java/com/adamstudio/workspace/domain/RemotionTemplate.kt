@@ -197,6 +197,7 @@ input[type='range'].studio-range::-moz-range-thumb {
         "remotion/src/remotion/types.ts.tpl",
         mapOf("ESCAPED_TITLE" to escapedTitle),
     )
+    out["src/remotion/layout.ts"] = TemplateResourceLoader.load("remotion/src/remotion/layout.ts.tpl")
     out["src/remotion/scenes/HookScene.tsx"] = TemplateResourceLoader.load("remotion/src/remotion/scenes/HookScene.tsx.tpl")
     out["src/remotion/scenes/ShowcaseScene.tsx"] = TemplateResourceLoader.load("remotion/src/remotion/scenes/ShowcaseScene.tsx.tpl")
     out["src/remotion/scenes/CtaScene.tsx"] = TemplateResourceLoader.load("remotion/src/remotion/scenes/CtaScene.tsx.tpl")

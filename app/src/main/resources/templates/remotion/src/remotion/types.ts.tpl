@@ -1,6 +1,7 @@
 import { VOICEOVER_AUDIO_PATH, VOICEOVER_DURATION_FRAMES } from './captions';
 
 export type AspectPreset = '9:16' | '16:9' | '1:1' | '4:5';
+export type VideoLayoutMode = 'standard' | 'social';
 
 export interface SceneMarker {
   name: string;
@@ -16,6 +17,7 @@ export interface MainVideoProps {
   accentHex: string;
   secondaryHex: string;
   aspect: AspectPreset;
+  layoutMode: VideoLayoutMode;
   bgmPath: string;
   bgmVolume: number;
   sfxVolume: number;
@@ -41,6 +43,7 @@ export const DEFAULT_VIDEO_PROPS: MainVideoProps = {
   accentHex: '#6366f1',
   secondaryHex: '#06b6d4',
   aspect: '9:16',
+  layoutMode: 'standard',
   bgmPath: 'audio/bgm-pulse.wav',
   bgmVolume: 0.42,
   sfxVolume: 0.55,

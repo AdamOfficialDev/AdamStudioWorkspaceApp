@@ -3,6 +3,8 @@ import { AbsoluteFill, interpolate, spring, useCurrentFrame, useVideoConfig } fr
 import { evolvePath } from '@remotion/paths';
 import { noise2D } from '@remotion/noise';
 import type { MainVideoProps } from '../types';
+import { VOICEOVER_CAPTIONS } from '../captions';
+import { getSceneStageStyle, getSectionStackStyle, getVideoLayoutMetrics } from '../layout';
 
 export const HookScene: React.FC<MainVideoProps> = ({
   title,
@@ -10,11 +12,14 @@ export const HookScene: React.FC<MainVideoProps> = ({
   badgeText,
   accentHex,
   secondaryHex,
+  layoutMode,
+  showCaptions,
 }) => {
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
-  const isPortrait = height >= width;
-  const baseUnit = Math.min(width, height);
+  const hasCaptions = showCaptions !== false && VOICEOVER_CAPTIONS.length > 0;
+  const layout = getVideoLayoutMetrics(width, height, layoutMode ?? 'standard', { hasCaptions });
+  const { baseUnit, isPortrait } = layout;
 
   const cameraScale = interpolate(frame, [0, 65], [1.045, 1], {
     extrapolateLeft: 'clamp',
@@ -32,7 +37,7 @@ export const HookScene: React.FC<MainVideoProps> = ({
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
-  const subY = interpolate(frame, [14, 28], [24, 0], {
+  const subY = interpolate(frame, [14, 28], [Math.round(baseUnit * 0.022), 0], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
@@ -47,31 +52,20 @@ export const HookScene: React.FC<MainVideoProps> = ({
   const words = (title || 'Remotion Studio').trim().split(/\s+/).slice(0, 10);
 
   return (
-    <AbsoluteFill
-      style={{
-        justifyContent: 'center',
-        alignItems: 'center',
-        paddingLeft: baseUnit * 0.08,
-        paddingRight: isPortrait ? baseUnit * 0.12 : baseUnit * 0.08,
-        paddingBottom: isPortrait ? baseUnit * 0.14 : 0,
-        transform: `scale(${cameraScale}) translate3d(${floatX}px, ${floatY}px, 0)`,
-      }}
-    >
+    <AbsoluteFill style={getSceneStageStyle(layout)}>
       <div
         style={{
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'center',
+          ...getSectionStackStyle(layout, 1),
           textAlign: 'center',
-          gap: baseUnit * 0.026,
-          maxWidth: width * 0.86,
+          gap: Math.round(baseUnit * 0.026),
+          transform: `scale(${cameraScale}) translate3d(${floatX}px, ${floatY}px, 0)`,
         }}
       >
         <div
           style={{
             transform: `scale(${0.75 + badgeScale * 0.25})`,
             opacity: badgeScale,
-            padding: `${baseUnit * 0.014}px ${baseUnit * 0.032}px`,
+            padding: `${Math.round(baseUnit * 0.014)}px ${Math.round(baseUnit * 0.032)}px`,
             borderRadius: 999,
             border: `1.5px solid ${accentHex}88`,
             background: `${accentHex}24`,
@@ -113,7 +107,7 @@ export const HookScene: React.FC<MainVideoProps> = ({
                   display: 'inline-block',
                   opacity: wordSpring,
                   color: isHighlightWord ? secondaryHex : '#ffffff',
-                  transform: `translateY(${(1 - wordSpring) * 34}px) scale(${0.9 + wordSpring * 0.1})`,
+                  transform: `translateY(${(1 - wordSpring) * Math.round(baseUnit * 0.032)}px) scale(${0.9 + wordSpring * 0.1})`,
                 }}
               >
                 {word}
@@ -129,7 +123,8 @@ export const HookScene: React.FC<MainVideoProps> = ({
             lineHeight: 1.4,
             fontWeight: 500,
             color: '#cbd5e1',
-            maxWidth: width * 0.74,
+            width: '100%',
+            maxWidth: Math.round(layout.contentMaxWidth * 0.86),
             opacity: subOpacity,
             transform: `translateY(${subY}px)`,
           }}
@@ -139,9 +134,9 @@ export const HookScene: React.FC<MainVideoProps> = ({
 
         <svg
           width={Math.round(baseUnit * 0.28)}
-          height={16}
+          height={Math.max(12, Math.round(baseUnit * 0.016))}
           viewBox="0 0 220 14"
-          style={{ overflow: 'visible', marginTop: baseUnit * 0.008 }}
+          style={{ overflow: 'visible', marginTop: Math.round(baseUnit * 0.008) }}
         >
           <defs>
             <linearGradient id="hookUnderlineGrad" x1="0%" y1="0%" x2="100%" y2="0%">

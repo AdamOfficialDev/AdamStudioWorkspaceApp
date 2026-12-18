@@ -3,6 +3,8 @@ import { AbsoluteFill, interpolate, spring, useCurrentFrame, useVideoConfig } fr
 import { evolvePath } from '@remotion/paths';
 import { noise2D } from '@remotion/noise';
 import type { MainVideoProps } from '../types';
+import { VOICEOVER_CAPTIONS } from '../captions';
+import { getSceneStageStyle, getSectionStackStyle, getVideoLayoutMetrics } from '../layout';
 
 const HIGHLIGHTS = [
   { tag: '01', label: 'Spring Physics', detail: 'Kurva gerak kinetik & 3D tilt presisi', useSecondary: false },
@@ -10,11 +12,17 @@ const HIGHLIGHTS = [
   { tag: '03', label: 'WYSIWYG MP4', detail: 'Export HD sesuai setelan preview live', useSecondary: false },
 ];
 
-export const ShowcaseScene: React.FC<MainVideoProps> = ({ accentHex, secondaryHex }) => {
+export const ShowcaseScene: React.FC<MainVideoProps> = ({
+  accentHex,
+  secondaryHex,
+  layoutMode,
+  showCaptions,
+}) => {
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
-  const isPortrait = height >= width;
-  const baseUnit = Math.min(width, height);
+  const hasCaptions = showCaptions !== false && VOICEOVER_CAPTIONS.length > 0;
+  const layout = getVideoLayoutMetrics(width, height, layoutMode ?? 'standard', { hasCaptions });
+  const { baseUnit, isLandscape } = layout;
 
   const headingIn = spring({
     frame,
@@ -28,37 +36,40 @@ export const ShowcaseScene: React.FC<MainVideoProps> = ({ accentHex, secondaryHe
   const traceLine = evolvePath(traceProgress, 'M 0 3 L 260 3');
 
   return (
-    <AbsoluteFill
-      style={{
-        justifyContent: 'center',
-        alignItems: 'center',
-        paddingLeft: baseUnit * 0.08,
-        paddingRight: isPortrait ? baseUnit * 0.12 : baseUnit * 0.08,
-        paddingBottom: isPortrait ? baseUnit * 0.14 : 0,
-      }}
-    >
+    <AbsoluteFill style={getSceneStageStyle(layout)}>
       <div
         style={{
-          width: isPortrait ? width * 0.84 : width * 0.78,
-          display: 'flex',
-          flexDirection: 'column',
-          gap: baseUnit * 0.024,
+          ...getSectionStackStyle(layout, 2),
+          alignItems: 'stretch',
         }}
       >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: baseUnit * 0.01 }}>
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: isLandscape ? 'flex-start' : 'center',
+            textAlign: isLandscape ? 'left' : 'center',
+            gap: Math.round(baseUnit * 0.012),
+          }}
+        >
           <div
             style={{
               opacity: headingIn,
-              transform: `translateY(${(1 - headingIn) * 24}px)`,
+              transform: `translateY(${(1 - headingIn) * Math.round(baseUnit * 0.022)}px)`,
               fontSize: Math.round(baseUnit * 0.056),
               fontWeight: 800,
               letterSpacing: '-0.03em',
+              lineHeight: 1.1,
               color: '#f8fafc',
             }}
           >
             Engineered Frame by Frame
           </div>
-          <svg width={Math.round(baseUnit * 0.34)} height={6} viewBox="0 0 260 6">
+          <svg
+            width={Math.round(baseUnit * 0.34)}
+            height={Math.max(5, Math.round(baseUnit * 0.006))}
+            viewBox="0 0 260 6"
+          >
             <path
               d="M 0 3 L 260 3"
               fill="none"
@@ -74,8 +85,9 @@ export const ShowcaseScene: React.FC<MainVideoProps> = ({ accentHex, secondaryHe
         <div
           style={{
             display: 'flex',
-            flexDirection: isPortrait ? 'column' : 'row',
-            gap: baseUnit * 0.022,
+            flexDirection: isLandscape ? 'row' : 'column',
+            gap: layout.itemGap,
+            width: '100%',
           }}
         >
           {HIGHLIGHTS.map((card, idx) => {
@@ -99,27 +111,30 @@ export const ShowcaseScene: React.FC<MainVideoProps> = ({ accentHex, secondaryHe
                 key={card.tag}
                 style={{
                   flex: 1,
+                  minWidth: 0,
                   opacity: enter,
-                  transform: `perspective(1100px) translateY(${(1 - enter) * 34 + bobY}px) rotateX(${tiltX}deg) rotateY(${tiltY}deg) scale(${0.94 + enter * 0.06})`,
+                  transform: `perspective(1100px) translateY(${(1 - enter) * Math.round(baseUnit * 0.032) + bobY}px) rotateX(${tiltX}deg) rotateY(${tiltY}deg) scale(${0.94 + enter * 0.06})`,
                   background: 'rgba(17, 19, 30, 0.92)',
                   border: `1.5px solid ${cardAccent}55`,
-                  borderRadius: baseUnit * 0.024,
-                  padding: baseUnit * 0.03,
+                  borderRadius: Math.round(baseUnit * 0.024),
+                  padding: Math.round(baseUnit * 0.03),
                   display: 'flex',
                   flexDirection: 'column',
-                  gap: baseUnit * 0.012,
+                  gap: Math.round(baseUnit * 0.012),
+                  boxSizing: 'border-box',
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: baseUnit * 0.014 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: Math.round(baseUnit * 0.014) }}>
                   <span
                     style={{
-                      fontFamily: 'monospace',
+                      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+                      fontVariantNumeric: 'tabular-nums',
                       fontSize: Math.round(baseUnit * 0.024),
                       fontWeight: 700,
                       color: cardAccent,
                       background: `${cardAccent}22`,
-                      padding: `${baseUnit * 0.006}px ${baseUnit * 0.012}px`,
-                      borderRadius: 8,
+                      padding: `${Math.round(baseUnit * 0.006)}px ${Math.round(baseUnit * 0.012)}px`,
+                      borderRadius: Math.max(6, Math.round(baseUnit * 0.008)),
                     }}
                   >
                     {card.tag}
@@ -145,11 +160,11 @@ export const ShowcaseScene: React.FC<MainVideoProps> = ({ accentHex, secondaryHe
                 </div>
                 <div
                   style={{
-                    height: 4,
+                    height: Math.max(4, Math.round(baseUnit * 0.005)),
                     borderRadius: 999,
                     background: 'rgba(255,255,255,0.08)',
                     overflow: 'hidden',
-                    marginTop: baseUnit * 0.006,
+                    marginTop: Math.round(baseUnit * 0.006),
                   }}
                 >
                   <div

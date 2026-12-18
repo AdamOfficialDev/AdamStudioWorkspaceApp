@@ -3,15 +3,24 @@ import { AbsoluteFill, interpolate, spring, useCurrentFrame, useVideoConfig } fr
 import { evolvePath } from '@remotion/paths';
 import { makeCircle, makeStar } from '@remotion/shapes';
 import type { MainVideoProps } from '../types';
+import { VOICEOVER_CAPTIONS } from '../captions';
+import { getSceneStageStyle, getSectionStackStyle, getVideoLayoutMetrics } from '../layout';
 
 const ORBIT_CIRCLE = makeCircle({ radius: 132 });
 const ACCENT_STAR = makeStar({ points: 4, innerRadius: 4, outerRadius: 11 });
 
-export const CtaScene: React.FC<MainVideoProps> = ({ ctaLabel, accentHex, secondaryHex }) => {
+export const CtaScene: React.FC<MainVideoProps> = ({
+  ctaLabel,
+  accentHex,
+  secondaryHex,
+  layoutMode,
+  showCaptions,
+}) => {
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
-  const isPortrait = height >= width;
-  const baseUnit = Math.min(width, height);
+  const hasCaptions = showCaptions !== false && VOICEOVER_CAPTIONS.length > 0;
+  const layout = getVideoLayoutMetrics(width, height, layoutMode ?? 'standard', { hasCaptions });
+  const { baseUnit } = layout;
 
   const pop = spring({
     frame,
@@ -33,23 +42,13 @@ export const CtaScene: React.FC<MainVideoProps> = ({ ctaLabel, accentHex, second
   const pillPulse = 1 + Math.sin(frame * 0.16) * 0.02;
 
   return (
-    <AbsoluteFill
-      style={{
-        justifyContent: 'center',
-        alignItems: 'center',
-        paddingLeft: baseUnit * 0.08,
-        paddingRight: isPortrait ? baseUnit * 0.12 : baseUnit * 0.08,
-        paddingBottom: isPortrait ? baseUnit * 0.16 : 0,
-      }}
-    >
+    <AbsoluteFill style={getSceneStageStyle(layout)}>
       <div
         style={{
+          ...getSectionStackStyle(layout, 1),
           position: 'relative',
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'center',
           textAlign: 'center',
-          gap: baseUnit * 0.024,
+          gap: Math.round(baseUnit * 0.024),
           opacity: pop,
           transform: `scale(${0.88 + pop * 0.12})`,
         }}
@@ -62,7 +61,7 @@ export const CtaScene: React.FC<MainVideoProps> = ({ ctaLabel, accentHex, second
             position: 'absolute',
             top: '50%',
             left: '50%',
-            transform: `translate(-50%, -56%) rotate(${orbitRotate}deg)`,
+            transform: `translate(-50%, -50%) rotate(${orbitRotate}deg)`,
             opacity: 0.35,
             pointerEvents: 'none',
           }}
@@ -86,6 +85,7 @@ export const CtaScene: React.FC<MainVideoProps> = ({ ctaLabel, accentHex, second
           style={{
             fontSize: Math.round(baseUnit * 0.16),
             fontWeight: 900,
+            fontVariantNumeric: 'tabular-nums',
             letterSpacing: '-0.05em',
             lineHeight: 1,
             color: secondaryHex,
@@ -104,8 +104,8 @@ export const CtaScene: React.FC<MainVideoProps> = ({ ctaLabel, accentHex, second
         </div>
         <div
           style={{
-            marginTop: baseUnit * 0.01,
-            padding: `${baseUnit * 0.02}px ${baseUnit * 0.048}px`,
+            marginTop: Math.round(baseUnit * 0.01),
+            padding: `${Math.round(baseUnit * 0.02)}px ${Math.round(baseUnit * 0.048)}px`,
             borderRadius: 999,
             background: `linear-gradient(135deg, ${accentHex}, ${secondaryHex})`,
             color: '#ffffff',
