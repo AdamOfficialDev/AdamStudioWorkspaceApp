@@ -891,5 +891,144 @@ class ReanimateModeTest {
             sentenceBreakDur > plainWordDur,
         )
     }
+
+    @Test
+    fun buildResilientBgLaunchCommandWritesExitCodeEvenWithSetEAndExplicitExit() {
+        val runId = "subshell_test_${System.currentTimeMillis()}"
+        val ecFile = "/tmp/adam-bg-$runId.ec"
+        val logFile = "/tmp/adam-bg-$runId.log"
+        val pidFile = "/tmp/adam-bg-$runId.pid"
+        val scriptFile = "/tmp/adam-bg-$runId.sh"
+        try {
+            val launchCmd = com.adamstudio.workspace.data.remote.buildResilientBgLaunchCommand(
+                runId = runId,
+                command = "set -e\necho 'failing early'\n(exit 7) || exit 7\necho 'never'",
+                cwd = null,
+            )
+            val proc = ProcessBuilder("bash", "-c", launchCmd).redirectErrorStream(true).start()
+            val launchOut = proc.inputStream.bufferedReader().readText()
+            assertEquals("launch failed: $launchOut", 0, proc.waitFor())
+            assertTrue(launchOut.contains("__ADAM_BG_LAUNCHED__=$runId:"))
+
+            val ec = java.io.File(ecFile)
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (!ec.exists() && System.currentTimeMillis() < deadline) {
+                Thread.sleep(50L)
+            }
+            assertTrue("Expected exit-code file $ecFile to be written on set -e / exit 7", ec.exists())
+            assertEquals("7", ec.readText().trim())
+            val logText = java.io.File(logFile).readText()
+            assertTrue(logText.contains("failing early"))
+            assertFalse(logText.contains("never"))
+        } finally {
+            listOf(ecFile, logFile, pidFile, scriptFile).forEach { java.io.File(it).delete() }
+        }
+    }
+
+    @Test
+    fun scaffoldSnippetsPassBashSyntaxAndSkipNodeModulesCopyAndBlindPeerRetry() {
+        val finalizeOverwrite = com.adamstudio.workspace.data.remote.buildScaffoldFinalizeStageSnippet(overwrite = true, pidB64 = "cHJvajE=")
+        val finalizeMerge = com.adamstudio.workspace.data.remote.buildScaffoldFinalizeStageSnippet(overwrite = false, pidB64 = "cHJvajE=")
+        val smartNpm = com.adamstudio.workspace.data.remote.buildSmartNpmInstallSnippet(installDeps = true)
+        val remotionCache = com.adamstudio.workspace.data.remote.buildRemotionCachedInstallSnippet(
+            installDeps = true,
+            cacheKey = "remotion-test123",
+            basePkgHash = "abc123",
+            basePkgB64 = java.util.Base64.getEncoder().encodeToString("""{"name":"base"}""".toByteArray()),
+            fullPkgB64 = java.util.Base64.getEncoder().encodeToString("""{"name":"full","dependencies":{"zod":"^3.24.0"}}""".toByteArray()),
+            hasExtraDeps = true,
+        )
+
+        listOf(
+            "finalizeOverwrite" to finalizeOverwrite,
+            "finalizeMerge" to finalizeMerge,
+            "smartNpm" to smartNpm,
+            "remotionCache" to remotionCache,
+        ).forEach { (name, script) ->
+            val proc = ProcessBuilder("bash", "-n").redirectErrorStream(true).start()
+            proc.outputStream.bufferedWriter().use { it.write(script) }
+            val err = proc.inputStream.bufferedReader().readText()
+            assertEquals("$name failed bash -n: $err\n$script", 0, proc.waitFor())
+        }
+
+        assertTrue(finalizeOverwrite.contains("mv \"\$STAGE_DIR/node_modules\" \"\$APP_DIR/node_modules\""))
+        assertTrue(finalizeMerge.contains("e.name==='node_modules'"))
+        assertTrue(finalizeMerge.contains("-path './node_modules' -prune"))
+        assertTrue(remotionCache.contains("cp -al"))
+        assertTrue(remotionCache.contains("Memasang extraDependencies Remotion"))
+
+        assertEquals(
+            "Memasang extraDependencies Remotion…",
+            com.adamstudio.workspace.data.remote.extractScaffoldProgressStage(
+                "__ADAM_STAGE__: Menulis file…\nwarn foo\n__ADAM_STAGE__: Memasang extraDependencies Remotion…\n",
+            ),
+        )
+        org.junit.Assert.assertNull(com.adamstudio.workspace.data.remote.extractScaffoldProgressStage("plain log without marker"))
+    }
+
+    @Test
+    fun smartNpmInstallRetriesLegacyPeerDepsOnlyOnPeerConflict() {
+        val tmpDir = java.nio.file.Files.createTempDirectory("adam-smart-npm-test").toFile()
+        try {
+            val callsLog = java.io.File(tmpDir, "calls.log")
+            val fakeBin = java.io.File(tmpDir, "bin").apply { mkdirs() }
+            val fakeNpm = java.io.File(fakeBin, "npm").apply {
+                writeText(
+                    """#!/usr/bin/env bash
+echo "$*" >> "${callsLog.absolutePath}"
+if [[ "$*" == *"--legacy-peer-deps"* ]]; then
+  echo "recovered with legacy peer deps"
+  exit 0
+fi
+if [ "${'$'}FAKE_NPM_MODE" = "eresolve" ]; then
+  echo "npm error code ERESOLVE"
+  echo "npm error ERESOLVE unable to resolve dependency tree"
+  exit 1
+fi
+echo "npm error code E404"
+echo "npm error 404 Not Found - not-a-real-package"
+exit 1
+""",
+                )
+                setExecutable(true)
+            }
+            assertTrue(fakeNpm.canExecute())
+
+            val snippet = "set -e\n" + com.adamstudio.workspace.data.remote.buildSmartNpmInstallSnippet(installDeps = true)
+
+            // Case 1: E404 must fail fast without retrying --legacy-peer-deps
+            val p404 = ProcessBuilder("bash", "-c", snippet)
+                .apply {
+                    environment()["PATH"] = "${fakeBin.absolutePath}:${System.getenv("PATH")}"
+                    environment()["HOME"] = tmpDir.absolutePath
+                    environment()["FAKE_NPM_MODE"] = "e404"
+                }
+                .redirectErrorStream(true)
+                .start()
+            val out404 = p404.inputStream.bufferedReader().readText()
+            assertEquals("Expected exit 1 on E404", 1, p404.waitFor())
+            assertTrue(out404.contains("E404"))
+            val e404Calls = callsLog.readLines()
+            assertEquals("E404 must NOT retry with --legacy-peer-deps: $e404Calls", 1, e404Calls.size)
+
+            // Case 2: ERESOLVE must trigger exactly one --legacy-peer-deps retry and succeed
+            callsLog.delete()
+            val pPeer = ProcessBuilder("bash", "-c", snippet)
+                .apply {
+                    environment()["PATH"] = "${fakeBin.absolutePath}:${System.getenv("PATH")}"
+                    environment()["HOME"] = tmpDir.absolutePath
+                    environment()["FAKE_NPM_MODE"] = "eresolve"
+                }
+                .redirectErrorStream(true)
+                .start()
+            val outPeer = pPeer.inputStream.bufferedReader().readText()
+            assertEquals("Expected exit 0 after legacy-peer-deps recovery: $outPeer", 0, pPeer.waitFor())
+            val peerCalls = callsLog.readLines()
+            assertEquals("ERESOLVE should retry once with --legacy-peer-deps: $peerCalls", 2, peerCalls.size)
+            assertTrue(peerCalls[1].contains("--legacy-peer-deps"))
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
 }
 

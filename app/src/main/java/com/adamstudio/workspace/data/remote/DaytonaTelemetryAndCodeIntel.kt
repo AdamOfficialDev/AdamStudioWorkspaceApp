@@ -1444,12 +1444,12 @@ internal fun buildResilientBgLaunchCommand(
     val ecFile = "/tmp/adam-bg-$runId.ec"
     val pidFile = "/tmp/adam-bg-$runId.pid"
     val innerScript = buildString {
+        appendLine("(")
         if (!cwd.isNullOrBlank()) {
             appendLine("mkdir -p \"$cwd\" && cd \"$cwd\" || exit 1")
         }
-        appendLine("{")
         appendLine(command)
-        appendLine("} >\"$logFile\" 2>&1")
+        appendLine(") >\"$logFile\" 2>&1")
         appendLine("__EC=${'$'}?")
         appendLine("printf '%s' \"${'$'}__EC\" > \"$ecFile\"")
     }.trimEnd()
@@ -1641,12 +1641,12 @@ internal suspend fun DaytonaClient.execCommandResilientImpl(
         )
     } else {
         val innerScript = buildString {
+            appendLine("(")
             if (!cwd.isNullOrBlank()) {
                 appendLine("mkdir -p \"$cwd\" && cd \"$cwd\" || exit 1")
             }
-            appendLine("{")
             appendLine(command)
-            appendLine("} >\"$logFile\" 2>&1")
+            appendLine(") >\"$logFile\" 2>&1")
             appendLine("__EC=${'$'}?")
             appendLine("printf '%s' \"${'$'}__EC\" > \"$ecFile\"")
         }.trimEnd()

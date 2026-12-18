@@ -1203,6 +1203,7 @@ internal suspend fun DaytonaClient.initTemplateInSandboxImpl(
     htmlLang: String = "id",
     apiKey: String,
     apiUrl: String? = null,
+    onProgress: ((String) -> Unit)? = null,
 ): DaytonaCloneResult {
     val safeLang = com.adamstudio.workspace.domain.resolveHtmlLang(htmlLang)
     var ensuredSbId: String? = sandboxId
@@ -1329,30 +1330,9 @@ mkdir -p "${'$'}APP_DIR" "${'$'}STAGE_PARENT"
 cd "${'$'}STAGE_PARENT"
 """.trimIndent()
 
-        val finalizeStage = """
-if [ "$overwriteFlag" = "1" ]; then
-  find "${'$'}APP_DIR" -mindepth 1 -maxdepth 1 ! -name '.adam-project-id' -exec rm -rf {} +
-  cp -af "${'$'}STAGE_DIR"/. "${'$'}APP_DIR/"
-else
-  if command -v node >/dev/null 2>&1; then
-    node --input-type=commonjs -e "const fs=require('fs'),p=require('path');function has(x){try{fs.lstatSync(x);return true;}catch{return false;}}function cp(s,d){fs.mkdirSync(d,{recursive:true});for(const e of fs.readdirSync(s,{withFileTypes:true})){const a=p.join(s,e.name),b=p.join(d,e.name);if(e.isDirectory()){cp(a,b);}else if(e.isSymbolicLink()){if(!has(b))fs.symlinkSync(fs.readlinkSync(a),b);}else if(!has(b)){fs.copyFileSync(a,b);}}}cp(process.argv[1],process.argv[2]);" "${'$'}STAGE_DIR" "${'$'}APP_DIR"
-  else
-    (cd "${'$'}STAGE_DIR" && find . -type d -exec mkdir -p "${'$'}APP_DIR/{}" \; && find . ! -type d -exec sh -c 'for f; do [ -e "${'$'}2/${'$'}f" ] || [ -L "${'$'}2/${'$'}f" ] || cp -Pp "${'$'}1/${'$'}f" "${'$'}2/${'$'}f"; done' _ "${'$'}STAGE_DIR" "${'$'}APP_DIR" {} +)
-  fi
-fi
-cd "${'$'}APP_DIR"
-if [ -n "$pidB64" ]; then printf '%s' '$pidB64' | base64 -d > .adam-project-id; fi
-if [ -f package.json ]; then sha256sum package.json | awk '{print ${'$'}1}' > .adam-pkg-hash; fi
-if [ -f requirements.txt ]; then sha256sum requirements.txt | awk '{print ${'$'}1}' > .adam-req-hash; fi
-""".trimIndent()
+        val finalizeStage = buildScaffoldFinalizeStageSnippet(overwrite = overwrite, pidB64 = pidB64)
 
-        val npmInstallSnippet = """
-if [ "$installFlag" = "1" ]; then
-  unset NPM_CONFIG_PRODUCTION npm_config_production NPM_CONFIG_OMIT npm_config_omit
-  export npm_config_update_notifier=false
-  (NODE_ENV=development npm install --include=dev --no-audit --no-fund --prefer-offline 2>&1 || NODE_ENV=development npm install --include=dev --no-audit --no-fund --legacy-peer-deps 2>&1) || exit 1
-fi
-""".trimIndent()
+        val npmInstallSnippet = buildSmartNpmInstallSnippet(installDeps = installDeps)
 
         val script = when (normTemplate) {
             "vite-vanilla-ts" -> """
@@ -1615,14 +1595,40 @@ $finalizeStage
             }
 
             "remotion" -> {
-                val remotionFiles = com.adamstudio.workspace.domain.remotionTemplateFilesMap(
+                val remotionBaseFiles = com.adamstudio.workspace.domain.remotionTemplateFilesMap(
                     projectTitle = title,
                     port = safePort,
                     designArchetype = preset.id,
                     htmlLang = safeLang,
-                    extraDependencies = safeExtraDeps,
+                    extraDependencies = emptyList(),
+                )
+                val remotionFiles = if (safeExtraDeps.isEmpty()) {
+                    remotionBaseFiles
+                } else {
+                    com.adamstudio.workspace.domain.remotionTemplateFilesMap(
+                        projectTitle = title,
+                        port = safePort,
+                        designArchetype = preset.id,
+                        htmlLang = safeLang,
+                        extraDependencies = safeExtraDeps,
+                    )
+                }
+                val basePkgContent = remotionBaseFiles["package.json"].orEmpty()
+                val fullPkgContent = remotionFiles["package.json"].orEmpty()
+                val basePkgHash = if (basePkgContent.isNotBlank()) contentSha256Hex(basePkgContent) else ""
+                val cacheKey = "remotion-${basePkgHash.take(12).ifBlank { "default" }}"
+                val basePkgB64 = toB64(basePkgContent)
+                val fullPkgB64 = toB64(fullPkgContent)
+                val remotionInstallSnippet = buildRemotionCachedInstallSnippet(
+                    installDeps = installDeps,
+                    cacheKey = cacheKey,
+                    basePkgHash = basePkgHash,
+                    basePkgB64 = basePkgB64,
+                    fullPkgB64 = fullPkgB64,
+                    hasExtraDeps = safeExtraDeps.isNotEmpty(),
                 )
                 val writeRemotionSnippet = buildString {
+                    appendLine("echo \"__ADAM_STAGE__: Menulis file konfigurasi Remotion…\"")
                     remotionFiles
                         .filter { (relPath, content) ->
                             !isBinaryMediaDataUri(relPath, content) &&
@@ -1643,13 +1649,15 @@ $commonHeader
 mkdir -p "${'$'}STAGE_DIR"
 cd "${'$'}STAGE_DIR"
 $writeRemotionSnippet
-$npmInstallSnippet
+$remotionInstallSnippet
+echo "__ADAM_STAGE__: Menyelesaikan struktur workspace…"
 $finalizeStage
 """.trimIndent()
             }
 
             else -> """
 $commonHeader
+echo "__ADAM_STAGE__: Membuat kerangka proyek $normTemplate…"
 npx --yes create-vite@6 "${'$'}STAGE_NAME" --template react-ts </dev/null
 if [ ! -d "${'$'}STAGE_DIR" ]; then echo "create-vite gagal membuat ${'$'}STAGE_DIR"; exit 1; fi
 cd "${'$'}STAGE_DIR"
@@ -1661,15 +1669,41 @@ printf '%s' '$modernCssTwB64' | base64 -d > src/index.css
 $writeUiKitSnippet
 printf '%s' '$patchViteHtmlB64' | base64 -d > index.html
 printf '%s' '$gitignoreB64' | base64 -d > .gitignore
+echo "__ADAM_STAGE__: Memasang dependensi npm…"
 $npmInstallSnippet
+echo "__ADAM_STAGE__: Menyelesaikan struktur workspace…"
 $finalizeStage
 """.trimIndent()
         }
 
-        val execRes = execCommandResilient(sbId, tb, script, timeoutSec = 240, apiKey = apiKey, apiUrl = apiUrl)
+        var lastProgressStage = ""
+        var lastProgressEmitMs = 0L
+        val execRes = execCommandResilient(
+            sandboxId = sbId,
+            toolboxBaseUrl = tb,
+            command = script,
+            timeoutSec = 240,
+            apiKey = apiKey,
+            apiUrl = apiUrl,
+            onProgressOutput = onProgress?.let { cb ->
+                { liveOut ->
+                    val stage = extractScaffoldProgressStage(liveOut)
+                    val now = System.currentTimeMillis()
+                    if (!stage.isNullOrBlank() && (stage != lastProgressStage || now - lastProgressEmitMs >= 1800L)) {
+                        lastProgressStage = stage
+                        lastProgressEmitMs = now
+                        cb(stage)
+                    }
+                }
+            },
+        )
         tb = execRes.toolboxBaseUrl
         if (execRes.exitCode != 0) {
-            val tail = execRes.output.lineSequence().map { it.trim() }.filter { it.isNotBlank() }.lastOrNull()?.take(180)
+            val tail = execRes.output.lineSequence()
+                .map { it.trim() }
+                .filter { it.isNotBlank() && !it.startsWith("__ADAM_STAGE__:") }
+                .lastOrNull()
+                ?.take(180)
             return DaytonaCloneResult(
                 ok = false,
                 sandboxId = sbId,
@@ -1677,20 +1711,30 @@ $finalizeStage
                 output = execRes.output,
             )
         }
-        val remotionSyncEntries = if (normTemplate == "remotion") {
+        val remotionAllEntries = if (normTemplate == "remotion") {
             com.adamstudio.workspace.domain.remotionTemplateFilesMap(
                 projectTitle = title,
                 port = safePort,
                 designArchetype = preset.id,
                 htmlLang = safeLang,
                 extraDependencies = safeExtraDeps,
-            ).filter { (p, c) ->
-                isBinaryMediaDataUri(p, c) || p.startsWith("src/") || p.startsWith("public/")
-            }
+            )
         } else {
             emptyMap()
         }
+        val remotionSyncEntries = remotionAllEntries.filter { (p, c) ->
+            isBinaryMediaDataUri(p, c) || p.startsWith("src/") || p.startsWith("public/")
+        }
+        val pushedLocalEntries = linkedMapOf<String, String>()
+        if (normTemplate == "remotion") {
+            remotionAllEntries.forEach { (p, c) ->
+                if (!isBinaryMediaDataUri(p, c) && !p.startsWith("src/") && !p.startsWith("public/")) {
+                    pushedLocalEntries[p] = c
+                }
+            }
+        }
         if (remotionSyncEntries.isNotEmpty()) {
+            onProgress?.invoke("Menyinkronkan src/ & aset audio Remotion…")
             val existingTree = if (overwrite) {
                 emptySet()
             } else {
@@ -1711,18 +1755,45 @@ $finalizeStage
                     apiKey = apiKey,
                     apiUrl = apiUrl,
                 )
+                entriesToPush.forEach { (p, c) ->
+                    if (!isBinaryMediaDataUri(p, c)) {
+                        pushedLocalEntries[p] = c
+                    }
+                }
             }
         }
-        val (allPaths, pulledFiles) = pullTreeAndFiles(sbId, tb, maxFiles = 500, apiKey = apiKey, apiUrl = apiUrl).getOrThrow()
-        val binaryAudioEntries = remotionSyncEntries.filter { (p, c) -> isBinaryMediaDataUri(p, c) }
-        val finalFiles = if (binaryAudioEntries.isNotEmpty()) {
-            val existing = pulledFiles.map { it.first }.toHashSet()
-            pulledFiles + binaryAudioEntries.entries
-                .filter { (p, _) -> p !in existing }
-                .map { it.key to it.value }
+        val knownHashesForPull = if (overwrite && pushedLocalEntries.isNotEmpty()) {
+            pushedLocalEntries.mapValues { (p, c) -> contentSha256HexForSync(p, c) }
         } else {
-            pulledFiles
+            emptyMap()
         }
+        onProgress?.invoke("Memverifikasi manifest & pohon file workspace…")
+        val (allPaths, pulledFiles) = pullTreeAndFiles(
+            sbId,
+            tb,
+            maxFiles = 500,
+            knownFileHashes = knownHashesForPull,
+            apiKey = apiKey,
+            apiUrl = apiUrl,
+        ).getOrThrow()
+        val mergedPulled = LinkedHashMap<String, String>()
+        pulledFiles.forEach { (p, c) -> mergedPulled[p] = c }
+        if (overwrite && pushedLocalEntries.isNotEmpty()) {
+            pushedLocalEntries.forEach { (p, c) ->
+                if (!mergedPulled.containsKey(p)) {
+                    mergedPulled[p] = c
+                }
+            }
+        }
+        val binaryAudioEntries = remotionSyncEntries.filter { (p, c) -> isBinaryMediaDataUri(p, c) }
+        if (binaryAudioEntries.isNotEmpty()) {
+            binaryAudioEntries.forEach { (p, c) ->
+                if (!mergedPulled.containsKey(p)) {
+                    mergedPulled[p] = c
+                }
+            }
+        }
+        val finalFiles = mergedPulled.entries.map { it.key to it.value }
         markSyncedFiles(sbId, projectId, finalFiles)
         DaytonaCloneResult(
             ok = true,
@@ -1736,6 +1807,114 @@ $finalizeStage
     }.getOrElse { e ->
         DaytonaCloneResult(false, ensuredSbId, message = e.message ?: "Gagal scaffolding di Daytona")
     }
+}
+
+internal fun extractScaffoldProgressStage(output: String): String? =
+    output.lineSequence()
+        .map { it.trim() }
+        .lastOrNull { it.startsWith("__ADAM_STAGE__:") }
+        ?.removePrefix("__ADAM_STAGE__:")
+        ?.trim()
+        ?.takeIf { it.isNotBlank() }
+
+internal fun buildScaffoldFinalizeStageSnippet(overwrite: Boolean, pidB64: String): String {
+    val overwriteFlag = if (overwrite) "1" else "0"
+    return """
+if [ "$overwriteFlag" = "1" ]; then
+  find "${'$'}APP_DIR" -mindepth 1 -maxdepth 1 ! -name '.adam-project-id' -exec rm -rf {} +
+  if [ -d "${'$'}STAGE_DIR/node_modules" ]; then
+    mv "${'$'}STAGE_DIR/node_modules" "${'$'}APP_DIR/node_modules"
+  fi
+  cp -af "${'$'}STAGE_DIR"/. "${'$'}APP_DIR/"
+else
+  if [ -d "${'$'}STAGE_DIR/node_modules" ] && [ ! -d "${'$'}APP_DIR/node_modules/.bin" ]; then
+    rm -rf "${'$'}APP_DIR/node_modules"
+    mv "${'$'}STAGE_DIR/node_modules" "${'$'}APP_DIR/node_modules"
+  fi
+  if command -v node >/dev/null 2>&1; then
+    node --input-type=commonjs -e "const fs=require('fs'),p=require('path');function has(x){try{fs.lstatSync(x);return true;}catch{return false;}}function cp(s,d,root){fs.mkdirSync(d,{recursive:true});for(const e of fs.readdirSync(s,{withFileTypes:true})){if(root && e.name==='node_modules') continue;const a=p.join(s,e.name),b=p.join(d,e.name);if(e.isDirectory()){cp(a,b,false);}else if(e.isSymbolicLink()){if(!has(b))fs.symlinkSync(fs.readlinkSync(a),b);}else if(!has(b)){fs.copyFileSync(a,b);}}}cp(process.argv[1],process.argv[2],true);" "${'$'}STAGE_DIR" "${'$'}APP_DIR"
+  else
+    (cd "${'$'}STAGE_DIR" && find . -path './node_modules' -prune -o -type d -exec mkdir -p "${'$'}APP_DIR/{}" \; && find . -path './node_modules' -prune -o ! -type d -exec sh -c 'for f; do [ -e "${'$'}2/${'$'}f" ] || [ -L "${'$'}2/${'$'}f" ] || cp -Pp "${'$'}1/${'$'}f" "${'$'}2/${'$'}f"; done' _ "${'$'}STAGE_DIR" "${'$'}APP_DIR" {} +)
+  fi
+fi
+cd "${'$'}APP_DIR"
+if [ -n "$pidB64" ]; then printf '%s' '$pidB64' | base64 -d > .adam-project-id; fi
+if [ -f package.json ]; then sha256sum package.json | awk '{print ${'$'}1}' > .adam-pkg-hash; fi
+if [ -f requirements.txt ]; then sha256sum requirements.txt | awk '{print ${'$'}1}' > .adam-req-hash; fi
+""".trimIndent()
+}
+
+internal fun buildSmartNpmInstallSnippet(installDeps: Boolean): String {
+    if (!installDeps) return ""
+    return """
+unset NPM_CONFIG_PRODUCTION npm_config_production NPM_CONFIG_OMIT npm_config_omit
+export npm_config_cache="${'$'}HOME/.npm"
+export npm_config_update_notifier=false
+export npm_config_progress=false
+_ADAM_NPM_LOG="${'$'}(mktemp /tmp/adam-npm-XXXXXX.log 2>/dev/null || echo /tmp/adam-npm-$$.log)"
+set +e
+NODE_ENV=development npm install --include=dev --no-audit --no-fund --prefer-offline --progress=false >"${'$'}_ADAM_NPM_LOG" 2>&1
+_ADAM_NPM_EC=${'$'}?
+set -e
+cat "${'$'}_ADAM_NPM_LOG"
+if [ "${'$'}_ADAM_NPM_EC" -ne 0 ]; then
+  if grep -Eqi "ERESOLVE|unable to resolve dependency tree|peer dep|conflict.*peer" "${'$'}_ADAM_NPM_LOG"; then
+    echo "__ADAM_STAGE__: Retry npm install (--legacy-peer-deps karena konflik peer)…"
+    NODE_ENV=development npm install --include=dev --no-audit --no-fund --legacy-peer-deps --progress=false 2>&1 || { rm -f "${'$'}_ADAM_NPM_LOG"; exit 1; }
+  else
+    rm -f "${'$'}_ADAM_NPM_LOG"
+    exit "${'$'}_ADAM_NPM_EC"
+  fi
+fi
+rm -f "${'$'}_ADAM_NPM_LOG"
+""".trimIndent()
+}
+
+internal fun buildRemotionCachedInstallSnippet(
+    installDeps: Boolean,
+    cacheKey: String,
+    basePkgHash: String,
+    basePkgB64: String,
+    fullPkgB64: String,
+    hasExtraDeps: Boolean,
+): String {
+    if (!installDeps) return ""
+    val smartInstall = buildSmartNpmInstallSnippet(installDeps = true)
+    val extraStep = if (hasExtraDeps) {
+        """
+echo "__ADAM_STAGE__: Memasang extraDependencies Remotion…"
+printf '%s' '$fullPkgB64' | base64 -d > package.json
+$smartInstall
+""".trimIndent()
+    } else {
+        ""
+    }
+    return """
+_REM_CACHE="${'$'}HOME/.adam-cache/$cacheKey"
+if [ -d "${'$'}_REM_CACHE/node_modules/.bin" ] && [ -e "${'$'}_REM_CACHE/node_modules/.bin/remotion" ]; then
+  echo "__ADAM_STAGE__: Memulihkan node_modules Remotion dari cache VM…"
+  (cp -al "${'$'}_REM_CACHE/node_modules" ./node_modules 2>/dev/null || (rm -rf ./node_modules && cp -a "${'$'}_REM_CACHE/node_modules" ./node_modules))
+elif [ -e "${'$'}APP_DIR/node_modules/.bin/remotion" ] && [ -n "$basePkgHash" ] && [ -f "${'$'}APP_DIR/.adam-base-pkg-hash" ] && [ "${'$'}(cat "${'$'}APP_DIR/.adam-base-pkg-hash" 2>/dev/null)" = "$basePkgHash" ]; then
+  echo "__ADAM_STAGE__: Memakai ulang node_modules Remotion di workspace…"
+  (cp -al "${'$'}APP_DIR/node_modules" ./node_modules 2>/dev/null || (rm -rf ./node_modules && cp -a "${'$'}APP_DIR/node_modules" ./node_modules))
+else
+  echo "__ADAM_STAGE__: Memasang dependensi base Remotion (sekali, akan di-cache di VM)…"
+  printf '%s' '$basePkgB64' | base64 -d > package.json
+  $smartInstall
+  if [ -e "./node_modules/.bin/remotion" ]; then
+    mkdir -p "${'$'}_REM_CACHE"
+    rm -rf "${'$'}_REM_CACHE/node_modules.tmp"
+    if (cp -al ./node_modules "${'$'}_REM_CACHE/node_modules.tmp" 2>/dev/null || cp -a ./node_modules "${'$'}_REM_CACHE/node_modules.tmp" 2>/dev/null); then
+      rm -rf "${'$'}_REM_CACHE/node_modules"
+      mv "${'$'}_REM_CACHE/node_modules.tmp" "${'$'}_REM_CACHE/node_modules"
+    else
+      rm -rf "${'$'}_REM_CACHE/node_modules.tmp"
+    fi
+  fi
+fi
+if [ -n "$basePkgHash" ]; then printf '%s' '$basePkgHash' > .adam-base-pkg-hash; fi
+$extraStep
+""".trimIndent()
 }
 
 internal fun sanitizeSecretInOutput(text: String, secret: String): String {

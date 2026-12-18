@@ -103,6 +103,7 @@ internal object WorkspaceInitProjectTool : HarnessTool {
                 htmlLang = htmlLang,
                 apiKey = settings.daytonaApiKey,
                 apiUrl = settings.daytonaApiUrl,
+                onProgress = { stage -> ctx.onStatus("Scaffolding $template: $stage") },
             )
             if (cliOut.ok && cliOut.files.isNotEmpty()) {
                 val baseFiles = if (overwrite) {
