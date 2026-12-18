@@ -1699,11 +1699,7 @@ $finalizeStage
         )
         tb = execRes.toolboxBaseUrl
         if (execRes.exitCode != 0) {
-            val tail = execRes.output.lineSequence()
-                .map { it.trim() }
-                .filter { it.isNotBlank() && !it.startsWith("__ADAM_STAGE__:") }
-                .lastOrNull()
-                ?.take(180)
+            val tail = extractScaffoldErrorSummary(execRes.output)
             return DaytonaCloneResult(
                 ok = false,
                 sandboxId = sbId,
@@ -1816,6 +1812,25 @@ internal fun extractScaffoldProgressStage(output: String): String? =
         ?.removePrefix("__ADAM_STAGE__:")
         ?.trim()
         ?.takeIf { it.isNotBlank() }
+
+internal fun extractScaffoldErrorSummary(output: String): String? {
+    val lines = output.lineSequence()
+        .map { it.trim() }
+        .filter { line ->
+            line.isNotBlank() &&
+                !line.startsWith("__ADAM_STAGE__:") &&
+                !line.startsWith("npm notice", ignoreCase = true) &&
+                !line.contains("A complete log of this run can be found", ignoreCase = true) &&
+                !line.contains("debug-", ignoreCase = false)
+        }
+        .toList()
+    val diagnosticRx = Regex(
+        """(No matching version|ETARGET|E404|404 Not Found|ERESOLVE|notarget|ERR!|npm error (?!code\s+1$)|ERROR:)""",
+        RegexOption.IGNORE_CASE,
+    )
+    return lines.firstOrNull { diagnosticRx.containsMatchIn(it) }?.take(180)
+        ?: lines.lastOrNull()?.take(180)
+}
 
 internal fun buildScaffoldFinalizeStageSnippet(overwrite: Boolean, pidB64: String): String {
     val overwriteFlag = if (overwrite) "1" else "0"

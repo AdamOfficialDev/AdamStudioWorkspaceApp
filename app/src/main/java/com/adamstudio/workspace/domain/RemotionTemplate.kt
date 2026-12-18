@@ -2,7 +2,7 @@ package com.adamstudio.workspace.domain
 
 import org.json.JSONObject
 
-private const val REMOTION_VERSION = "4.0.245"
+private const val REMOTION_VERSION = "4.0.450"
 
 internal fun remotionTemplateFilesMap(
     projectTitle: String?,

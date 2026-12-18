@@ -1030,5 +1030,42 @@ exit 1
             tmpDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun remotionTemplatePinsAllPackagesToMatchingVersionSupportingLightLeaks() {
+        val files = com.adamstudio.workspace.domain.remotionTemplateFilesMap(
+            projectTitle = "Version Check",
+            port = 5173,
+        )
+        val pkg = org.json.JSONObject(files.getValue("package.json"))
+        val deps = pkg.getJSONObject("dependencies")
+        val remotionKeys = deps.keys().asSequence()
+            .filter { it == "remotion" || it.startsWith("@remotion/") }
+            .toList()
+        assertTrue(remotionKeys.contains("@remotion/light-leaks"))
+        val versions = remotionKeys.map { deps.getString(it) }.distinct()
+        assertEquals("All Remotion packages must share one exact version: $versions", 1, versions.size)
+        val parts = versions.single().split(".").mapNotNull { it.toIntOrNull() }
+        assertEquals("Expected semver X.Y.Z, got ${versions.single()}", 3, parts.size)
+        val minSupported = parts[0] > 4 || (parts[0] == 4 && (parts[1] > 0 || parts[2] >= 415))
+        assertTrue(
+            "@remotion/light-leaks requires Remotion >= 4.0.415 on npm, got ${versions.single()}",
+            minSupported,
+        )
+    }
+
+    @Test
+    fun extractScaffoldErrorSummarySkipsNpmCompleteLogFooter() {
+        val sampleNpmErr = """
+            __ADAM_STAGE__: Memasang dependensi base Remotion…
+            npm error code ETARGET
+            npm error notarget No matching version found for @remotion/light-leaks@4.0.245.
+            npm error notarget In most cases you or one of your dependencies are requesting a package version that doesn't exist.
+            npm error A complete log of this run can be found in: /root/.npm/_logs/2026-12-18T00_00_00_000Z-debug-0.log
+        """.trimIndent()
+        val summary = com.adamstudio.workspace.data.remote.extractScaffoldErrorSummary(sampleNpmErr)
+        assertTrue("Expected real npm diagnostic, got: $summary", summary != null && summary.contains("ETARGET"))
+        assertFalse(summary!!.contains("A complete log"))
+    }
 }
 
