@@ -1,0 +1,45 @@
+# AGENTS.md — Adam Studio Workspace Architecture & Modularity Rules
+
+Repository instructions for AI coding agents working on **Adam Studio Workspace** (Kotlin + Jetpack Compose M3 Android app).
+
+## 1. Core Modularity Principle
+- **Organize by responsibility, not line counts:** There is no fixed line limit per file or per feature. A cohesive file (e.g., an orchestrator, coordinator, state machine, or UI tab) may be as long as its single responsibility naturally requires, and must never be artificially chopped into tiny fragments.
+- **Keep layers separated:** Split code into a dedicated module/file whenever it mixes unrelated concerns (e.g., UI + network + business logic + embedded scripts/templates), or when sub-parts are reusable or independently testable.
+- **No duplicate `-v2` / `-old` files:** Refactor in place and remove obsolete files cleanly once their symbols are migrated.
+
+## 2. Layer Placement Map (Strictly Enforced)
+Place new code strictly in the layer that owns it:
+
+- **`MainActivity.kt`**
+  - Keep strictly limited to Android lifecycle, `enableEdgeToEdge()`, SAF `ActivityResultLauncher`s, `StudioViewModel.provideFactory(...)`, and mounting `AdamStudioRootScreen`.
+  - **NEVER** add Composables, modal routing, or business logic directly inside `MainActivity.kt`.
+- **UI Layer (`app/src/main/java/com/adamstudio/workspace/ui/`)**
+  - Root screens & scaffolds -> `ui/screen/` (e.g. `StudioRootScreen.kt`)
+  - Modals & popovers -> `ui/dialogs/` and register the dialog branch in `ui/dialogs/StudioDialogHost.kt`
+  - Fullscreen/bottom sheets -> `ui/sheets/`
+  - Reusable cards, controls, markdown/editor widgets -> `ui/components/`
+- **DI & ViewModel Layer (`di/` & `ui/viewmodel/`)**
+  - Register new clients, stores, repositories, or audio/platform factories in `di/AppContainer.kt` — do not instantiate singletons or OkHttp clients inside Composables or coordinators.
+  - **NEVER** create global `StudioViewModel*.kt` extension files.
+  - Keep `StudioViewModel.kt` as the thin reactive `StateFlow` owner and action facade. Implement new feature orchestration as a focused Coordinator class in `ui/viewmodel/coordinators/` using `StudioCoordinatorHost`, then expose concise delegating methods in `StudioViewModel.kt`.
+  - Put pure testable ViewModel helpers in `ui/viewmodel/StudioViewModelHelpers.kt`.
+- **Domain & Templates (`domain/` & `app/src/main/resources/templates/`)**
+  - **NEVER** embed large HTML, CSS, TypeScript, TSX, or Remotion code payloads as multi-line string literals inside `.kt` files.
+  - Store static starter templates/scripts as `.tpl` files under `app/src/main/resources/templates/` and load them via `TemplateResourceLoader.load(...)` with `{{PLACEHOLDER}}` tokens.
+  - Keep theme/archetype presets in `domain/WorkspaceDesignPresets.kt` and stack configs in `domain/WorkspaceStackConfigTemplates.kt`.
+- **Agent Harness (`harness/`)**
+  - Add new agent tools in `harness/tools/` grouped by domain, implement `HarnessTool`, and register them in `harness/core/ToolRegistry.kt`.
+  - Add execution/verification invariants in `harness/guards/` (keep blocking blockers vs non-blocking `advisoryVisualNotesInRun` clearly separated).
+  - Keep prompt instructions in `harness/prompt/SystemPromptCatalog.kt` and `SkillRouter.kt` without duplicating the same rules across multiple prompt builders.
+  - Respect Mode Reanimate (`BuilderMode.REANIMATE`) invariants: locked player shell files (`LOCKED_REANIMATE_SHELL_PATHS`) remain blocked unless explicitly overridden by the user (`allowReanimateShellOverride`), and web QA tools stay gated unless web UI outside `src/remotion/*` was touched.
+
+## 3. Protected Files & Build Constraints
+Do **NOT** modify, weaken, or overwrite unless explicitly requested by the user:
+- `app/src/main/java/com/adamstudio/workspace/data/local/SecretVault.kt`
+- `app/src/main/java/com/adamstudio/workspace/ui/viewmodel/StudioSessionRegistry.kt`
+- `debug.keystore*` and `signingConfigs` / `buildTypes` signing assignments in `app/build.gradle.kts`
+- Existing `compileSdk`, `targetSdk`, `minSdk`, AGP, or Kotlin plugin versions
+
+## 4. Verification Before Finishing
+- Ensure Kotlin/Compose compilation succeeds and run `./gradlew :app:testDebugUnitTest` (or targeted Robolectric/JVM suites) whenever modifying logic, harness rules, coordinators, or `.tpl` templates.
+- Add unit tests under `app/src/test/java/com/adamstudio/workspace/` for any new tool, guard invariant, coordinator flow, or template placeholder contract.
