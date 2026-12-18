@@ -124,6 +124,10 @@ class DaytonaScaffoldingAndPreviewFinalTest {
         val nodeCopyMatch = Regex("""node --input-type=commonjs -e "([^"]+)" "\$\{?STAGE_DIR\}?" "\$\{?APP_DIR\}?"""")
             .find(scaffoldCmd)
         assertTrue("Expected symlink-preserving Node copy snippet in finalizeStage", nodeCopyMatch != null)
+        assertTrue(
+            "Expected atomic node_modules mv guard before Node merge in finalizeStage",
+            scaffoldCmd.contains("mv \"\$STAGE_DIR/node_modules\" \"\$APP_DIR/node_modules\""),
+        )
         val nodeCopyCode = nodeCopyMatch!!.groupValues[1]
 
         val nodeBin = findNodeBinary()
@@ -143,14 +147,31 @@ class DaytonaScaffoldingAndPreviewFinalTest {
                 val stageSymlink = dotBinDir.resolve("vite")
                 Files.createSymbolicLink(stageSymlink, Paths.get("../vite/bin/vite.js"))
 
-                val cpProc = ProcessBuilder(nodeBin, "--input-type=commonjs", "-e", nodeCopyCode, stageDir.toString(), appDir.toString())
+                // Also verify Node merge preserves symlinks for non-node_modules entries
+                stageDir.resolve("src").toFile().mkdirs()
+                stageDir.resolve("src/real.txt").toFile().writeText("ok")
+                Files.createSymbolicLink(stageDir.resolve("src/link.txt"), Paths.get("real.txt"))
+
+                val finalizeBlock = """
+set -e
+STAGE_DIR="$stageDir"
+APP_DIR="$appDir"
+if [ -d "${'$'}STAGE_DIR/node_modules" ] && [ ! -d "${'$'}APP_DIR/node_modules/.bin" ]; then
+  rm -rf "${'$'}APP_DIR/node_modules"
+  mv "${'$'}STAGE_DIR/node_modules" "${'$'}APP_DIR/node_modules"
+fi
+"$nodeBin" --input-type=commonjs -e "$nodeCopyCode" "${'$'}STAGE_DIR" "${'$'}APP_DIR"
+""".trimIndent()
+                val cpProc = ProcessBuilder("bash", "-c", finalizeBlock)
                     .redirectErrorStream(true)
                     .start()
                 val cpOut = cpProc.inputStream.bufferedReader().readText()
-                assertEquals("Node copy script must exit 0: $cpOut", 0, cpProc.waitFor())
+                assertEquals("finalizeStage merge must exit 0: $cpOut", 0, cpProc.waitFor())
 
+                assertTrue("Expected package.json merged into APP_DIR", Files.exists(appDir.resolve("package.json")))
+                assertTrue("Expected src/link.txt to remain a symlink", Files.isSymbolicLink(appDir.resolve("src/link.txt")))
                 val copiedBinVite = appDir.resolve("node_modules/.bin/vite")
-                assertTrue("Copied node_modules/.bin/vite MUST remain a symlink", Files.isSymbolicLink(copiedBinVite))
+                assertTrue("Moved node_modules/.bin/vite MUST remain a symlink", Files.isSymbolicLink(copiedBinVite))
                 assertEquals(
                     "Symlink target must remain relative ../vite/bin/vite.js",
                     Paths.get("../vite/bin/vite.js"),
