@@ -40,6 +40,8 @@ Do **NOT** modify, weaken, or overwrite unless explicitly requested by the user:
 - `debug.keystore*` and `signingConfigs` / `buildTypes` signing assignments in `app/build.gradle.kts`
 - Existing `compileSdk`, `targetSdk`, `minSdk`, AGP, or Kotlin plugin versions
 
-## 4. Verification Before Finishing
-- Ensure Kotlin/Compose compilation succeeds and run `./gradlew :app:testDebugUnitTest` (or targeted Robolectric/JVM suites) whenever modifying logic, harness rules, coordinators, or `.tpl` templates.
+## 4. Verification Before Finishing (Mandatory — Full Suite)
+- **Full test suite before handoff:** Targeted tests (`--tests ...`) may only be used while iterating. Before declaring any code/test/template change done, claiming "ready to push", or giving a commit message, you **MUST** run the **full** `./gradlew :app:testDebugUnitTest` (never partial/targeted tests only) and verify Kotlin/Compose compilation succeeds.
+- **Re-verify after every fix:** If any test or build step fails and you edit code or tests to fix it, re-run the affected suite and then re-run full `./gradlew :app:testDebugUnitTest` once before finishing so the user never has to commit or push twice.
+- **Honest reporting:** Report the actual result (total passed/failed) of the full suite. If the full suite could not be run, explicitly state that verification is incomplete — do **NOT** present a commit message as ready to push.
 - Add unit tests under `app/src/test/java/com/adamstudio/workspace/` for any new tool, guard invariant, coordinator flow, or template placeholder contract.
