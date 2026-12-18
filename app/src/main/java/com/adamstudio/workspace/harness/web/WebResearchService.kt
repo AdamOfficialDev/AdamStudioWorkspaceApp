@@ -1,8 +1,14 @@
-package com.adamstudio.workspace.data.remote
+package com.adamstudio.workspace.harness.web
 
 import com.adamstudio.workspace.data.model.AppSettings
 import com.adamstudio.workspace.data.model.ModelCatalog
+import com.adamstudio.workspace.data.model.ThinkingLevel
+import com.adamstudio.workspace.data.remote.KeyPoolCooldownManager
+import com.adamstudio.workspace.data.remote.executeCancellable
+import com.adamstudio.workspace.data.remote.suspendRunCatching
 import com.adamstudio.workspace.domain.StudioFormatUtils
+import com.adamstudio.workspace.harness.core.AgentToolResult
+import com.adamstudio.workspace.harness.transport.extractGeminiErrorMessage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Call
@@ -64,11 +70,8 @@ internal object GeminiWebResearchTools {
                 if (bytes.size != 16) return false
                 val b0 = bytes[0].toInt() and 0xFF
                 val b1 = bytes[1].toInt() and 0xFF
-                // ULA fc00::/7
                 if ((b0 and 0xFE) == 0xFC) return false
-                // Link-local fe80::/10
                 if (b0 == 0xFE && (b1 and 0xC0) == 0x80) return false
-                // IPv4-mapped ::ffff:0:0/96 or IPv4-compatible ::w.x.y.z
                 val isV4Mapped = (0..9).all { bytes[it].toInt() == 0 } &&
                     (bytes[10].toInt() and 0xFF) == 0xFF &&
                     (bytes[11].toInt() and 0xFF) == 0xFF
@@ -77,23 +80,19 @@ internal object GeminiWebResearchTools {
                 }
                 val isZeroPrefix96 = (0..11).all { bytes[it].toInt() == 0 }
                 if (isZeroPrefix96) {
-                    // Covers ::, ::1, and IPv4-compatible addresses
                     if ((bytes[12].toInt() == 0 && bytes[13].toInt() == 0 && bytes[14].toInt() == 0 && (bytes[15].toInt() == 0 || bytes[15].toInt() == 1))) {
                         return false
                     }
                     return isPublicIpv4Bytes(bytes[12], bytes[13], bytes[14], bytes[15])
                 }
-                // NAT64 64:ff9b::/96
                 if (b0 == 0x00 && b1 == 0x64 && (bytes[2].toInt() and 0xFF) == 0xFF && (bytes[3].toInt() and 0xFF) == 0x9B &&
                     (4..11).all { bytes[it].toInt() == 0 }
                 ) {
                     return isPublicIpv4Bytes(bytes[12], bytes[13], bytes[14], bytes[15])
                 }
-                // 6to4 2002::/16
                 if (b0 == 0x20 && b1 == 0x02) {
                     return isPublicIpv4Bytes(bytes[2], bytes[3], bytes[4], bytes[5])
                 }
-                // Documentation 2001:db8::/32
                 if (b0 == 0x20 && b1 == 0x01 && (bytes[2].toInt() and 0xFF) == 0x0D && (bytes[3].toInt() and 0xFF) == 0xB8) {
                     return false
                 }
@@ -108,19 +107,19 @@ internal object GeminiWebResearchTools {
         val b1 = raw1.toInt() and 0xFF
         val b2 = raw2.toInt() and 0xFF
         val b3 = raw3.toInt() and 0xFF
-        if (b0 == 0) return false // 0.0.0.0/8
-        if (b0 == 10) return false // 10.0.0.0/8
-        if (b0 == 127) return false // 127.0.0.0/8 loopback
-        if (b0 == 169 && b1 == 254) return false // 169.254.0.0/16 link-local / cloud metadata
-        if (b0 == 172 && b1 in 16..31) return false // 172.16.0.0/12
-        if (b0 == 192 && b1 == 168) return false // 192.168.0.0/16
-        if (b0 == 100 && b1 in 64..127) return false // 100.64.0.0/10 CGNAT
-        if (b0 == 192 && b1 == 0 && b2 == 0) return false // 192.0.0.0/24
-        if (b0 == 192 && b1 == 0 && b2 == 2) return false // TEST-NET-1
-        if (b0 == 198 && b1 in 18..19) return false // 198.18.0.0/15 benchmark
-        if (b0 == 198 && b1 == 51 && b2 == 100) return false // TEST-NET-2
-        if (b0 == 203 && b1 == 0 && b2 == 113) return false // TEST-NET-3
-        if (b0 >= 224) return false // multicast / reserved (240.0.0.0/4 & 255.255.255.255)
+        if (b0 == 0) return false
+        if (b0 == 10) return false
+        if (b0 == 127) return false
+        if (b0 == 169 && b1 == 254) return false
+        if (b0 == 172 && b1 in 16..31) return false
+        if (b0 == 192 && b1 == 168) return false
+        if (b0 == 100 && b1 in 64..127) return false
+        if (b0 == 192 && b1 == 0 && b2 == 0) return false
+        if (b0 == 192 && b1 == 0 && b2 == 2) return false
+        if (b0 == 198 && b1 in 18..19) return false
+        if (b0 == 198 && b1 == 51 && b2 == 100) return false
+        if (b0 == 203 && b1 == 0 && b2 == 113) return false
+        if (b0 >= 224) return false
         val isAllZero = b0 == 0 && b1 == 0 && b2 == 0 && b3 == 0
         return !isAllZero
     }
@@ -450,7 +449,7 @@ internal object GeminiWebResearchTools {
             val endpoint = "$baseUrl/v1beta/models/${URLEncoder.encode(modelId, "UTF-8")}:generateContent"
             val effectiveSearchThinking = ModelCatalog.resolveValidThinkingLevel(modelId, settings.thinkingLevel)
             val genConfig = JSONObject().put("maxOutputTokens", settings.maxOutputTokens.coerceAtLeast(8192))
-            if (effectiveSearchThinking != com.adamstudio.workspace.data.model.ThinkingLevel.OFF) {
+            if (effectiveSearchThinking != ThinkingLevel.OFF) {
                 val apiLevel = ModelCatalog.THINKING_LEVEL_META[effectiveSearchThinking]?.apiValue ?: "MEDIUM"
                 genConfig.put(
                     "thinkingConfig",

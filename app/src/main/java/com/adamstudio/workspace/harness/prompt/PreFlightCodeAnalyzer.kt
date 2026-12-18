@@ -1,0 +1,166 @@
+package com.adamstudio.workspace.harness.prompt
+
+import com.adamstudio.workspace.data.model.AppSettings
+import com.adamstudio.workspace.data.model.ChatMessage
+import com.adamstudio.workspace.data.model.GitHubProjectContext
+import com.adamstudio.workspace.data.model.VirtualWorkspace
+import com.adamstudio.workspace.domain.WorkspaceEngine
+import com.adamstudio.workspace.domain.WorkspaceToolHelpers
+import com.adamstudio.workspace.harness.core.HarnessRuntime
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
+import org.json.JSONObject
+
+internal fun collectTextAttachmentsMap(messages: List<ChatMessage>): Map<String, String> {
+    val map = LinkedHashMap<String, String>()
+    for (m in messages) {
+        m.attachments.orEmpty().forEach { att ->
+            if (att.kind == "text" && !att.textContent.isNullOrBlank()) {
+                val rawName = att.name.trim()
+                if (rawName.isNotEmpty()) {
+                    map[rawName] = att.textContent
+                    val norm = WorkspaceEngine.normalizeWorkspacePath(rawName)
+                    if (norm.isNotEmpty()) map[norm] = att.textContent
+                }
+            }
+        }
+    }
+    return map
+}
+
+internal fun buildCombinedInMemoryFileMap(
+    runtime: HarnessRuntime,
+    ws: VirtualWorkspace?,
+    githubProject: GitHubProjectContext?,
+    attachmentFiles: Map<String, String>,
+): Map<String, String> {
+    val combined = LinkedHashMap<String, String>()
+    attachmentFiles.forEach { (k, v) -> combined[k] = v }
+    githubProject?.pinnedFiles?.forEach { pf ->
+        if (pf.content.isNotBlank()) combined[WorkspaceEngine.normalizeWorkspacePath(pf.path)] = pf.content
+    }
+    githubProject?.let { proj ->
+        runtime.gitHubClient.getCachedFilesForRepo(proj.owner, proj.repo, proj.branch).forEach { (p, txt) ->
+            combined[WorkspaceEngine.normalizeWorkspacePath(p)] = txt
+        }
+    }
+    ws?.files?.forEach { (p, wf) ->
+        combined[WorkspaceEngine.normalizeWorkspacePath(p)] = wf.content
+    }
+    return combined
+}
+
+internal suspend fun buildPreFlightCodeHints(
+    runtime: HarnessRuntime,
+    prompt: String,
+    workspace: VirtualWorkspace?,
+    githubProject: GitHubProjectContext?,
+    attachmentFiles: Map<String, String>,
+    settings: AppSettings,
+): String {
+    val inMemory = buildCombinedInMemoryFileMap(runtime, workspace, githubProject, attachmentFiles)
+    val treePaths = ((workspace?.vmFileTree.orEmpty()) + (githubProject?.treePaths.orEmpty())).distinct()
+    val candidates = WorkspaceToolHelpers.extractPreFlightQueryCandidates(prompt)
+    val symbolLines = linkedSetOf<String>()
+    val hitLines = linkedSetOf<String>()
+    val fileLines = linkedSetOf<String>()
+    val archMap = workspace?.files?.let { filesMap ->
+        if (filesMap.isNotEmpty() || treePaths.isNotEmpty()) {
+            WorkspaceToolHelpers.buildWorkspaceArchitectureMap(filesMap, treePaths, maxEntries = 20)
+        } else {
+            ""
+        }
+    }.orEmpty()
+
+    if (candidates.isNotEmpty()) {
+        withTimeoutOrNull(1800L) {
+            for (cand in candidates.take(4)) {
+                val localRep = WorkspaceToolHelpers.locateInFiles(
+                    query = cand,
+                    files = inMemory,
+                    treePaths = treePaths,
+                    kind = "all",
+                    maxHits = 8,
+                )
+                localRep.symbolHits.take(4).forEach { sp ->
+                    symbolLines.add("- ${sp.path}:L${sp.startLine}-L${sp.endLine} (${sp.kind} ${sp.name})")
+                }
+                localRep.lineHits.take(4).forEach { h ->
+                    val enc = h.enclosingSymbol?.let { " di $it" }.orEmpty()
+                    hitLines.add("- ${h.path}:L${h.line}$enc")
+                }
+                localRep.fileHits.take(4).forEach { f ->
+                    fileLines.add("- $f")
+                }
+            }
+
+            val sbId = workspace?.daytonaSandboxId
+            val vmHasMore = !sbId.isNullOrBlank() && settings.daytonaApiKey.isNotBlank() &&
+                (workspace.vmFileTree.size > workspace.files.size || symbolLines.isEmpty())
+            if (vmHasMore) {
+                val vmResults = coroutineScope {
+                    candidates.take(2).map { cand ->
+                        async {
+                            runtime.daytonaClient.locateCodeInSandbox(
+                                sandboxId = sbId,
+                                query = cand,
+                                kind = "all",
+                                includeSnippet = false,
+                                apiKey = settings.daytonaApiKey,
+                                apiUrl = settings.daytonaApiUrl,
+                            )
+                        }
+                    }.awaitAll()
+                }
+                vmResults.forEach { res ->
+                    res.onSuccess { rawJson ->
+                        runCatching {
+                            val obj = JSONObject(rawJson)
+                            val syms = obj.optJSONArray("symbolHits") ?: JSONArray()
+                            for (i in 0 until minOf(syms.length(), 4)) {
+                                val s = syms.optJSONObject(i) ?: continue
+                                symbolLines.add(
+                                    "- ${s.optString("path")}:L${s.optInt("startLine")}-L${s.optInt("endLine")} (${s.optString("kind")} ${s.optString("name")})",
+                                )
+                            }
+                            val lh = obj.optJSONArray("lineHits") ?: JSONArray()
+                            for (i in 0 until minOf(lh.length(), 4)) {
+                                val h = lh.optJSONObject(i) ?: continue
+                                val enc = h.optString("enclosingSymbol").takeIf { it.isNotBlank() }?.let { " di $it" }.orEmpty()
+                                hitLines.add("- ${h.optString("path")}:L${h.optInt("line")}$enc")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (symbolLines.isEmpty() && hitLines.isEmpty() && fileLines.isEmpty() && archMap.isBlank()) return ""
+    return buildString {
+        if (archMap.isNotBlank()) {
+            appendLine(archMap)
+            appendLine()
+        }
+        if (symbolLines.isNotEmpty() || hitLines.isNotEmpty() || fileLines.isNotEmpty()) {
+            appendLine("[PRE-FLIGHT CODE LOCATION HINTS — LOKASI BARIS TERVERIFIKASI]")
+            appendLine("Kandidat simbol/fitur dari prompt user: ${candidates.joinToString(", ")}")
+            if (symbolLines.isNotEmpty()) {
+                appendLine("Simbol:")
+                symbolLines.take(10).forEach { appendLine(it) }
+            }
+            if (hitLines.isNotEmpty()) {
+                appendLine("Baris cocok:")
+                hitLines.take(10).forEach { appendLine(it) }
+            }
+            if (fileLines.isNotEmpty()) {
+                appendLine("File kandidat:")
+                fileLines.take(8).forEach { appendLine(it) }
+            }
+            appendLine("Gunakan `code_trace_feature(query=...)` untuk memetakan graf ketergantungan lintas file, `workspace_read_files` (support `symbolName` & `outlineOnly`) untuk membaca simbol/outline di file ribuan baris, atau `code_locate` untuk mencari definisi & tree file.")
+        }
+    }.trim()
+}

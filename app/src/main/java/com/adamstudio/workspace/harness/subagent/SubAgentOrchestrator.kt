@@ -1,4 +1,4 @@
-package com.adamstudio.workspace.data.remote
+package com.adamstudio.workspace.harness.subagent
 
 import com.adamstudio.workspace.data.model.AppSettings
 import com.adamstudio.workspace.data.model.BuilderMode
@@ -7,12 +7,33 @@ import com.adamstudio.workspace.data.model.EmergentPlan
 import com.adamstudio.workspace.data.model.GitHubProjectContext
 import com.adamstudio.workspace.data.model.GroundingMetadataInfo
 import com.adamstudio.workspace.data.model.ModelCatalog
-import com.adamstudio.workspace.data.model.ThinkingLevel
 import com.adamstudio.workspace.data.model.TokenUsage
 import com.adamstudio.workspace.data.model.ToolTraceItem
 import com.adamstudio.workspace.data.model.VirtualWorkspace
+import com.adamstudio.workspace.data.remote.GeminiStreamCallbacks
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.domain.WorkspaceEngine
+import com.adamstudio.workspace.harness.core.AgentToolResult
+import com.adamstudio.workspace.harness.core.FunctionCallItem
+import com.adamstudio.workspace.harness.core.HarnessCapabilities
+import com.adamstudio.workspace.harness.core.HarnessRuntime
+import com.adamstudio.workspace.harness.core.HarnessTool
+import com.adamstudio.workspace.harness.core.HarnessToolContext
+import com.adamstudio.workspace.harness.core.HarnessToolRegistry
+import com.adamstudio.workspace.harness.core.buildCodeIntelDeclarations
+import com.adamstudio.workspace.harness.core.buildDaytonaDeclarations
+import com.adamstudio.workspace.harness.core.buildGitHubDeclarations
+import com.adamstudio.workspace.harness.core.buildWebResearchDeclarations
+import com.adamstudio.workspace.harness.core.buildWorkspaceDeclarations
+import com.adamstudio.workspace.harness.core.summarizeToolArgs
+import com.adamstudio.workspace.harness.core.toolDecl
+import com.adamstudio.workspace.harness.guards.AgentDoomLoopTracker
+import com.adamstudio.workspace.harness.guards.DoomLoopAction
+import com.adamstudio.workspace.harness.guards.DoomLoopDecision
+import com.adamstudio.workspace.harness.guards.GeminiContextCompactor
+import com.adamstudio.workspace.harness.prompt.AgentSkillDomain
+import com.adamstudio.workspace.harness.prompt.AgentSkillRouter
+import com.adamstudio.workspace.harness.transport.GeminiSseClientStreamSingleRound
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -123,7 +144,7 @@ internal object GeminiSubAgentRunner {
         }
     }
 
-    internal fun collectWriteTargetPaths(toolName: String, args: JSONObject): List<String> = when (toolName) {
+    fun collectWriteTargetPaths(toolName: String, args: JSONObject): List<String> = when (toolName) {
         "workspace_write_file", "workspace_patch_file", "workspace_delete_file" -> {
             val p = WorkspaceEngine.normalizeWorkspacePath(args.optString("path"))
             if (p.isNotBlank()) listOf(p) else emptyList()
@@ -150,7 +171,7 @@ internal object GeminiSubAgentRunner {
         else -> emptyList()
     }
 
-    internal fun isPathWithinScope(rawPath: String, cleanScope: List<String>): Boolean {
+    fun isPathWithinScope(rawPath: String, cleanScope: List<String>): Boolean {
         if (cleanScope.isEmpty()) return false
         val norm = WorkspaceEngine.normalizeWorkspacePath(rawPath)
         if (norm.isBlank() || norm.split('/').contains("..")) return false
@@ -160,7 +181,7 @@ internal object GeminiSubAgentRunner {
         }
     }
 
-    internal fun buildRoleSystemPrompt(
+    fun buildRoleSystemPrompt(
         role: String,
         cleanScope: List<String> = emptyList(),
         isParallelWorker: Boolean = false,
@@ -231,7 +252,62 @@ internal object GeminiSubAgentRunner {
     }
 }
 
-internal suspend fun GeminiEngine.runIsolatedSubAgent(
+internal object DelegateSubAgentTool : HarnessTool {
+    override val name: String = "delegate_subagent"
+
+    override fun isExposed(caps: HarnessCapabilities): Boolean = caps.isEmergent || caps.hasCodeIntelNow
+
+    override fun declaration(caps: HarnessCapabilities): JSONObject = toolDecl(
+        "delegate_subagent",
+        "Delegasikan tugas inspeksi, audit keamanan, perencanaan modul, QA verify, atau implementasi modul terisolasi (`worker_implementer` dengan scopePaths—worker dengan scopePaths terpisah otomatis berjalan paralel!) ke sub-agent spesialis di context window terpisah.",
+        """{"type":"OBJECT","properties":{"role":{"type":"STRING","enum":["code_explorer","security_auditor","architect_planner","qa_reviewer","worker_implementer"],"description":"Peran spesialis sub-agent. Role read-only: code_explorer, security_auditor, architect_planner, qa_reviewer. Role tulis terisolasi: worker_implementer (WAJIB isi scopePaths)."},"goal":{"type":"STRING","description":"Tujuan spesifik yang harus diaudit/dianalisis/dikerjakan sub-agent."},"scopePaths":{"type":"ARRAY","items":{"type":"STRING"},"description":"Daftar file/folder prioritas (wajib diisi jika role='worker_implementer')."},"maxRounds":{"type":"INTEGER","description":"Batas putaran eksekusi sub-agent (2-8, default 5)."}},"required":["role","goal"]}""",
+    )
+
+    override fun isReadOnly(toolName: String, args: JSONObject): Boolean =
+        !args.optString("role").equals("worker_implementer", ignoreCase = true)
+
+    override fun isParallelizable(toolName: String, args: JSONObject): Boolean = isReadOnly(toolName, args)
+
+    override fun requiresFreshVmBeforeExecution(toolName: String, args: JSONObject): Boolean =
+        args.optString("role").trim().lowercase() in setOf("worker_implementer", "qa_reviewer", "architect_planner")
+
+    override fun summarizeArgs(toolName: String, args: JSONObject): String =
+        "${args.optString("role", "code_explorer")}: ${args.optString("goal").take(32)}"
+
+    override suspend fun execute(toolName: String, args: JSONObject, ctx: HarnessToolContext): AgentToolResult {
+        val ws = ctx.workspace ?: WorkspaceEngine.createEmptyWorkspace()
+        val role = args.optString("role", "")
+        val goal = args.optString("goal", "")
+        val scopePaths = args.optJSONArray("scopePaths")?.let { arr ->
+            (0 until arr.length()).mapNotNull { idx ->
+                if (arr.isNull(idx)) null else arr.optString(idx).trim().takeIf { it.isNotBlank() }
+            }
+        }.orEmpty()
+        val maxRounds = if (args.has("maxRounds") && !args.isNull("maxRounds")) args.optInt("maxRounds", 5) else 5
+        return runIsolatedSubAgent(
+            runtime = ctx.runtime,
+            role = role,
+            goal = goal,
+            scopePaths = scopePaths,
+            maxRounds = maxRounds,
+            preferredModel = ctx.preferredModel,
+            workspace = ws,
+            githubProject = ctx.githubProject,
+            attachmentFiles = ctx.attachmentFiles,
+            settings = ctx.settings,
+            latestUserPrompt = ctx.latestUserPrompt,
+            onUsage = { u -> ctx.onUsage?.invoke(u) },
+            onStatus = ctx.onStatus,
+            onWorkspaceUpdate = ctx.onWorkspaceUpdate,
+            onToolEvent = { ev -> ctx.onToolEvent?.invoke(ev) },
+            isParallelWorker = ctx.isParallelWorker,
+            builderMode = ctx.builderMode,
+        )
+    }
+}
+
+internal suspend fun runIsolatedSubAgent(
+    runtime: HarnessRuntime,
     role: String,
     goal: String,
     scopePaths: List<String>,
@@ -443,7 +519,7 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
 
     onStatus("Menjalankan sub-agent spesialis `$normRole` (model: $activeModel, maks $boundedMaxRounds putaran)…")
 
-    val totalLoopLimit = boundedMaxRounds + 1 // +1 final synthesis turn without tools if needed
+    val totalLoopLimit = boundedMaxRounds + 1
     for (round in 0 until totalLoopLimit) {
         if (!coroutineContext.isActive) throw CancellationException()
         GeminiContextCompactor.compactToolTurnsWithBudget(
@@ -477,7 +553,8 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
         roundDeltaBuffer.clear()
         roundLastUsage = null
         val effectiveThinking = ModelCatalog.resolveValidThinkingLevel(activeModel, desiredRoleThinking)
-        val result = streamSingleRound(
+        val result = GeminiSseClientStreamSingleRound(
+            runtime = runtime,
             targetModel = activeModel,
             apiKeys = apiKeys,
             contents = workingContents,
@@ -576,9 +653,9 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
 
         val wsSnapshotForTurn = subWorkingWs
         val batchResults = if (isWorkerRole) {
-            // Execute worker calls sequentially so writes mutate subWorkingWs deterministically
             batchPreps.map { prep ->
                 executeSubAgentCall(
+                    runtime = runtime,
                     prep = prep,
                     normRole = normRole,
                     isWorkerRole = true,
@@ -602,6 +679,7 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
                 batchPreps.map { prep ->
                     async(Dispatchers.IO) {
                         executeSubAgentCall(
+                            runtime = runtime,
                             prep = prep,
                             normRole = normRole,
                             isWorkerRole = false,
@@ -696,7 +774,7 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
     val wsUpdated = isWorkerRole && (stagedFiles.isNotEmpty() || revertedOutOfScopeOnVm || subWorkingWs != workspace)
     if (wsUpdated) {
         if (revertedOutOfScopeOnVm) {
-            subWorkingWs.daytonaSandboxId?.takeIf { it.isNotBlank() }?.let { daytonaClient.syncedFileHashes.remove(it) }
+            subWorkingWs.daytonaSandboxId?.takeIf { it.isNotBlank() }?.let { runtime.daytonaClient.syncedFileHashes.remove(it) }
             subWorkingWs = subWorkingWs.copy(vmBacked = false)
         }
         onWorkspaceUpdate(subWorkingWs)
@@ -770,7 +848,8 @@ private data class SubBatchPrep(
     val startedAt: Long,
 )
 
-private suspend fun GeminiEngine.executeSubAgentCall(
+private suspend fun executeSubAgentCall(
+    runtime: HarnessRuntime,
     prep: SubBatchPrep,
     normRole: String,
     isWorkerRole: Boolean,
@@ -817,51 +896,54 @@ private suspend fun GeminiEngine.executeSubAgentCall(
                 "workspace_patch_files",
                 "workspace_delete_file",
             )
-            val res = executeAgentTool(
+            val res = HarnessToolRegistry.executeTool(
                 name = fc.name,
                 args = fc.args,
-                workspace = wsBefore,
-                githubProject = githubProject,
-                attachmentFiles = attachmentFiles,
-                settings = settings,
-                latestUserPrompt = latestUserPrompt,
-                isResumeTurn = false,
-                explicitResetRequested = false,
-                preferredModel = activeModel,
-                checkpointStore = null,
-                deferVmSync = shouldDeferWorkerVmSync,
-                builderMode = builderMode,
-                onUsage = onUsage,
-                onWorkspaceUpdate = { nextWs ->
-                    if (isWorkerRole) {
-                        if (fc.name == "sandbox_run_command" && cleanScope.isNotEmpty()) {
-                            val filteredFiles = LinkedHashMap(nextWs.files)
-                            val allKeys = (wsBefore.files.keys + nextWs.files.keys).distinct()
-                            for (p in allKeys) {
-                                val prevFile = wsBefore.files[p]
-                                val curFile = nextWs.files[p]
-                                if (prevFile?.content != curFile?.content) {
-                                    if (GeminiSubAgentRunner.isPathWithinScope(p, cleanScope)) {
-                                        if (curFile != null) inScopePulledPaths.add(p)
-                                    } else {
-                                        revertedOutOfScopePaths.add(p)
-                                        if (prevFile != null) {
-                                            filteredFiles[p] = prevFile
+                ctx = HarnessToolContext(
+                    runtime = runtime,
+                    workspace = wsBefore,
+                    githubProject = githubProject,
+                    attachmentFiles = attachmentFiles,
+                    settings = settings,
+                    latestUserPrompt = latestUserPrompt,
+                    isResumeTurn = false,
+                    explicitResetRequested = false,
+                    preferredModel = activeModel,
+                    checkpointStore = null,
+                    deferVmSync = shouldDeferWorkerVmSync,
+                    builderMode = builderMode,
+                    onUsage = onUsage,
+                    onWorkspaceUpdate = { nextWs ->
+                        if (isWorkerRole) {
+                            if (fc.name == "sandbox_run_command" && cleanScope.isNotEmpty()) {
+                                val filteredFiles = LinkedHashMap(nextWs.files)
+                                val allKeys = (wsBefore.files.keys + nextWs.files.keys).distinct()
+                                for (p in allKeys) {
+                                    val prevFile = wsBefore.files[p]
+                                    val curFile = nextWs.files[p]
+                                    if (prevFile?.content != curFile?.content) {
+                                        if (GeminiSubAgentRunner.isPathWithinScope(p, cleanScope)) {
+                                            if (curFile != null) inScopePulledPaths.add(p)
                                         } else {
-                                            filteredFiles.remove(p)
+                                            revertedOutOfScopePaths.add(p)
+                                            if (prevFile != null) {
+                                                filteredFiles[p] = prevFile
+                                            } else {
+                                                filteredFiles.remove(p)
+                                            }
                                         }
                                     }
                                 }
+                                updateSubWs(nextWs.copy(files = filteredFiles))
+                            } else {
+                                updateSubWs(nextWs)
                             }
-                            updateSubWs(nextWs.copy(files = filteredFiles))
-                        } else {
-                            updateSubWs(nextWs)
                         }
-                    }
-                },
-                onClarification = { /* Sub-agent never emits clarifications */ },
-                onPlan = { /* Sub-agent never mutates plan */ },
-                onStatus = { msg -> onStatus("Sub-agent [$normRole]: $msg") },
+                    },
+                    onClarification = { /* Sub-agent never emits clarifications */ },
+                    onPlan = { /* Sub-agent never mutates plan */ },
+                    onStatus = { msg -> onStatus("Sub-agent [$normRole]: $msg") },
+                ),
             )
             if (isWorkerRole && res.ok) {
                 when (fc.name) {

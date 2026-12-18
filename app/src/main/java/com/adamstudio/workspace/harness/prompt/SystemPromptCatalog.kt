@@ -1,8 +1,24 @@
-package com.adamstudio.workspace.data.remote
+package com.adamstudio.workspace.harness.prompt
 
 import com.adamstudio.workspace.data.model.GitHubProjectContext
 import com.adamstudio.workspace.data.model.VirtualWorkspace
+import com.adamstudio.workspace.harness.core.HarnessCapabilities
+import com.adamstudio.workspace.harness.core.HarnessToolRegistry
 import org.json.JSONArray
+
+internal fun resolveEmergentToolExposure(
+    isEmergent: Boolean,
+    daytonaActive: Boolean,
+    hasGitHubProject: Boolean,
+    hasGitHubTools: Boolean,
+    workspace: VirtualWorkspace?,
+): Pair<Boolean, Boolean> {
+    val isRepoAlreadyClonedInVm = hasGitHubProject &&
+        workspace?.vmBacked == true &&
+        (workspace.files.isNotEmpty() || workspace.vmFileTree.isNotEmpty())
+    val exposeGitHubApiTools = hasGitHubTools && !(isEmergent && daytonaActive)
+    return isRepoAlreadyClonedInVm to exposeGitHubApiTools
+}
 
 internal object GeminiSystemPrompts {
 
@@ -57,7 +73,6 @@ internal object GeminiSystemPrompts {
             ).joinToString("\n")
         }
 
-        // Streamlined workflow for pure backend, API, CLI, database, or pure Q&A turns
         return listOf(
             "[EMERGENT E1 AUTONOMOUS ENGINEERING WORKFLOW — STREAMLINED BACKEND/LOGIC MODE]",
             "Kamu adalah Autonomous Principal Software Engineer di Multi-File Virtual Workspace (`~/adam-app`).",
@@ -187,96 +202,18 @@ internal object GeminiSystemPrompts {
         latestUserPrompt: String,
         extraPromptHint: String = "",
         isReanimate: Boolean = false,
-    ): JSONArray {
-        val effectivePrompt = if (extraPromptHint.isBlank()) latestUserPrompt else "$latestUserPrompt\n$extraPromptHint"
-        val hasWsNow = wsNow != null && (
-            wsNow.files.isNotEmpty() ||
-                wsNow.vmFileTree.isNotEmpty() ||
-                !wsNow.daytonaSandboxId.isNullOrBlank()
-            )
-        val codeIntelNow = isEmergent || hasGitHubTools || hasWsNow || hasLargeAttachment
-        val (repoClonedNow, exposeGitHubNow) = resolveEmergentToolExposure(
+    ): JSONArray = HarnessToolRegistry.buildDeclarations(
+        HarnessCapabilities(
+            workspace = wsNow,
             isEmergent = isEmergent,
             daytonaActive = daytonaActive,
-            hasGitHubProject = githubProject != null,
+            githubProject = githubProject,
             hasGitHubTools = hasGitHubTools,
-            workspace = wsNow,
-        )
-        val allKnownPaths = buildSet {
-            wsNow?.files?.keys?.let(::addAll)
-            wsNow?.vmFileTree?.let(::addAll)
-            githubProject?.treePaths?.let(::addAll)
-        }
-        val hasProjectManifest = allKnownPaths.any {
-            it == "package.json" || it.endsWith("/package.json") ||
-                it == "requirements.txt" || it.endsWith("/requirements.txt") ||
-                it == "index.html"
-        }
-        val includeInitTool = !hasProjectManifest || Regex(
-            """\b(init|scaffold|template|reset|mulai\s+dari\s+(awal|nol)|nextjs|fastapi|sqlite|fullstack)\b""",
-            RegexOption.IGNORE_CASE,
-        ).containsMatchIn(effectivePrompt)
-        val includeAssetsTool = !isPureBackendTask || Regex(
-            """\b(logo|svg|ikon|icon|gambar|ilustrasi|asset|favicon|avatar|hero)\b""",
-            RegexOption.IGNORE_CASE,
-        ).containsMatchIn(effectivePrompt)
-        val hideCloneTool = repoClonedNow || (
-            githubProject == null && !Regex(
-                """\b(github|clone|klon|repo)\b""",
-                RegexOption.IGNORE_CASE,
-            ).containsMatchIn(effectivePrompt)
-            )
-        val includeGitTool = githubProject != null ||
-            repoClonedNow ||
-            allKnownPaths.any { it == ".git" || it.startsWith(".git/") } ||
-            Regex("""\b(git|commit|branch|push|checkout|pull\s*request|pr)\b""", RegexOption.IGNORE_CASE)
-                .containsMatchIn(effectivePrompt)
-        val hasDbPackageInManifest = wsNow?.files?.entries?.any { (p, wf) ->
-            (p == "package.json" || p.endsWith("/package.json") || p == "requirements.txt" || p.endsWith("/requirements.txt")) &&
-                Regex("""\b(better-sqlite3|sqlite3|prisma|drizzle-orm|sqlalchemy|psycopg|mysql2|aiosqlite)\b""", RegexOption.IGNORE_CASE)
-                    .containsMatchIn(wf.content)
-        } == true
-        val includeDbTool = hasDbPackageInManifest ||
-            allKnownPaths.any {
-                it.endsWith(".db", ignoreCase = true) ||
-                    it.endsWith(".sqlite", ignoreCase = true) ||
-                    it.endsWith(".sqlite3", ignoreCase = true) ||
-                    it.contains("sqlite", ignoreCase = true)
-            } || Regex("""\b(sql|sqlite|db|database|tabel|table|schema|query|prisma|drizzle)\b""", RegexOption.IGNORE_CASE)
-            .containsMatchIn(effectivePrompt)
-        val includeSyncVmTool = (wsNow?.vmTotalFiles ?: 0) > 400 ||
-            ((wsNow?.vmTotalFiles ?: 0) > (wsNow?.files?.size ?: 0)) ||
-            githubProject != null ||
-            (wsNow?.files?.isNotEmpty() == true && wsNow.vmBacked == false) ||
-            Regex("""\b(sync|sinkron|vm|pull|push)\b""", RegexOption.IGNORE_CASE).containsMatchIn(effectivePrompt)
-
-        val hasRemotionWorkspace = wsNow != null && hasRemotionProjectManifest(wsNow.files, wsNow.vmFileTree)
-        val includeRemotionRenderTool = isReanimate || hasRemotionWorkspace || Regex(
-            """\b(remotion|reanimate|render\s*(mp4|video|webm|gif)|npx\s+remotion)\b""",
-            RegexOption.IGNORE_CASE,
-        ).containsMatchIn(effectivePrompt)
-
-        return JSONArray().apply {
-            if (codeIntelNow) buildCodeIntelDeclarations().forEach { put(it) }
-            if (exposeGitHubNow) buildGitHubDeclarations().forEach { put(it) }
-            if (isEmergent) {
-                buildWorkspaceDeclarations(
-                    includeInit = includeInitTool,
-                    includeAssets = includeAssetsTool,
-                    includeRemotionAudio = includeRemotionRenderTool,
-                ).forEach { put(it) }
-            }
-            if (isEmergent) buildWebResearchDeclarations().forEach { put(it) }
-            if (isEmergent || codeIntelNow) buildSubAgentDeclarations().forEach { put(it) }
-            if (isEmergent && daytonaActive) {
-                buildDaytonaDeclarations(
-                    alreadyCloned = hideCloneTool,
-                    includeGit = includeGitTool,
-                    includeDb = includeDbTool,
-                    includeSyncVm = includeSyncVmTool,
-                    includeRemotionRender = includeRemotionRenderTool,
-                ).forEach { put(it) }
-            }
-        }
-    }
+            hasLargeAttachment = hasLargeAttachment,
+            isPureBackendTask = isPureBackendTask,
+            latestUserPrompt = latestUserPrompt,
+            extraPromptHint = extraPromptHint,
+            isReanimate = isReanimate,
+        ),
+    )
 }

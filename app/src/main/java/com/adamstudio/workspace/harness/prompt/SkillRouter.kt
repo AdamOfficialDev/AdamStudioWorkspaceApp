@@ -1,4 +1,4 @@
-package com.adamstudio.workspace.data.remote
+package com.adamstudio.workspace.harness.prompt
 
 import com.adamstudio.workspace.data.model.BuilderMode
 import com.adamstudio.workspace.data.model.GitHubProjectContext
@@ -64,8 +64,7 @@ internal object AgentSkillRouter {
         val asksBackend = pureBackendOrLogicRegex.containsMatchIn(prompt)
         val asksDebug = debugPromptRegex.containsMatchIn(prompt)
         val asksUi = hasVisualTarget || uiPromptRegex.containsMatchIn(prompt) || (hasImageReference && !asksBackend && !asksDebug)
-        val isPureQuestion = !hasVisualTarget && pureQuestionOnlyRegex.containsMatchIn(prompt) &&
-            !Regex("""\b(buat|buatkan|ubah|edit|perbaiki|fix|bangun|tambah|refactor)\b""", RegexOption.IGNORE_CASE).containsMatchIn(prompt)
+        val isPureQuestion = isPureQuestionOnlyPrompt(prompt, hasVisualTarget)
 
         val domains = linkedSetOf<AgentSkillDomain>()
 
@@ -89,13 +88,10 @@ internal object AgentSkillRouter {
                 domains += AgentSkillDomain.UI_DESIGN
                 domains += AgentSkillDomain.FRONTEND_MODULAR
             }
-            if (asksDebug && (allPaths.isNotEmpty() || workspace?.lastBuildError != null)) {
-                domains += AgentSkillDomain.SURGICAL_DEBUG
-            } else if (asksDebug && domains.isEmpty()) {
+            if (asksDebug && (allPaths.isNotEmpty() || workspace?.lastBuildError != null || domains.isEmpty())) {
                 domains += AgentSkillDomain.SURGICAL_DEBUG
             }
         } else {
-            // CHAT mode: inject concise specialized guidance only when clearly relevant
             if (asksUi && !isPureQuestion) {
                 domains += AgentSkillDomain.UI_DESIGN
             }
@@ -112,19 +108,12 @@ internal object AgentSkillRouter {
         }
 
         val header = "[MODULAR ENGINEERING SKILLS AKTIF: ${domains.joinToString(" + ") { it.label }}]"
-        val sections = mutableListOf(header)
-
-        if (AgentSkillDomain.UI_DESIGN in domains) {
-            sections += buildUiDesignSkill(builderMode)
-        }
-        if (AgentSkillDomain.FRONTEND_MODULAR in domains) {
-            sections += buildFrontendModularitySkill(builderMode)
-        }
-        if (AgentSkillDomain.BACKEND_SECURITY in domains) {
-            sections += buildBackendSecuritySkill()
-        }
-        if (AgentSkillDomain.SURGICAL_DEBUG in domains) {
-            sections += buildSurgicalDebugSkill()
+        val sections = buildList {
+            add(header)
+            if (AgentSkillDomain.UI_DESIGN in domains) add(buildUiDesignSkill(builderMode))
+            if (AgentSkillDomain.FRONTEND_MODULAR in domains) add(buildFrontendModularitySkill(builderMode))
+            if (AgentSkillDomain.BACKEND_SECURITY in domains) add(buildBackendSecuritySkill())
+            if (AgentSkillDomain.SURGICAL_DEBUG in domains) add(buildSurgicalDebugSkill())
         }
 
         return SkillRoutingResult(
@@ -132,6 +121,12 @@ internal object AgentSkillRouter {
             systemSection = sections.joinToString("\n\n"),
         )
     }
+
+    internal fun isPureQuestionOnlyPrompt(prompt: String, hasVisualTarget: Boolean = false): Boolean =
+        !hasVisualTarget &&
+            pureQuestionOnlyRegex.containsMatchIn(prompt.trim()) &&
+            !Regex("""\b(buat|buatkan|ubah|edit|perbaiki|fix|bangun|tambah|refactor|clone|klon)\b""", RegexOption.IGNORE_CASE)
+                .containsMatchIn(prompt.trim())
 
     internal fun isFrontendScopePath(path: String): Boolean =
         frontendPathRegex.containsMatchIn(path.trim())

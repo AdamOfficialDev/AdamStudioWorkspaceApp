@@ -1,0 +1,382 @@
+package com.adamstudio.workspace.harness.tools
+
+import com.adamstudio.workspace.data.model.ModelCatalog
+import com.adamstudio.workspace.data.remote.hasRemotionProjectManifest
+import com.adamstudio.workspace.domain.GeneratedRemotionAudio
+import com.adamstudio.workspace.domain.RemotionAudioGenerator
+import com.adamstudio.workspace.domain.StudioImageCompressor
+import com.adamstudio.workspace.domain.WebAssetGenerator
+import com.adamstudio.workspace.domain.WorkspaceEngine
+import com.adamstudio.workspace.domain.WorkspaceToolHelpers
+import com.adamstudio.workspace.harness.automation.syncWorkspaceWriteThroughToVm
+import com.adamstudio.workspace.harness.core.AgentToolResult
+import com.adamstudio.workspace.harness.core.HarnessCapabilities
+import com.adamstudio.workspace.harness.core.HarnessTool
+import com.adamstudio.workspace.harness.core.HarnessToolContext
+import com.adamstudio.workspace.harness.core.toolDecl
+import com.adamstudio.workspace.harness.singleturn.SingleTurnAiService
+import org.json.JSONObject
+import java.util.Locale
+
+internal object GenerateWebAssetTool : HarnessTool {
+    override val name: String = "generate_web_asset"
+
+    override fun isExposed(caps: HarnessCapabilities): Boolean {
+        if (!caps.isEmergent) return false
+        return !caps.isPureBackendTask || Regex(
+            """\b(logo|svg|ikon|icon|gambar|ilustrasi|asset|favicon|avatar|hero)\b""",
+            RegexOption.IGNORE_CASE,
+        ).containsMatchIn(caps.effectivePrompt)
+    }
+
+    override fun declaration(caps: HarnessCapabilities): JSONObject = toolDecl(
+        "generate_web_asset",
+        "Buat aset visual web bersih & siap pakai (ilustrasi hero, logo/monogram, favicon, avatar, ikon, atau pattern SVG berlapis; atau gambar raster AI jika format='raster') dan simpan langsung ke workspace & Daytona VM.",
+        """{"type":"OBJECT","properties":{"targetPath":{"type":"STRING","description":"Path file aset tujuan, mis. 'public/assets/hero.webp', 'public/assets/product.png', atau 'public/favicon.svg'."},"kind":{"type":"STRING","enum":["illustration","hero","logo","icon","avatar","favicon","pattern"],"description":"Jenis aset visual yang dibuat."},"prompt":{"type":"STRING","description":"Deskripsi konsep visual/domain untuk aset tersebut."},"format":{"type":"STRING","enum":["svg","raster"],"description":"Gunakan 'raster' untuk foto hero/editorial/produk fotorealistik (otomatis terkompresi WebP dengan fallback SVG bila model gagal). Gunakan 'svg' untuk logo, favicon, ikon, pattern, dan diagram. Jika dikosongkan, otomatis 'raster' untuk ekstensi .png/.webp/.jpg."},"title":{"type":"STRING","description":"Nama brand/label aksesibel SVG."},"primaryColor":{"type":"STRING","description":"Warna aksen utama hex (mis. '#0EA5E9')."},"secondaryColor":{"type":"STRING","description":"Warna aksen sekunder hex."},"bgColor":{"type":"STRING","description":"Warna latar hex (wajib sesuaikan dengan tema terang/gelap aktif saat memakai format='svg' agar kontras kartu SVG adaptif)."},"aspectRatio":{"type":"STRING","enum":["1:1","16:9","4:3","3:2"]}},"required":["kind","prompt"]}""",
+    )
+
+    override fun isMutating(toolName: String, args: JSONObject): Boolean = true
+    override fun isDeferrableVmSync(toolName: String, args: JSONObject): Boolean = true
+
+    override fun summarizeArgs(toolName: String, args: JSONObject): String {
+        val kind = args.optString("kind", "illustration").ifBlank { "illustration" }
+        val target = WorkspaceEngine.normalizeWorkspacePath(args.optString("targetPath")).ifBlank { "public/assets/$kind.svg" }
+        return "$kind: $target"
+    }
+
+    override suspend fun execute(toolName: String, args: JSONObject, ctx: HarnessToolContext): AgentToolResult {
+        val ws = ctx.workspace ?: WorkspaceEngine.createEmptyWorkspace()
+        val settings = ctx.settings
+        val forbidGradients = WorkspaceToolHelpers.isGradientForbiddenByUser(ctx.latestUserPrompt)
+        val allowGradients = !forbidGradients
+        val kind = args.optString("kind", "illustration").trim().lowercase().ifBlank { "illustration" }
+        val prompt = args.optString("prompt", "").trim().ifBlank { ctx.latestUserPrompt.take(120) }
+        val title = args.optString("title", ws.plan?.title.orEmpty()).trim()
+        val rawTarget = args.optString("targetPath", "").trim()
+        val rawFormat = args.optString("format", "").trim().lowercase()
+        val targetExt = rawTarget.substringAfterLast('.', "").lowercase()
+        val format = when {
+            rawFormat.isNotBlank() -> rawFormat
+            targetExt in setOf("png", "webp", "jpg", "jpeg") -> "raster"
+            else -> "svg"
+        }
+        val primaryColor = args.optString("primaryColor", "").trim().takeIf { it.isNotBlank() }
+        val secondaryColor = args.optString("secondaryColor", "").trim().takeIf { it.isNotBlank() }
+        val bgColor = args.optString("bgColor", "").trim().takeIf { it.isNotBlank() }
+        val aspectRatio = args.optString("aspectRatio", if (kind in setOf("logo", "icon", "favicon", "avatar")) "1:1" else "16:9")
+
+        var resolvedFormat = "svg"
+        var finalContent: String
+        var rasterFallbackNote: String? = null
+        var fallbackUsed = false
+
+        if (format == "raster" && !settings.demoMode && settings.apiKey.isNotBlank()) {
+            ctx.onStatus("Menghasilkan aset gambar raster ($kind)…")
+            val rasterRes = SingleTurnAiService.generateRasterImage(
+                runtime = ctx.runtime,
+                prompt = prompt,
+                aspectRatio = aspectRatio,
+                rawApiKeys = settings.apiKey,
+                geminiBaseUrl = settings.geminiBaseUrl,
+                preferredImageModel = ModelCatalog.DEFAULT_IMAGE_MODEL_ID,
+            )
+            if (rasterRes.isSuccess) {
+                val (rawMime, rawB64) = rasterRes.getOrThrow()
+                val compressed = runCatching {
+                    StudioImageCompressor.compressBase64ImageToWebp(
+                        base64Data = rawB64,
+                        sourceMime = rawMime,
+                        maxLongestSidePx = 1600,
+                        maxTargetBytes = 420_000,
+                    )
+                }.getOrNull()
+                val finalMime = compressed?.mimeType ?: rawMime
+                val finalB64 = compressed?.base64 ?: rawB64
+                resolvedFormat = when {
+                    finalMime.contains("webp", ignoreCase = true) -> "webp"
+                    finalMime.contains("jpeg", ignoreCase = true) || finalMime.contains("jpg", ignoreCase = true) -> "jpg"
+                    else -> "png"
+                }
+                finalContent = "data:$finalMime;base64,$finalB64"
+            } else {
+                fallbackUsed = true
+                rasterFallbackNote = "Fallback ke SVG berlapis (${rasterRes.exceptionOrNull()?.message?.take(70) ?: "model gambar tidak tersedia"})"
+                finalContent = WebAssetGenerator.buildBespokeSvg(
+                    kind = kind,
+                    prompt = prompt,
+                    title = title,
+                    primaryColor = primaryColor,
+                    secondaryColor = secondaryColor,
+                    bgColor = bgColor,
+                    aspectRatio = aspectRatio,
+                    allowGradients = allowGradients,
+                )
+            }
+        } else {
+            if (format == "raster") {
+                fallbackUsed = true
+                rasterFallbackNote = "Fallback ke SVG (API key kosong atau mode demo)"
+            }
+            ctx.onStatus("Merancang aset vektor SVG ($kind)…")
+            finalContent = WebAssetGenerator.buildBespokeSvg(
+                kind = kind,
+                prompt = prompt,
+                title = title,
+                primaryColor = primaryColor,
+                secondaryColor = secondaryColor,
+                bgColor = bgColor,
+                aspectRatio = aspectRatio,
+                allowGradients = allowGradients,
+            )
+        }
+
+        val requestedExt = if (format == "raster" && targetExt in setOf("png", "webp", "jpg", "jpeg")) {
+            if (targetExt == "jpeg") "jpg" else targetExt
+        } else if (format == "raster") {
+            "png"
+        } else {
+            "svg"
+        }
+        val requestedNormalized = if (rawTarget.isNotBlank()) {
+            WebAssetGenerator.normalizeAssetPath(rawTarget, kind, requestedExt)
+        } else {
+            ""
+        }
+        val actualPath = WebAssetGenerator.normalizeAssetPath(rawTarget, kind, resolvedFormat)
+        val pathChanged = requestedNormalized.isNotBlank() && requestedNormalized != actualPath
+        val rawNextWs = WorkspaceEngine.upsertWorkspaceFile(ws, actualPath, finalContent)
+        val (syncedWs, vmWarn) = if (ctx.deferVmSync) {
+            rawNextWs to null
+        } else {
+            syncWorkspaceWriteThroughToVm(
+                runtime = ctx.runtime,
+                ws = rawNextWs,
+                settings = settings,
+                onStatus = ctx.onStatus,
+            )
+        }
+        ctx.onWorkspaceUpdate(syncedWs)
+        val publicUrl = if (actualPath.startsWith("public/")) "/" + actualPath.removePrefix("public/") else "/$actualPath"
+        val out = JSONObject()
+            .put("ok", true)
+            .put("path", actualPath)
+            .put("publicUrl", publicUrl)
+            .put("kind", kind)
+            .put("format", resolvedFormat)
+            .put("bytes", finalContent.length)
+            .put("fallbackUsed", fallbackUsed)
+            .put("pathChanged", pathChanged)
+            .put("vmSynced", if (ctx.deferVmSync) false else syncedWs.vmBacked)
+            .put("summary", "Generated $resolvedFormat asset at $actualPath")
+        if (requestedNormalized.isNotBlank()) out.put("requestedPath", requestedNormalized)
+        if (pathChanged) {
+            val reason = if (fallbackUsed) "generasi raster gagal (fallback SVG)" else "kompresi/format output berubah ke .$resolvedFormat"
+            out.put("warning", "Path aset berubah dari '$requestedNormalized' menjadi '$actualPath' karena $reason. Wajib gunakan '$publicUrl' di semua referensi <img src>!")
+        }
+        if (ctx.deferVmSync) out.put("vmSyncDeferred", true)
+        if (rasterFallbackNote != null) out.put("note", rasterFallbackNote)
+        if (vmWarn != null) out.put("vmSyncWarning", vmWarn)
+        return AgentToolResult(true, out)
+    }
+}
+
+internal object GenerateRemotionAudioTool : HarnessTool {
+    override val name: String = "generate_remotion_audio"
+
+    override fun isExposed(caps: HarnessCapabilities): Boolean {
+        if (!caps.isEmergent) return false
+        val hasRemotionWorkspace = caps.workspace != null &&
+            hasRemotionProjectManifest(caps.workspace.files, caps.workspace.vmFileTree)
+        return caps.isReanimate || hasRemotionWorkspace || Regex(
+            """\b(remotion|reanimate|render\s*(mp4|video|webm|gif)|npx\s+remotion)\b""",
+            RegexOption.IGNORE_CASE,
+        ).containsMatchIn(caps.effectivePrompt)
+    }
+
+    override fun declaration(caps: HarnessCapabilities): JSONObject = toolDecl(
+        "generate_remotion_audio",
+        "Buat file audio WAV siap-pakai untuk video Remotion (`bgm` musik latar ritmis, `sfx` efek transisi/pop/chime/bass-drop/tick, atau `voiceover` narasi Gemini TTS + timing captions otomatis di `src/remotion/captions.ts`) dan simpan langsung ke `public/audio/` serta sinkronkan ke VM sebagai biner WAV asli untuk `<Audio src={staticFile(...)} />`.",
+        """{"type":"OBJECT","properties":{"kind":{"type":"STRING","enum":["bgm","sfx","voiceover"],"description":"Jenis audio: 'bgm' (musik latar loop), 'sfx' (efek suara singkat), atau 'voiceover' (narasi suara AI TTS + subtitle timing)."},"style":{"type":"STRING","enum":["tech-pulse","cinematic-rise","lofi-chill","upbeat-pop","whoosh","pop","chime","bass-drop","tick"],"description":"Untuk kind='bgm': tech-pulse|cinematic-rise|lofi-chill|upbeat-pop. Untuk kind='sfx': whoosh|pop|chime|bass-drop|tick."},"text":{"type":"STRING","description":"Wajib jika kind='voiceover': naskah narasi voiceover yang akan diucapkan oleh Gemini TTS."},"voiceName":{"type":"STRING","enum":["Kore","Puck","Charon","Fenrir","Aoede","Zephyr"],"description":"Karakter suara Gemini TTS untuk voiceover (default 'Kore')."},"durationSec":{"type":"NUMBER","description":"Durasi target detik untuk bgm/sfx (bgm 2-30 detik, default 8.0; sfx 0.25-2.0 detik)."},"targetPath":{"type":"STRING","description":"Opsional: path tujuan di workspace, mis. 'public/audio/bgm-custom.wav' atau 'public/audio/vo-intro.wav'."},"generateCaptionsTs":{"type":"BOOLEAN","description":"Default true untuk voiceover: otomatis buat/update 'src/remotion/captions.ts' berisi timing kata & frame."},"fps":{"type":"INTEGER","description":"FPS target untuk kalkulasi frame captions (default 30)."}},"required":["kind"]}""",
+    )
+
+    override fun isMutating(toolName: String, args: JSONObject): Boolean = true
+    override fun isDeferrableVmSync(toolName: String, args: JSONObject): Boolean = true
+
+    override fun summarizeArgs(toolName: String, args: JSONObject): String {
+        val kind = args.optString("kind", "bgm").ifBlank { "bgm" }
+        val style = args.optString("style", "").ifBlank { kind }
+        val target = WorkspaceEngine.normalizeWorkspacePath(args.optString("targetPath")).ifBlank { "public/audio/$kind-$style.wav" }
+        return "$kind: $target"
+    }
+
+    override suspend fun execute(toolName: String, args: JSONObject, ctx: HarnessToolContext): AgentToolResult {
+        val ws = ctx.workspace ?: WorkspaceEngine.createEmptyWorkspace()
+        val settings = ctx.settings
+        val kind = args.optString("kind", "bgm").trim().lowercase().ifBlank { "bgm" }
+        val defaultStyle = when (kind) {
+            "sfx" -> "whoosh"
+            "voiceover", "tts", "narration" -> "narration"
+            else -> "tech-pulse"
+        }
+        val style = args.optString("style", defaultStyle).trim().lowercase().ifBlank { defaultStyle }
+        val rawTarget = args.optString("targetPath", "").trim().takeIf { it.isNotBlank() }
+        val durationSec = args.optDouble("durationSec", if (kind == "sfx") 0.55 else 8.0)
+        val fps = args.optInt("fps", 30).coerceIn(15, 60)
+        val generateCaptionsTs = args.optBoolean("generateCaptionsTs", kind in setOf("voiceover", "tts", "narration"))
+
+        val generated = when (kind) {
+            "voiceover", "tts", "narration" -> {
+                val scriptText = args.optString("text", "").trim()
+                if (scriptText.isBlank()) {
+                    return AgentToolResult(
+                        false,
+                        JSONObject()
+                            .put("ok", false)
+                            .put("error", "Parameter 'text' wajib diisi untuk kind='voiceover'.")
+                            .put("summary", "Naskah voiceover kosong"),
+                    )
+                }
+                val voiceName = args.optString("voiceName", "Kore").trim().ifBlank { "Kore" }
+                ctx.onStatus("Menghasilkan voiceover AI ($voiceName)…")
+                val ttsRes = if (settings.apiKey.isNotBlank() && !settings.demoMode) {
+                    SingleTurnAiService.generateVoiceoverWav(
+                        runtime = ctx.runtime,
+                        scriptText = scriptText,
+                        voiceName = voiceName,
+                        rawApiKeys = settings.apiKey,
+                        geminiBaseUrl = settings.geminiBaseUrl,
+                    )
+                } else {
+                    Result.failure(IllegalStateException("Gemini API key kosong atau mode demo."))
+                }
+                var usedSource = "gemini-tts:$voiceName"
+                val (wavBytes, wavMime) = if (ttsRes.isSuccess) {
+                    ttsRes.getOrThrow()
+                } else {
+                    val offlineBytes = ctx.offlineTtsFallback?.invoke(scriptText)?.takeIf { it.size > 44 }
+                    if (offlineBytes != null) {
+                        usedSource = "android-tts:offline"
+                        offlineBytes to "audio/wav"
+                    } else {
+                        val errMsg = ttsRes.exceptionOrNull()?.message ?: "Gagal memanggil Gemini TTS."
+                        return AgentToolResult(
+                            false,
+                            JSONObject()
+                                .put("ok", false)
+                                .put("error", errMsg)
+                                .put("summary", "Voiceover TTS gagal: ${errMsg.take(80)}"),
+                        )
+                    }
+                }
+                val path = RemotionAudioGenerator.normalizeAudioPath(
+                    rawPath = rawTarget,
+                    kind = "voiceover",
+                    styleOrName = voiceName,
+                    ext = "wav",
+                )
+                val estDuration = RemotionAudioGenerator.estimateWavDurationSec(
+                    wavBytes = wavBytes,
+                    fallbackRate = 24_000,
+                )
+                val cues = RemotionAudioGenerator.buildWordCaptionCues(
+                    text = scriptText,
+                    durationSec = estDuration,
+                    wavBytes = wavBytes,
+                )
+                GeneratedRemotionAudio(
+                    path = path,
+                    publicUrl = "/" + path.removePrefix("public/"),
+                    staticFileArg = RemotionAudioGenerator.toStaticFileArg(path),
+                    mimeType = wavMime.ifBlank { "audio/wav" },
+                    wavBytes = wavBytes,
+                    dataUri = RemotionAudioGenerator.buildAudioDataUri(wavBytes, wavMime.ifBlank { "audio/wav" }),
+                    durationSec = estDuration,
+                    sampleRate = 24_000,
+                    source = usedSource,
+                    captions = cues,
+                )
+            }
+            "sfx" -> {
+                ctx.onStatus("Mensintesis efek suara SFX ($style)…")
+                RemotionAudioGenerator.generateSfxTrack(
+                    style = style,
+                    targetPath = rawTarget,
+                )
+            }
+            else -> {
+                ctx.onStatus("Mensintesis musik latar BGM ($style)…")
+                RemotionAudioGenerator.generateBgmTrack(
+                    style = style,
+                    durationSec = durationSec,
+                    targetPath = rawTarget,
+                )
+            }
+        }
+
+        var rawNextWs = WorkspaceEngine.upsertWorkspaceFile(
+            ws,
+            generated.path,
+            generated.dataUri,
+        )
+        val durationFrames = kotlin.math.ceil(generated.durationSec * fps).toInt().coerceAtLeast(15)
+        var captionsPath: String? = null
+        if (generated.captions.isNotEmpty() && generateCaptionsTs) {
+            val capPath = "src/remotion/captions.ts"
+            val capTs = RemotionAudioGenerator.buildCaptionsTsFile(
+                cues = generated.captions,
+                fps = fps,
+                audioPath = generated.staticFileArg,
+                durationFrames = durationFrames,
+            )
+            rawNextWs = WorkspaceEngine.upsertWorkspaceFile(rawNextWs, capPath, capTs)
+            captionsPath = capPath
+        } else if (kind !in setOf("sfx", "voiceover", "tts", "narration")) {
+            val existingTypes = rawNextWs.files["src/remotion/types.ts"]?.content
+            if (existingTypes != null) {
+                val updatedTypes = RemotionAudioGenerator.updateBgmPathInTypesTs(
+                    typesTsContent = existingTypes,
+                    bgmStaticFileArg = generated.staticFileArg,
+                )
+                if (updatedTypes != existingTypes) {
+                    rawNextWs = WorkspaceEngine.upsertWorkspaceFile(
+                        rawNextWs,
+                        "src/remotion/types.ts",
+                        updatedTypes,
+                    )
+                }
+            }
+        }
+        val (syncedWs, vmWarn) = if (ctx.deferVmSync) {
+            rawNextWs to null
+        } else {
+            syncWorkspaceWriteThroughToVm(
+                runtime = ctx.runtime,
+                ws = rawNextWs,
+                settings = settings,
+                onStatus = ctx.onStatus,
+            )
+        }
+        ctx.onWorkspaceUpdate(syncedWs)
+        val out = JSONObject()
+            .put("ok", true)
+            .put("path", generated.path)
+            .put("publicUrl", generated.publicUrl)
+            .put("staticFileArg", generated.staticFileArg)
+            .put("kind", kind)
+            .put("style", style)
+            .put("mimeType", generated.mimeType)
+            .put("bytes", generated.wavBytes.size)
+            .put("durationSec", kotlin.math.round(generated.durationSec * 100.0) / 100.0)
+            .put("durationFrames", durationFrames)
+            .put("source", generated.source)
+            .put("vmSynced", if (ctx.deferVmSync) false else syncedWs.vmBacked)
+            .put("summary", "Generated $kind audio at ${generated.path} (${String.format(Locale.US, "%.1fs", generated.durationSec)})")
+        if (captionsPath != null) {
+            out.put("captionsPath", captionsPath)
+            out.put("captionWordCount", generated.captions.size)
+        }
+        if (ctx.deferVmSync) out.put("vmSyncDeferred", true)
+        if (vmWarn != null) out.put("vmSyncWarning", vmWarn)
+        return AgentToolResult(true, out)
+    }
+}
