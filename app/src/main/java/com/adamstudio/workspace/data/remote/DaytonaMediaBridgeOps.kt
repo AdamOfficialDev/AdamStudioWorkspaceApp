@@ -115,6 +115,7 @@ data class DaytonaClipCutResult(
     val hasAudio: Boolean,
     val proxyRelPath: String? = null,
     val proxySizeBytes: Long? = null,
+    val colorGradeBaked: Boolean = false,
 )
 
 data class VmMediaEntry(
@@ -809,6 +810,9 @@ fun buildClipCutNormalizeScript(
     targetLufs: Double = -14.0,
     makeProxy: Boolean = false,
     maxWidth: Int? = null,
+    colorContrast: Double? = null,
+    colorSaturate: Double? = null,
+    colorBrightness: Double? = null,
 ): String {
     val cleanSrcB64 = remotePathB64.filter { it.isLetterOrDigit() || it == '+' || it == '/' || it == '=' }
     val cleanOutB64 = outputRelPathB64.filter { it.isLetterOrDigit() || it == '+' || it == '/' || it == '=' }
@@ -817,6 +821,18 @@ fun buildClipCutNormalizeScript(
     val clampedFps = fps.coerceIn(15, 60)
     val clampedLufs = targetLufs.coerceIn(-24.0, -8.0)
     val clampedMaxW = maxWidth?.coerceIn(320, 3840)?.let { (it / 2) * 2 } ?: 0
+    val safeContrast = colorContrast?.takeIf { it.isFinite() }?.coerceIn(0.5, 1.8) ?: 1.0
+    val safeSaturate = colorSaturate?.takeIf { it.isFinite() }?.coerceIn(0.0, 2.2) ?: 1.0
+    val safeBrightness = colorBrightness?.takeIf { it.isFinite() }?.coerceIn(0.5, 1.6) ?: 1.0
+    val applyEq = kotlin.math.abs(safeContrast - 1.0) > 0.01 ||
+        kotlin.math.abs(safeSaturate - 1.0) > 0.01 ||
+        kotlin.math.abs(safeBrightness - 1.0) > 0.01
+    val eqBrightnessDelta = (safeBrightness - 1.0).coerceIn(-0.5, 0.5)
+    val eqExpr = if (applyEq) {
+        "eq=contrast=${fmtDouble(safeContrast, 2)}:saturation=${fmtDouble(safeSaturate, 2)}:brightness=${fmtDouble(eqBrightnessDelta, 2)}"
+    } else {
+        ""
+    }
     return """
 set -e
 ${buildEnsureFfmpegSnippet(requirePython = true)}
@@ -829,6 +845,7 @@ export ADAM_NORM_LOUD='${if (normalizeLoudness) "1" else "0"}'
 export ADAM_TARGET_LUFS='${fmtDouble(clampedLufs, 1)}'
 export ADAM_MAKE_PROXY='${if (makeProxy && cleanProxyB64.isNotBlank()) "1" else "0"}'
 export ADAM_MAX_WIDTH='$clampedMaxW'
+export ADAM_EQ_FILTER='$eqExpr'
 python3 - <<'PYEOF'
 import base64, json, os, subprocess, sys, tempfile
 
@@ -860,6 +877,7 @@ norm_loud = os.environ['ADAM_NORM_LOUD'] == '1'
 target_lufs = os.environ['ADAM_TARGET_LUFS']
 make_proxy = os.environ['ADAM_MAKE_PROXY'] == '1' and bool(proxy_rel)
 max_width = int(os.environ['ADAM_MAX_WIDTH'])
+eq_filter = os.environ.get('ADAM_EQ_FILTER', '').strip()
 
 if not os.path.isfile(src):
     print(f'ERROR: File sumber video tidak ditemukan: {src}')
@@ -899,11 +917,18 @@ if not has_video:
     print('ERROR: File sumber tidak memiliki stream video.')
     sys.exit(1)
 
+min_s = min(s for s, _ in clean_segs)
+max_e = max(e for _, e in clean_segs)
+seek_start = round(max(0.0, min_s - 1.0), 3) if min_s > 2.0 else 0.0
+seek_dur = round(max(0.5, (max_e + 0.5) - seek_start), 3) if seek_start > 0.0 else 0.0
+
 fc_lines = []
 for i, (s, e) in enumerate(clean_segs):
-    fc_lines.append(f'[0:v]trim=start={s:.3f}:end={e:.3f},setpts=PTS-STARTPTS[v{i}]')
+    adj_s = round(max(0.0, s - seek_start), 3)
+    adj_e = round(max(adj_s + 0.04, e - seek_start), 3)
+    fc_lines.append(f'[0:v]trim=start={adj_s:.3f}:end={adj_e:.3f},setpts=PTS-STARTPTS[v{i}]')
     if has_audio:
-        fc_lines.append(f'[0:a]atrim=start={s:.3f}:end={e:.3f},asetpts=PTS-STARTPTS[a{i}]')
+        fc_lines.append(f'[0:a]atrim=start={adj_s:.3f}:end={adj_e:.3f},asetpts=PTS-STARTPTS[a{i}]')
 
 if len(clean_segs) == 1:
     v_in = '[v0]'
@@ -919,7 +944,8 @@ else:
         v_in, a_in = '[vc]', ''
 
 scale_expr = f"scale='trunc(min({max_width},iw)/2)*2':-2" if max_width > 0 else "scale=trunc(iw/2)*2:trunc(ih/2)*2"
-fc_lines.append(f'{v_in}fps={fps},{scale_expr},format=yuv420p[vout]')
+eq_part = f",{eq_filter}" if eq_filter else ""
+fc_lines.append(f'{v_in}fps={fps},{scale_expr}{eq_part},format=yuv420p[vout]')
 if has_audio:
     if norm_loud:
         fc_lines.append(f'{a_in}loudnorm=I={target_lufs}:TP=-1.5:LRA=11,aresample=48000[aout]')
@@ -931,8 +957,11 @@ with os.fdopen(fd, 'w', encoding='utf-8') as f:
     f.write(';\n'.join(fc_lines))
 
 try:
-    cmd = [
-        'ffmpeg', '-y', '-v', 'error', '-i', src,
+    cmd = ['ffmpeg', '-y', '-v', 'error']
+    if seek_start > 0.0:
+        cmd += ['-ss', f'{seek_start:.3f}', '-t', f'{seek_dur:.3f}']
+    cmd += [
+        '-i', src,
         '-filter_complex_script', fc_path,
         '-map', '[vout]',
     ]
@@ -994,6 +1023,7 @@ try:
         'hasAudio': oa is not None,
         'proxyRelPath': proxy_rel if proxy_size is not None else None,
         'proxySizeBytes': proxy_size,
+        'colorGradeBaked': bool(eq_filter),
     }
     print('$CLIP_START_MARKER')
     print(json.dumps(res, ensure_ascii=False))
@@ -1174,6 +1204,7 @@ fun parseClipCutOutput(raw: String): Result<DaytonaClipCutResult> {
             hasAudio = obj.optBoolean("hasAudio", false),
             proxyRelPath = proxyRel,
             proxySizeBytes = proxySize,
+            colorGradeBaked = obj.optBoolean("colorGradeBaked", false),
         )
     }
 }
@@ -1612,6 +1643,9 @@ suspend fun DaytonaClient.cutAndNormalizeClipInSandbox(
     makeProxy: Boolean = false,
     proxyRelPath: String? = null,
     maxWidth: Int? = null,
+    colorContrast: Double? = null,
+    colorSaturate: Double? = null,
+    colorBrightness: Double? = null,
     apiKey: String,
     apiUrl: String? = null,
     toolboxBaseUrl: String? = null,
@@ -1646,6 +1680,9 @@ suspend fun DaytonaClient.cutAndNormalizeClipInSandbox(
         targetLufs = targetLufs,
         makeProxy = makeProxy && cleanProxyRel != null,
         maxWidth = maxWidth,
+        colorContrast = colorContrast,
+        colorSaturate = colorSaturate,
+        colorBrightness = colorBrightness,
     )
     return suspendRunCatching {
         val exec = execCommandResilient(

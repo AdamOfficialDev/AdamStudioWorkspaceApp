@@ -131,6 +131,8 @@ export interface EdlColorGrade {
   tintHex?: string;
   tintOpacity?: number;
   vignette?: number;
+  /** True when contrast/saturate/brightness were already baked via FFmpeg cut_clip. */
+  baked?: boolean;
 }
 
 export type EdlCutawayKind =
@@ -534,7 +536,7 @@ export function sortEdlClipsByHook(clips: readonly EdlClipSpec[] | null | undefi
  * contrast/saturate/brightness — never blur or heavy shaders).
  */
 export function resolveColorGradeFilter(grade?: EdlColorGrade): string | undefined {
-  if (!grade) return undefined;
+  if (!grade || grade.baked) return undefined;
   const parts: string[] = [];
   if (typeof grade.contrast === 'number' && Number.isFinite(grade.contrast) && Math.abs(grade.contrast - 1) > 0.01) {
     parts.push(`contrast(${Math.max(0.5, Math.min(1.8, grade.contrast)).toFixed(2)})`);

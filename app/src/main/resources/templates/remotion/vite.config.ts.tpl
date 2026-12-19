@@ -332,7 +332,13 @@ function remotionRenderBridgePlugin(): Plugin {
         return;
       }
       try {
-        fs.copyFileSync(outFile, pubFile);
+        try {
+          if (fs.existsSync(pubFile)) fs.unlinkSync(pubFile);
+          fs.renameSync(outFile, pubFile);
+        } catch {
+          fs.copyFileSync(outFile, pubFile);
+          try { fs.unlinkSync(outFile); } catch { /* ignore */ }
+        }
         const st = fs.statSync(pubFile);
         const kb = st.size / 1024;
         const sizeLabel = kb >= 1024 ? `${(kb / 1024).toFixed(2)} MB` : `${Math.max(1, Math.round(kb))} KB`;
@@ -361,7 +367,9 @@ function remotionRenderBridgePlugin(): Plugin {
         fs.writeFileSync(path.join(pubRendersDir, 'latest.json'), latestJson, 'utf8');
         if (fs.existsSync(distDir)) {
           fs.mkdirSync(distRendersDir, { recursive: true });
-          fs.copyFileSync(pubFile, path.join(distRendersDir, outName));
+          const distOut = path.join(distRendersDir, outName);
+          try { if (fs.existsSync(distOut)) fs.unlinkSync(distOut); } catch { /* ignore */ }
+          try { fs.linkSync(pubFile, distOut); } catch { fs.copyFileSync(pubFile, distOut); }
           fs.writeFileSync(path.join(distRendersDir, 'latest.json'), latestJson, 'utf8');
         }
         job = {

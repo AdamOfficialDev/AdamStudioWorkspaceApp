@@ -302,12 +302,11 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
 
   return (
     <AbsoluteFill style={{ backgroundColor: '#05070d', overflow: 'hidden' }}>
-      {/* Layer 1 — Base Footage, Color Grade & Segment Transitions */}
+      {/* Layer 1 — Base Footage & Segment Transitions */}
       <AbsoluteFill
         style={{
           transform: buildCameraTransform(camera),
           transformOrigin: 'center center',
-          filter: colorGradeFilter,
         }}
       >
         {timeline.map((item) => {
@@ -356,6 +355,7 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
                     height: '100%',
                     objectFit: seg.reframe?.objectFit ?? 'cover',
                     objectPosition: `${(focusX * 100).toFixed(1)}% ${(focusY * 100).toFixed(1)}%`,
+                    ...(colorGradeFilter ? { filter: colorGradeFilter } : {}),
                   }}
                 />
               </AbsoluteFill>

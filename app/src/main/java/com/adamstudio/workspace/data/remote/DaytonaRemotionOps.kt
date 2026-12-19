@@ -336,7 +336,16 @@ if [ ! -f "${'$'}SYS_MARKER" ] || ! command -v ffmpeg >/dev/null 2>&1; then
 fi
 
 mkdir -p out public/renders
-rm -f out/_adam_thumb.jpg
+rm -f out/_adam_thumb.jpg out/_seg_*.mp4 out/_adam_audio.m4a out/_adam_concat.txt
+find /tmp -maxdepth 1 \( -name 'adam_remotion_props_*.json' -o -name 'adam_remotion_bundle_*.log' \) -mmin +60 -delete 2>/dev/null || true
+_FREE_MB="${'$'}(df -Pm . 2>/dev/null | awk 'NR==2{print ${'$'}4}' || echo 0)"
+if [ "${'$'}_FREE_MB" -gt 0 ] 2>/dev/null; then
+  echo "Disk free: ${'$'}_FREE_MB MB"
+  if [ "${'$'}_FREE_MB" -lt 1536 ]; then
+    echo "WARNING: Disk tersisa rendah (${'$'}_FREE_MB MB). Membersihkan cache sementara..."
+    rm -rf "${'$'}HOME/.cache/npm" /tmp/remotion-* 2>/dev/null || true
+  fi
+fi
 
 # Skip browser ensure jika Chromium Headless Shell sudah tersedia di VM
 CHROME_BIN="${'$'}(find "${'$'}HOME/.cache/remotion" "node_modules/.remotion" -maxdepth 5 -type f \( -name "chrome-headless-shell" -o -name "chrome" \) 2>/dev/null | head -n 1 || true)"
@@ -435,6 +444,7 @@ if [ "${'$'}_HAS_CONFIG_CONC" = "0" ]; then
 fi
 _RETRY_CONC_ARG="--concurrency=1"
 _COMMON_FLAGS="--gl=swangle --enable-multi-process-on-linux"
+CKPT_DIR=""
 
 if [ "$cleanRenderType" = "still" ]; then
   npx remotion still "${'$'}RENDER_SRC" "${'$'}COMP_ID" "out/${'$'}OUT_FILE" --image-format=$cleanCodec --frame=$stillFrame ${'$'}_COMMON_FLAGS --overwrite $scaleFlag ${'$'}PROPS_ARG 2>&1
@@ -477,49 +487,121 @@ else
     TOTAL_RANGE_FRAMES="${'$'}((END_F - START_F + 1))"
   fi
 
-  if [ "$cleanCodec" = "h264" ] && [ "${'$'}TOTAL_RANGE_FRAMES" -gt 450 ] && command -v ffmpeg >/dev/null 2>&1; then
-    CHUNK_SIZE=450
+  CHUNK_SIZE=300
+  SUB_CHUNK_SIZE=150
+  if [ "$cleanCodec" = "h264" ] && [ "${'$'}TOTAL_RANGE_FRAMES" -gt "${'$'}CHUNK_SIZE" ] && command -v ffmpeg >/dev/null 2>&1; then
     TOTAL_CHUNKS="${'$'}(((TOTAL_RANGE_FRAMES + CHUNK_SIZE - 1) / CHUNK_SIZE))"
-    rm -f out/_seg_*.mp4 out/_adam_audio.m4a out/_adam_concat.txt
-    : > out/_adam_concat.txt
+    PROPS_HASH="noprops"
+    if [ -n "${'$'}PROPS_FILE" ] && [ -s "${'$'}PROPS_FILE" ]; then
+      PROPS_HASH="${'$'}(node --input-type=commonjs -e "
+const fs=require('fs'), crypto=require('crypto');
+console.log(crypto.createHash('sha256').update(fs.readFileSync(process.argv[1])).digest('hex'));
+" "${'$'}PROPS_FILE" 2>/dev/null || echo "props_err")"
+    fi
+    CKPT_KEY="${'$'}(node --input-type=commonjs -e "
+const crypto=require('crypto');
+console.log(crypto.createHash('sha256').update(process.argv.slice(1).join('|')).digest('hex').slice(0,16));
+" "${'$'}{SRC_HASH:-nosrc}" "${'$'}COMP_ID" "${'$'}OUT_FILE" "${'$'}START_F" "${'$'}END_F" "$cleanCodec" "$scaleFlag" "$mutedFlag" "${'$'}CHUNK_SIZE" "${'$'}PROPS_HASH")"
+    CKPT_ROOT="out/.adam_ckpt"
+    CKPT_DIR="${'$'}{CKPT_ROOT}/${'$'}{CKPT_KEY}"
+    mkdir -p "${'$'}CKPT_ROOT"
+    for _old_ckpt in "${'$'}CKPT_ROOT"/*; do
+      if [ -d "${'$'}_old_ckpt" ] && [ "${'$'}(basename "${'$'}_old_ckpt")" != "${'$'}CKPT_KEY" ]; then
+        rm -rf "${'$'}_old_ckpt"
+      fi
+    done
+    mkdir -p "${'$'}CKPT_DIR"
+    CONCAT_FILE="${'$'}{CKPT_DIR}/concat.txt"
+    : > "${'$'}CONCAT_FILE"
     CHUNK_IDX=0
+    COMPLETED_CHUNKS=0
     CUR_S="${'$'}START_F"
-    CHUNK_OK=1
     while [ "${'$'}CUR_S" -le "${'$'}END_F" ]; do
       CHUNK_IDX="${'$'}((CHUNK_IDX + 1))"
       CUR_E="${'$'}((CUR_S + CHUNK_SIZE - 1))"
       if [ "${'$'}CUR_E" -gt "${'$'}END_F" ]; then CUR_E="${'$'}END_F"; fi
-      SEG_FILE="out/_seg_${'$'}{CHUNK_IDX}.mp4"
-      echo "Chunk ${'$'}{CHUNK_IDX}/${'$'}{TOTAL_CHUNKS} (frames ${'$'}{CUR_S}-${'$'}{CUR_E})..."
-      if ! npx remotion render "${'$'}RENDER_SRC" "${'$'}COMP_ID" "${'$'}SEG_FILE" --codec=h264 --frames="${'$'}{CUR_S}-${'$'}{CUR_E}" --muted ${'$'}_CONC_ARG ${'$'}_COMMON_FLAGS $encodePerfFlags $scaleFlag --overwrite ${'$'}PROPS_ARG 2>&1; then
-        echo "Chunk ${'$'}{CHUNK_IDX}/${'$'}{TOTAL_CHUNKS} retrying with concurrency=1..."
-        if ! npx remotion render "${'$'}RENDER_SRC" "${'$'}COMP_ID" "${'$'}SEG_FILE" --codec=h264 --frames="${'$'}{CUR_S}-${'$'}{CUR_E}" --muted ${'$'}_RETRY_CONC_ARG ${'$'}_COMMON_FLAGS $encodePerfFlags $scaleFlag --overwrite ${'$'}PROPS_ARG 2>&1; then
-          CHUNK_OK=0
-          break
+      SEG_FILE="${'$'}{CKPT_DIR}/seg_${'$'}{CHUNK_IDX}.mp4"
+      DONE_MARKER="${'$'}{CKPT_DIR}/seg_${'$'}{CHUNK_IDX}.done"
+      EXPECTED_TAG="${'$'}{CUR_S}-${'$'}{CUR_E}"
+      if [ -f "${'$'}DONE_MARKER" ] && [ -s "${'$'}SEG_FILE" ] && [ "${'$'}(cat "${'$'}DONE_MARKER" 2>/dev/null || true)" = "${'$'}EXPECTED_TAG" ]; then
+        echo "Chunk ${'$'}{CHUNK_IDX}/${'$'}{TOTAL_CHUNKS} (frames ${'$'}{EXPECTED_TAG}) resumed from checkpoint."
+      else
+        rm -f "${'$'}DONE_MARKER"
+        echo "Chunk ${'$'}{CHUNK_IDX}/${'$'}{TOTAL_CHUNKS} (frames ${'$'}{EXPECTED_TAG})..."
+        SEG_OK=0
+        if npx remotion render "${'$'}RENDER_SRC" "${'$'}COMP_ID" "${'$'}SEG_FILE" --codec=h264 --frames="${'$'}EXPECTED_TAG" --muted ${'$'}_CONC_ARG ${'$'}_COMMON_FLAGS $encodePerfFlags $scaleFlag --overwrite ${'$'}PROPS_ARG 2>&1 && [ -s "${'$'}SEG_FILE" ]; then
+          SEG_OK=1
+        else
+          echo "Chunk ${'$'}{CHUNK_IDX}/${'$'}{TOTAL_CHUNKS} retrying with concurrency=1..."
+          if npx remotion render "${'$'}RENDER_SRC" "${'$'}COMP_ID" "${'$'}SEG_FILE" --codec=h264 --frames="${'$'}EXPECTED_TAG" --muted ${'$'}_RETRY_CONC_ARG ${'$'}_COMMON_FLAGS $encodePerfFlags $scaleFlag --overwrite ${'$'}PROPS_ARG 2>&1 && [ -s "${'$'}SEG_FILE" ]; then
+            SEG_OK=1
+          fi
         fi
+        CHUNK_LEN="${'$'}((CUR_E - CUR_S + 1))"
+        if [ "${'$'}SEG_OK" = "0" ] && [ "${'$'}CHUNK_LEN" -gt "${'$'}SUB_CHUNK_SIZE" ]; then
+          echo "Chunk ${'$'}{CHUNK_IDX}/${'$'}{TOTAL_CHUNKS} splitting into ${'$'}{SUB_CHUNK_SIZE}-frame sub-chunks..."
+          SUB_LIST="${'$'}{CKPT_DIR}/sub_${'$'}{CHUNK_IDX}.txt"
+          : > "${'$'}SUB_LIST"
+          SUB_S="${'$'}CUR_S"
+          SUB_IDX=0
+          SUB_ALL_OK=1
+          while [ "${'$'}SUB_S" -le "${'$'}CUR_E" ]; do
+            SUB_IDX="${'$'}((SUB_IDX + 1))"
+            SUB_E="${'$'}((SUB_S + SUB_CHUNK_SIZE - 1))"
+            if [ "${'$'}SUB_E" -gt "${'$'}CUR_E" ]; then SUB_E="${'$'}CUR_E"; fi
+            SUB_TAG="${'$'}{SUB_S}-${'$'}{SUB_E}"
+            SUB_FILE="${'$'}{CKPT_DIR}/sub_${'$'}{CHUNK_IDX}_${'$'}{SUB_IDX}.mp4"
+            SUB_DONE="${'$'}{CKPT_DIR}/sub_${'$'}{CHUNK_IDX}_${'$'}{SUB_IDX}.done"
+            if [ -f "${'$'}SUB_DONE" ] && [ -s "${'$'}SUB_FILE" ] && [ "${'$'}(cat "${'$'}SUB_DONE" 2>/dev/null || true)" = "${'$'}SUB_TAG" ]; then
+              echo "Sub-chunk ${'$'}{CHUNK_IDX}.${'$'}{SUB_IDX} (frames ${'$'}{SUB_TAG}) resumed."
+            else
+              rm -f "${'$'}SUB_DONE"
+              echo "Sub-chunk ${'$'}{CHUNK_IDX}.${'$'}{SUB_IDX} (frames ${'$'}{SUB_TAG})..."
+              if npx remotion render "${'$'}RENDER_SRC" "${'$'}COMP_ID" "${'$'}SUB_FILE" --codec=h264 --frames="${'$'}SUB_TAG" --muted ${'$'}_RETRY_CONC_ARG ${'$'}_COMMON_FLAGS $encodePerfFlags $scaleFlag --overwrite ${'$'}PROPS_ARG 2>&1 && [ -s "${'$'}SUB_FILE" ]; then
+                printf '%s' "${'$'}SUB_TAG" > "${'$'}SUB_DONE.tmp" && mv -f "${'$'}SUB_DONE.tmp" "${'$'}SUB_DONE"
+              else
+                SUB_ALL_OK=0
+                break
+              fi
+            fi
+            printf "file '%s/%s'\n" "${'$'}PWD" "${'$'}SUB_FILE" >> "${'$'}SUB_LIST"
+            SUB_S="${'$'}((SUB_E + 1))"
+          done
+          if [ "${'$'}SUB_ALL_OK" = "1" ]; then
+            if ffmpeg -y -f concat -safe 0 -i "${'$'}SUB_LIST" -c:v copy "${'$'}SEG_FILE" 2>&1 && [ -s "${'$'}SEG_FILE" ]; then
+              SEG_OK=1
+              rm -f "${'$'}{CKPT_DIR}/sub_${'$'}{CHUNK_IDX}_"*.mp4 "${'$'}{CKPT_DIR}/sub_${'$'}{CHUNK_IDX}_"*.done "${'$'}SUB_LIST"
+            fi
+          fi
+        fi
+        if [ "${'$'}SEG_OK" = "0" ]; then
+          echo "ERROR: Chunk ${'$'}{CHUNK_IDX}/${'$'}{TOTAL_CHUNKS} (frames ${'$'}{EXPECTED_TAG}) gagal. ${'$'}{COMPLETED_CHUNKS} chunk selesai tetap tersimpan di ${'$'}{CKPT_DIR} untuk resume tanpa mengulang dari frame 0."
+          exit 1
+        fi
+        printf '%s' "${'$'}EXPECTED_TAG" > "${'$'}DONE_MARKER.tmp" && mv -f "${'$'}DONE_MARKER.tmp" "${'$'}DONE_MARKER"
       fi
-      printf "file '%s/%s'\n" "${'$'}PWD" "${'$'}SEG_FILE" >> out/_adam_concat.txt
+      COMPLETED_CHUNKS="${'$'}((COMPLETED_CHUNKS + 1))"
+      printf "file '%s/%s'\n" "${'$'}PWD" "${'$'}SEG_FILE" >> "${'$'}CONCAT_FILE"
       CUR_S="${'$'}((CUR_E + 1))"
     done
 
-    if [ "${'$'}CHUNK_OK" = "1" ]; then
-      echo "Muxing chunks & audio..."
-      AUDIO_READY=0
-      if [ -z "$mutedFlag" ]; then
-        if npx remotion render "${'$'}RENDER_SRC" "${'$'}COMP_ID" "out/_adam_audio.m4a" --codec=aac --image-format=none --frames="${'$'}{START_F}-${'$'}{END_F}" --overwrite ${'$'}PROPS_ARG 2>&1 && [ -s "out/_adam_audio.m4a" ]; then
-          AUDIO_READY=1
-        fi
+    echo "Muxing chunks & audio..."
+    AUDIO_READY=0
+    AUDIO_FILE="${'$'}{CKPT_DIR}/audio.m4a"
+    AUDIO_DONE="${'$'}{CKPT_DIR}/audio.done"
+    if [ -z "$mutedFlag" ]; then
+      if [ -f "${'$'}AUDIO_DONE" ] && [ -s "${'$'}AUDIO_FILE" ]; then
+        AUDIO_READY=1
+        echo "Audio track resumed from checkpoint."
+      elif npx remotion render "${'$'}RENDER_SRC" "${'$'}COMP_ID" "${'$'}AUDIO_FILE" --codec=aac --image-format=none --frames="${'$'}{START_F}-${'$'}{END_F}" --overwrite ${'$'}PROPS_ARG 2>&1 && [ -s "${'$'}AUDIO_FILE" ]; then
+        printf 'ok' > "${'$'}AUDIO_DONE.tmp" && mv -f "${'$'}AUDIO_DONE.tmp" "${'$'}AUDIO_DONE"
+        AUDIO_READY=1
       fi
-      if [ "${'$'}AUDIO_READY" = "1" ]; then
-        ffmpeg -y -f concat -safe 0 -i out/_adam_concat.txt -i out/_adam_audio.m4a -c:v copy -c:a copy -shortest -movflags +faststart "out/${'$'}OUT_FILE" 2>&1
-      else
-        ffmpeg -y -f concat -safe 0 -i out/_adam_concat.txt -c:v copy -movflags +faststart "out/${'$'}OUT_FILE" 2>&1
-      fi
-      rm -f out/_seg_*.mp4 out/_adam_audio.m4a out/_adam_concat.txt
+    fi
+    if [ "${'$'}AUDIO_READY" = "1" ]; then
+      ffmpeg -y -f concat -safe 0 -i "${'$'}CONCAT_FILE" -i "${'$'}AUDIO_FILE" -c:v copy -c:a copy -shortest -movflags +faststart "out/${'$'}OUT_FILE" 2>&1
     else
-      rm -f out/_seg_*.mp4 out/_adam_audio.m4a out/_adam_concat.txt
-      echo "Chunked render fallback to single pass (concurrency=1)..."
-      npx remotion render "${'$'}RENDER_SRC" "${'$'}COMP_ID" "out/${'$'}OUT_FILE" --codec=$cleanCodec --frames="${'$'}{START_F}-${'$'}{END_F}" ${'$'}_RETRY_CONC_ARG ${'$'}_COMMON_FLAGS $encodePerfFlags $scaleFlag $mutedFlag --overwrite ${'$'}PROPS_ARG 2>&1
+      ffmpeg -y -f concat -safe 0 -i "${'$'}CONCAT_FILE" -c:v copy -movflags +faststart "out/${'$'}OUT_FILE" 2>&1
     fi
   else
     FRAMES_ARG=""
@@ -537,7 +619,11 @@ else
 fi
 $thumbStillCmd
 
-cp -f "out/${'$'}OUT_FILE" "public/renders/${'$'}OUT_FILE"
+mv -f "out/${'$'}OUT_FILE" "public/renders/${'$'}OUT_FILE"
+if [ -s "public/renders/${'$'}OUT_FILE" ] && [ -n "${'$'}CKPT_DIR" ] && [ -d "${'$'}CKPT_DIR" ]; then
+  rm -rf "${'$'}CKPT_DIR"
+  rmdir out/.adam_ckpt 2>/dev/null || true
+fi
 node --input-type=commonjs -e "
 const fs=require('fs');
 const path=require('path');
@@ -547,7 +633,8 @@ const codec=process.argv[3];
 const mime=process.argv[4];
 const rtype=process.argv[5];
 const propsFile=process.argv[6] || '';
-const st=fs.statSync('out/'+outFile);
+const pubFile=path.join('public','renders',outFile);
+const st=fs.statSync(pubFile);
 const kb=st.size/1024;
 const sizeLabel=kb>=1024 ? (kb/1024).toFixed(2)+' MB' : Math.max(1,Math.round(kb))+' KB';
 let renderedProps=null;
@@ -588,13 +675,15 @@ const latestJson=JSON.stringify({ ...latest, rendersByClip: trimmedByClip }, nul
 fs.writeFileSync(latestMetaPath, latestJson);
 if (fs.existsSync('dist')) {
   fs.mkdirSync(path.join('dist','renders'), { recursive: true });
-  fs.copyFileSync('out/'+outFile, path.join('dist','renders',outFile));
+  const distOut = path.join('dist','renders',outFile);
+  try { if (fs.existsSync(distOut)) fs.unlinkSync(distOut); } catch {}
+  try { fs.linkSync(pubFile, distOut); } catch { fs.copyFileSync(pubFile, distOut); }
   fs.writeFileSync(path.join('dist','renders','latest.json'), latestJson);
 }
 console.log('__ADAM_REMOTION_META__=' + JSON.stringify(latest));
 if (rtype === 'still' && st.size > 0 && st.size <= 1572864) {
   console.log('__ADAM_REMOTION_B64_START__');
-  console.log(fs.readFileSync('out/'+outFile).toString('base64'));
+  console.log(fs.readFileSync(pubFile).toString('base64'));
   console.log('__ADAM_REMOTION_B64_END__');
 }
 if (fs.existsSync('out/_adam_thumb.jpg')) {
@@ -604,6 +693,7 @@ if (fs.existsSync('out/_adam_thumb.jpg')) {
     console.log(fs.readFileSync('out/_adam_thumb.jpg').toString('base64'));
     console.log('__ADAM_REMOTION_THUMB_END__');
   }
+  try { fs.unlinkSync('out/_adam_thumb.jpg'); } catch {}
 }
 " "${'$'}OUT_FILE" "${'$'}COMP_ID" "$cleanCodec" "$mimeType" "$cleanRenderType" "${'$'}PROPS_FILE"
 """.trimIndent()
@@ -688,7 +778,7 @@ if (fs.existsSync('out/_adam_thumb.jpg')) {
                 val directResult = downloadRemotionFileDirect(
                     sandboxId = sbId,
                     toolboxBaseUrl = tb,
-                    vmRelPath = outRelPath,
+                    vmRelPath = publicRelPath,
                     totalBytes = sizeBytes,
                     targetFile = targetFile,
                     apiKey = apiKey,
@@ -708,7 +798,7 @@ if (fs.existsSync('out/_adam_thumb.jpg')) {
                     downloadRemotionFileInChunks(
                         sandboxId = sbId,
                         toolboxBaseUrl = tb,
-                        vmRelPath = outRelPath,
+                        vmRelPath = publicRelPath,
                         totalBytes = sizeBytes,
                         targetFile = targetFile,
                         apiKey = apiKey,
@@ -743,7 +833,7 @@ if (fs.existsSync('out/_adam_thumb.jpg')) {
             muted = muted,
             mimeType = mimeType,
             fileName = finalFileName,
-            outputPath = outRelPath,
+            outputPath = publicRelPath,
             publicRenderPath = publicRelPath,
             sizeBytes = sizeBytes,
             base64Data = rawB64,

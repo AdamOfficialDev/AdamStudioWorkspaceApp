@@ -604,7 +604,7 @@ class ReanimateModeTest {
         assertTrue(launchCmd.contains("--gl=swangle"))
         assertTrue(launchCmd.contains("--enable-multi-process-on-linux"))
         assertTrue(launchCmd.contains("--image-format=jpeg --jpeg-quality=95 --x264-preset=veryfast --crf=18"))
-        assertTrue(launchCmd.contains("CHUNK_SIZE=450"))
+        assertTrue(launchCmd.contains("CHUNK_SIZE=300"))
         assertTrue(launchCmd.contains("--image-format=none"))
         assertTrue(launchCmd.contains("ffmpeg -y -f concat"))
 

@@ -6,7 +6,9 @@ import com.adamstudio.workspace.data.remote.DaytonaClient
 import com.adamstudio.workspace.data.remote.GEMINI_RELAY_PROXY_THRESHOLD_BYTES
 import com.adamstudio.workspace.data.remote.GitHubClient
 import com.adamstudio.workspace.data.remote.KeyPoolCooldownManager
+import com.adamstudio.workspace.data.remote.buildClipCutNormalizeScript
 import com.adamstudio.workspace.data.remote.computeByteRanges
+import com.adamstudio.workspace.data.remote.parseClipCutOutput
 import com.adamstudio.workspace.data.remote.renderRemotionVideoInSandbox
 import com.adamstudio.workspace.domain.WorkspaceEngine
 import com.adamstudio.workspace.domain.WorkspaceToolHelpers
@@ -233,5 +235,153 @@ class ReanimateCriticalFixesTest {
             assertTrue("Expected pointer file $rel to exist", f.exists())
             assertTrue("$rel must reference AGENTS.md", f.readText().contains("AGENTS.md"))
         }
+    }
+
+    @Test
+    fun renderRemotionScriptUsesCheckpointResumeMvHardlinkAndPassesBashSyntax() {
+        val capturedCommands = CopyOnWriteArrayList<String>()
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                val bodyStr = when {
+                    path.endsWith("/toolbox-proxy-url") -> """{"url":"https://proxy.daytona.local/toolbox"}"""
+                    path.endsWith("/sandbox/sb-ckpt") -> """{"id":"sb-ckpt","state":"started"}"""
+                    path.endsWith("/process/execute") -> {
+                        val buf = Buffer()
+                        req.body?.writeTo(buf)
+                        val cmd = JSONObject(buf.readUtf8()).optString("command")
+                        capturedCommands.add(cmd)
+                        val res = when {
+                            cmd.contains("__ADAM_BG_LAUNCHED__=") -> "__ADAM_BG_LAUNCHED__=remp:1001"
+                            cmd.contains("__ADAM_DONE__") ->
+                                "__ADAM_DONE__=0\n__ADAM_TOTAL__=32\n__ADAM_OFFSET__=32\n__ADAM_LOG_DELTA__\n" +
+                                    "__ADAM_REMOTION_META__={\"fileName\":\"long.mp4\",\"sizeBytes\":2048}\n"
+                            else -> ""
+                        }
+                        JSONObject().put("exitCode", 0).put("result", res).toString()
+                    }
+                    else -> "{}"
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(bodyStr.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val (ws, _) = WorkspaceEngine.initProjectTemplate(
+            ws = WorkspaceEngine.createEmptyWorkspace(),
+            template = "remotion",
+            projectTitle = "Checkpoint Test",
+            port = 5173,
+        )
+        val syncedWs = ws.copy(daytonaSandboxId = "sb-ckpt", vmBacked = true, files = emptyMap())
+        val result = runBlocking {
+            DaytonaClient(mockHttp).renderRemotionVideoInSandbox(
+                workspace = syncedWs,
+                compositionId = "MainVideo",
+                codec = "h264",
+                renderType = "video",
+                scale = 1.0,
+                outputFileName = "long.mp4",
+                frameRange = "0-2299",
+                propsJson = JSONObject().put("activeClipId", "clip-long"),
+                apiKey = "dt_mock",
+            )
+        }
+        assertTrue(result.ok)
+        assertEquals("public/renders/long.mp4", result.outputPath)
+        val launchCmd = capturedCommands.first { it.contains("CKPT_DIR=") }
+        assertTrue("Must use CHUNK_SIZE=300", launchCmd.contains("CHUNK_SIZE=300"))
+        assertTrue("Must support 150-frame sub-chunk split", launchCmd.contains("SUB_CHUNK_SIZE=150"))
+        assertTrue("Must store checkpoints in out/.adam_ckpt", launchCmd.contains("out/.adam_ckpt"))
+        assertTrue("Must write per-chunk .done markers atomically", launchCmd.contains("DONE_MARKER.tmp"))
+        assertTrue("Must prune stale sibling checkpoints", launchCmd.contains("_old_ckpt"))
+        assertTrue("Must cache audio track with audio.done marker", launchCmd.contains("audio.done"))
+        assertTrue("Must check free disk space", launchCmd.contains("df -Pm ."))
+        val normalizedCmd = launchCmd.replace("\\\"", "\"")
+        assertTrue("Must move output instead of copying duplicate", normalizedCmd.contains("mv -f \"out/\$OUT_FILE\" \"public/renders/\$OUT_FILE\""))
+        assertFalse("Must not copy duplicate out/ to public/renders/", normalizedCmd.contains("cp -f \"out/\$OUT_FILE\" \"public/renders/\$OUT_FILE\""))
+        assertTrue("Must hardlink dist/renders output", normalizedCmd.contains("fs.linkSync(pubFile, distOut)"))
+        assertFalse("Must never fall back to full 0..END single pass on chunk failure", normalizedCmd.contains("fallback to single pass"))
+        assertTrue("Must exit non-zero leaving completed chunks intact on failure", normalizedCmd.contains("tetap tersimpan di \${CKPT_DIR} untuk resume"))
+
+        if (System.getProperty("os.name")?.lowercase()?.contains("win") != true) {
+            val proc = ProcessBuilder("bash", "-n").redirectErrorStream(true).start()
+            proc.outputStream.bufferedWriter().use { it.write(launchCmd) }
+            val err = proc.inputStream.bufferedReader().readText()
+            assertEquals("renderScript failed bash -n: $err", 0, proc.waitFor())
+        }
+    }
+
+    @Test
+    fun compositorMovesFilterOffOuterLayerAndViteMovesOutput() {
+        val (ws, _) = WorkspaceEngine.initProjectTemplate(
+            ws = WorkspaceEngine.createEmptyWorkspace(),
+            template = "remotion",
+            projectTitle = "Filter Opt Test",
+            port = 5173,
+        )
+        val comp = ws.files["src/remotion/ClipCompositor.tsx"]?.content.orEmpty()
+        assertFalse(
+            "Outer AbsoluteFill must not apply full-viewport CSS filter: colorGradeFilter",
+            comp.contains("transformOrigin: 'center center',\n          filter: colorGradeFilter"),
+        )
+        assertTrue(
+            "OffthreadVideo should only apply CSS filter when colorGradeFilter is defined",
+            comp.contains("...(colorGradeFilter ? { filter: colorGradeFilter } : {})"),
+        )
+
+        val edl = ws.files["src/remotion/edl.ts"]?.content.orEmpty()
+        assertTrue("EdlColorGrade must expose baked flag", edl.contains("baked?: boolean;"))
+        assertTrue("resolveColorGradeFilter must skip baked grades", edl.contains("if (!grade || grade.baked) return undefined;"))
+
+        val viteConfig = ws.files["vite.config.ts"]?.content.orEmpty()
+        assertTrue("vite.config.ts must move outFile to pubFile", viteConfig.contains("fs.renameSync(outFile, pubFile)"))
+        assertTrue("vite.config.ts must hardlink dist/renders", viteConfig.contains("fs.linkSync(pubFile, distOut)"))
+    }
+
+    @Test
+    fun cutClipSupportsFastSeekAndFfmpegColorGradeBaking() {
+        val b64 = java.util.Base64.getEncoder()
+        val scriptGraded = buildClipCutNormalizeScript(
+            remotePathB64 = b64.encodeToString("/home/daytona/.adam-media/pod.mp4".toByteArray()),
+            outputRelPathB64 = b64.encodeToString("public/clips/clip_01.mp4".toByteArray()),
+            proxyRelPathB64 = null,
+            segmentsJsonB64 = b64.encodeToString("""[{"startSec":120.0,"endSec":180.0}]""".toByteArray()),
+            colorContrast = 1.12,
+            colorSaturate = 1.18,
+            colorBrightness = 1.05,
+        )
+        assertTrue("Must emit FFmpeg eq filter when color grade provided", scriptGraded.contains("eq=contrast=1.12:saturation=1.18:brightness=0.05"))
+        assertTrue("Must compute fast seek start/duration", scriptGraded.contains("seek_start = round(max(0.0, min_s - 1.0), 3)"))
+        assertTrue("Must pass -ss/-t before -i", scriptGraded.contains("cmd += ['-ss', f'{seek_start:.3f}', '-t', f'{seek_dur:.3f}']"))
+        assertTrue("Must report colorGradeBaked in JSON", scriptGraded.contains("'colorGradeBaked': bool(eq_filter)"))
+
+        val scriptNeutral = buildClipCutNormalizeScript(
+            remotePathB64 = b64.encodeToString("/home/daytona/.adam-media/pod.mp4".toByteArray()),
+            outputRelPathB64 = b64.encodeToString("public/clips/clip_01.mp4".toByteArray()),
+            proxyRelPathB64 = null,
+            segmentsJsonB64 = b64.encodeToString("""[{"startSec":0.0,"endSec":30.0}]""".toByteArray()),
+        )
+        assertTrue("Neutral cut_clip must export empty ADAM_EQ_FILTER", scriptNeutral.contains("export ADAM_EQ_FILTER=''"))
+
+        if (System.getProperty("os.name")?.lowercase()?.contains("win") != true) {
+            val proc = ProcessBuilder("bash", "-n").redirectErrorStream(true).start()
+            proc.outputStream.bufferedWriter().use { it.write(scriptGraded) }
+            val err = proc.inputStream.bufferedReader().readText()
+            assertEquals("cut_clip script failed bash -n: $err", 0, proc.waitFor())
+        }
+
+        val parsed = parseClipCutOutput(
+            "__ADAM_CLIP_START__\n" +
+                """{"outputRelPath":"public/clips/clip_01.mp4","outputSizeBytes":123456,"durationSec":60.0,"width":1080,"height":1920,"fps":30,"hasAudio":true,"colorGradeBaked":true}""" +
+                "\n__ADAM_CLIP_END__",
+        ).getOrThrow()
+        assertTrue(parsed.colorGradeBaked)
     }
 }
