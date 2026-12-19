@@ -81,13 +81,20 @@ internal fun isLockedReanimateShellPath(rawPath: String): Boolean {
     return norm in LOCKED_REANIMATE_SHELL_PATHS
 }
 
-private val reanimateShellOverrideRegex = Regex(
-    """\b(ubah|edit|ganti|modifikasi|rombak|perbaiki|custom|customize|update|tambahkan|desain\s+ulang)\b[\s\S]{0,60}\b(web\s*player|player\s*ui|player\s*web|halaman\s*web|app\.tsx|src/app\.tsx|clipselectorpanel\.tsx|index\.css|src/index\.css|main\.tsx|vite\.config|index\.html|tampilan\s*player|kontrol\s*player|ui\s*player)\b|\b(src/app\.tsx|src/components/clipselectorpanel\.tsx|src/index\.css)\b""",
-    RegexOption.IGNORE_CASE,
+private val reanimateShellEditActionRegex = Regex(
+    """(?i)(?<!jangan\s)(?<!dilarang\s)(?<!tanpa\s)(?<!not\s)(?<!don't\s)\b(ubah|mengubah|edit|mengedit|ganti|mengganti|modifikasi|memodifikasi|rombak|merombak|perbaiki|memperbaiki|custom|customize|update|tambahkan|desain\s+ulang)\b[\s\S]{0,60}\b(web\s*player|player\s*ui|player\s*web|halaman\s*web|app\.tsx|src/app\.tsx|clipselectorpanel\.tsx|src/components/clipselectorpanel\.tsx|index\.css|src/index\.css|main\.tsx|src/main\.tsx|vite\.config(?:\.ts)?|index\.html|tampilan\s*player|kontrol\s*player|ui\s*player)\b""",
+)
+private val reanimateNegatedClausePrefixRegex = Regex(
+    """(?i)\b(jangan|dilarang|tidak\s+perlu|gak\s+perlu|ga\s+perlu|usah|tanpa|skip|do\s+not|don't|never)\b(?:\s+\w+){0,2}\s*$""",
 )
 
-internal fun isReanimateShellOverrideRequested(prompt: String): Boolean =
-    prompt.isNotBlank() && reanimateShellOverrideRegex.containsMatchIn(prompt)
+internal fun isReanimateShellOverrideRequested(prompt: String): Boolean {
+    if (prompt.isBlank()) return false
+    return reanimateShellEditActionRegex.findAll(prompt).any { match ->
+        val prefix = prompt.substring(maxOf(0, match.range.first - 32), match.range.first)
+        !reanimateNegatedClausePrefixRegex.containsMatchIn(prefix)
+    }
+}
 
 internal data class HarnessCapabilities(
     val workspace: VirtualWorkspace?,

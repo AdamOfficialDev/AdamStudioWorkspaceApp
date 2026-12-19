@@ -25,8 +25,8 @@ import kotlin.math.roundToLong
 const val DAYTONA_RAW_MEDIA_MAX_BYTES: Long = 200_000_000L
 const val DAYTONA_RAW_MEDIA_DIR_NAME: String = ".adam-media"
 
-private const val UPLOAD_CHUNK_BYTES: Long = 64L * 1024L
-private const val UPLOAD_FLUSH_INTERVAL_BYTES: Long = 1024L * 1024L
+private const val UPLOAD_CHUNK_BYTES: Long = 512L * 1024L
+private const val UPLOAD_FLUSH_INTERVAL_BYTES: Long = 2L * 1024L * 1024L
 private const val PROGRESS_THROTTLE_MS: Long = 250L
 
 private val ALLOWED_MEDIA_EXTENSIONS: Set<String> = setOf(
@@ -1657,6 +1657,10 @@ suspend fun DaytonaClient.cutAndNormalizeClipInSandbox(
             apiUrl = apiUrl,
             onProgressOutput = onProgressOutput,
         )
+        if (exec.exitCode != 0) {
+            val summary = extractScriptErrorSummary(exec.output, maxChars = 1000)
+            error("Proses cut_clip keluar dengan exit ${exec.exitCode}: $summary")
+        }
         parseClipCutOutput(exec.output).getOrThrow()
     }
 }

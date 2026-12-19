@@ -407,7 +407,10 @@ export const LottieOrPresetStickerOverlay: React.FC<
       }
     };
 
-    fetch(resolveEdlMediaSrc(srcTrimmed))
+    const controller = new AbortController();
+    const timeoutId = globalThis.setTimeout(() => controller.abort(), 8000);
+
+    fetch(resolveEdlMediaSrc(srcTrimmed), { signal: controller.signal })
       .then((res) => {
         if (!res.ok) {
           throw new Error(`HTTP ${res.status}`);
@@ -425,10 +428,15 @@ export const LottieOrPresetStickerOverlay: React.FC<
           setRemoteFailed(true);
         }
         finish();
+      })
+      .finally(() => {
+        globalThis.clearTimeout(timeoutId);
       });
 
     return () => {
       cancelled = true;
+      globalThis.clearTimeout(timeoutId);
+      controller.abort();
       finish();
     };
   }, [renderHandle, shouldFetchLottie, srcTrimmed]);

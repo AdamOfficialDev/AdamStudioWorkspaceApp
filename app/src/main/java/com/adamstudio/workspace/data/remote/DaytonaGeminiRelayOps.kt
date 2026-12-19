@@ -5,7 +5,7 @@ import java.io.File
 import java.util.Locale
 
 const val GEMINI_RELAY_PROXY_DIR_NAME: String = ".gemini-proxies"
-const val GEMINI_RELAY_PROXY_THRESHOLD_BYTES: Long = 18_000_000L
+const val GEMINI_RELAY_PROXY_THRESHOLD_BYTES: Long = 64_000_000L
 
 private const val PROXY_RESULT_PREFIX = "__ADAM_PROXY_RESULT__="
 private const val RELAY_RC_PREFIX = "__ADAM_RELAY_RC__="

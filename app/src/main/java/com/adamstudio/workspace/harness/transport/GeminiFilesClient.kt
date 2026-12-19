@@ -118,7 +118,7 @@ internal object GeminiFilesClient {
     private val sessionCache = ConcurrentHashMap<FileUploadCacheKey, UploadedGeminiFile>()
     private const val CACHE_TTL_MS = 45L * 60L * 1000L
     private const val DIRECT_UPLOAD_PROGRESS_THROTTLE_MS = 400L
-    private const val DIRECT_UPLOAD_CHUNK_BYTES = 64L * 1024L
+    private const val DIRECT_UPLOAD_CHUNK_BYTES = 512L * 1024L
 
     internal fun clearCacheForTest() {
         sessionCache.clear()

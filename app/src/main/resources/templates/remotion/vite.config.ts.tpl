@@ -3,6 +3,8 @@ import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import path from 'path';
 import fs from 'fs';
+import crypto from 'crypto';
+import os from 'os';
 import { spawn, type ChildProcess } from 'child_process';
 import type { IncomingMessage, ServerResponse } from 'http';
 
@@ -44,6 +46,57 @@ const readExistingRendersByClip = (
     return Object.fromEntries(entries);
   } catch {
     return {};
+  }
+};
+
+const computeRemotionSourceHash = (rootDir: string): string => {
+  try {
+    const h = crypto.createHash('sha256');
+    const skipDirs = new Set(['renders', '.adam-media', 'raw', 'node_modules', '.git', '.remotion', 'out', 'dist']);
+    const walk = (rel: string) => {
+      const full = path.join(rootDir, rel);
+      if (!fs.existsSync(full)) return;
+      const st = fs.statSync(full);
+      if (st.isDirectory()) {
+        for (const name of fs.readdirSync(full).sort()) {
+          if (skipDirs.has(name)) continue;
+          walk(path.join(rel, name));
+        }
+      } else if (st.size > 2 * 1024 * 1024) {
+        h.update(`${rel}:${st.size}:${Math.trunc(st.mtimeMs)}\n`);
+      } else {
+        h.update(`${rel}:${st.size}:`);
+        h.update(fs.readFileSync(full));
+        h.update('\n');
+      }
+    };
+    ['package.json', 'remotion.config.ts', 'remotion.config.mjs', 'src', 'public'].forEach(walk);
+    return h.digest('hex');
+  } catch {
+    return '';
+  }
+};
+
+const computeSafeConcurrency = (rootDir: string): number | null => {
+  try {
+    for (const cfgName of ['remotion.config.ts', 'remotion.config.mjs']) {
+      const cfgPath = path.join(rootDir, cfgName);
+      if (fs.existsSync(cfgPath) && /setConcurrency\s*\(/.test(fs.readFileSync(cfgPath, 'utf8'))) {
+        return null;
+      }
+    }
+    let memMb = Math.floor(os.totalmem() / (1024 * 1024));
+    if (fs.existsSync('/sys/fs/cgroup/memory.max')) {
+      const cgRaw = fs.readFileSync('/sys/fs/cgroup/memory.max', 'utf8').trim();
+      const cgVal = /^\d+$/.test(cgRaw) ? Math.floor(Number(cgRaw) / (1024 * 1024)) : 0;
+      if (cgVal > 0 && (memMb <= 0 || cgVal < memMb)) memMb = cgVal;
+    }
+    const cpus = Math.max(1, os.cpus().length || 2);
+    if (memMb > 0 && memMb < 5120) return 1;
+    if (memMb > 0 && memMb < 9216) return Math.min(2, cpus);
+    return Math.min(3, cpus);
+  } catch {
+    return 1;
   }
 };
 
@@ -120,14 +173,29 @@ function remotionRenderBridgePlugin(): Plugin {
     fs.mkdirSync(outDir, { recursive: true });
     fs.mkdirSync(pubRendersDir, { recursive: true });
 
-    const propsPath = '/tmp/adam_web_preview_props.json';
+    const propsPath = `/tmp/adam_web_preview_props_${process.pid}_${Date.now()}.json`;
     fs.writeFileSync(propsPath, JSON.stringify(inputProps), 'utf8');
+    const cleanupProps = () => {
+      try {
+        if (fs.existsSync(propsPath)) fs.unlinkSync(propsPath);
+      } catch {
+        // Ignore temp cleanup error
+      }
+    };
 
     const bundleDir = path.join(rootDir, '.remotion', 'bundle');
-    const entrySrc = fs.existsSync(path.join(bundleDir, 'index.html')) ? bundleDir : 'src/remotion/index.ts';
+    const hashFile = path.join(bundleDir, '.adam-hash');
+    const srcHash = computeRemotionSourceHash(rootDir);
+    const cachedHash = fs.existsSync(hashFile) ? fs.readFileSync(hashFile, 'utf8').trim() : '';
+    const bundleIsFresh =
+      Boolean(srcHash) &&
+      fs.existsSync(path.join(bundleDir, 'index.html')) &&
+      cachedHash === srcHash;
+    const entrySrc = bundleIsFresh ? bundleDir : 'src/remotion/index.ts';
     const outFile = path.join(outDir, outName);
     const pubFile = path.join(pubRendersDir, outName);
 
+    const safeConc = computeSafeConcurrency(rootDir);
     const cliArgs = [
       'remotion',
       'render',
@@ -142,6 +210,9 @@ function remotionRenderBridgePlugin(): Plugin {
       '--jpeg-quality=95',
       '--overwrite',
     ];
+    if (safeConc !== null) {
+      cliArgs.push(`--concurrency=${safeConc}`);
+    }
     if (codec === 'h264') {
       cliArgs.push('--x264-preset=veryfast', '--crf=18', '--pixel-format=yuv420p');
     }
@@ -165,6 +236,7 @@ function remotionRenderBridgePlugin(): Plugin {
     const child = spawn('npx', cliArgs, {
       cwd: rootDir,
       env: { ...process.env, CI: 'true' },
+      detached: process.platform !== 'win32',
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     activeChild = child;
@@ -199,6 +271,7 @@ function remotionRenderBridgePlugin(): Plugin {
     });
 
     child.on('error', (err) => {
+      cleanupProps();
       if (activeChild === child) activeChild = null;
       if (cancelRequested) {
         job = {
@@ -228,6 +301,7 @@ function remotionRenderBridgePlugin(): Plugin {
     });
 
     child.on('close', (code) => {
+      cleanupProps();
       if (activeChild === child) activeChild = null;
       if (cancelRequested) {
         job = {
@@ -322,10 +396,19 @@ function remotionRenderBridgePlugin(): Plugin {
   const cancelRender = () => {
     if (job.status === 'rendering' && activeChild) {
       cancelRequested = true;
+      const pid = activeChild.pid;
       try {
-        activeChild.kill('SIGTERM');
+        if (pid && process.platform !== 'win32') {
+          process.kill(-pid, 'SIGTERM');
+        } else {
+          activeChild.kill('SIGTERM');
+        }
       } catch {
-        // Ignore if child already exited
+        try {
+          activeChild.kill('SIGTERM');
+        } catch {
+          // Ignore if child already exited
+        }
       }
       return { ok: true, cancelled: true, job };
     }

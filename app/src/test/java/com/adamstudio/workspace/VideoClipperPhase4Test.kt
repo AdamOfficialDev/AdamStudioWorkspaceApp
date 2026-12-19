@@ -149,7 +149,7 @@ class VideoClipperPhase4Test {
             "cancelRender",
             "SIGTERM",
             "urlPath.startsWith('/clips/')",
-            "adam_web_preview_props.json",
+            "adam_web_preview_props_",
         )) {
             assertTrue("vite.config.ts missing '$token'", viteConfig.contains(token))
         }

@@ -52,7 +52,7 @@ export const CtaScene: React.FC<MainVideoProps> = ({
     config: profile.springConfig,
   });
   const counterVal = Math.round(
-    interpolate(frame, [0, 28], [0, 60], {
+    interpolate(frame, [0, 28], [0, Math.max(1, fps)], {
       extrapolateLeft: 'clamp',
       extrapolateRight: 'clamp',
     }),

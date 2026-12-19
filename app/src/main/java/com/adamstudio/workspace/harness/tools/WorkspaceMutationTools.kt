@@ -245,8 +245,13 @@ private fun reanimateLockedShellError(
     if (ctx.builderMode != BuilderMode.REANIMATE || ctx.allowReanimateShellOverride) return null
     val hasRemotionShell = hasRemotionProjectManifest(ws.files, ws.vmFileTree)
     if (!hasRemotionShell) return null
+    val knownPathsLower = buildSet {
+        ws.files.keys.forEach { add(it.trim().replace('\\', '/').trimStart('/').lowercase()) }
+        ws.vmFileTree.forEach { add(it.trim().replace('\\', '/').trimStart('/').lowercase()) }
+    }
     val blocked = paths.filter { path ->
-        isLockedReanimateShellPath(path) && (ws.files.containsKey(path) || path in ws.vmFileTree)
+        val norm = path.trim().replace('\\', '/').trimStart('/').lowercase()
+        isLockedReanimateShellPath(norm) && norm in knownPathsLower
     }
     if (blocked.isEmpty()) return null
     val msg = "File template Remotion Studio terkunci di Mode Reanimate: ${blocked.joinToString(", ")}. " +
