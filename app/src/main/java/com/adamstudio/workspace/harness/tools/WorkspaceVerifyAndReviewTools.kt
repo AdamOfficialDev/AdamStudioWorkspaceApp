@@ -1,5 +1,6 @@
 package com.adamstudio.workspace.harness.tools
 
+import com.adamstudio.workspace.data.model.BuilderMode
 import com.adamstudio.workspace.domain.WorkspaceEngine
 import com.adamstudio.workspace.domain.WorkspaceSelfReviewEngine
 import com.adamstudio.workspace.domain.WorkspaceToolHelpers
@@ -111,6 +112,7 @@ internal object WorkspaceVerifyProjectTool : HarnessTool {
             extraKnownPaths = workingWs.vmFileTree,
             allowGradients = allowGradients,
             forbidGradients = forbidGradients,
+            strictSolidRemotion = ctx.builderMode == BuilderMode.REANIMATE && !allowMultiStopGradients,
         )
         val reportJson = JSONObject(reportMap)
         val rawStaticIssues = mutableListOf<String>()

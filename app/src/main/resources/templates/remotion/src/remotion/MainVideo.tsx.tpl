@@ -51,7 +51,6 @@ const MotionMainVideo: React.FC<MainVideoProps> = (props) => {
   const frame = useCurrentFrame();
   const { durationInFrames, fps, width, height } = useVideoConfig();
   const progress = Math.min(1, Math.max(0, frame / Math.max(1, durationInFrames - 1)));
-  const glowShift = interpolate(frame, [0, durationInFrames], [0, 35]);
 
   const bgmSrc = (props.bgmPath ?? '').trim();
   const voPath = (props.voiceoverPath ?? VOICEOVER_AUDIO_PATH).trim();
@@ -95,7 +94,6 @@ const MotionMainVideo: React.FC<MainVideoProps> = (props) => {
     ? '3px 0 0 #020617, -3px 0 0 #020617, 0 3px 0 #020617, 0 -3px 0 #020617, 2px 2px 0 #020617, -2px 2px 0 #020617, 2px -2px 0 #020617, -2px -2px 0 #020617'
     : undefined;
 
-  const sheenX = interpolate(frame % 90, [0, 90], [-width * 0.6, width * 1.4]);
   const currentTimecode = formatTimecode(frame, fps);
   const totalTimecode = formatTimecode(durationInFrames, fps);
   const particleScale = baseUnit / 1080;
@@ -182,26 +180,9 @@ const MotionMainVideo: React.FC<MainVideoProps> = (props) => {
 
       <AbsoluteFill
         style={{
-          background: `radial-gradient(circle at 50% ${22 + glowShift * 0.25}%, ${props.accentHex}33 0%, #06070d 72%)`,
-        }}
-      />
-      <AbsoluteFill
-        style={{
           backgroundImage:
-            'linear-gradient(rgba(148,163,184,0.06) 1px, transparent 1px), linear-gradient(90deg, rgba(148,163,184,0.06) 1px, transparent 1px)',
+            'linear-gradient(rgba(255,255,255,0.05) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.05) 1px, transparent 1px)',
           backgroundSize: `${Math.round(baseUnit / 12)}px ${Math.round(baseUnit / 12)}px`,
-        }}
-      />
-
-      <div
-        style={{
-          position: 'absolute',
-          top: -height * 0.15,
-          bottom: -height * 0.15,
-          width: width * 0.28,
-          transform: `translate3d(${sheenX}px, 0, 0) rotate(18deg)`,
-          background: `linear-gradient(90deg, transparent, ${props.secondaryHex}18)`,
-          pointerEvents: 'none',
         }}
       />
 
@@ -393,7 +374,7 @@ const MotionMainVideo: React.FC<MainVideoProps> = (props) => {
                 position: 'absolute',
                 inset: 0,
                 borderRadius: 999,
-                background: `linear-gradient(90deg, ${props.accentHex}, ${props.secondaryHex})`,
+                backgroundColor: props.accentHex,
                 transform: `scaleX(${progress})`,
                 transformOrigin: 'left center',
               }}

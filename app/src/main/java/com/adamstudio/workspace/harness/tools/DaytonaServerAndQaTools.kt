@@ -9,6 +9,7 @@ import com.adamstudio.workspace.data.remote.DaytonaE2eStep
 import com.adamstudio.workspace.data.remote.DaytonaScreenshotAction
 import com.adamstudio.workspace.data.remote.hasRemotionProjectManifest
 import com.adamstudio.workspace.data.remote.renderRemotionVideoInSandbox
+import com.adamstudio.workspace.data.remote.resolveRequestedRemotionRenderScale
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.domain.StudioImageCompressor
 import com.adamstudio.workspace.domain.WorkspaceEngine
@@ -1387,7 +1388,7 @@ internal object SandboxRenderRemotionTool : HarnessTool {
     override fun declaration(caps: HarnessCapabilities): JSONObject = toolDecl(
         "sandbox_render_remotion",
         "Render komposisi Remotion (`npx remotion render` atau `npx remotion still`) di Daytona Cloud VM menjadi file video lengkap dengan audio (`.mp4`, `.webm`, `.gif`) atau snapshot frame PNG/JPEG (`renderType='still'`), salin ke `public/renders/`, serta kirim hasilnya langsung ke chat.",
-        """{"type":"OBJECT","properties":{"compositionId":{"type":"STRING","description":"ID <Composition> Remotion yang akan dirender (default 'MainVideo')."},"entryPoint":{"type":"STRING","description":"File entry registerRoot Remotion (default 'src/remotion/index.ts')."},"outputFileName":{"type":"STRING","description":"Nama file output di out/ dan public/renders/ (mis. 'reel.mp4' atau 'cover.png')."},"renderType":{"type":"STRING","enum":["video","still"],"description":"'video' (default, render MP4/WebM/GIF dengan trek audio) atau 'still' (render 1 frame gambar PNG/JPEG untuk cover/QA cepat)."},"codec":{"type":"STRING","enum":["h264","vp8","gif","png","jpeg"],"description":"Untuk video: 'h264' (MP4+Audio, default), 'vp8' (WebM), atau 'gif'. Untuk still: 'png' atau 'jpeg'."},"scale":{"type":"NUMBER","description":"Faktor skala resolusi render 0.25-2.0 (mis. 0.5 untuk draft cepat 540p, 0.75 untuk 810p, 1.0 untuk full HD 1080p; otomatis dibulatkan agar lebar/tinggi genap)."},"muted":{"type":"BOOLEAN","description":"Default false (suara BGM/SFX/Voiceover ikut dirender). Set true hanya jika ingin bisu (--muted)."},"props":{"type":"OBJECT","description":"Opsional: JSON inputProps override yang dikirim ke --props=... saat render."},"frameRange":{"type":"STRING","description":"Opsional: rentang frame 'start-end' (mis. '0-90') untuk video, atau angka frame (mis. '45') untuk still."},"port":{"type":"INTEGER","description":"Port Vite preview untuk menyusun URL unduhan langsung (default 5173)."}},"required":[]}""",
+        """{"type":"OBJECT","properties":{"compositionId":{"type":"STRING","description":"ID <Composition> Remotion yang akan dirender (default 'MainVideo')."},"entryPoint":{"type":"STRING","description":"File entry registerRoot Remotion (default 'src/remotion/index.ts')."},"outputFileName":{"type":"STRING","description":"Nama file output di out/ dan public/renders/ (mis. 'reel.mp4' atau 'cover.png')."},"renderType":{"type":"STRING","enum":["video","still"],"description":"'video' (default, render MP4/WebM/GIF dengan trek audio) atau 'still' (render 1 frame gambar PNG/JPEG untuk cover/QA cepat)."},"codec":{"type":"STRING","enum":["h264","vp8","gif","png","jpeg"],"description":"Untuk video: 'h264' (MP4+Audio, default), 'vp8' (WebM), atau 'gif'. Untuk still: 'png' atau 'jpeg'."},"scale":{"type":"NUMBER","description":"Faktor skala resolusi render 0.25-2.0. WAJIB 1.0 (Full HD 1080p) untuk render video final! Nilai < 1.0 (mis. 0.5) hanya diizinkan untuk renderType='still' cepat atau jika user secara eksplisit meminta draft/resolusi rendah."},"muted":{"type":"BOOLEAN","description":"Default false (suara BGM/SFX/Voiceover ikut dirender). Set true hanya jika ingin bisu (--muted)."},"props":{"type":"OBJECT","description":"Opsional: JSON inputProps override yang dikirim ke --props=... saat render."},"frameRange":{"type":"STRING","description":"Opsional: rentang frame 'start-end' (mis. '0-90') untuk video, atau angka frame (mis. '45') untuk still."},"port":{"type":"INTEGER","description":"Port Vite preview untuk menyusun URL unduhan langsung (default 5173)."}},"required":[]}""",
     )
 
     override fun requiresFreshVmBeforeExecution(toolName: String, args: JSONObject): Boolean = true
@@ -1410,7 +1411,13 @@ internal object SandboxRenderRemotionTool : HarnessTool {
         val outName = args.optString("outputFileName").takeIf { it.isNotBlank() }
         val renderType = args.optString("renderType", "video").ifBlank { "video" }
         val codec = args.optString("codec", if (renderType == "still") "png" else "h264").ifBlank { "h264" }
-        val scale = if (args.has("scale") && !args.isNull("scale")) args.optDouble("scale", 1.0) else 1.0
+        val rawScale = if (args.has("scale") && !args.isNull("scale")) args.optDouble("scale", 1.0) else 1.0
+        val scale = resolveRequestedRemotionRenderScale(
+            requestedScale = rawScale,
+            renderType = renderType,
+            codec = codec,
+            latestUserPrompt = ctx.latestUserPrompt,
+        )
         val muted = args.optBoolean("muted", false)
         val frameRange = args.optString("frameRange").takeIf { it.isNotBlank() }
         val propsObj = args.optJSONObject("props")

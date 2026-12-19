@@ -272,7 +272,7 @@ internal suspend fun DaytonaClient.renderRemotionVideoInSandbox(
             ""
         }
         val encodePerfFlags = when (cleanCodec) {
-            "h264" -> "--image-format=jpeg --jpeg-quality=95 --x264-preset=veryfast --crf=18"
+            "h264" -> "--image-format=jpeg --jpeg-quality=95 --x264-preset=veryfast --crf=18 --pixel-format=yuv420p"
             "vp8" -> "--image-format=jpeg --jpeg-quality=95"
             else -> ""
         }
@@ -737,6 +737,28 @@ if (fs.existsSync('out/_adam_thumb.jpg')) {
             message = err.message ?: "Gagal merender Remotion di Daytona VM",
         )
     }
+}
+
+private val explicitDraftRenderPromptRegex = Regex(
+    """\b(?:draft|low[- ]?res|resolusi\s+rendah|540p?|480p?|720p?|preview\s+ringan|cepat\s+dulu)\b""",
+    RegexOption.IGNORE_CASE,
+)
+
+internal fun resolveRequestedRemotionRenderScale(
+    requestedScale: Double,
+    renderType: String,
+    codec: String,
+    latestUserPrompt: String,
+): Double {
+    val clamped = requestedScale.takeIf { it.isFinite() }?.coerceIn(0.25, 2.0) ?: 1.0
+    val cleanType = renderType.trim().lowercase(Locale.ROOT)
+    val cleanCodec = codec.trim().lowercase(Locale.ROOT)
+    if (cleanType == "video" && cleanCodec != "gif" && clamped < 1.0) {
+        if (!explicitDraftRenderPromptRegex.containsMatchIn(latestUserPrompt)) {
+            return 1.0
+        }
+    }
+    return clamped
 }
 
 internal fun resolveSafeRemotionScale(rawScale: Double, width: Int, height: Int): Double {

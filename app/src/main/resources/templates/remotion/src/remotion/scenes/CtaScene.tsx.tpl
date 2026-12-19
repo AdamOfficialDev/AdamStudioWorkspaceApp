@@ -131,7 +131,7 @@ export const CtaScene: React.FC<MainVideoProps> = ({
             marginTop: Math.round(baseUnit * 0.01),
             padding: `${Math.round(baseUnit * 0.02)}px ${pillPadX}px`,
             borderRadius: 999,
-            background: `linear-gradient(135deg, ${accentHex}, ${secondaryHex})`,
+            backgroundColor: accentHex,
             color: '#ffffff',
             fontSize: pillFontSize,
             fontWeight: 800,

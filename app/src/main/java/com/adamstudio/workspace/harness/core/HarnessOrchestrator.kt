@@ -200,7 +200,8 @@ internal object HarnessOrchestrator {
         val codeIntelHint = GeminiSystemPrompts.buildCodeIntelHint(hasCodeIntelTools)
         val preTurnVmFailureHint = GeminiSystemPrompts.buildPreTurnVmSetupFailureHint(preTurnVmSetupFailureReason)
         val verificationTracker = BehavioralVerificationTracker(
-            allowGradients = !WorkspaceToolHelpers.isGradientForbiddenByUser(latestUserPrompt),
+            allowGradients = !WorkspaceToolHelpers.isGradientForbiddenByUser(latestUserPrompt) &&
+                (!isReanimate || WorkspaceToolHelpers.isGradientRequestedByUser(latestUserPrompt)),
             allowMultiStopGradients = !WorkspaceToolHelpers.isGradientForbiddenByUser(latestUserPrompt) &&
                 WorkspaceToolHelpers.isGradientRequestedByUser(latestUserPrompt),
             isReanimateMode = isReanimate,

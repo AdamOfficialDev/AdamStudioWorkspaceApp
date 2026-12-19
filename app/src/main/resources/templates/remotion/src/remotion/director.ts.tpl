@@ -226,12 +226,34 @@ export const STYLE_ARCHETYPES: readonly CreativeStyleArchetype[] = [
   },
 ];
 
+export function mergeHyphenatedCaptionCues(
+  cues: readonly WordCaptionCue[],
+): WordCaptionCue[] {
+  const merged: WordCaptionCue[] = [];
+  for (const cue of cues) {
+    const token = cue.text.trim();
+    if (!token || token === '-') {
+      continue;
+    }
+    const startMs = Math.max(0, cue.startMs);
+    const endMs = Math.max(startMs + 1, cue.endMs);
+    const prev = merged[merged.length - 1];
+    if (prev && (token.startsWith('-') || prev.text.endsWith('-'))) {
+      prev.text = `${prev.text}${token}`;
+      prev.endMs = Math.max(prev.endMs, endMs);
+    } else {
+      merged.push({ text: token, startMs, endMs });
+    }
+  }
+  return merged;
+}
+
 export function buildCaptionPages(
   cues: readonly WordCaptionCue[],
   genre?: VideoGenreProfile,
   override?: DirectorProfileOverride,
 ): TikTokPage[] {
-  const nonEmpty = cues.filter((cue) => cue.text.trim().length > 0);
+  const nonEmpty = mergeHyphenatedCaptionCues(cues);
   if (nonEmpty.length === 0) {
     return [];
   }

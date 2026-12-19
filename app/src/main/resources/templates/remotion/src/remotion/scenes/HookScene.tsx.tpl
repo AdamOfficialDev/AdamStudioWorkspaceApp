@@ -166,16 +166,10 @@ export const HookScene: React.FC<MainVideoProps> = ({
           viewBox="0 0 220 14"
           style={{ overflow: 'visible', marginTop: Math.round(baseUnit * 0.008) }}
         >
-          <defs>
-            <linearGradient id="hookUnderlineGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-              <stop offset="0%" stopColor={accentHex} />
-              <stop offset="100%" stopColor={secondaryHex} />
-            </linearGradient>
-          </defs>
           <path
             d={accentCurve}
             fill="none"
-            stroke="url(#hookUnderlineGrad)"
+            stroke={accentHex}
             strokeWidth={5}
             strokeLinecap="round"
             strokeDasharray={evolvedCurve.strokeDasharray}

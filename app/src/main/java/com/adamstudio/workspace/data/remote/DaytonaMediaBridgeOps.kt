@@ -939,7 +939,7 @@ try:
     if has_audio:
         cmd += ['-map', '[aout]']
     cmd += [
-        '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '19',
+        '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '17',
         '-pix_fmt', 'yuv420p', '-movflags', '+faststart',
     ]
     if has_audio:

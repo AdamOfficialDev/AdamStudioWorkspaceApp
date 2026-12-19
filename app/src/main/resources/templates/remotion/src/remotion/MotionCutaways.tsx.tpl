@@ -42,11 +42,10 @@ const DottedCanvasBackdrop: React.FC<{
   bgHex: string;
   accentHex: string;
   children: React.ReactNode;
-}> = ({ bgHex, accentHex, children }) => (
+}> = ({ bgHex, children }) => (
   <AbsoluteFill
     style={{
       backgroundColor: bgHex,
-      backgroundImage: `radial-gradient(circle at 50% 18%, ${accentHex}29 0%, ${bgHex} 66%)`,
       overflow: 'hidden',
     }}
   >
@@ -1110,10 +1109,14 @@ export const BeatEffectOverlay: React.FC<BeatEffectOverlayProps> = ({
       [0, 1, 0],
       { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' },
     );
+    const useSolidBorder = Boolean(effect.colorHex?.trim());
     return (
       <AbsoluteFill
         style={{
-          background: `radial-gradient(circle at center, transparent 34%, ${color} 100%)`,
+          background: useSolidBorder
+            ? undefined
+            : 'radial-gradient(circle at center, transparent 38%, rgba(0, 0, 0, 0.9) 100%)',
+          boxShadow: useSolidBorder ? `inset 0 0 0 14px ${color}` : undefined,
           opacity: env * strength,
           pointerEvents: 'none',
         }}
@@ -1168,7 +1171,6 @@ export const ClipProgressBar: React.FC<ClipProgressBarProps> = ({
   frame,
   totalFrames,
   accentHex,
-  secondaryHex,
   paddingTop,
   paddingLeft,
   paddingRight,
@@ -1193,7 +1195,7 @@ export const ClipProgressBar: React.FC<ClipProgressBarProps> = ({
           width: `${pct.toFixed(2)}%`,
           height: '100%',
           borderRadius: 9999,
-          background: `linear-gradient(90deg, ${accentHex}, ${secondaryHex})`,
+          backgroundColor: accentHex,
         }}
       />
     </div>

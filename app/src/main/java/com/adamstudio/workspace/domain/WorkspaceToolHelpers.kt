@@ -1951,11 +1951,72 @@ object WorkspaceToolHelpers {
         return count
     }
 
+    internal fun countColoredGradients(content: String): Int {
+        var count = Regex(
+            """\bbg-(?:gradient|linear|radial|conic)-[a-z0-9\[\]/_-]+""",
+            RegexOption.IGNORE_CASE,
+        ).findAll(content).count()
+        var searchFrom = 0
+        val contentLen = content.length
+        while (searchFrom < contentLen) {
+            val startMatch = cssGradientStartRegex.find(content, searchFrom) ?: break
+            val openParenEnd = startMatch.range.last + 1
+            var depth = 1
+            var i = openParenEnd
+            val args = mutableListOf<String>()
+            val cur = StringBuilder()
+            while (i < contentLen && depth > 0) {
+                val ch = content[i]
+                when (ch) {
+                    '(' -> {
+                        depth++
+                        cur.append(ch)
+                    }
+                    ')' -> {
+                        depth--
+                        if (depth > 0) cur.append(ch)
+                    }
+                    ',' -> {
+                        if (depth == 1) {
+                            args.add(cur.toString().trim())
+                            cur.clear()
+                        } else {
+                            cur.append(ch)
+                        }
+                    }
+                    else -> cur.append(ch)
+                }
+                i++
+            }
+            if (depth == 0) {
+                if (cur.isNotBlank()) args.add(cur.toString().trim())
+                val firstLower = args.firstOrNull()?.lowercase().orEmpty()
+                val hasDirectionArg = firstLower.startsWith("to ") ||
+                    firstLower.startsWith("in ") ||
+                    firstLower.endsWith("deg") ||
+                    firstLower.endsWith("rad") ||
+                    firstLower.endsWith("turn") ||
+                    firstLower.startsWith("at ") ||
+                    firstLower.startsWith("circle") ||
+                    firstLower.startsWith("ellipse") ||
+                    firstLower.startsWith("from ")
+                val stops = if (hasDirectionArg) args.drop(1) else args
+                if (stops.isNotEmpty() && !stops.all { isAchromaticCssStop(it) }) count += 1
+            }
+            searchFrom = maxOf(openParenEnd, i)
+        }
+        svgGradientBlockRegex.findAll(content).forEach { _ ->
+            count += 1
+        }
+        return count
+    }
+
     fun verifyWorkspaceProject(
         files: Map<String, WorkspaceFile>,
         extraKnownPaths: Collection<String> = emptyList(),
         allowGradients: Boolean = true,
         forbidGradients: Boolean = false,
+        strictSolidRemotion: Boolean = false,
     ): Pair<Boolean, Map<String, Any>> {
         val paths = files.keys.toList()
         val issues = mutableListOf<String>()
@@ -2202,9 +2263,16 @@ object WorkspaceToolHelpers {
             }
         } else {
             for ((uiPath, uiFile) in nonTestUiFiles) {
-                val garishHits = countGarishMultiStopGradients(uiFile.content)
-                if (garishHits > 0) {
-                    warnings.add("$uiPath memakai gradasi norak/multi-stop (>=3 warna, $garishHits×) — batasi maksimal 2 warna harmonis antara light & dark mode.")
+                if (strictSolidRemotion && uiPath.startsWith("src/remotion/")) {
+                    val coloredHits = countColoredGradients(uiFile.content)
+                    if (coloredHits > 0) {
+                        warnings.add("$uiPath memakai gradasi berwarna ($coloredHits×) — Mode Reanimate default solid-first (tanpa gradasi kecuali diminta eksplisit oleh user, dan maksimal 2 warna sekeluarga bila diminta).")
+                    }
+                } else {
+                    val garishHits = countGarishMultiStopGradients(uiFile.content)
+                    if (garishHits > 0) {
+                        warnings.add("$uiPath memakai gradasi norak/multi-stop (>=3 warna, $garishHits×) — batasi maksimal 2 warna harmonis antara light & dark mode.")
+                    }
                 }
             }
         }

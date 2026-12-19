@@ -143,7 +143,7 @@ function remotionRenderBridgePlugin(): Plugin {
       '--overwrite',
     ];
     if (codec === 'h264') {
-      cliArgs.push('--x264-preset=veryfast', '--crf=18');
+      cliArgs.push('--x264-preset=veryfast', '--crf=18', '--pixel-format=yuv420p');
     }
     if (Boolean(inputProps.muted)) {
       cliArgs.push('--muted');
