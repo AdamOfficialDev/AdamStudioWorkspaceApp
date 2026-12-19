@@ -24,6 +24,7 @@ internal fun addTokenUsage(a: TokenUsage?, b: TokenUsage?): TokenUsage? {
         candidatesTokenCount = sumOpt(a.candidatesTokenCount, b.candidatesTokenCount),
         thoughtsTokenCount = sumOpt(a.thoughtsTokenCount, b.thoughtsTokenCount),
         totalTokenCount = sumOpt(a.totalTokenCount, b.totalTokenCount),
+        cachedContentTokenCount = sumOpt(a.cachedContentTokenCount, b.cachedContentTokenCount),
     )
 }
 

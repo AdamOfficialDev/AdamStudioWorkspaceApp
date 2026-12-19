@@ -202,7 +202,7 @@ internal fun SettingsConnectionsTab(
                 modifier = Modifier.weight(1f),
             ) {
                 Text(
-                    text = "Round-Robin • Auto-switch 429/503",
+                    text = "Sticky Failover • Auto-switch limit/429/503",
                     style = MaterialTheme.typography.labelSmall,
                     fontSize = 10.sp,
                     color = colors.mutedForeground,
@@ -583,8 +583,14 @@ internal fun SettingsConnectionsTab(
                                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                                         ) {
                                             PulsingStatusDot(color = tint, active = item.status == "ready", size = 5.dp)
+                                            val statusLabel = when (item.reason) {
+                                                "billing_limit" -> "LIMIT"
+                                                "quota_exhausted" -> "QUOTA"
+                                                else -> item.status.uppercase()
+                                            }
+                                            val remainingLabel = StudioFormatUtils.formatCooldownRemaining(item.cooldownRemainingSec)
                                             Text(
-                                                text = if (item.cooldownRemainingSec > 0) "${item.status.uppercase()} ${item.cooldownRemainingSec}s" else item.status.uppercase(),
+                                                text = if (remainingLabel.isNotEmpty()) "$statusLabel $remainingLabel" else statusLabel,
                                                 style = MaterialTheme.typography.labelSmall,
                                                 fontFamily = JetBrainsMonoFontFamily,
                                                 fontSize = 9.5.sp,

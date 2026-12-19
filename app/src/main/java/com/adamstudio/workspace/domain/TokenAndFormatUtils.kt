@@ -187,6 +187,13 @@ object StudioFormatUtils {
         return "$mins:${secs.toString().padStart(2, '0')}"
     }
 
+    fun formatCooldownRemaining(seconds: Int): String = when {
+        seconds <= 0 -> ""
+        seconds >= 3_600 -> "${seconds / 3_600}j${((seconds % 3_600) / 60).takeIf { it > 0 }?.let { " ${it}m" }.orEmpty()}"
+        seconds >= 60 -> "${seconds / 60}m"
+        else -> "${seconds}s"
+    }
+
     fun convHasCanvas(conv: Conversation): Boolean {
         val regex = Regex("```(?:html|htm|svg|mermaid|reanimate|remotion|[a-z]+\\n[\\s\\S]{150,})", RegexOption.IGNORE_CASE)
         return conv.messages.any { it.role == "assistant" && regex.containsMatchIn(it.content) }

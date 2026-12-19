@@ -101,6 +101,9 @@ internal fun ActiveSessionPopoverDialog(
     val totalOut = remember(conversation.messages) {
         conversation.messages.sumOf { it.usage?.candidatesTokenCount ?: 0 }
     }
+    val totalCached = remember(conversation.messages) {
+        conversation.messages.sumOf { it.usage?.cachedContentTokenCount ?: 0 }
+    }
     val totalCost = remember(conversation.messages, conversation.model) {
         conversation.messages.sumOf {
             ModelCatalog.estimateCostNumber(it.model ?: conversation.model, it.usage)
@@ -301,7 +304,7 @@ internal fun ActiveSessionPopoverDialog(
                                     modifier = Modifier.weight(1f),
                                 )
                                 SessionStatTile(
-                                    label = "Token",
+                                    label = if (totalCached > 0) "Token (${StudioFormatUtils.formatCompactTokens(totalCached)}c)" else "Token",
                                     value = StudioFormatUtils.formatCompactTokens(totalPrompt + totalOut),
                                     accent = colors.violet,
                                     modifier = Modifier.weight(1f),

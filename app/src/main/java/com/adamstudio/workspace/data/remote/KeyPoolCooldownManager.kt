@@ -18,6 +18,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.net.URLEncoder
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import kotlin.math.ceil
 
@@ -37,6 +38,132 @@ data class CandidateKey(
     val label: String,
     val until: Long = 0L,
 )
+
+data class GeminiKeyFailurePolicy(
+    val durationMs: Long,
+    val reason: String,
+    val scope: String,
+    val statusCode: Int,
+)
+
+private val INVALID_KEY_400_REGEX = Regex(
+    """api[_ ]?key[_ ]?(?:invalid|not[_ ]?valid|expired|missing)|invalid[_ ]+api[_ ]?key""",
+    RegexOption.IGNORE_CASE,
+)
+private val BILLING_CAP_REGEX = Regex(
+    """spend(?:ing)?[_ ]?cap|monthly[_ ]?(?:quota|limit|budget|cap)|billing[_ ]?(?:account|limit|cap|disabled|inactive|required|not[_ ]?enabled)|insufficient[_ ]?(?:funds|credits|balance)|credit[s]?[_ ]?(?:exhausted|depleted|balance|limit)|prepay(?:ment)?""",
+    RegexOption.IGNORE_CASE,
+)
+private val HARD_QUOTA_REGEX = Regex(
+    """per[_ ]?day|daily[_ ]?(?:quota|limit)|requestsperday|tokensperday|generate_content_free_tier_requests|free[_ ]?tier[_ ]?(?:requests|tokens)|quota[_ ]?(?:exceeded|exhausted)""",
+    RegexOption.IGNORE_CASE,
+)
+private val PER_MINUTE_REGEX = Regex(
+    """per[_ ]?minute|requestsperminute|tokensperminute|\brpm\b|\btpm\b""",
+    RegexOption.IGNORE_CASE,
+)
+private val RETRY_DELAY_JSON_REGEX = Regex(
+    """"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"""",
+    RegexOption.IGNORE_CASE,
+)
+
+internal const val COOLDOWN_RATE_LIMIT_MS = 60_000L
+internal const val COOLDOWN_OVERLOAD_MS = 15_000L
+internal const val COOLDOWN_INVALID_KEY_MS = 900_000L // 15 minutes
+internal const val COOLDOWN_DAILY_QUOTA_MS = 3_600_000L // 1 hour
+internal const val COOLDOWN_BILLING_LIMIT_MS = 21_600_000L // 6 hours
+
+internal fun classifyGeminiKeyFailure(
+    statusCode: Int,
+    message: String,
+    rawBody: String = "",
+    retryAfterHeaderSec: Long? = null,
+): GeminiKeyFailurePolicy? {
+    val combined = if (rawBody.isBlank()) message else "$message\n$rawBody"
+    val parsedRetrySec = retryAfterHeaderSec
+        ?: RETRY_DELAY_JSON_REGEX.find(combined)?.groupValues?.getOrNull(1)?.toDoubleOrNull()?.toLong()
+
+    return when {
+        statusCode == 402 -> GeminiKeyFailurePolicy(
+            durationMs = COOLDOWN_BILLING_LIMIT_MS,
+            reason = "billing_limit",
+            scope = "global",
+            statusCode = statusCode,
+        )
+        statusCode == 400 -> when {
+            INVALID_KEY_400_REGEX.containsMatchIn(message) -> GeminiKeyFailurePolicy(
+                durationMs = COOLDOWN_INVALID_KEY_MS,
+                reason = "invalid_key",
+                scope = "global",
+                statusCode = statusCode,
+            )
+            BILLING_CAP_REGEX.containsMatchIn(combined) -> GeminiKeyFailurePolicy(
+                durationMs = COOLDOWN_BILLING_LIMIT_MS,
+                reason = "billing_limit",
+                scope = "global",
+                statusCode = statusCode,
+            )
+            HARD_QUOTA_REGEX.containsMatchIn(combined) -> GeminiKeyFailurePolicy(
+                durationMs = COOLDOWN_DAILY_QUOTA_MS,
+                reason = "quota_exhausted",
+                scope = "global",
+                statusCode = statusCode,
+            )
+            else -> null
+        }
+        statusCode == 401 || statusCode == 403 -> when {
+            BILLING_CAP_REGEX.containsMatchIn(combined) -> GeminiKeyFailurePolicy(
+                durationMs = COOLDOWN_BILLING_LIMIT_MS,
+                reason = "billing_limit",
+                scope = "global",
+                statusCode = statusCode,
+            )
+            else -> GeminiKeyFailurePolicy(
+                durationMs = COOLDOWN_INVALID_KEY_MS,
+                reason = "invalid_key",
+                scope = "global",
+                statusCode = statusCode,
+            )
+        }
+        statusCode == 429 -> when {
+            BILLING_CAP_REGEX.containsMatchIn(combined) -> GeminiKeyFailurePolicy(
+                durationMs = COOLDOWN_BILLING_LIMIT_MS,
+                reason = "billing_limit",
+                scope = "global",
+                statusCode = statusCode,
+            )
+            !PER_MINUTE_REGEX.containsMatchIn(combined) &&
+                Regex("""per[_ ]?day|daily[_ ]?(?:quota|limit)|requestsperday|tokensperday|generate_content_free_tier_requests""", RegexOption.IGNORE_CASE).containsMatchIn(combined) ->
+                GeminiKeyFailurePolicy(
+                    durationMs = COOLDOWN_DAILY_QUOTA_MS,
+                    reason = "quota_exhausted",
+                    scope = "model",
+                    statusCode = statusCode,
+                )
+            else -> {
+                val transientMs = if (parsedRetrySec != null && parsedRetrySec > 0L) {
+                    (parsedRetrySec * 1_000L).coerceIn(30_000L, 600_000L)
+                } else {
+                    COOLDOWN_RATE_LIMIT_MS
+                }
+                GeminiKeyFailurePolicy(
+                    durationMs = transientMs,
+                    reason = "rate_limit",
+                    scope = "model",
+                    statusCode = statusCode,
+                )
+            }
+        }
+        statusCode in 500..599 -> GeminiKeyFailurePolicy(
+            durationMs = COOLDOWN_OVERLOAD_MS,
+            reason = "overload",
+            scope = "global",
+            statusCode = statusCode,
+        )
+        else -> null
+    }
+}
+
 
 class KeyPoolCooldownManager(
     private val loadCooldownJson: suspend () -> String?,
@@ -61,11 +188,12 @@ class KeyPoolCooldownManager(
     private val mutex = Mutex()
     private val cooldownMap = LinkedHashMap<String, KeyCooldownEntry>()
     private var hydrated = false
-    private var roundRobinCursor = (0..999).random()
+    private var stickyKeyFingerprint: String? = null
 
     private fun keyFingerprint(apiKey: String): String {
         val k = apiKey.trim()
-        return if (k.length <= 10) k else "${k.take(6)}..${k.takeLast(4)}"
+        val digest = MessageDigest.getInstance("SHA-256").digest(k.toByteArray(Charsets.UTF_8))
+        return digest.take(8).joinToString("") { "%02x".format(it) }
     }
 
     fun maskKeyLabel(key: String, idx: Int): String {
@@ -134,13 +262,27 @@ class KeyPoolCooldownManager(
                 )
             }
             cooldownMap[fp] = updated
+            if (stickyKeyFingerprint == fp) {
+                stickyKeyFingerprint = null
+            }
             persistLocked()
+        }
+    }
+
+    suspend fun markKeyHealthy(apiKey: String) {
+        val clean = apiKey.trim()
+        if (clean.isBlank()) return
+        ensureHydrated()
+        val fp = keyFingerprint(clean)
+        mutex.withLock {
+            stickyKeyFingerprint = fp
         }
     }
 
     suspend fun clearAllCooldowns() {
         mutex.withLock {
             cooldownMap.clear()
+            stickyKeyFingerprint = null
             hydrated = true
             persistLocked()
         }
@@ -216,12 +358,10 @@ class KeyPoolCooldownManager(
         val excluded = mutableListOf<CandidateKey>()
 
         mutex.withLock {
-            val start = roundRobinCursor % keys.size
-            roundRobinCursor = (roundRobinCursor + 1) % keys.size
-            val rotated = keys.drop(start) + keys.take(start)
-
-            for (item in rotated) {
-                val idx = keys.indexOf(item)
+            // Sticky-first ordering keeps the same project/key warm for Context Caching
+            // and Files API uploads; only advances when the sticky key cools down/fails.
+            for (idx in keys.indices) {
+                val item = keys[idx]
                 val label = maskKeyLabel(item, idx)
                 val state = getKeyStateLocked(item, targetModel, now)
                 val candidate = CandidateKey(key = item, index = idx, label = label, until = state.until)
@@ -231,6 +371,18 @@ class KeyPoolCooldownManager(
                     state.cooling -> cooling.add(candidate)
                     else -> ready.add(candidate)
                 }
+            }
+            val stickyFp = stickyKeyFingerprint
+            if (stickyFp != null) {
+                val stickyPos = ready.indexOfFirst { keyFingerprint(it.key) == stickyFp }
+                if (stickyPos > 0) {
+                    val chosen = ready.removeAt(stickyPos)
+                    ready.add(0, chosen)
+                } else if (stickyPos < 0) {
+                    stickyKeyFingerprint = ready.firstOrNull()?.let { keyFingerprint(it.key) }
+                }
+            } else {
+                stickyKeyFingerprint = ready.firstOrNull()?.let { keyFingerprint(it.key) }
             }
         }
         cooling.sortBy { it.until }
@@ -273,10 +425,25 @@ class KeyPoolCooldownManager(
                                     cooldownMap.remove(fp)
                                     persistLocked()
                                 }
-                            } else if (resp.code == 401 || resp.code == 403 || (resp.code == 400 && respBody.contains("key", true))) {
-                                recordCooldown(key, 900_000L, "invalid_key", resp.code, probeModel, respBody.take(160), "global")
-                            } else if (resp.code == 429) {
-                                recordCooldown(key, 60_000L, "rate_limit", 429, probeModel, "Rate limit (429)", "model")
+                            } else {
+                                val retryAfterSec = resp.header("Retry-After")?.trim()?.toLongOrNull()
+                                val policy = classifyGeminiKeyFailure(
+                                    statusCode = resp.code,
+                                    message = respBody.take(240),
+                                    rawBody = respBody,
+                                    retryAfterHeaderSec = retryAfterSec,
+                                )
+                                if (policy != null && policy.reason != "overload") {
+                                    recordCooldown(
+                                        apiKey = key,
+                                        durationMs = policy.durationMs,
+                                        reason = policy.reason,
+                                        statusCode = resp.code,
+                                        model = probeModel,
+                                        message = respBody.take(160),
+                                        scope = policy.scope,
+                                    )
+                                }
                             }
                         }
                     }

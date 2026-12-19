@@ -5,6 +5,7 @@ import com.adamstudio.workspace.data.model.ModelCatalog
 import com.adamstudio.workspace.data.model.ThinkingLevel
 import com.adamstudio.workspace.data.model.TokenUsage
 import com.adamstudio.workspace.data.remote.GeminiStreamCallbacks
+import com.adamstudio.workspace.data.remote.classifyGeminiKeyFailure
 import com.adamstudio.workspace.data.remote.executeCancellable
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.harness.core.FunctionCallItem
@@ -83,12 +84,14 @@ internal suspend fun GeminiSseClientStreamSingleRound(
 
         var keyIndex = 0
         var attempt = 0
-        val maxAttempts = (usable.size * 2).coerceIn(2, 10)
+        val triedKeys = HashSet<String>()
+        val maxAttempts = if (usable.size <= 1) 2 else minOf(usable.size, 150)
 
         while (attempt < maxAttempts) {
             if (!coroutineContext.isActive) throw CancellationException()
             attempt += 1
             val cand = usable[keyIndex % usable.size]
+            triedKeys.add(cand.key)
 
             val roundContents = if (GeminiFilesClient.containsPendingFileUpload(contents)) {
                 val resolved = GeminiFilesClient.resolvePendingFileUploadParts(
@@ -110,22 +113,28 @@ internal suspend fun GeminiSseClientStreamSingleRound(
                         lastRetryable = false
                         break
                     }
-                    val isBadUploadKey = Regex("""\((?:401|403)\)|api[_ ]?key""", RegexOption.IGNORE_CASE).containsMatchIn(errMsg)
-                    val isRateLimited = errMsg.contains("(429)")
+                    val uploadCode = Regex("""\((\d{3})\)""").find(errMsg)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                        ?: if (Regex("""api[_ ]?key""", RegexOption.IGNORE_CASE).containsMatchIn(errMsg)) 403 else 502
+                    val uploadPolicy = classifyGeminiKeyFailure(
+                        statusCode = uploadCode,
+                        message = errMsg,
+                        rawBody = errMsg,
+                    )
                     runtime.keyPoolManager.recordCooldown(
                         apiKey = cand.key,
-                        durationMs = if (isBadUploadKey) 900_000L else if (isRateLimited) 60_000L else 15_000L,
-                        reason = if (isBadUploadKey) "invalid_key" else if (isRateLimited) "rate_limit" else "files_upload_error",
-                        statusCode = if (isBadUploadKey) 403 else if (isRateLimited) 429 else 502,
+                        durationMs = uploadPolicy?.durationMs ?: 15_000L,
+                        reason = uploadPolicy?.reason ?: "files_upload_error",
+                        statusCode = uploadPolicy?.statusCode ?: 502,
                         model = currentModel,
                         message = errMsg,
-                        scope = if (isRateLimited) "model" else "global",
+                        scope = uploadPolicy?.scope ?: "global",
                     )
                     keyIndex += 1
                     lastRetryable = true
                     if (usable.size > 1 && attempt < maxAttempts) {
-                        callbacks.onStatus("${cand.label} gagal upload lampiran. Merotasi ke ${usable[keyIndex % usable.size].label}…")
-                        delay(300L)
+                        val quickSwitch = uploadPolicy?.reason == "billing_limit" || uploadPolicy?.reason == "quota_exhausted"
+                        callbacks.onStatus("${cand.label} gagal upload lampiran. Pindah ke ${usable[keyIndex % usable.size].label}…")
+                        delay(if (quickSwitch) 50L else 300L)
                         continue
                     } else if (attempt < maxAttempts) {
                         delay(800L)
@@ -183,6 +192,7 @@ internal suspend fun GeminiSseClientStreamSingleRound(
                                         candidatesTokenCount = u.optInt("candidatesTokenCount").takeIf { u.has("candidatesTokenCount") },
                                         thoughtsTokenCount = u.optInt("thoughtsTokenCount").takeIf { u.has("thoughtsTokenCount") },
                                         totalTokenCount = u.optInt("totalTokenCount").takeIf { u.has("totalTokenCount") },
+                                        cachedContentTokenCount = u.optInt("cachedContentTokenCount").takeIf { u.has("cachedContentTokenCount") },
                                     ),
                                 )
                             }
@@ -243,6 +253,7 @@ internal suspend fun GeminiSseClientStreamSingleRound(
                         }
                         coroutineContext.ensureActive()
                         if (dataBuf.isNotEmpty()) flushBlock()
+                        runtime.keyPoolManager.markKeyHealthy(cand.key)
 
                         return@executeCancellable RoundOutcome.Finished(
                             SingleRoundResult(
@@ -281,38 +292,41 @@ internal suspend fun GeminiSseClientStreamSingleRound(
                         }
                     }
 
-                    val isBadKey = resp.code == 401 || resp.code == 403 ||
-                        (
-                            resp.code == 400 && Regex(
-                                """api[_ ]?key[_ ]?(?:invalid|not[_ ]?valid|expired|missing)|invalid[_ ]+api[_ ]?key|quota[_ ]?(?:exceeded|exhausted)""",
-                                RegexOption.IGNORE_CASE,
-                            ).containsMatchIn(parsedMsg)
-                            )
-                    if (isBadKey || resp.code == 429 || resp.code in 500..599) {
-                        val coolMs = when {
-                            isBadKey -> 900_000L
-                            resp.code == 429 -> 60_000L
-                            else -> 15_000L
-                        }
+                    val retryAfterSec = resp.header("Retry-After")?.trim()?.toLongOrNull()
+                    val failurePolicy = classifyGeminiKeyFailure(
+                        statusCode = resp.code,
+                        message = parsedMsg,
+                        rawBody = errText,
+                        retryAfterHeaderSec = retryAfterSec,
+                    )
+                    if (failurePolicy != null) {
                         runtime.keyPoolManager.recordCooldown(
                             apiKey = cand.key,
-                            durationMs = coolMs,
-                            reason = if (isBadKey) "invalid_key" else if (resp.code == 429) "rate_limit" else "overload",
+                            durationMs = failurePolicy.durationMs,
+                            reason = failurePolicy.reason,
                             statusCode = resp.code,
                             model = currentModel,
                             message = parsedMsg,
-                            scope = if (resp.code == 429) "model" else "global",
+                            scope = failurePolicy.scope,
                         )
                         keyIndex += 1
-                        if (usable.size > 1) {
-                            callbacks.onStatus("${cand.label} (${resp.code}). Merotasi ke ${usable[keyIndex % usable.size].label}…")
-                            return@executeCancellable RoundOutcome.RetryAfter(220L)
-                        } else if (resp.code >= 500 || resp.code == 429) {
+                        val isHardCap = failurePolicy.reason == "billing_limit" || failurePolicy.reason == "quota_exhausted"
+                        if (usable.size > 1 && triedKeys.size < usable.size) {
+                            val nextLabel = usable[keyIndex % usable.size].label
+                            val statusReason = when (failurePolicy.reason) {
+                                "billing_limit" -> "limit billing"
+                                "quota_exhausted" -> "kuota habis"
+                                else -> "${resp.code}"
+                            }
+                            callbacks.onStatus("${cand.label} ($statusReason). Pindah ke $nextLabel…")
+                            return@executeCancellable RoundOutcome.RetryAfter(if (isHardCap) 40L else 220L)
+                        } else if (usable.size == 1 && (resp.code >= 500 || (resp.code == 429 && !isHardCap))) {
                             callbacks.onStatus("Server $currentModel sibuk (${resp.code}). Mencoba ulang…")
                             return@executeCancellable RoundOutcome.RetryAfter(1200L)
                         }
                     }
-                    lastRetryable = resp.code == 429 || resp.code >= 500
+                    lastRetryable = resp.code == 429 || resp.code >= 500 ||
+                        failurePolicy?.reason == "billing_limit" || failurePolicy?.reason == "quota_exhausted"
                     RoundOutcome.StopModel
                 }
 

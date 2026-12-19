@@ -859,9 +859,11 @@ internal fun AssistantMessageCard(
                     val tokenLabel = remember(usage) {
                         val p = usage?.promptTokenCount
                         val c = usage?.candidatesTokenCount
+                        val cached = usage?.cachedContentTokenCount?.takeIf { it > 0 }
+                        val cacheSuffix = cached?.let { " (${StudioFormatUtils.formatCompactTokens(it)} cache)" }.orEmpty()
                         when {
-                            p != null && c != null -> "$p/$c"
-                            usage?.totalTokenCount != null -> "${StudioFormatUtils.formatCompactTokens(usage.totalTokenCount)} tok"
+                            p != null && c != null -> "$p/$c$cacheSuffix"
+                            usage?.totalTokenCount != null -> "${StudioFormatUtils.formatCompactTokens(usage.totalTokenCount)} tok$cacheSuffix"
                             else -> null
                         }
                     }

@@ -359,6 +359,7 @@ data class TokenUsage(
     val candidatesTokenCount: Int? = null,
     val thoughtsTokenCount: Int? = null,
     val totalTokenCount: Int? = null,
+    val cachedContentTokenCount: Int? = null,
 )
 
 @Serializable
