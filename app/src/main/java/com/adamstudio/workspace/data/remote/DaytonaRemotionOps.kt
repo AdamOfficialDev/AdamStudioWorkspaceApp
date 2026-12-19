@@ -281,7 +281,7 @@ internal suspend fun DaytonaClient.renderRemotionVideoInSandbox(
         val stillFrame = cleanRange?.substringBefore('-')?.toIntOrNull()?.coerceAtLeast(0) ?: 0
         val thumbFrame = cleanRange?.substringBefore('-')?.toIntOrNull()?.coerceAtLeast(0)?.plus(15) ?: 24
         val thumbStillCmd = if (cleanRenderType == "still") {
-            ""
+            "if command -v ffmpeg >/dev/null 2>&1; then ffmpeg -y -i \"out/\${OUT_FILE}\" -vf \"scale='min(720,iw)':-2\" -q:v 4 \"out/_adam_thumb.jpg\" >/dev/null 2>&1 || true; fi"
         } else {
             "(npx remotion still \"\${RENDER_SRC}\" \"\${COMP_ID}\" \"out/_adam_thumb.jpg\" --image-format=jpeg --frame=$thumbFrame --scale=0.5 --gl=swangle --enable-multi-process-on-linux --overwrite \${PROPS_ARG} >/dev/null 2>&1 || npx remotion still \"\${RENDER_SRC}\" \"\${COMP_ID}\" \"out/_adam_thumb.jpg\" --image-format=jpeg --frame=0 --scale=0.5 --gl=swangle --enable-multi-process-on-linux --overwrite \${PROPS_ARG} >/dev/null 2>&1 || true)"
         }
@@ -330,6 +330,7 @@ if [ ! -f "${'$'}SYS_MARKER" ] || ! command -v ffmpeg >/dev/null 2>&1; then
 fi
 
 mkdir -p out public/renders
+rm -f out/_adam_thumb.jpg
 
 # Skip browser ensure jika Chromium Headless Shell sudah tersedia di VM
 CHROME_BIN="${'$'}(find "${'$'}HOME/.cache/remotion" "node_modules/.remotion" -maxdepth 5 -type f \( -name "chrome-headless-shell" -o -name "chrome" \) 2>/dev/null | head -n 1 || true)"

@@ -283,7 +283,7 @@ internal object HarnessOrchestrator {
         val workingContents = buildGeminiContents(
             messages = messages,
             continueFrom = continueFrom,
-            skipRawVideoUploadForVmClipper = isReanimate && daytonaActive,
+            skipRawVideoUploadForVmClipper = false,
         )
         val declarationsEnabled = initialDeclarations.length() > 0
 

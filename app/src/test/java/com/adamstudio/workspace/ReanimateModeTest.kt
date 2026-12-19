@@ -1287,6 +1287,182 @@ exit 1
         assertTrue(workerPrompt.contains("src/remotion/director.ts"))
         assertTrue(workerPrompt.contains("genreProfile"))
     }
+
+    @Test
+    fun sandboxRenderRemotionStillGeneratesThumbnailAndExposesMultimodalImage() {
+        val capturedCommands = java.util.concurrent.CopyOnWriteArrayList<String>()
+        var includeThumb = true
+        val fakePngB64 = java.util.Base64.getEncoder().encodeToString("FAKEPNG".toByteArray())
+        val fakeThumbB64 = java.util.Base64.getEncoder().encodeToString("FAKEJPG".toByteArray())
+
+        val mockHttp = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                val bodyStr = when {
+                    path.endsWith("/toolbox-proxy-url") -> """{"url":"https://proxy.daytona.local/toolbox"}"""
+                    path.endsWith("/sandbox/sb-rem-still") -> """{"id":"sb-rem-still","state":"started"}"""
+                    path.endsWith("/process/execute") -> {
+                        val buf = okio.Buffer()
+                        req.body?.writeTo(buf)
+                        val cmd = org.json.JSONObject(buf.readUtf8()).optString("command")
+                        capturedCommands.add(cmd)
+                        val out = when {
+                            cmd.contains("__ADAM_BG_LAUNCHED__=") -> "__ADAM_BG_LAUNCHED__=rem:456"
+                            cmd.contains("__ADAM_DONE__") -> {
+                                val payload = buildString {
+                                    appendLine("""__ADAM_REMOTION_META__={"fileName":"still.png","sizeBytes":245000,"compositionId":"MainVideo","codec":"png","renderType":"still","mimeType":"image/png"}""")
+                                    appendLine("__ADAM_REMOTION_B64_START__")
+                                    appendLine(fakePngB64)
+                                    appendLine("__ADAM_REMOTION_B64_END__")
+                                    if (includeThumb) {
+                                        appendLine("__ADAM_REMOTION_THUMB_START__")
+                                        appendLine(fakeThumbB64)
+                                        appendLine("__ADAM_REMOTION_THUMB_END__")
+                                    }
+                                }
+                                buildString {
+                                    appendLine("__ADAM_DONE__=0")
+                                    appendLine("__ADAM_TOTAL__=${payload.length}")
+                                    appendLine("__ADAM_OFFSET__=${payload.length}")
+                                    appendLine("__ADAM_LOG_DELTA__")
+                                    append(payload)
+                                }
+                            }
+                            else -> ""
+                        }
+                        org.json.JSONObject().put("exitCode", 0).put("result", out).toString()
+                    }
+                    else -> "{}"
+                }
+                okhttp3.Response.Builder()
+                    .request(req)
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(
+                        okhttp3.ResponseBody.Companion.run {
+                            bodyStr.toResponseBody(okhttp3.MediaType.Companion.run { "application/json".toMediaType() })
+                        },
+                    )
+                    .build()
+            }
+            .build()
+
+        val ws = WorkspaceEngine.createEmptyWorkspace().copy(
+            daytonaSandboxId = "sb-rem-still",
+            vmBacked = true,
+            files = emptyMap(),
+        )
+        val runtime = com.adamstudio.workspace.harness.core.HarnessRuntime(
+            keyPoolManager = com.adamstudio.workspace.data.remote.KeyPoolCooldownManager(
+                loadCooldownJson = { null },
+                saveCooldownJson = {},
+            ),
+            gitHubClient = com.adamstudio.workspace.data.remote.GitHubClient(),
+            daytonaClient = com.adamstudio.workspace.data.remote.DaytonaClient(mockHttp),
+            streamClient = mockHttp,
+            quickClient = mockHttp,
+            activeCalls = mutableSetOf(),
+            mediaJson = okhttp3.MediaType.Companion.run { "application/json; charset=utf-8".toMediaType() },
+        )
+        val ctx = com.adamstudio.workspace.harness.core.HarnessToolContext(
+            runtime = runtime,
+            settings = com.adamstudio.workspace.data.model.AppSettings(daytonaApiKey = "dt_mock"),
+            workspace = ws,
+            githubProject = null,
+            latestUserPrompt = "Cek frame 45",
+            attachmentFiles = emptyMap(),
+            onWorkspaceUpdate = {},
+            onStatus = {},
+        )
+        val args = org.json.JSONObject()
+            .put("compositionId", "MainVideo")
+            .put("renderType", "still")
+            .put("codec", "png")
+            .put("frameRange", "45")
+
+        val resWithThumb = kotlinx.coroutines.runBlocking {
+            com.adamstudio.workspace.harness.tools.SandboxRenderRemotionTool.execute(
+                "sandbox_render_remotion",
+                args,
+                ctx,
+            )
+        }
+        assertTrue("Expected still render ok=true: ${resWithThumb.json}", resWithThumb.ok)
+        assertEquals(1, resWithThumb.multimodalImages.size)
+        assertEquals("image/jpeg", resWithThumb.multimodalImages[0].mimeType)
+        assertEquals(fakeThumbB64, resWithThumb.multimodalImages[0].base64Data)
+        assertTrue(resWithThumb.multimodalImages[0].caption.contains("frame 45"))
+
+        val launchCmd = capturedCommands.firstOrNull { it.contains("npx remotion still") }
+            ?: error("Expected launched still render script")
+        assertTrue("Must clear stale thumbnail before render", launchCmd.contains("rm -f out/_adam_thumb.jpg"))
+        assertTrue("Must generate compact JPEG QA thumbnail via ffmpeg", launchCmd.contains("ffmpeg -y -i"))
+
+        includeThumb = false
+        val resFallback = kotlinx.coroutines.runBlocking {
+            com.adamstudio.workspace.harness.tools.SandboxRenderRemotionTool.execute(
+                "sandbox_render_remotion",
+                args,
+                ctx,
+            )
+        }
+        assertTrue("Expected fallback still render ok=true", resFallback.ok)
+        assertEquals(1, resFallback.multimodalImages.size)
+        assertEquals("image/png", resFallback.multimodalImages[0].mimeType)
+        assertEquals(fakePngB64, resFallback.multimodalImages[0].base64Data)
+        assertTrue(resFallback.multimodalImages[0].caption.contains("frame 45"))
+    }
+
+    @Test
+    fun reanimateRawVideoUsesMultimodalFilesApiAndAntiClichePrompt() {
+        val dir = kotlin.io.path.createTempDirectory("adam_raw_vid_").toFile()
+        try {
+            val largeVideo = java.io.File(dir, "podcast_raw.mp4")
+            java.io.RandomAccessFile(largeVideo, "rw").use { raf ->
+                raf.setLength(com.adamstudio.workspace.harness.transport.INLINE_ATTACHMENT_MAX_BYTES + 1_000_000L)
+            }
+            val att = com.adamstudio.workspace.data.model.Attachment(
+                id = "att_vid_1",
+                kind = "video",
+                name = "podcast_raw.mp4",
+                mimeType = "video/mp4",
+                size = largeVideo.length(),
+                data = null,
+                previewUri = largeVideo.absolutePath,
+                durationSec = 120,
+            )
+            val msgs = listOf(
+                com.adamstudio.workspace.data.model.ChatMessage(
+                    id = "u1",
+                    role = "user",
+                    content = "Edit podcast ini jadi klip TikTok",
+                    attachments = listOf(att),
+                ),
+            )
+            // Default call path (matching HarnessOrchestrator) must emit Gemini Files API upload marker
+            val contents = com.adamstudio.workspace.harness.transport.buildGeminiContents(
+                messages = msgs,
+                continueFrom = null,
+            )
+            val mediaPart = contents.getJSONObject(0).getJSONArray("parts").getJSONObject(1)
+            assertTrue(
+                "Raw videos >12MB must be uploaded to Gemini Files API for multimodal vision",
+                mediaPart.has(com.adamstudio.workspace.harness.transport.PENDING_FILE_UPLOAD_MARKER_KEY),
+            )
+
+            val rawHint = com.adamstudio.workspace.harness.prompt.buildRawVideoAttachmentsHint(listOf(att))
+            assertTrue(rawHint.contains("multimodal", ignoreCase = true))
+
+            val skill = GeminiSystemPrompts.buildReanimateSkill()
+            assertTrue(skill.contains("Gemini Files API"))
+            assertTrue(skill.contains("framed `16:9`"))
+            assertTrue(skill.contains("Periksa langsung gambar yang dikembalikan tool"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }
 
 

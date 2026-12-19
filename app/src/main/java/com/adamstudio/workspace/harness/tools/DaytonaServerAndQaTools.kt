@@ -1532,12 +1532,24 @@ internal object SandboxRenderRemotionTool : HarnessTool {
         }
         val multimodalImages = buildList {
             val thB64 = renderRes.thumbnailBase64?.takeIf { it.isNotBlank() }
-            if (thB64 != null) {
+            val stillB64 = if (renderRes.renderType == "still") {
+                renderRes.base64Data?.takeIf { it.isNotBlank() }
+            } else {
+                null
+            }
+            val effectiveB64 = thB64 ?: stillB64
+            if (effectiveB64 != null) {
+                val effectiveMime = if (thB64 != null) "image/jpeg" else renderRes.mimeType
+                val caption = if (renderRes.renderType == "still") {
+                    "Still QA frame ${frameRange ?: "0"} render Remotion (${renderRes.compositionId})"
+                } else {
+                    "Keyframe render Remotion (${renderRes.compositionId})"
+                }
                 add(
                     AgentMultimodalImage(
-                        mimeType = "image/jpeg",
-                        base64Data = thB64,
-                        caption = "Keyframe render Remotion (${renderRes.compositionId})",
+                        mimeType = effectiveMime,
+                        base64Data = effectiveB64,
+                        caption = caption,
                     ),
                 )
             }

@@ -51,8 +51,8 @@ internal fun collectMediaAttachments(messages: List<ChatMessage>): List<Attachme
 internal fun buildRawVideoAttachmentsHint(videoAttachments: List<Attachment>): String {
     if (videoAttachments.isEmpty()) return ""
     return buildString {
-        appendLine("[LAMPIRAN VIDEO MENTAH TERSEDIA UNTUK AI VIDEO CLIPPER]")
-        appendLine("User melampirkan ${videoAttachments.size} video mentah. Gunakan tool `sandbox_video_clipper` (`upload_attachment` -> `probe` -> `transcribe` -> `cut_clip`) untuk memprosesnya di Daytona VM — JANGAN menyuruh user mengunggah ulang secara manual dan JANGAN menyalin base64 video ke kode.")
+        appendLine("[LAMPIRAN VIDEO MENTAH TERSEDIA UNTUK ANALISIS MULTIMODAL & AI VIDEO CLIPPER]")
+        appendLine("Gunakan pemahaman multimodal langsung pada video ini (sudut kamera wide-shot vs close-up, siapa berbicara per detik, ekspresi, alur cerita/setup-punchline) sebagai dasar arah kreatif & framing. Untuk ekstraksi timestamp presisi, deteksi hening, tracking wajah, dan potong CFR 30fps di Daytona VM, gunakan tool `sandbox_video_clipper` (`upload_attachment` -> `probe` -> `transcribe` -> `cut_clip`) — JANGAN menyuruh user mengunggah ulang secara manual dan JANGAN menyalin base64 video ke kode.")
         for (att in videoAttachments) {
             val sizeLabel = if (att.size > 0L) StudioFormatUtils.formatBytes(att.size) else "ukuran tidak diketahui"
             val durLabel = att.durationSec?.takeIf { it > 0 }?.let { ", ~${it}s" }.orEmpty()
