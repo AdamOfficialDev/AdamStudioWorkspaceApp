@@ -10,7 +10,7 @@ export interface SceneMarker {
   durationInFrames: number;
 }
 
-export interface MainVideoProps {
+export type MainVideoProps = {
   title: string;
   subtitle: string;
   badgeText: string;

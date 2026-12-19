@@ -582,7 +582,7 @@ if (fs.existsSync('out/_adam_thumb.jpg')) {
             .trim()
 
         if (exec.exitCode != 0 || sizeBytes <= 0L) {
-            val errTail = cleanConsoleLog.lineSequence().map { it.trim() }.filter { it.isNotBlank() }.lastOrNull()?.take(240)
+            val errSummary = extractRemotionErrorSummary(cleanConsoleLog)
             return DaytonaRemotionRenderResult(
                 ok = false,
                 sandboxId = sbId,
@@ -596,7 +596,7 @@ if (fs.existsSync('out/_adam_thumb.jpg')) {
                 outputPath = outRelPath,
                 publicRenderPath = publicRelPath,
                 sizeBytes = sizeBytes,
-                message = "Render Remotion gagal (exit ${exec.exitCode})${errTail?.let { ": $it" } ?: "."}",
+                message = "Render Remotion gagal (exit ${exec.exitCode})${errSummary?.let { ": $it" } ?: "."}",
                 output = cleanConsoleLog.takeLast(3500),
             )
         }
@@ -752,3 +752,36 @@ private suspend fun DaytonaClient.downloadRemotionFileInChunks(
     }
     return offset >= totalBytes && targetFile.length() == totalBytes
 }
+
+private val REMOTION_ERROR_LINE_RX = Regex(
+    """(?:Multiple versions of Remotion|^\s*(?:[A-Za-z]*Error|ERROR)\s*:|Module not found|Cannot find module|Could not\b|Failed to\b|ERR_[A-Z_]+|ENOENT|EACCES|SIGKILL|out of memory|No browser executable)""",
+    RegexOption.IGNORE_CASE,
+)
+private val REMOTION_NOISE_TAIL_RX = Regex(
+    """^(?:Node\.js\s+v?\d+|at\s+(?:async\s+)?[^\s]+.*:\d+:\d+\)?|npm\s+notice\b|\s*)$""",
+    RegexOption.IGNORE_CASE,
+)
+
+internal fun extractRemotionErrorSummary(consoleLog: String, maxChars: Int = 500): String? {
+    val lines = consoleLog.lineSequence()
+        .map { it.trim() }
+        .filter { it.isNotBlank() }
+        .toList()
+    if (lines.isEmpty()) return null
+
+    val errorIndices = lines.indices.filter { idx -> REMOTION_ERROR_LINE_RX.containsMatchIn(lines[idx]) }
+    val selected = if (errorIndices.isNotEmpty()) {
+        val anchor = errorIndices.last()
+        val start = maxOf(0, anchor - 1)
+        val end = minOf(lines.lastIndex, anchor + 2)
+        lines.subList(start, end + 1)
+            .filterNot { it.startsWith("Node.js v", ignoreCase = true) }
+            .ifEmpty { listOf(lines[anchor]) }
+    } else {
+        val nonNoise = lines.filterNot { REMOTION_NOISE_TAIL_RX.containsMatchIn(it) }
+        (if (nonNoise.isNotEmpty()) nonNoise else lines).takeLast(3)
+    }
+
+    return selected.joinToString(" | ").take(maxChars).ifBlank { null }
+}
+

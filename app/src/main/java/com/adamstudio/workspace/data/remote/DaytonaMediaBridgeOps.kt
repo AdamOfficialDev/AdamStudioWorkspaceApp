@@ -519,6 +519,7 @@ set -e
 ${buildEnsureFfmpegSnippet(requirePython = true)}
 VENV_DIR="${'$'}HOME/.adam-whisper-venv"
 PY_BIN=""
+_PIP_LOG=""
 if [ -x "${'$'}VENV_DIR/bin/python" ] && "${'$'}VENV_DIR/bin/python" -c "import faster_whisper" >/dev/null 2>&1; then
   PY_BIN="${'$'}VENV_DIR/bin/python"
 elif python3 -c "import faster_whisper" >/dev/null 2>&1; then
@@ -536,17 +537,19 @@ else
       fi
     fi
   fi
+  _PIP_LOG="${'$'}(mktemp /tmp/adam-whisper-pip-XXXXXX.log 2>/dev/null || echo /tmp/adam-whisper-pip-$$.log)"
+  : > "${'$'}_PIP_LOG"
   if [ -x "${'$'}VENV_DIR/bin/pip" ]; then
     echo "Installing faster-whisper into sandbox venv..."
-    "${'$'}VENV_DIR/bin/pip" install --quiet --no-cache-dir faster-whisper 2>&1 || true
+    "${'$'}VENV_DIR/bin/pip" install --quiet --no-cache-dir faster-whisper >>"${'$'}_PIP_LOG" 2>&1 || true
     if "${'$'}VENV_DIR/bin/python" -c "import faster_whisper" >/dev/null 2>&1; then
       PY_BIN="${'$'}VENV_DIR/bin/python"
     fi
   fi
   if [ -z "${'$'}PY_BIN" ]; then
     echo "Installing faster-whisper via user pip fallback..."
-    python3 -m pip install --user --break-system-packages --quiet --no-cache-dir faster-whisper 2>&1 \
-      || python3 -m pip install --user --quiet --no-cache-dir faster-whisper 2>&1 || true
+    python3 -m pip install --user --break-system-packages --quiet --no-cache-dir faster-whisper >>"${'$'}_PIP_LOG" 2>&1 \
+      || python3 -m pip install --user --quiet --no-cache-dir faster-whisper >>"${'$'}_PIP_LOG" 2>&1 || true
     if python3 -c "import faster_whisper" >/dev/null 2>&1; then
       PY_BIN="python3"
     fi
@@ -554,8 +557,13 @@ else
 fi
 if [ -z "${'$'}PY_BIN" ]; then
   echo "ERROR: faster-whisper gagal dipasang di sandbox."
+  if [ -n "${'$'}_PIP_LOG" ] && [ -s "${'$'}_PIP_LOG" ]; then
+    tail -n 25 "${'$'}_PIP_LOG"
+  fi
+  rm -f "${'$'}_PIP_LOG" 2>/dev/null || true
   exit 1
 fi
+rm -f "${'$'}_PIP_LOG" 2>/dev/null || true
 export ADAM_PATH_B64='$cleanB64'
 export ADAM_WHISPER_MODEL='$safeModel'
 export ADAM_WHISPER_LANG='$safeLang'
@@ -984,6 +992,33 @@ PYEOF
 """.trimIndent()
 }
 
+private val SCRIPT_ERROR_LINE_RX = Regex(
+    """(?:Traceback \(most recent call last\)|^\s*(?:[A-Za-z_]*Error|Exception|ERROR)\s*:|No module named|Permission denied|command not found|Could not\b|Failed\b|OSError|RuntimeError|ImportError|ModuleNotFoundError)""",
+    RegexOption.IGNORE_CASE,
+)
+
+internal fun extractScriptErrorSummary(raw: String, maxChars: Int = 1000): String {
+    val lines = raw.lineSequence()
+        .map { it.trim() }
+        .filter { it.isNotBlank() }
+        .toList()
+    if (lines.isEmpty()) return "output kosong"
+
+    val firstTraceIdx = lines.indexOfFirst { it.startsWith("Traceback (most recent call last)", ignoreCase = true) }
+    val errorIndices = lines.indices.filter { idx -> SCRIPT_ERROR_LINE_RX.containsMatchIn(lines[idx]) }
+    val text = when {
+        firstTraceIdx >= 0 -> lines.subList(firstTraceIdx, lines.size).joinToString("\n")
+        errorIndices.isNotEmpty() -> {
+            val anchor = errorIndices.last()
+            val start = maxOf(0, anchor - 3)
+            val end = minOf(lines.lastIndex, anchor + 2)
+            lines.subList(start, end + 1).joinToString("\n")
+        }
+        else -> lines.takeLast(12).joinToString("\n")
+    }
+    return text.takeLast(maxChars).ifBlank { "output kosong" }
+}
+
 internal fun extractMarkedJson(
     raw: String,
     startMarker: String,
@@ -992,8 +1027,8 @@ internal fun extractMarkedJson(
 ): Result<JSONObject> {
     val startIdx = raw.lastIndexOf(startMarker)
     if (startIdx < 0) {
-        val tail = raw.trim().takeLast(400).ifBlank { "output kosong" }
-        return Result.failure(IllegalStateException("Marker $label tidak ditemukan di output VM: $tail"))
+        val summary = extractScriptErrorSummary(raw, maxChars = 1000)
+        return Result.failure(IllegalStateException("Marker $label tidak ditemukan di output VM: $summary"))
     }
     val payloadStart = startIdx + startMarker.length
     val endIdx = raw.indexOf(endMarker, payloadStart)
@@ -1497,6 +1532,10 @@ suspend fun DaytonaClient.transcribeVideoWithWhisperInSandbox(
             apiUrl = apiUrl,
             onProgressOutput = onProgressOutput,
         )
+        if (exec.exitCode != 0) {
+            val summary = extractScriptErrorSummary(exec.output, maxChars = 1000)
+            error("Proses Whisper keluar dengan exit ${exec.exitCode}: $summary")
+        }
         parseWhisperOutput(exec.output).getOrThrow()
     }
 }

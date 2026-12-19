@@ -348,7 +348,6 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
                 <OffthreadVideo
                   src={resolveEdlMediaSrc(mediaPath)}
                   trimBefore={item.trimBeforeFrames}
-                  durationInFrames={item.durationInFrames}
                   playbackRate={item.playbackRate}
                   volume={segVol}
                   muted={segVol <= 0}

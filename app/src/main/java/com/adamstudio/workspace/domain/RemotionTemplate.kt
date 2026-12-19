@@ -66,6 +66,32 @@ internal fun remotionTemplateFilesMap(
         .put("studio", "npx remotion studio src/remotion/index.ts")
         .put("render", "npx remotion render src/remotion/index.ts MainVideo out/video.mp4 --overwrite")
 
+    val remotionOverridePackages = listOf(
+        "remotion",
+        "@remotion/cli",
+        "@remotion/player",
+        "@remotion/bundler",
+        "@remotion/renderer",
+        "@remotion/studio",
+        "@remotion/studio-shared",
+        "@remotion/studio-server",
+        "@remotion/transitions",
+        "@remotion/shapes",
+        "@remotion/google-fonts",
+        "@remotion/media-utils",
+        "@remotion/preload",
+        "@remotion/paths",
+        "@remotion/noise",
+        "@remotion/light-leaks",
+        "@remotion/captions",
+        "@remotion/layout-utils",
+        "@remotion/animation-utils",
+        "@remotion/sfx",
+        "@remotion/lottie",
+    )
+    val overrides = JSONObject()
+    remotionOverridePackages.forEach { pkg -> overrides.put(pkg, REMOTION_VERSION) }
+
     val pkgJson = JSONObject()
         .put("name", slug)
         .put("private", true)
@@ -74,6 +100,7 @@ internal fun remotionTemplateFilesMap(
         .put("scripts", scripts)
         .put("dependencies", deps)
         .put("devDependencies", devDeps)
+        .put("overrides", overrides)
         .toString(2) + "\n"
 
     val escapedTitle = JSONObject.quote(title)
@@ -97,10 +124,20 @@ internal fun remotionTemplateFilesMap(
     out[bgmPulse.path] = bgmPulse.dataUri
     out[sfxWhoosh.path] = sfxWhoosh.dataUri
     out[sfxPop.path] = sfxPop.dataUri
-    out["remotion.config.ts"] = """import { Config } from '@remotion/cli/config';
+    out["remotion.config.ts"] = """import fs from 'fs';
+import { Config } from '@remotion/cli/config';
 
 Config.setVideoImageFormat('jpeg');
 Config.setOverwriteOutput(true);
+Config.setChromeMode('chrome-for-testing');
+Config.setChromiumOpenGlRenderer('swangle');
+
+const systemChromium = ['/usr/bin/chromium', '/usr/bin/chromium-browser'].find((bin) =>
+  fs.existsSync(bin),
+);
+if (systemChromium) {
+  Config.setBrowserExecutable(systemChromium);
+}
 """
     out["tsconfig.json"] = """{
   "files": [],

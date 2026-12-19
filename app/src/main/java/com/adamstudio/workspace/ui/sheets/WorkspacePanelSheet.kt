@@ -186,21 +186,22 @@ fun WorkspacePanelSheet(
     }
 
     val hasVmActive = !workspace.daytonaSandboxId.isNullOrBlank()
-    var autoProbedSandboxId by remember(workspace.projectId) { mutableStateOf<String?>(null) }
-    LaunchedEffect(selectedTab, workspace.daytonaSandboxId, hasDaytonaKey, daytonaBusy) {
-        if (selectedTab != 3) {
-            autoProbedSandboxId = null
+    var autoProbedKey by remember(workspace.projectId) { mutableStateOf<String?>(null) }
+    LaunchedEffect(selectedTab, workspace.daytonaSandboxId, workspace.daytonaPreviewUrl, selectedPort, hasDaytonaKey, daytonaBusy) {
+        val sbId = workspace.daytonaSandboxId
+        val shouldProbe = (selectedTab == 3) || (selectedTab == 0 && !workspace.daytonaPreviewUrl.isNullOrBlank())
+        if (!shouldProbe) {
             return@LaunchedEffect
         }
-        val sbId = workspace.daytonaSandboxId
+        val probeKey = "$selectedTab|$sbId|$selectedPort|${workspace.daytonaPreviewUrl.orEmpty()}"
         if (
             hasDaytonaKey &&
             !sbId.isNullOrBlank() &&
             !daytonaBusy &&
             !vmTelemetryLoading &&
-            autoProbedSandboxId != sbId
+            autoProbedKey != probeKey
         ) {
-            autoProbedSandboxId = sbId
+            autoProbedKey = probeKey
             onInspectVm()
         }
     }
