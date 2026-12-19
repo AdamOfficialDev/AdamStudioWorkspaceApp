@@ -25,6 +25,8 @@ import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import kotlin.coroutines.coroutineContext
 
+internal const val MAX_FILES_UPLOAD_KEY_ATTEMPTS = 2
+
 private sealed interface RoundOutcome {
     data class Finished(val result: SingleRoundResult) : RoundOutcome
     data object RetryNow : RoundOutcome
@@ -85,6 +87,8 @@ internal suspend fun GeminiSseClientStreamSingleRound(
         var keyIndex = 0
         var attempt = 0
         val triedKeys = HashSet<String>()
+        val fileUploadAttemptedKeys = HashSet<String>()
+        val hasPendingFileUpload = GeminiFilesClient.containsPendingFileUpload(contents)
         val maxAttempts = if (usable.size <= 1) 2 else minOf(usable.size, 150)
 
         while (attempt < maxAttempts) {
@@ -93,7 +97,15 @@ internal suspend fun GeminiSseClientStreamSingleRound(
             val cand = usable[keyIndex % usable.size]
             triedKeys.add(cand.key)
 
-            val roundContents = if (GeminiFilesClient.containsPendingFileUpload(contents)) {
+            val roundContents = if (hasPendingFileUpload) {
+                if (!fileUploadAttemptedKeys.contains(cand.key) &&
+                    fileUploadAttemptedKeys.size >= MAX_FILES_UPLOAD_KEY_ATTEMPTS
+                ) {
+                    lastError = "Gagal memproses lampiran besar setelah mencoba ${fileUploadAttemptedKeys.size} API key. Berhenti agar tidak mengulang upload terus-menerus."
+                    lastRetryable = false
+                    break
+                }
+                fileUploadAttemptedKeys.add(cand.key)
                 val resolved = GeminiFilesClient.resolvePendingFileUploadParts(
                     runtime = runtime,
                     contents = contents,
@@ -105,6 +117,12 @@ internal suspend fun GeminiSseClientStreamSingleRound(
                     if (err is CancellationException) throw err
                     val errMsg = err.message ?: "Gagal mengunggah lampiran via Gemini Files API."
                     lastError = errMsg
+                    if (err is GeminiFileProcessingException) {
+                        // Server-side media processing failed/timed out after upload completed:
+                        // do NOT cool down the key or re-upload the full file to another key.
+                        lastRetryable = false
+                        break
+                    }
                     val isPermanent = errMsg.contains("tidak ditemukan", ignoreCase = true) ||
                         errMsg.contains("melebihi batas", ignoreCase = true) ||
                         errMsg.contains("File kosong", ignoreCase = true) ||
@@ -131,12 +149,15 @@ internal suspend fun GeminiSseClientStreamSingleRound(
                     )
                     keyIndex += 1
                     lastRetryable = true
-                    if (usable.size > 1 && attempt < maxAttempts) {
+                    if (usable.size > 1 &&
+                        attempt < maxAttempts &&
+                        fileUploadAttemptedKeys.size < MAX_FILES_UPLOAD_KEY_ATTEMPTS
+                    ) {
                         val quickSwitch = uploadPolicy?.reason == "billing_limit" || uploadPolicy?.reason == "quota_exhausted"
                         callbacks.onStatus("${cand.label} gagal upload lampiran. Pindah ke ${usable[keyIndex % usable.size].label}…")
                         delay(if (quickSwitch) 50L else 300L)
                         continue
-                    } else if (attempt < maxAttempts) {
+                    } else if (usable.size == 1 && attempt < maxAttempts) {
                         delay(800L)
                         continue
                     }

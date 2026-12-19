@@ -62,6 +62,26 @@ internal fun buildRawVideoAttachmentsHint(videoAttachments: List<Attachment>): S
     }.trimEnd()
 }
 
+private val RAW_VIDEO_EDIT_INTENT_REGEX = Regex(
+    """(?:\b(?:edit(?:kan|in)?|potong(?:kan|in)?|clip(?:ping)?|klip(?:ping)?|cut|trim|olah)\b.{0,45}\b(?:video\s+mentah|mentah(?:an)?|rekaman|footage|podcast|vlog|raw|file\s+video|video\s+(?:gua|aku|saya|ini))\b)|(?:\b(?:video\s+mentah|raw\s+(?:video|footage)|ai\s+video\s+clipper|clipper\s+video|potong\s+podcast|clip\s+podcast)\b)""",
+    setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+)
+
+internal fun buildMissingRawVideoGateHint(
+    userMessagesText: String,
+    videoAttachments: List<Attachment>,
+): String {
+    if (videoAttachments.isNotEmpty()) return ""
+    if (!RAW_VIDEO_EDIT_INTENT_REGEX.containsMatchIn(userMessagesText)) return ""
+    return buildString {
+        appendLine("[GATE WAJIB — FILE VIDEO MENTAH BELUM DILAMPIRKAN]")
+        appendLine("User meminta mengedit/memotong video mentah, tetapi **belum ada file video mentah yang dilampirkan** di percakapan ini.")
+        appendLine("1) Jika mode layout (`social` vs `standard`) belum dipilih, selesaikan klarifikasi 1× terlebih dahulu via `emergent_ask_clarification`.")
+        appendLine("2) **DILARANG** memanggil `emergent_plan(action=\"set\")`, `workspace_init_project`, atau `sandbox_video_clipper(action=\"upload_attachment\")` sebelum file video benar-benar dilampirkan.")
+        appendLine("3) Hentikan giliran dengan sopan dan minta user mengunggah/melampirkan file video mentahnya terlebih dahulu.")
+    }.trimEnd()
+}
+
 internal fun buildCombinedInMemoryFileMap(
     runtime: HarnessRuntime,
     ws: VirtualWorkspace?,

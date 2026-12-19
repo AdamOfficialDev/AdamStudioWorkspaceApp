@@ -27,6 +27,11 @@ internal const val INLINE_ATTACHMENT_MAX_BYTES = 12_000_000L
 internal const val FILES_API_ATTACHMENT_MAX_BYTES = 200_000_000L
 internal const val PENDING_FILE_UPLOAD_MARKER_KEY = "__adamPendingFileUpload"
 
+internal class GeminiFileProcessingException(
+    message: String,
+    val isTimeout: Boolean = false,
+) : IllegalStateException(message)
+
 internal data class UploadedGeminiFile(
     val name: String,
     val uri: String,
@@ -142,6 +147,7 @@ internal object GeminiFilesClient {
         apiKey: String,
         geminiBaseUrl: String = AppSettings.DEFAULT_GEMINI_BASE_URL,
         onStatus: (String) -> Unit = {},
+        maxPolls: Int = 36,
     ): Result<UploadedGeminiFile> {
         if (!file.exists() || !file.isFile) {
             return Result.failure(IllegalStateException("File tidak ditemukan: ${file.name}"))
@@ -165,8 +171,28 @@ internal object GeminiFilesClient {
             lastModified = file.lastModified(),
         )
         sessionCache[cacheKey]?.let { cached ->
-            if (System.currentTimeMillis() - cached.uploadedAtMs <= CACHE_TTL_MS && cached.state == "ACTIVE") {
+            val fresh = System.currentTimeMillis() - cached.uploadedAtMs <= CACHE_TTL_MS
+            if (fresh && cached.state == "ACTIVE") {
                 return Result.success(cached)
+            }
+            if (fresh && cached.state == "PROCESSING" && cached.name.isNotBlank()) {
+                onStatus("Melanjutkan pengecekan media $displayName di server Gemini…")
+                val polled = awaitFileActive(
+                    runtime = runtime,
+                    normalizedBase = normalizedBase,
+                    fileName = cached.name,
+                    fallbackMime = mimeType,
+                    apiKey = apiKey,
+                    maxPolls = maxPolls,
+                ).getOrElse { err ->
+                    if (err is GeminiFileProcessingException && !err.isTimeout) {
+                        sessionCache.remove(cacheKey, cached)
+                    }
+                    return Result.failure(err)
+                }
+                val finalized = polled.copy(state = "ACTIVE", uploadedAtMs = System.currentTimeMillis())
+                sessionCache[cacheKey] = finalized
+                return Result.success(finalized)
             }
             sessionCache.remove(cacheKey, cached)
         }
@@ -242,6 +268,7 @@ internal object GeminiFilesClient {
         var uploaded = uploadedResult.getOrElse { return Result.failure(it) }
 
         if (uploaded.state == "PROCESSING" && uploaded.name.isNotBlank()) {
+            sessionCache[cacheKey] = uploaded.copy(uploadedAtMs = System.currentTimeMillis())
             onStatus("Memproses media $displayName di server Gemini…")
             uploaded = awaitFileActive(
                 runtime = runtime,
@@ -249,9 +276,20 @@ internal object GeminiFilesClient {
                 fileName = uploaded.name,
                 fallbackMime = mimeType,
                 apiKey = apiKey,
-            ).getOrElse { return Result.failure(it) }
+                maxPolls = maxPolls,
+            ).getOrElse { err ->
+                if (err is GeminiFileProcessingException && !err.isTimeout) {
+                    sessionCache.remove(cacheKey)
+                }
+                return Result.failure(err)
+            }
         } else if (uploaded.state == "FAILED") {
-            return Result.failure(IllegalStateException("Server Gemini gagal memproses file '$displayName'."))
+            return Result.failure(
+                GeminiFileProcessingException(
+                    "Server Gemini gagal memproses file '$displayName'.",
+                    isTimeout = false,
+                ),
+            )
         }
 
         val finalized = uploaded.copy(state = "ACTIVE", uploadedAtMs = System.currentTimeMillis())
@@ -302,11 +340,21 @@ internal object GeminiFilesClient {
             val parsed = pollResult.getOrElse { return Result.failure(it) }
             when (parsed.state) {
                 "ACTIVE" -> return Result.success(parsed)
-                "FAILED" -> return Result.failure(IllegalStateException("Pemrosesan file media gagal di server Gemini."))
+                "FAILED" -> return Result.failure(
+                    GeminiFileProcessingException(
+                        "Pemrosesan file media gagal di server Gemini.",
+                        isTimeout = false,
+                    ),
+                )
             }
             delay(delayMs)
             delayMs = (delayMs * 13L / 10L).coerceAtMost(3_500L)
         }
-        return Result.failure(IllegalStateException("Timeout menunggu file media selesai diproses di Gemini Files API."))
+        return Result.failure(
+            GeminiFileProcessingException(
+                "Timeout menunggu file media selesai diproses di Gemini Files API.",
+                isTimeout = true,
+            ),
+        )
     }
 }

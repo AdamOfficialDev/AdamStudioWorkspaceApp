@@ -28,7 +28,11 @@ internal fun addTokenUsage(a: TokenUsage?, b: TokenUsage?): TokenUsage? {
     )
 }
 
-internal fun buildGeminiContents(messages: List<ChatMessage>, continueFrom: String?): JSONArray {
+internal fun buildGeminiContents(
+    messages: List<ChatMessage>,
+    continueFrom: String?,
+    skipRawVideoUploadForVmClipper: Boolean = false,
+): JSONArray {
     val arr = JSONArray()
     val lastUserMsgIdx = messages.indexOfLast { it.role == "user" }
     messages.forEachIndexed { idx, m ->
@@ -52,10 +56,22 @@ internal fun buildGeminiContents(messages: List<ChatMessage>, continueFrom: Stri
                         ?.takeIf { it.startsWith("/") }
                         ?.let { java.io.File(it) }
                         ?.takeIf { it.exists() && it.isFile }
+                    val isVideoAttachment = att.kind.equals("video", ignoreCase = true) ||
+                        att.mimeType.startsWith("video/", ignoreCase = true)
                     val needsFilesApi = att.data.isNullOrBlank() &&
                         localFile != null &&
                         (att.size > INLINE_ATTACHMENT_MAX_BYTES || localFile.length() > INLINE_ATTACHMENT_MAX_BYTES)
-                    if (needsFilesApi) {
+                    if (needsFilesApi && skipRawVideoUploadForVmClipper && isVideoAttachment) {
+                        val sizeBytes = maxOf(att.size, localFile?.length() ?: 0L)
+                        val sizeLabel = if (sizeBytes > 0L) "${maxOf(1L, sizeBytes / (1024L * 1024L))} MB" else "ukuran tidak diketahui"
+                        val durLabel = att.durationSec?.takeIf { it > 0 }?.let { ", ~${it}s" }.orEmpty()
+                        parts.put(
+                            JSONObject().put(
+                                "text",
+                                "\n\n[Video Mentah Terlampir: ${att.name} (${att.mimeType}, $sizeLabel$durLabel, attachmentId=`${att.id}`) — diproses langsung di Daytona VM via tool `sandbox_video_clipper` (`upload_attachment` -> `probe` -> `transcribe` -> `cut_clip`), tidak diunggah ganda ke Gemini Files API]",
+                            ),
+                        )
+                    } else if (needsFilesApi) {
                         parts.put(
                             GeminiFilesClient.buildPendingUploadMarker(
                                 localPath = localFile!!.absolutePath,

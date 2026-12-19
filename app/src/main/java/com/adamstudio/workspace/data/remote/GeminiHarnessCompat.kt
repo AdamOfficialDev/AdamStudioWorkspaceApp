@@ -67,8 +67,12 @@ internal typealias GranularReadCacheHelper = com.adamstudio.workspace.harness.gu
 
 internal fun addTokenUsage(a: TokenUsage?, b: TokenUsage?): TokenUsage? = addTokenUsageImpl(a, b)
 
-internal fun buildGeminiContents(messages: List<ChatMessage>, continueFrom: String?): JSONArray =
-    buildGeminiContentsImpl(messages, continueFrom)
+internal fun buildGeminiContents(
+    messages: List<ChatMessage>,
+    continueFrom: String?,
+    skipRawVideoUploadForVmClipper: Boolean = false,
+): JSONArray =
+    buildGeminiContentsImpl(messages, continueFrom, skipRawVideoUploadForVmClipper)
 
 internal fun splitWhitespacePreservingTokens(text: String): List<String> =
     splitWhitespacePreservingTokensImpl(text)

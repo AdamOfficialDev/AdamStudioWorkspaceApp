@@ -28,6 +28,7 @@ import com.adamstudio.workspace.harness.guards.injectEphemeralScratchpadIntoCont
 import com.adamstudio.workspace.harness.prompt.AgentSkillDomain
 import com.adamstudio.workspace.harness.prompt.AgentSkillRouter
 import com.adamstudio.workspace.harness.prompt.GeminiSystemPrompts
+import com.adamstudio.workspace.harness.prompt.buildMissingRawVideoGateHint
 import com.adamstudio.workspace.harness.prompt.buildPreFlightCodeHints
 import com.adamstudio.workspace.harness.prompt.buildRawVideoAttachmentsHint
 import com.adamstudio.workspace.harness.prompt.collectMediaAttachments
@@ -253,7 +254,16 @@ internal object HarnessOrchestrator {
             includeUiPrompts = includeUiPrompts,
             isPureQuestionOnlyTurn = isPureQuestionOnlyTurn,
         )
-        val rawVideoHint = if (isReanimate) buildRawVideoAttachmentsHint(mediaAttachments) else ""
+        val allUserMessagesText = messages.filter { it.role == "user" }.joinToString("\n") { it.content }
+        val rawVideoHint = if (isReanimate) {
+            if (mediaAttachments.isNotEmpty()) {
+                buildRawVideoAttachmentsHint(mediaAttachments)
+            } else {
+                buildMissingRawVideoGateHint(allUserMessagesText, mediaAttachments)
+            }
+        } else {
+            ""
+        }
         val sysPrompt = (
             primaryModeSkills + listOfNotNull(
                 skillRouting.systemSection.ifBlank { null },
@@ -270,7 +280,11 @@ internal object HarnessOrchestrator {
             )
             ).joinToString("\n\n")
 
-        val workingContents = buildGeminiContents(messages, continueFrom)
+        val workingContents = buildGeminiContents(
+            messages = messages,
+            continueFrom = continueFrom,
+            skipRawVideoUploadForVmClipper = isReanimate && daytonaActive,
+        )
         val declarationsEnabled = initialDeclarations.length() > 0
 
         val readCache = HashMap<String, JSONObject>()

@@ -31,6 +31,7 @@ import com.adamstudio.workspace.harness.core.HarnessToolContext
 import com.adamstudio.workspace.harness.core.HarnessToolRegistry
 import com.adamstudio.workspace.harness.guards.BehavioralVerificationTracker
 import com.adamstudio.workspace.harness.guards.isActionAwareMutatingToolCall
+import com.adamstudio.workspace.harness.prompt.buildMissingRawVideoGateHint
 import com.adamstudio.workspace.harness.prompt.buildRawVideoAttachmentsHint
 import com.adamstudio.workspace.harness.prompt.collectMediaAttachments
 import com.adamstudio.workspace.harness.tools.SandboxVideoClipperTool
@@ -621,5 +622,47 @@ class VideoClipperPhase2Test {
         assertTrue(tracker.wroteFilesInRun)
         assertTrue(tracker.touchedRemotionInRun)
         assertFalse(tracker.remotionRenderedInRun)
+    }
+
+    @Test
+    fun missingRawVideoGateHint_blocksBuildWithoutAttachmentAndIgnoresMotionGraphics() {
+        val rawTurn1 = buildMissingRawVideoGateHint(
+            userMessagesText = "Bisa enggak lu buatkan gua video, editkan gua video dari mentah gitu?",
+            videoAttachments = emptyList(),
+        )
+        assertTrue(rawTurn1.contains("GATE WAJIB"))
+        assertTrue(rawTurn1.contains("workspace_init_project"))
+        assertTrue(rawTurn1.contains("emergent_plan"))
+
+        // Turn 2 after user answers clarification ("TikTok") still blocks build when no video attached
+        val rawTurn2 = buildMissingRawVideoGateHint(
+            userMessagesText = "editkan gua video dari mentah\nTikTok / Reels / Shorts (Safe-Zone)",
+            videoAttachments = emptyList(),
+        )
+        assertTrue(rawTurn2.contains("GATE WAJIB"))
+
+        // Pure motion-graphics request must NOT trigger missing-video gate
+        assertEquals(
+            "",
+            buildMissingRawVideoGateHint(
+                userMessagesText = "buatkan video 9:16 cara melatih AI",
+                videoAttachments = emptyList(),
+            ),
+        )
+
+        // Once raw video is attached, gate hint disappears
+        val attached = listOf(
+            Attachment(id = "v1", kind = "video", name = "raw.mp4", mimeType = "video/mp4", size = 10_000_000L),
+        )
+        assertEquals(
+            "",
+            buildMissingRawVideoGateHint(
+                userMessagesText = "editkan gua video dari mentah untuk TikTok",
+                videoAttachments = attached,
+            ),
+        )
+
+        val skill = GeminiSystemPrompts.buildReanimateSkill()
+        assertTrue(skill.contains("GATE FILE VIDEO MENTAH"))
     }
 }

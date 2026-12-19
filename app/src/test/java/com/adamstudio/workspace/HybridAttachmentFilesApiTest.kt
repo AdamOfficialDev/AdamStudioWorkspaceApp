@@ -403,4 +403,293 @@ class HybridAttachmentFilesApiTest {
         assertNotNull(StudioRepository.readAttachmentBase64(smallAtt, allowedDir = attDir))
         assertNull(StudioRepository.readAttachmentBase64(hugeAtt, allowedDir = attDir))
     }
+
+    @Test
+    fun buildGeminiContents_skipsGeminiFilesApiForLargeVideoWhenVmClipperEnabled() {
+        val dir = createTempDir()
+        val largeVideo = createChunkedFile(dir, "raw_podcast_31mb.mp4", INLINE_ATTACHMENT_MAX_BYTES + 2_000_000L)
+        val rawVideoAtt = Attachment(
+            id = "att_raw_1",
+            kind = "video",
+            name = "raw_podcast_31mb.mp4",
+            mimeType = "video/mp4",
+            size = largeVideo.length(),
+            data = null,
+            previewUri = largeVideo.absolutePath,
+            durationSec = 95,
+        )
+        val messages = listOf(
+            ChatMessage(
+                id = "u1",
+                role = "user",
+                content = "Editkan video ini untuk TikTok",
+                attachments = listOf(rawVideoAtt),
+            ),
+        )
+
+        val contents = buildGeminiContents(
+            messages = messages,
+            continueFrom = null,
+            skipRawVideoUploadForVmClipper = true,
+        )
+        val parts = contents.getJSONObject(0).getJSONArray("parts")
+        val mediaPart = parts.getJSONObject(1)
+        assertFalse(mediaPart.has(PENDING_FILE_UPLOAD_MARKER_KEY))
+        assertFalse(mediaPart.has("inlineData"))
+        val text = mediaPart.getString("text")
+        assertTrue(text.contains("sandbox_video_clipper"))
+        assertTrue(text.contains("att_raw_1"))
+        assertTrue(text.contains("raw_podcast_31mb.mp4"))
+    }
+
+    @Test
+    fun streamSingleRound_capsFilesApiUploadKeyAttemptsAtTwoAcrossLargeKeyPool() = runBlocking {
+        val dir = createTempDir()
+        val bigFile = createChunkedFile(dir, "big_video.mp4", INLINE_ATTACHMENT_MAX_BYTES + 1_000_000L)
+        val uploadKeysSeen = CopyOnWriteArrayList<String>()
+
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                when {
+                    req.method == "POST" && path == "/upload/v1beta/files" -> {
+                        val key = req.header("x-goog-api-key")
+                        Response.Builder()
+                            .request(req)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .addHeader("X-Goog-Upload-URL", "https://generativelanguage.googleapis.com/upload/session/$key")
+                            .body("{}".toResponseBody("application/json".toMediaType()))
+                            .build()
+                    }
+                    req.method == "POST" && path.startsWith("/upload/session/") -> {
+                        val key = path.substringAfterLast('/')
+                        uploadKeysSeen.add(key)
+                        val json = """{"file":{"name":"files/$key","uri":"https://generativelanguage.googleapis.com/v1beta/files/$key","mimeType":"video/mp4","state":"ACTIVE"}}"""
+                        Response.Builder()
+                            .request(req)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .body(json.toResponseBody("application/json".toMediaType()))
+                            .build()
+                    }
+                    req.method == "POST" && path.endsWith(":streamGenerateContent") -> {
+                        Response.Builder()
+                            .request(req)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(429)
+                            .message("Too Many Requests")
+                            .body("""{"error":{"message":"Quota exceeded"}}""".toResponseBody("application/json".toMediaType()))
+                            .build()
+                    }
+                    else -> error("Unexpected request: ${req.method} ${req.url}")
+                }
+            }
+            .build()
+
+        val contents = buildGeminiContents(
+            messages = listOf(
+                ChatMessage(
+                    id = "u1",
+                    role = "user",
+                    content = "Analisis video",
+                    attachments = listOf(
+                        Attachment(
+                            id = "a1",
+                            kind = "video",
+                            name = "big_video.mp4",
+                            mimeType = "video/mp4",
+                            size = bigFile.length(),
+                            data = null,
+                            previewUri = bigFile.absolutePath,
+                        ),
+                    ),
+                ),
+            ),
+            continueFrom = null,
+        )
+
+        val res = GeminiSseClientStreamSingleRound(
+            runtime = runtimeWithHttp(mockHttp),
+            targetModel = "gemini-2.5-flash",
+            apiKeys = listOf("Key1", "Key2", "Key3", "Key4", "Key5"),
+            contents = contents,
+            systemInstruction = "sys",
+            maxOutputTokens = 1024,
+            includeThoughts = false,
+            thinkingLevel = ThinkingLevel.OFF,
+            functionDeclarations = null,
+            enableGoogleSearch = false,
+            enableUrlContext = false,
+            callbacks = noOpCallbacks,
+        )
+
+        assertFalse(res.ok)
+        assertFalse(res.retryable)
+        assertEquals(2, uploadKeysSeen.size)
+        assertTrue(res.errorMessage.orEmpty().contains("2 API key"))
+    }
+
+    @Test
+    fun streamSingleRound_doesNotRotateOrCooldownOnMediaProcessingFailure() = runBlocking {
+        val dir = createTempDir()
+        val bigFile = createChunkedFile(dir, "bad_video.mp4", INLINE_ATTACHMENT_MAX_BYTES + 500_000L)
+        val uploadKeysSeen = CopyOnWriteArrayList<String>()
+
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                when {
+                    req.method == "POST" && path == "/upload/v1beta/files" -> {
+                        val key = req.header("x-goog-api-key")
+                        Response.Builder()
+                            .request(req)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .addHeader("X-Goog-Upload-URL", "https://generativelanguage.googleapis.com/upload/session/$key")
+                            .body("{}".toResponseBody("application/json".toMediaType()))
+                            .build()
+                    }
+                    req.method == "POST" && path.startsWith("/upload/session/") -> {
+                        val key = path.substringAfterLast('/')
+                        uploadKeysSeen.add(key)
+                        val json = """{"file":{"name":"files/$key","uri":"https://generativelanguage.googleapis.com/v1beta/files/$key","mimeType":"video/mp4","state":"FAILED"}}"""
+                        Response.Builder()
+                            .request(req)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .body(json.toResponseBody("application/json".toMediaType()))
+                            .build()
+                    }
+                    else -> error("Unexpected request: ${req.method} ${req.url}")
+                }
+            }
+            .build()
+
+        val rt = runtimeWithHttp(mockHttp)
+        val contents = buildGeminiContents(
+            messages = listOf(
+                ChatMessage(
+                    id = "u1",
+                    role = "user",
+                    content = "Analisis video rusak",
+                    attachments = listOf(
+                        Attachment(
+                            id = "a1",
+                            kind = "video",
+                            name = "bad_video.mp4",
+                            mimeType = "video/mp4",
+                            size = bigFile.length(),
+                            data = null,
+                            previewUri = bigFile.absolutePath,
+                        ),
+                    ),
+                ),
+            ),
+            continueFrom = null,
+        )
+
+        val res = GeminiSseClientStreamSingleRound(
+            runtime = rt,
+            targetModel = "gemini-2.5-flash",
+            apiKeys = listOf("KeyAlpha", "KeyBeta"),
+            contents = contents,
+            systemInstruction = "sys",
+            maxOutputTokens = 1024,
+            includeThoughts = false,
+            thinkingLevel = ThinkingLevel.OFF,
+            functionDeclarations = null,
+            enableGoogleSearch = false,
+            enableUrlContext = false,
+            callbacks = noOpCallbacks,
+        )
+
+        assertFalse(res.ok)
+        assertFalse(res.retryable)
+        assertEquals(1, uploadKeysSeen.size)
+        assertFalse(rt.keyPoolManager.getKeyState(uploadKeysSeen.first()).cooling)
+    }
+
+    @Test
+    fun geminiFilesClient_resumesPollingForCachedProcessingUploadWithoutReuploading() = runBlocking {
+        val dir = createTempDir()
+        val sampleFile = createChunkedFile(dir, "slow_video.mp4", 65_536L)
+        val uploadCalls = AtomicInteger(0)
+        val pollCalls = AtomicInteger(0)
+
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                when {
+                    req.method == "POST" && path == "/upload/v1beta/files" -> Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .addHeader("X-Goog-Upload-URL", "https://generativelanguage.googleapis.com/upload/session/slow")
+                        .body("{}".toResponseBody("application/json".toMediaType()))
+                        .build()
+                    req.method == "POST" && path == "/upload/session/slow" -> {
+                        uploadCalls.incrementAndGet()
+                        val json = """{"file":{"name":"files/slow123","uri":"https://generativelanguage.googleapis.com/v1beta/files/slow123","mimeType":"video/mp4","state":"PROCESSING"}}"""
+                        Response.Builder()
+                            .request(req)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .body(json.toResponseBody("application/json".toMediaType()))
+                            .build()
+                    }
+                    req.method == "GET" && path == "/v1beta/files/slow123" -> {
+                        val state = if (pollCalls.incrementAndGet() >= 2) "ACTIVE" else "PROCESSING"
+                        val json = """{"name":"files/slow123","uri":"https://generativelanguage.googleapis.com/v1beta/files/slow123","mimeType":"video/mp4","state":"$state"}"""
+                        Response.Builder()
+                            .request(req)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .body(json.toResponseBody("application/json".toMediaType()))
+                            .build()
+                    }
+                    else -> error("Unexpected request: ${req.method} ${req.url}")
+                }
+            }
+            .build()
+
+        val rt = runtimeWithHttp(mockHttp)
+        // First upload succeeds HTTP transfer, times out after 1 poll while still PROCESSING
+        val first = GeminiFilesClient.uploadFileResumable(
+            rt, sampleFile, "video/mp4", "slow.mp4", "AIzaSlow", maxPolls = 1,
+        )
+        assertTrue(first.isFailure)
+        val firstErr = first.exceptionOrNull()
+        assertTrue(firstErr is com.adamstudio.workspace.harness.transport.GeminiFileProcessingException)
+        assertTrue((firstErr as com.adamstudio.workspace.harness.transport.GeminiFileProcessingException).isTimeout)
+        assertEquals(1, uploadCalls.get())
+        assertEquals(1, pollCalls.get())
+
+        // Retry with same key must resume polling without re-uploading the file bytes
+        val resumed = GeminiFilesClient.uploadFileResumable(
+            rt, sampleFile, "video/mp4", "slow.mp4", "AIzaSlow", maxPolls = 3,
+        ).getOrThrow()
+        assertEquals("ACTIVE", resumed.state)
+        assertTrue(resumed.uri.endsWith("files/slow123"))
+        assertEquals(1, uploadCalls.get())
+        assertEquals(2, pollCalls.get())
+
+        // Subsequent call hits ACTIVE cache directly with zero extra network calls
+        val cached = GeminiFilesClient.uploadFileResumable(
+            rt, sampleFile, "video/mp4", "slow.mp4", "AIzaSlow",
+        ).getOrThrow()
+        assertEquals(resumed.uri, cached.uri)
+        assertEquals(1, uploadCalls.get())
+        assertEquals(2, pollCalls.get())
+    }
 }
