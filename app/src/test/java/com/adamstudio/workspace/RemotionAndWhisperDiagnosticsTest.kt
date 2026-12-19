@@ -1,9 +1,12 @@
 package com.adamstudio.workspace
 
+import com.adamstudio.workspace.data.remote.buildRemotionToolboxDownloadUrls
 import com.adamstudio.workspace.data.remote.buildWhisperTranscribeScript
 import com.adamstudio.workspace.data.remote.extractRemotionErrorSummary
 import com.adamstudio.workspace.data.remote.extractScriptErrorSummary
+import com.adamstudio.workspace.data.remote.formatRemotionScale
 import com.adamstudio.workspace.data.remote.parseWhisperOutput
+import com.adamstudio.workspace.data.remote.resolveSafeRemotionScale
 import com.adamstudio.workspace.domain.remotionTemplateFilesMap
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -12,6 +15,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 class RemotionAndWhisperDiagnosticsTest {
 
@@ -52,6 +57,7 @@ class RemotionAndWhisperDiagnosticsTest {
         assertTrue(config.contains("Config.setOverwriteOutput(true)"))
         assertTrue(config.contains("Config.setChromeMode('chrome-for-testing')"))
         assertTrue(config.contains("Config.setChromiumOpenGlRenderer('swangle')"))
+        assertTrue(config.contains("Config.setOffthreadVideoCacheSizeInBytes(128 * 1024 * 1024)"))
         assertTrue(config.contains("fs.existsSync(bin)"))
         assertTrue(config.contains("Config.setBrowserExecutable(systemChromium)"))
     }
@@ -120,11 +126,50 @@ class RemotionAndWhisperDiagnosticsTest {
             ModuleNotFoundError: No module named 'ctranslate2'
         """.trimIndent()
         val summary = extractScriptErrorSummary(traceback)
+        assertTrue(summary.startsWith("ModuleNotFoundError: No module named 'ctranslate2'"))
         assertTrue(summary.contains("Traceback (most recent call last):"))
-        assertTrue(summary.contains("ModuleNotFoundError: No module named 'ctranslate2'"))
+        assertTrue(script.contains("\"av<14\""))
+        assertTrue(script.contains("load_pcm_wav_input"))
+        assertTrue(script.contains("wave.open"))
+        assertTrue(script.contains("model.transcribe(audio_input"))
 
         val markerErr = parseWhisperOutput(traceback).exceptionOrNull()?.message.orEmpty()
         assertTrue(markerErr.contains("Marker whisper tidak ditemukan"))
         assertTrue(markerErr.contains("ModuleNotFoundError"))
+    }
+
+    @Test
+    fun resolveSafeRemotionScale_snapsNonIntegerDimensionsToEvenIntegers() {
+        val snappedPortrait = resolveSafeRemotionScale(0.67, 1080, 1920)
+        assertEquals(0.65, snappedPortrait, 1e-6)
+        assertEquals("0.65", formatRemotionScale(snappedPortrait))
+        assertEquals(0, (1080 * snappedPortrait).roundToInt() % 2)
+        assertEquals(0, (1920 * snappedPortrait).roundToInt() % 2)
+        assertTrue(abs(1080 * snappedPortrait - (1080 * snappedPortrait).roundToInt()) < 1e-6)
+        assertTrue(abs(1920 * snappedPortrait - (1920 * snappedPortrait).roundToInt()) < 1e-6)
+
+        assertEquals(0.5, resolveSafeRemotionScale(0.5, 1080, 1920), 1e-6)
+        assertEquals(0.75, resolveSafeRemotionScale(0.75, 1920, 1080), 1e-6)
+        assertEquals("0.5", formatRemotionScale(0.5))
+
+        val snapped4x5 = resolveSafeRemotionScale(0.5, 1080, 1350)
+        assertEquals(0, (1080 * snapped4x5).roundToInt() % 2)
+        assertEquals(0, (1350 * snapped4x5).roundToInt() % 2)
+        assertEquals(1.0, resolveSafeRemotionScale(Double.NaN, 1080, 1920), 1e-6)
+    }
+
+    @Test
+    fun buildRemotionToolboxDownloadUrls_buildsEncodedDirectStreamingCandidates() {
+        val urls = buildRemotionToolboxDownloadUrls(
+            toolboxBaseUrl = "https://tb.daytona.local/toolbox/",
+            apiUrl = "https://api.daytona.local/api/",
+            sandboxId = "sb-123",
+            absVmPath = "/home/daytona/adam-app/out/reel.mp4",
+        )
+        assertEquals(3, urls.size)
+        assertTrue(urls[0].startsWith("https://tb.daytona.local/toolbox/files/download?path="))
+        assertTrue(urls[0].contains("%2Fhome%2Fdaytona%2Fadam-app%2Fout%2Freel.mp4"))
+        assertTrue(urls[1].contains("/files/download-v2?path="))
+        assertTrue(urls[2].contains("https://api.daytona.local/api/toolbox/sb-123/toolbox/files/download?path="))
     }
 }

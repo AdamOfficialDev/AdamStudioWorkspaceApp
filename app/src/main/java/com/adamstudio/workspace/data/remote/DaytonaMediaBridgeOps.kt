@@ -541,15 +541,18 @@ else
   : > "${'$'}_PIP_LOG"
   if [ -x "${'$'}VENV_DIR/bin/pip" ]; then
     echo "Installing faster-whisper into sandbox venv..."
-    "${'$'}VENV_DIR/bin/pip" install --quiet --no-cache-dir faster-whisper >>"${'$'}_PIP_LOG" 2>&1 || true
+    ("${'$'}VENV_DIR/bin/pip" install --quiet --no-cache-dir "faster-whisper" "av<14" >>"${'$'}_PIP_LOG" 2>&1 \
+      || "${'$'}VENV_DIR/bin/pip" install --quiet --no-cache-dir faster-whisper >>"${'$'}_PIP_LOG" 2>&1) || true
     if "${'$'}VENV_DIR/bin/python" -c "import faster_whisper" >/dev/null 2>&1; then
       PY_BIN="${'$'}VENV_DIR/bin/python"
     fi
   fi
   if [ -z "${'$'}PY_BIN" ]; then
     echo "Installing faster-whisper via user pip fallback..."
-    python3 -m pip install --user --break-system-packages --quiet --no-cache-dir faster-whisper >>"${'$'}_PIP_LOG" 2>&1 \
-      || python3 -m pip install --user --quiet --no-cache-dir faster-whisper >>"${'$'}_PIP_LOG" 2>&1 || true
+    (python3 -m pip install --user --break-system-packages --quiet --no-cache-dir "faster-whisper" "av<14" >>"${'$'}_PIP_LOG" 2>&1 \
+      || python3 -m pip install --user --break-system-packages --quiet --no-cache-dir faster-whisper >>"${'$'}_PIP_LOG" 2>&1 \
+      || python3 -m pip install --user --quiet --no-cache-dir "faster-whisper" "av<14" >>"${'$'}_PIP_LOG" 2>&1 \
+      || python3 -m pip install --user --quiet --no-cache-dir faster-whisper >>"${'$'}_PIP_LOG" 2>&1) || true
     if python3 -c "import faster_whisper" >/dev/null 2>&1; then
       PY_BIN="python3"
     fi
@@ -618,6 +621,19 @@ try:
             print(f'ERROR: Gagal mengekstrak audio 16kHz WAV: {ext.stderr.strip()}')
             sys.exit(1)
 
+    def load_pcm_wav_input(file_path):
+        try:
+            import wave
+            import numpy as np
+            with wave.open(file_path, 'rb') as wf:
+                if wf.getnchannels() == 1 and wf.getsampwidth() == 2 and wf.getframerate() == 16000:
+                    pcm = wf.readframes(wf.getnframes())
+                    return np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
+        except Exception:
+            pass
+        return file_path
+
+    audio_input = load_pcm_wav_input(wav_path)
     model = WhisperModel(model_name, device='cpu', compute_type='int8')
 
     def run_pass(use_vad):
@@ -638,9 +654,9 @@ try:
         if prompt_text:
             kwargs['initial_prompt'] = prompt_text
         try:
-            segs_it, info_obj = model.transcribe(wav_path, hallucination_silence_threshold=1.5, **kwargs)
+            segs_it, info_obj = model.transcribe(audio_input, hallucination_silence_threshold=1.5, **kwargs)
         except TypeError:
-            segs_it, info_obj = model.transcribe(wav_path, **kwargs)
+            segs_it, info_obj = model.transcribe(audio_input, **kwargs)
         collected_words = []
         collected_parts = []
         for seg in segs_it:
@@ -1007,7 +1023,19 @@ internal fun extractScriptErrorSummary(raw: String, maxChars: Int = 1000): Strin
     val firstTraceIdx = lines.indexOfFirst { it.startsWith("Traceback (most recent call last)", ignoreCase = true) }
     val errorIndices = lines.indices.filter { idx -> SCRIPT_ERROR_LINE_RX.containsMatchIn(lines[idx]) }
     val text = when {
-        firstTraceIdx >= 0 -> lines.subList(firstTraceIdx, lines.size).joinToString("\n")
+        firstTraceIdx >= 0 -> {
+            val trace = lines.subList(firstTraceIdx, lines.size)
+            val excLine = trace.lastOrNull {
+                !it.startsWith("Traceback (most recent call last)", ignoreCase = true) &&
+                    SCRIPT_ERROR_LINE_RX.containsMatchIn(it)
+            }
+            val traceBody = trace.joinToString("\n")
+            if (excLine != null && !traceBody.startsWith(excLine)) {
+                "$excLine | ${traceBody.takeLast((maxChars - excLine.length - 3).coerceAtLeast(120))}"
+            } else {
+                traceBody
+            }
+        }
         errorIndices.isNotEmpty() -> {
             val anchor = errorIndices.last()
             val start = maxOf(0, anchor - 3)
@@ -1016,7 +1044,7 @@ internal fun extractScriptErrorSummary(raw: String, maxChars: Int = 1000): Strin
         }
         else -> lines.takeLast(12).joinToString("\n")
     }
-    return text.takeLast(maxChars).ifBlank { "output kosong" }
+    return text.take(maxChars).ifBlank { "output kosong" }
 }
 
 internal fun extractMarkedJson(

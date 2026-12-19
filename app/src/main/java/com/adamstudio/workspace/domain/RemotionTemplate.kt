@@ -131,6 +131,7 @@ Config.setVideoImageFormat('jpeg');
 Config.setOverwriteOutput(true);
 Config.setChromeMode('chrome-for-testing');
 Config.setChromiumOpenGlRenderer('swangle');
+Config.setOffthreadVideoCacheSizeInBytes(128 * 1024 * 1024);
 
 const systemChromium = ['/usr/bin/chromium', '/usr/bin/chromium-browser'].find((bin) =>
   fs.existsSync(bin),

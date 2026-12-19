@@ -4,14 +4,20 @@ import com.adamstudio.workspace.data.model.VirtualWorkspace
 import com.adamstudio.workspace.data.model.WorkspaceFile
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.domain.WorkspaceEngine
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.Base64
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 internal data class RemotionCompositionInfo(
     val id: String,
@@ -235,6 +241,7 @@ internal suspend fun DaytonaClient.renderRemotionVideoInSandbox(
 
         val compositions = parseRemotionCompositions(workspace.files)
         val compInfo = compositions.firstOrNull { it.id == cleanComp } ?: compositions.first()
+        val safeScale = resolveSafeRemotionScale(cleanScale, compInfo.width, compInfo.height)
         val explicitStartFrame = cleanRange?.substringBefore('-')?.toIntOrNull()?.coerceAtLeast(0)
         val explicitEndFrame = cleanRange?.let { r ->
             if (r.contains('-')) r.substringAfter('-').toIntOrNull()?.coerceAtLeast(0) else explicitStartFrame
@@ -259,8 +266,8 @@ internal suspend fun DaytonaClient.renderRemotionVideoInSandbox(
         val entryB64 = Base64.getEncoder().encodeToString(cleanEntry.toByteArray(StandardCharsets.UTF_8))
         val outNameB64 = Base64.getEncoder().encodeToString(finalFileName.toByteArray(StandardCharsets.UTF_8))
 
-        val scaleFlag = if (kotlin.math.abs(cleanScale - 1.0) > 0.01) {
-            "--scale=${String.format(Locale.US, "%.2f", cleanScale)}"
+        val scaleFlag = if (abs(safeScale - 1.0) > 0.001) {
+            "--scale=${formatRemotionScale(safeScale)}"
         } else {
             ""
         }
@@ -382,9 +389,39 @@ else
 fi
 
 _NPROC="${'$'}(nproc 2>/dev/null || echo 2)"
-_CONC="${'$'}_NPROC"
-if [ "${'$'}_CONC" -gt 4 ]; then _CONC=4; fi
-if [ "${'$'}_CONC" -lt 2 ]; then _CONC=2; fi
+_MEM_MB="${'$'}(awk '/^MemTotal:/{print int(${'$'}2/1024)}' /proc/meminfo 2>/dev/null || echo 0)"
+if [ -r /sys/fs/cgroup/memory.max ]; then
+  _CG_MAX="${'$'}(cat /sys/fs/cgroup/memory.max 2>/dev/null || echo max)"
+  case "${'$'}_CG_MAX" in
+    ''|max) ;;
+    *[0-9]*)
+      _CG_MB="${'$'}((_CG_MAX / 1024 / 1024))"
+      if [ "${'$'}_CG_MB" -gt 0 ] && { [ "${'$'}_MEM_MB" -le 0 ] || [ "${'$'}_CG_MB" -lt "${'$'}_MEM_MB" ]; }; then
+        _MEM_MB="${'$'}_CG_MB"
+      fi
+      ;;
+  esac
+fi
+_HAS_CONFIG_CONC=0
+if grep -Eq 'setConcurrency\s*\(' remotion.config.ts remotion.config.mjs 2>/dev/null; then
+  _HAS_CONFIG_CONC=1
+fi
+_CONC_ARG=""
+if [ "${'$'}_HAS_CONFIG_CONC" = "0" ]; then
+  if [ "${'$'}_MEM_MB" -gt 0 ] && [ "${'$'}_MEM_MB" -lt 5120 ]; then
+    _CONC=1
+  elif [ "${'$'}_MEM_MB" -gt 0 ] && [ "${'$'}_MEM_MB" -lt 9216 ]; then
+    _CONC="${'$'}_NPROC"
+    if [ "${'$'}_CONC" -gt 2 ]; then _CONC=2; fi
+    if [ "${'$'}_CONC" -lt 1 ]; then _CONC=1; fi
+  else
+    _CONC="${'$'}_NPROC"
+    if [ "${'$'}_CONC" -gt 3 ]; then _CONC=3; fi
+    if [ "${'$'}_CONC" -lt 1 ]; then _CONC=1; fi
+  fi
+  _CONC_ARG="--concurrency=${'$'}_CONC"
+fi
+_RETRY_CONC_ARG="--concurrency=1"
 _COMMON_FLAGS="--gl=swangle --enable-multi-process-on-linux"
 
 if [ "$cleanRenderType" = "still" ]; then
@@ -442,9 +479,9 @@ else
       if [ "${'$'}CUR_E" -gt "${'$'}END_F" ]; then CUR_E="${'$'}END_F"; fi
       SEG_FILE="out/_seg_${'$'}{CHUNK_IDX}.mp4"
       echo "Chunk ${'$'}{CHUNK_IDX}/${'$'}{TOTAL_CHUNKS} (frames ${'$'}{CUR_S}-${'$'}{CUR_E})..."
-      if ! npx remotion render "${'$'}RENDER_SRC" "${'$'}COMP_ID" "${'$'}SEG_FILE" --codec=h264 --frames="${'$'}{CUR_S}-${'$'}{CUR_E}" --muted --concurrency="${'$'}_CONC" ${'$'}_COMMON_FLAGS $encodePerfFlags $scaleFlag --overwrite ${'$'}PROPS_ARG 2>&1; then
-        echo "Chunk ${'$'}{CHUNK_IDX}/${'$'}{TOTAL_CHUNKS} retrying..."
-        if ! npx remotion render "${'$'}RENDER_SRC" "${'$'}COMP_ID" "${'$'}SEG_FILE" --codec=h264 --frames="${'$'}{CUR_S}-${'$'}{CUR_E}" --muted --concurrency=2 ${'$'}_COMMON_FLAGS $encodePerfFlags $scaleFlag --overwrite ${'$'}PROPS_ARG 2>&1; then
+      if ! npx remotion render "${'$'}RENDER_SRC" "${'$'}COMP_ID" "${'$'}SEG_FILE" --codec=h264 --frames="${'$'}{CUR_S}-${'$'}{CUR_E}" --muted ${'$'}_CONC_ARG ${'$'}_COMMON_FLAGS $encodePerfFlags $scaleFlag --overwrite ${'$'}PROPS_ARG 2>&1; then
+        echo "Chunk ${'$'}{CHUNK_IDX}/${'$'}{TOTAL_CHUNKS} retrying with concurrency=1..."
+        if ! npx remotion render "${'$'}RENDER_SRC" "${'$'}COMP_ID" "${'$'}SEG_FILE" --codec=h264 --frames="${'$'}{CUR_S}-${'$'}{CUR_E}" --muted ${'$'}_RETRY_CONC_ARG ${'$'}_COMMON_FLAGS $encodePerfFlags $scaleFlag --overwrite ${'$'}PROPS_ARG 2>&1; then
           CHUNK_OK=0
           break
         fi
@@ -469,8 +506,8 @@ else
       rm -f out/_seg_*.mp4 out/_adam_audio.m4a out/_adam_concat.txt
     else
       rm -f out/_seg_*.mp4 out/_adam_audio.m4a out/_adam_concat.txt
-      echo "Chunked render fallback to single pass..."
-      npx remotion render "${'$'}RENDER_SRC" "${'$'}COMP_ID" "out/${'$'}OUT_FILE" --codec=$cleanCodec --frames="${'$'}{START_F}-${'$'}{END_F}" --concurrency=2 ${'$'}_COMMON_FLAGS $encodePerfFlags $scaleFlag $mutedFlag --overwrite ${'$'}PROPS_ARG 2>&1
+      echo "Chunked render fallback to single pass (concurrency=1)..."
+      npx remotion render "${'$'}RENDER_SRC" "${'$'}COMP_ID" "out/${'$'}OUT_FILE" --codec=$cleanCodec --frames="${'$'}{START_F}-${'$'}{END_F}" ${'$'}_RETRY_CONC_ARG ${'$'}_COMMON_FLAGS $encodePerfFlags $scaleFlag $mutedFlag --overwrite ${'$'}PROPS_ARG 2>&1
     fi
   else
     FRAMES_ARG=""
@@ -480,9 +517,9 @@ else
         *) FRAMES_ARG="--frames=0-${'$'}EXPLICIT_RANGE" ;;
       esac
     fi
-    if ! npx remotion render "${'$'}RENDER_SRC" "${'$'}COMP_ID" "out/${'$'}OUT_FILE" --codec=$cleanCodec --concurrency="${'$'}_CONC" ${'$'}_COMMON_FLAGS $encodePerfFlags $scaleFlag $mutedFlag --overwrite ${'$'}FRAMES_ARG ${'$'}PROPS_ARG 2>&1; then
-      echo "Retrying Remotion render with concurrency=2..."
-      npx remotion render "${'$'}RENDER_SRC" "${'$'}COMP_ID" "out/${'$'}OUT_FILE" --codec=$cleanCodec --concurrency=2 ${'$'}_COMMON_FLAGS $encodePerfFlags $scaleFlag $mutedFlag --overwrite ${'$'}FRAMES_ARG ${'$'}PROPS_ARG 2>&1
+    if ! npx remotion render "${'$'}RENDER_SRC" "${'$'}COMP_ID" "out/${'$'}OUT_FILE" --codec=$cleanCodec ${'$'}_CONC_ARG ${'$'}_COMMON_FLAGS $encodePerfFlags $scaleFlag $mutedFlag --overwrite ${'$'}FRAMES_ARG ${'$'}PROPS_ARG 2>&1; then
+      echo "Retrying Remotion render with concurrency=1..."
+      npx remotion render "${'$'}RENDER_SRC" "${'$'}COMP_ID" "out/${'$'}OUT_FILE" --codec=$cleanCodec ${'$'}_RETRY_CONC_ARG ${'$'}_COMMON_FLAGS $encodePerfFlags $scaleFlag $mutedFlag --overwrite ${'$'}FRAMES_ARG ${'$'}PROPS_ARG 2>&1
     fi
   fi
 fi
@@ -601,14 +638,24 @@ if (fs.existsSync('out/_adam_thumb.jpg')) {
             )
         }
 
-        // Download rendered video/GIF/large still in safe binary chunks so local playback & export always work cleanly!
+        val previewPair = runCatching { getPreviewUrl(sbId, safePort, apiKey, apiUrl) }.getOrNull()
+        val previewDownloadUrl = previewPair?.first?.trimEnd('/')?.let { base ->
+            val tok = previewPair.second?.takeIf { it.isNotBlank() }
+            if (tok != null) "$base/renders/$finalFileName?token=$tok" else "$base/renders/$finalFileName"
+        } ?: workspace.daytonaPreviewUrl?.trimEnd('/')?.let { "$it/renders/$finalFileName" }
+
+        // Prefer direct binary HTTP streaming (full speed, no base64 bloat); fall back to chunked exec only if unavailable.
         var localFilePath: String? = null
         var downloadWarning: String? = null
         if (rawB64 == null && outputLocalDir != null && sizeBytes in 1L..157_286_400L) {
             val dlAttempt = runCatching {
                 if (!outputLocalDir.exists()) outputLocalDir.mkdirs()
                 val targetFile = File(outputLocalDir, "remotion_${System.currentTimeMillis()}_$finalFileName")
-                val downloadedOk = downloadRemotionFileInChunks(
+                val progressFn: (Long, Long) -> Unit = { done, total ->
+                    val pct = ((done * 100L) / maxOf(1L, total)).toInt().coerceIn(0, 100)
+                    onStatus("Mengunduh $finalFileName ($pct% • ${StudioFormatUtils.formatBytes(done)}/${StudioFormatUtils.formatBytes(total)})…")
+                }
+                val directOk = downloadRemotionFileDirect(
                     sandboxId = sbId,
                     toolboxBaseUrl = tb,
                     vmRelPath = outRelPath,
@@ -616,17 +663,31 @@ if (fs.existsSync('out/_adam_thumb.jpg')) {
                     targetFile = targetFile,
                     apiKey = apiKey,
                     apiUrl = apiUrl,
-                    onProgress = { done, total ->
-                        val pct = ((done * 100L) / maxOf(1L, total)).toInt().coerceIn(0, 100)
-                        onStatus("Mengunduh $finalFileName ($pct% • ${StudioFormatUtils.formatBytes(done)}/${StudioFormatUtils.formatBytes(total)})…")
-                    },
+                    previewUrl = previewPair?.first ?: workspace.daytonaPreviewUrl,
+                    previewToken = previewPair?.second ?: workspace.daytonaPreviewToken,
+                    finalFileName = finalFileName,
+                    onProgress = progressFn,
                 )
+                val downloadedOk = if (directOk) {
+                    true
+                } else {
+                    downloadRemotionFileInChunks(
+                        sandboxId = sbId,
+                        toolboxBaseUrl = tb,
+                        vmRelPath = outRelPath,
+                        totalBytes = sizeBytes,
+                        targetFile = targetFile,
+                        apiKey = apiKey,
+                        apiUrl = apiUrl,
+                        onProgress = progressFn,
+                    )
+                }
                 if (downloadedOk && targetFile.exists() && targetFile.length() == sizeBytes) {
                     targetFile.absolutePath
                 } else {
                     val actualLen = if (targetFile.exists()) targetFile.length() else 0L
                     runCatching { targetFile.delete() }
-                    error("Unduhan chunked tidak lengkap ($actualLen/$sizeBytes byte)")
+                    error("Unduhan tidak lengkap ($actualLen/$sizeBytes byte)")
                 }
             }
             dlAttempt.onSuccess { localFilePath = it }
@@ -637,12 +698,6 @@ if (fs.existsSync('out/_adam_thumb.jpg')) {
             downloadWarning = "Ukuran hasil render melebihi batas transfer otomatis (150 MB). Gunakan tautan Preview URL untuk mengunduh."
         }
 
-        val previewPair = runCatching { getPreviewUrl(sbId, safePort, apiKey, apiUrl) }.getOrNull()
-        val previewDownloadUrl = previewPair?.first?.trimEnd('/')?.let { base ->
-            val tok = previewPair.second?.takeIf { it.isNotBlank() }
-            if (tok != null) "$base/renders/$finalFileName?token=$tok" else "$base/renders/$finalFileName"
-        } ?: workspace.daytonaPreviewUrl?.trimEnd('/')?.let { "$it/renders/$finalFileName" }
-
         val sizeLabel = StudioFormatUtils.formatBytes(sizeBytes)
         DaytonaRemotionRenderResult(
             ok = true,
@@ -650,7 +705,7 @@ if (fs.existsSync('out/_adam_thumb.jpg')) {
             compositionId = cleanComp,
             renderType = cleanRenderType,
             codec = cleanCodec,
-            scale = cleanScale,
+            scale = safeScale,
             muted = muted,
             mimeType = mimeType,
             fileName = finalFileName,
@@ -683,6 +738,148 @@ if (fs.existsSync('out/_adam_thumb.jpg')) {
     }
 }
 
+internal fun resolveSafeRemotionScale(rawScale: Double, width: Int, height: Int): Double {
+    val clamped = rawScale.takeIf { it.isFinite() }?.coerceIn(0.25, 2.0) ?: 1.0
+    if (abs(clamped - 1.0) <= 0.01) return 1.0
+    if (width <= 0 || height <= 0) return clamped
+
+    fun isEvenInteger(v: Double): Boolean {
+        val r = v.roundToInt()
+        return r >= 2 && abs(v - r) < 1e-6 && (r % 2 == 0)
+    }
+
+    if (isEvenInteger(width * clamped) && isEvenInteger(height * clamped)) {
+        return clamped
+    }
+
+    val steps = listOf(0.05, 0.1, 0.25)
+    for (step in steps) {
+        var best: Double? = null
+        var bestDiff = Double.MAX_VALUE
+        var i = (0.25 / step).roundToInt()
+        val maxI = (2.0 / step).roundToInt()
+        while (i <= maxI) {
+            val cand = (i * step * 1000.0).roundToInt() / 1000.0
+            if (cand in 0.25..2.0 && isEvenInteger(width * cand) && isEvenInteger(height * cand)) {
+                val diff = abs(cand - clamped)
+                if (diff < bestDiff) {
+                    bestDiff = diff
+                    best = cand
+                }
+            }
+            i++
+        }
+        if (best != null) return best
+    }
+    return 1.0
+}
+
+internal fun formatRemotionScale(scale: Double): String =
+    String.format(Locale.US, "%.4f", scale).trimEnd('0').trimEnd('.')
+
+internal fun buildRemotionToolboxDownloadUrls(
+    toolboxBaseUrl: String,
+    apiUrl: String?,
+    sandboxId: String,
+    absVmPath: String,
+): List<String> {
+    val encId = URLEncoder.encode(sandboxId, "UTF-8")
+    val encPath = URLEncoder.encode(absVmPath, "UTF-8")
+    val base = apiUrl?.trim()?.trimEnd('/').orEmpty()
+    val list = mutableListOf(
+        "${toolboxBaseUrl.trimEnd('/')}/files/download?path=$encPath",
+        "${toolboxBaseUrl.trimEnd('/')}/files/download-v2?path=$encPath",
+    )
+    if (base.isNotBlank()) {
+        list.add("$base/toolbox/$encId/toolbox/files/download?path=$encPath")
+    }
+    return list.distinct()
+}
+
+private suspend fun DaytonaClient.downloadRemotionFileDirect(
+    sandboxId: String,
+    toolboxBaseUrl: String,
+    vmRelPath: String,
+    totalBytes: Long,
+    targetFile: File,
+    apiKey: String,
+    apiUrl: String?,
+    previewUrl: String?,
+    previewToken: String?,
+    finalFileName: String,
+    onProgress: (Long, Long) -> Unit,
+): Boolean {
+    val client = uploadHttpClient()
+    val homeDir = runCatching { resolveSandboxHomeDir(sandboxId, toolboxBaseUrl, apiKey, apiUrl).getOrNull() }.getOrNull()
+    val candidateRequests = mutableListOf<Request>()
+    if (!homeDir.isNullOrBlank()) {
+        val absVmPath = "${homeDir.trimEnd('/')}/adam-app/${vmRelPath.trimStart('/')}"
+        buildRemotionToolboxDownloadUrls(toolboxBaseUrl, apiUrl, sandboxId, absVmPath).forEach { url ->
+            candidateRequests.add(
+                Request.Builder()
+                    .url(url)
+                    .addHeader("Authorization", "Bearer ${apiKey.trim()}")
+                    .addHeader("Accept", "application/octet-stream, */*")
+                    .get()
+                    .build(),
+            )
+        }
+    }
+    val cleanPreview = previewUrl?.trim()?.trimEnd('/').orEmpty()
+    if (cleanPreview.isNotBlank()) {
+        val tok = previewToken?.trim()?.takeIf { it.isNotBlank() }
+        val url = if (tok != null) {
+            "$cleanPreview/renders/${URLEncoder.encode(finalFileName, "UTF-8")}?token=${URLEncoder.encode(tok, "UTF-8")}"
+        } else {
+            "$cleanPreview/renders/${URLEncoder.encode(finalFileName, "UTF-8")}"
+        }
+        val rb = Request.Builder()
+            .url(url)
+            .addHeader("Accept", "application/octet-stream, video/*, */*")
+        if (tok != null) rb.addHeader("x-daytona-preview-token", tok)
+        candidateRequests.add(rb.get().build())
+    }
+
+    for (req in candidateRequests) {
+        currentCoroutineContext().ensureActive()
+        val ok = runCatching {
+            withContext(Dispatchers.IO) {
+                client.newCall(req).executeCancellable(activeCalls) { resp ->
+                    if (!resp.isSuccessful) return@executeCancellable false
+                    val ctype = resp.header("Content-Type").orEmpty().lowercase(Locale.US)
+                    if (ctype.startsWith("text/html") || ctype.startsWith("application/json")) {
+                        return@executeCancellable false
+                    }
+                    val body = resp.body ?: return@executeCancellable false
+                    var written = 0L
+                    var lastReport = 0L
+                    val buf = ByteArray(64 * 1024)
+                    FileOutputStream(targetFile, false).use { fos ->
+                        body.byteStream().use { ins ->
+                            while (true) {
+                                val n = ins.read(buf)
+                                if (n <= 0) break
+                                fos.write(buf, 0, n)
+                                written += n
+                                val now = System.currentTimeMillis()
+                                if (now - lastReport >= 250L || written >= totalBytes) {
+                                    lastReport = now
+                                    onProgress(written.coerceAtMost(totalBytes), totalBytes)
+                                }
+                            }
+                        }
+                        fos.flush()
+                    }
+                    written == totalBytes && targetFile.length() == totalBytes
+                }
+            }
+        }.getOrDefault(false)
+        if (ok) return true
+        runCatching { targetFile.delete() }
+    }
+    return false
+}
+
 private suspend fun DaytonaClient.downloadRemotionFileInChunks(
     sandboxId: String,
     toolboxBaseUrl: String,
@@ -693,7 +890,7 @@ private suspend fun DaytonaClient.downloadRemotionFileInChunks(
     apiUrl: String?,
     onProgress: (Long, Long) -> Unit,
 ): Boolean {
-    val chunkSize = 360_000L
+    val chunkSize = 1_500_000L
     val relB64 = Base64.getEncoder().encodeToString(vmRelPath.toByteArray(StandardCharsets.UTF_8))
     var tb = toolboxBaseUrl
     var offset = 0L
