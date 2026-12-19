@@ -134,15 +134,108 @@ export function getDirectorProfile(genre?: VideoGenreProfile): DirectorProfile {
   return DIRECTOR_PROFILES.education;
 }
 
+export type DirectorProfileOverride = Partial<
+  Omit<DirectorProfile, 'id' | 'label' | 'springConfig'>
+> & {
+  label?: string;
+  springConfig?: Partial<DirectorSpringConfig>;
+};
+
+/**
+ * Merges a project-specific override onto a starting DirectorProfile so the
+ * agent is never locked into the 4 base presets (e.g., a funny podcast can keep
+ * `podcast` as its base while using faster captions, punchier zooms, and SFX).
+ */
+export function resolveEffectiveDirectorProfile(
+  genre?: VideoGenreProfile,
+  override?: DirectorProfileOverride,
+): DirectorProfile {
+  const base = getDirectorProfile(genre);
+  if (!override) {
+    return base;
+  }
+  return {
+    ...base,
+    ...override,
+    label: override.label?.trim() ? override.label.trim() : base.label,
+    springConfig: override.springConfig
+      ? {
+          damping: override.springConfig.damping ?? base.springConfig.damping,
+          stiffness: override.springConfig.stiffness ?? base.springConfig.stiffness,
+          mass: override.springConfig.mass ?? base.springConfig.mass,
+        }
+      : base.springConfig,
+    recommendedSfx: override.recommendedSfx ?? base.recommendedSfx,
+  };
+}
+
+export interface CreativeStyleArchetype {
+  id: string;
+  baseGenre: VideoGenreProfile;
+  visualLanguage: string;
+  recommendedMotion: string;
+  recommendedLibraries: readonly string[];
+}
+
+/**
+ * Adaptive starting hints across common creator formats — freehand override is
+ * always encouraged in `src/remotion/cutaways/` and `src/remotion/overlays/`.
+ */
+export const STYLE_ARCHETYPES: readonly CreativeStyleArchetype[] = [
+  {
+    id: 'comedy-podcast',
+    baseGenre: 'meme',
+    visualLanguage: 'Snappy punch-in zooms, expressive stroke captions, freeze-frame reaction beats, zero stiff boxes.',
+    recommendedMotion: 'kinetic slam titles on punchlines, short beat flashes, sticker pops, whip/vineBoom SFX.',
+    recommendedLibraries: ['@remotion/sfx', '@remotion/lottie', 'roughjs'],
+  },
+  {
+    id: 'politics-news',
+    baseGenre: 'education',
+    visualLanguage: 'Authoritative broadcast look, crisp lower-third speaker bars, source-attributed quotes, clean data bars.',
+    recommendedMotion: 'lower-third entrances, quote & bar-chart cutaways, understated camera pushes, high-contrast palette.',
+    recommendedLibraries: ['recharts', 'd3', 'roughjs'],
+  },
+  {
+    id: 'motivation',
+    baseGenre: 'education',
+    visualLanguage: 'Bold hero stats, split contrast headlines, dramatic mood-tint beats, dark dotted-grid cutaways.',
+    recommendedMotion: 'steps diagram cutaway (01 -> 02 -> 03) over continuous voice audio, hero-stat overlays, beat tints.',
+    recommendedLibraries: ['@remotion/paths', '@remotion/shapes', '@remotion/sfx'],
+  },
+  {
+    id: 'explainer-tech',
+    baseGenre: 'education',
+    visualLanguage: 'Structured diagrams, crisp syntax/formula cards, animated connectors, steady readable pacing.',
+    recommendedMotion: 'steps/compare/bar-chart cutaways, hand-drawn roughjs callouts, clear keyword highlights.',
+    recommendedLibraries: ['shiki', 'katex', 'roughjs', 'recharts'],
+  },
+  {
+    id: 'storytelling',
+    baseGenre: 'cinematic',
+    visualLanguage: 'Breathing space, warm/moody color grading, smooth Ken Burns drift, subtle letterbox framing.',
+    recommendedMotion: 'gentle fade transitions, restrained kinetic quotes, ambient soundscape ducking.',
+    recommendedLibraries: ['@remotion/light-leaks', '@remotion/noise'],
+  },
+  {
+    id: 'product-promo',
+    baseGenre: 'education',
+    visualLanguage: 'Sharp hook within 1.5s, metric counters, crisp feature reveals, high-contrast CTA card.',
+    recommendedMotion: 'hero-stat + compare cutaways, smooth slide/wipe transitions, upbeat SFX accents.',
+    recommendedLibraries: ['@remotion/transitions', '@remotion/three', '@remotion/rive'],
+  },
+];
+
 export function buildCaptionPages(
   cues: readonly WordCaptionCue[],
   genre?: VideoGenreProfile,
+  override?: DirectorProfileOverride,
 ): TikTokPage[] {
   const nonEmpty = cues.filter((cue) => cue.text.trim().length > 0);
   if (nonEmpty.length === 0) {
     return [];
   }
-  const profile = getDirectorProfile(genre);
+  const profile = resolveEffectiveDirectorProfile(genre, override);
   const captions: Caption[] = nonEmpty.map((cue, idx) => {
     const startMs = Math.max(0, cue.startMs);
     const endMs = Math.max(startMs + 1, cue.endMs);

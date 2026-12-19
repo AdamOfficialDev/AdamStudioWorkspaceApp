@@ -1,0 +1,1201 @@
+import React from 'react';
+import { evolvePath } from '@remotion/paths';
+import {
+  AbsoluteFill,
+  interpolate,
+  spring,
+  useCurrentFrame,
+  useVideoConfig,
+} from 'remotion';
+import { DEFAULT_VIDEO_FONT_FAMILY, fitTextToWidth } from './director';
+import {
+  resolveCutawayEnvelope,
+  type EdlBeatEffect,
+  type EdlCutawayScene,
+  type EdlKineticTitle,
+} from './edl';
+import type { VideoLayoutMetrics } from './layout';
+
+export interface CustomCutawayProps {
+  scene: EdlCutawayScene;
+  durationInFrames: number;
+  layout: VideoLayoutMetrics;
+  accentHex: string;
+  secondaryHex: string;
+  fontFamily: string;
+}
+
+export interface CutawaySceneOverlayProps {
+  scene: EdlCutawayScene;
+  durationInFrames: number;
+  layout: VideoLayoutMetrics;
+  accentHex: string;
+  secondaryHex: string;
+  fontFamily?: string;
+  damping: number;
+  stiffness: number;
+  mass: number;
+  customCutaways?: Record<string, React.ComponentType<CustomCutawayProps>>;
+}
+
+const DottedCanvasBackdrop: React.FC<{
+  bgHex: string;
+  accentHex: string;
+  children: React.ReactNode;
+}> = ({ bgHex, accentHex, children }) => (
+  <AbsoluteFill
+    style={{
+      backgroundColor: bgHex,
+      backgroundImage: `radial-gradient(circle at 50% 18%, ${accentHex}29 0%, ${bgHex} 66%)`,
+      overflow: 'hidden',
+    }}
+  >
+    <div
+      style={{
+        position: 'absolute',
+        inset: 0,
+        backgroundImage: 'radial-gradient(rgba(255,255,255,0.12) 1.5px, transparent 1.5px)',
+        backgroundSize: '34px 34px',
+        pointerEvents: 'none',
+      }}
+    />
+    {children}
+  </AbsoluteFill>
+);
+
+export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
+  scene,
+  durationInFrames,
+  layout,
+  accentHex,
+  secondaryHex,
+  fontFamily = DEFAULT_VIDEO_FONT_FAMILY,
+  damping,
+  stiffness,
+  mass,
+  customCutaways,
+}) => {
+  const localFrame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+  const envelope = resolveCutawayEnvelope(scene.transition, localFrame, durationInFrames);
+  const accent = scene.accentHex?.trim() || accentHex;
+  const secondary = scene.secondaryHex?.trim() || secondaryHex;
+  const bgHex = scene.backgroundHex?.trim() || '#060913';
+  const baseUnit = layout.baseUnit;
+
+  if (scene.kind === 'custom' && scene.customKey && customCutaways?.[scene.customKey]) {
+    const CustomScene = customCutaways[scene.customKey];
+    return (
+      <AbsoluteFill
+        style={{
+          opacity: envelope.opacity,
+          transform: envelope.transform,
+          clipPath: envelope.clipPath,
+          pointerEvents: 'none',
+        }}
+      >
+        <CustomScene
+          scene={scene}
+          durationInFrames={durationInFrames}
+          layout={layout}
+          accentHex={accent}
+          secondaryHex={secondary}
+          fontFamily={fontFamily}
+        />
+      </AbsoluteFill>
+    );
+  }
+
+  const stagePad = {
+    position: 'absolute' as const,
+    top: layout.paddingTop,
+    bottom: Math.max(layout.paddingBottom, layout.captionBottom + 110),
+    left: layout.paddingLeft,
+    right: layout.paddingRight,
+    display: 'flex',
+    flexDirection: 'column' as const,
+    alignItems: 'center',
+    justifyContent: 'center',
+    fontFamily,
+  };
+
+  const enter = spring({
+    frame: localFrame,
+    fps,
+    config: { damping, stiffness, mass },
+  });
+
+  if (scene.kind === 'steps') {
+    const items = (scene.items ?? []).slice(0, 5);
+    const totalCount = Math.max(1, items.length);
+    const activeFloat = interpolate(
+      localFrame,
+      [0, Math.max(1, durationInFrames * 0.85)],
+      [0, totalCount - 0.1],
+      { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' },
+    );
+    const activeIdx = Math.min(totalCount - 1, Math.floor(activeFloat));
+    const connectorPath = 'M 2 0 L 2 100';
+    const pathProgress = interpolate(
+      localFrame,
+      [2, Math.max(6, Math.round(durationInFrames * 0.8))],
+      [0, 1],
+      { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' },
+    );
+    const evolved = evolvePath(pathProgress, connectorPath);
+    const stepShiftPx = Math.max(0, activeIdx - 1) * Math.round(baseUnit * 0.14);
+
+    return (
+      <AbsoluteFill
+        style={{
+          opacity: envelope.opacity,
+          transform: envelope.transform,
+          clipPath: envelope.clipPath,
+          pointerEvents: 'none',
+        }}
+      >
+        <DottedCanvasBackdrop bgHex={bgHex} accentHex={accent}>
+          <div style={{ ...stagePad, justifyContent: 'flex-start', paddingTop: Math.round(baseUnit * 0.08) }}>
+            {scene.eyebrow ? (
+              <div
+                style={{
+                  fontSize: Math.max(13, Math.round(baseUnit * 0.02)),
+                  fontWeight: 800,
+                  letterSpacing: '0.14em',
+                  textTransform: 'uppercase',
+                  color: accent,
+                  marginBottom: Math.round(baseUnit * 0.015),
+                }}
+              >
+                {scene.eyebrow}
+              </div>
+            ) : null}
+            {scene.title ? (
+              <div
+                style={{
+                  fontSize: fitTextToWidth({
+                    text: scene.title,
+                    withinWidth: layout.contentMaxWidth,
+                    fontFamily,
+                    fontWeight: 900,
+                    minFontSize: Math.max(24, Math.round(baseUnit * 0.036)),
+                    maxFontSize: Math.max(42, Math.round(baseUnit * 0.068)),
+                    fallbackFontSize: Math.max(30, Math.round(baseUnit * 0.048)),
+                  }),
+                  fontWeight: 900,
+                  color: '#f8fafc',
+                  textAlign: 'center',
+                  lineHeight: 1.08,
+                  marginBottom: Math.round(baseUnit * 0.038),
+                }}
+              >
+                {scene.title}
+              </div>
+            ) : null}
+
+            <div
+              style={{
+                position: 'relative',
+                width: '100%',
+                maxWidth: Math.min(layout.contentMaxWidth, 820),
+                display: 'flex',
+                flexDirection: 'column',
+                gap: Math.round(baseUnit * 0.028),
+                paddingLeft: Math.round(baseUnit * 0.055),
+                transform: `translateY(-${stepShiftPx}px)`,
+              }}
+            >
+              <svg
+                viewBox="0 0 4 100"
+                preserveAspectRatio="none"
+                style={{
+                  position: 'absolute',
+                  left: Math.round(baseUnit * 0.018),
+                  top: 8,
+                  bottom: 8,
+                  width: 4,
+                  height: 'calc(100% - 16px)',
+                  overflow: 'visible',
+                }}
+              >
+                <path d={connectorPath} stroke="rgba(255,255,255,0.16)" strokeWidth="2.5" fill="none" />
+                <path
+                  d={connectorPath}
+                  stroke={accent}
+                  strokeWidth="3"
+                  fill="none"
+                  strokeDasharray={evolved.strokeDasharray}
+                  strokeDashoffset={evolved.strokeDashoffset}
+                />
+              </svg>
+
+              {items.map((item, idx) => {
+                const startF = Math.round((durationInFrames * idx) / Math.max(1, totalCount) * 0.78);
+                const itemSpring = spring({
+                  frame: Math.max(0, localFrame - startF),
+                  fps,
+                  config: { damping, stiffness, mass },
+                });
+                const isActive = idx === activeIdx;
+                const badgeText = item.badge?.trim() || String(idx + 1).padStart(2, '0');
+                const cardAccent = item.accentHex?.trim() || accent;
+                return (
+                  <div
+                    key={`${scene.id}-step-${idx}`}
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: Math.round(baseUnit * 0.008),
+                      padding: `${Math.round(baseUnit * 0.024)}px ${Math.round(baseUnit * 0.03)}px`,
+                      borderRadius: Math.round(baseUnit * 0.022),
+                      backgroundColor: isActive ? 'rgba(15, 23, 42, 0.96)' : 'rgba(11, 15, 28, 0.82)',
+                      border: isActive ? `2px solid ${cardAccent}` : '1.5px solid rgba(255,255,255,0.14)',
+                      opacity: Math.max(0.2, Math.min(1, itemSpring)) * (isActive ? 1 : 0.78),
+                      transform: `translateX(${interpolate(itemSpring, [0, 1], [28, 0]).toFixed(1)}px) scale(${(isActive ? 1.02 : 0.98).toFixed(3)})`,
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: Math.round(baseUnit * 0.018),
+                      }}
+                    >
+                      <span
+                        style={{
+                          fontSize: Math.max(16, Math.round(baseUnit * 0.032)),
+                          fontWeight: 900,
+                          fontVariantNumeric: 'tabular-nums',
+                          color: cardAccent,
+                          letterSpacing: '-0.02em',
+                        }}
+                      >
+                        {badgeText}
+                      </span>
+                      <span
+                        style={{
+                          fontSize: Math.max(18, Math.round(baseUnit * 0.03)),
+                          fontWeight: 800,
+                          color: '#f8fafc',
+                          lineHeight: 1.15,
+                        }}
+                      >
+                        {item.title}
+                      </span>
+                    </div>
+                    {item.subtitle ? (
+                      <div
+                        style={{
+                          fontSize: Math.max(14, Math.round(baseUnit * 0.022)),
+                          fontWeight: 500,
+                          color: 'rgba(226, 232, 240, 0.82)',
+                          lineHeight: 1.35,
+                        }}
+                      >
+                        {item.subtitle}
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </DottedCanvasBackdrop>
+      </AbsoluteFill>
+    );
+  }
+
+  if (scene.kind === 'stat') {
+    const statScale = interpolate(enter, [0, 1], [0.76, 1], {
+      extrapolateLeft: 'clamp',
+      extrapolateRight: 'clamp',
+    });
+    return (
+      <AbsoluteFill
+        style={{
+          opacity: envelope.opacity,
+          transform: envelope.transform,
+          clipPath: envelope.clipPath,
+          pointerEvents: 'none',
+        }}
+      >
+        <DottedCanvasBackdrop bgHex={bgHex} accentHex={accent}>
+          <div style={stagePad}>
+            {scene.eyebrow ? (
+              <div
+                style={{
+                  fontSize: Math.max(15, Math.round(baseUnit * 0.024)),
+                  fontWeight: 800,
+                  letterSpacing: '0.16em',
+                  textTransform: 'uppercase',
+                  color: 'rgba(248, 250, 252, 0.78)',
+                  marginBottom: Math.round(baseUnit * 0.018),
+                }}
+              >
+                {scene.eyebrow}
+              </div>
+            ) : null}
+            <div
+              style={{
+                fontSize: fitTextToWidth({
+                  text: scene.title || '3×',
+                  withinWidth: layout.contentMaxWidth,
+                  fontFamily,
+                  fontWeight: 900,
+                  minFontSize: Math.max(54, Math.round(baseUnit * 0.095)),
+                  maxFontSize: Math.max(140, Math.round(baseUnit * 0.24)),
+                  fallbackFontSize: Math.max(96, Math.round(baseUnit * 0.16)),
+                }),
+                fontWeight: 900,
+                fontVariantNumeric: 'tabular-nums',
+                lineHeight: 0.95,
+                letterSpacing: '-0.04em',
+                color: accent,
+                transform: `scale(${statScale.toFixed(3)})`,
+                textAlign: 'center',
+              }}
+            >
+              {scene.title || '100%'}
+            </div>
+            {scene.subtitle ? (
+              <div
+                style={{
+                  marginTop: Math.round(baseUnit * 0.025),
+                  maxWidth: layout.contentMaxWidth * 0.92,
+                  fontSize: Math.max(22, Math.round(baseUnit * 0.038)),
+                  fontWeight: 800,
+                  color: '#f8fafc',
+                  textAlign: 'center',
+                  lineHeight: 1.2,
+                  opacity: Math.min(1, enter),
+                }}
+              >
+                {scene.subtitle}
+              </div>
+            ) : null}
+          </div>
+        </DottedCanvasBackdrop>
+      </AbsoluteFill>
+    );
+  }
+
+  if (scene.kind === 'compare') {
+    const slideLeft = interpolate(enter, [0, 1], [-36, 0], {
+      extrapolateLeft: 'clamp',
+      extrapolateRight: 'clamp',
+    });
+    const slideRight = interpolate(enter, [0, 1], [36, 0], {
+      extrapolateLeft: 'clamp',
+      extrapolateRight: 'clamp',
+    });
+    return (
+      <AbsoluteFill
+        style={{
+          opacity: envelope.opacity,
+          transform: envelope.transform,
+          clipPath: envelope.clipPath,
+          pointerEvents: 'none',
+        }}
+      >
+        <DottedCanvasBackdrop bgHex={bgHex} accentHex={accent}>
+          <div style={{ ...stagePad, gap: Math.round(baseUnit * 0.028) }}>
+            {scene.title ? (
+              <div
+                style={{
+                  fontSize: Math.max(22, Math.round(baseUnit * 0.036)),
+                  fontWeight: 900,
+                  color: '#f8fafc',
+                  textAlign: 'center',
+                }}
+              >
+                {scene.title}
+              </div>
+            ) : null}
+            <div
+              style={{
+                width: '100%',
+                maxWidth: layout.contentMaxWidth,
+                display: 'flex',
+                flexDirection: layout.isPortrait ? 'column' : 'row',
+                gap: Math.round(baseUnit * 0.024),
+              }}
+            >
+              <div
+                style={{
+                  flex: 1,
+                  padding: `${Math.round(baseUnit * 0.032)}px ${Math.round(baseUnit * 0.028)}px`,
+                  borderRadius: Math.round(baseUnit * 0.024),
+                  backgroundColor: 'rgba(15, 23, 42, 0.9)',
+                  border: '1.5px solid rgba(255,255,255,0.18)',
+                  transform: `translateX(${slideLeft.toFixed(1)}px)`,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: Math.round(baseUnit * 0.012),
+                }}
+              >
+                <span
+                  style={{
+                    fontSize: Math.max(12, Math.round(baseUnit * 0.018)),
+                    fontWeight: 800,
+                    letterSpacing: '0.12em',
+                    textTransform: 'uppercase',
+                    color: 'rgba(148, 163, 184, 0.95)',
+                  }}
+                >
+                  {scene.leftLabel || 'SEBELUM'}
+                </span>
+                <span
+                  style={{
+                    fontSize: Math.max(22, Math.round(baseUnit * 0.038)),
+                    fontWeight: 900,
+                    color: '#e2e8f0',
+                    lineHeight: 1.15,
+                  }}
+                >
+                  {scene.leftTitle || 'Cara Lama'}
+                </span>
+              </div>
+
+              <div
+                style={{
+                  flex: 1,
+                  padding: `${Math.round(baseUnit * 0.032)}px ${Math.round(baseUnit * 0.028)}px`,
+                  borderRadius: Math.round(baseUnit * 0.024),
+                  backgroundColor: 'rgba(15, 23, 42, 0.96)',
+                  border: `2px solid ${accent}`,
+                  transform: `translateX(${slideRight.toFixed(1)}px)`,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: Math.round(baseUnit * 0.012),
+                }}
+              >
+                <span
+                  style={{
+                    fontSize: Math.max(12, Math.round(baseUnit * 0.018)),
+                    fontWeight: 800,
+                    letterSpacing: '0.12em',
+                    textTransform: 'uppercase',
+                    color: accent,
+                  }}
+                >
+                  {scene.rightLabel || 'SESUDAH'}
+                </span>
+                <span
+                  style={{
+                    fontSize: Math.max(22, Math.round(baseUnit * 0.038)),
+                    fontWeight: 900,
+                    color: '#ffffff',
+                    lineHeight: 1.15,
+                  }}
+                >
+                  {scene.rightTitle || 'Cara Baru'}
+                </span>
+              </div>
+            </div>
+          </div>
+        </DottedCanvasBackdrop>
+      </AbsoluteFill>
+    );
+  }
+
+  if (scene.kind === 'quote') {
+    return (
+      <AbsoluteFill
+        style={{
+          opacity: envelope.opacity,
+          transform: envelope.transform,
+          clipPath: envelope.clipPath,
+          pointerEvents: 'none',
+        }}
+      >
+        <DottedCanvasBackdrop bgHex={bgHex} accentHex={accent}>
+          <div style={{ ...stagePad, alignItems: 'flex-start' }}>
+            <div
+              style={{
+                width: '100%',
+                maxWidth: layout.contentMaxWidth,
+                borderLeft: `6px solid ${accent}`,
+                paddingLeft: Math.round(baseUnit * 0.034),
+                transform: `translateY(${interpolate(enter, [0, 1], [24, 0]).toFixed(1)}px)`,
+                opacity: Math.min(1, enter),
+                display: 'flex',
+                flexDirection: 'column',
+                gap: Math.round(baseUnit * 0.022),
+              }}
+            >
+              {scene.eyebrow ? (
+                <span
+                  style={{
+                    fontSize: Math.max(13, Math.round(baseUnit * 0.019)),
+                    fontWeight: 800,
+                    letterSpacing: '0.14em',
+                    textTransform: 'uppercase',
+                    color: accent,
+                  }}
+                >
+                  {scene.eyebrow}
+                </span>
+              ) : null}
+              <div
+                style={{
+                  fontSize: fitTextToWidth({
+                    text: scene.title || '',
+                    withinWidth: layout.contentMaxWidth * 0.9,
+                    fontFamily,
+                    fontWeight: 800,
+                    minFontSize: Math.max(24, Math.round(baseUnit * 0.034)),
+                    maxFontSize: Math.max(40, Math.round(baseUnit * 0.056)),
+                    fallbackFontSize: Math.max(28, Math.round(baseUnit * 0.044)),
+                  }),
+                  fontWeight: 800,
+                  lineHeight: 1.24,
+                  color: '#f8fafc',
+                }}
+              >
+                {`"${scene.title || ''}"`}
+              </div>
+              {scene.source ? (
+                <span
+                  style={{
+                    fontSize: Math.max(14, Math.round(baseUnit * 0.022)),
+                    fontWeight: 700,
+                    color: secondary,
+                  }}
+                >
+                  {`— ${scene.source}`}
+                </span>
+              ) : null}
+            </div>
+          </div>
+        </DottedCanvasBackdrop>
+      </AbsoluteFill>
+    );
+  }
+
+  if (scene.kind === 'bar-chart') {
+    const items = (scene.items ?? []).slice(0, 6);
+    const maxVal = Math.max(
+      1,
+      ...items.map((it) => (typeof it.value === 'number' && Number.isFinite(it.value) ? it.value : 0)),
+    );
+    return (
+      <AbsoluteFill
+        style={{
+          opacity: envelope.opacity,
+          transform: envelope.transform,
+          clipPath: envelope.clipPath,
+          pointerEvents: 'none',
+        }}
+      >
+        <DottedCanvasBackdrop bgHex={bgHex} accentHex={accent}>
+          <div style={{ ...stagePad, gap: Math.round(baseUnit * 0.026) }}>
+            {scene.eyebrow ? (
+              <div
+                style={{
+                  fontSize: Math.max(13, Math.round(baseUnit * 0.019)),
+                  fontWeight: 800,
+                  letterSpacing: '0.14em',
+                  textTransform: 'uppercase',
+                  color: accent,
+                }}
+              >
+                {scene.eyebrow}
+              </div>
+            ) : null}
+            {scene.title ? (
+              <div
+                style={{
+                  fontSize: Math.max(24, Math.round(baseUnit * 0.042)),
+                  fontWeight: 900,
+                  color: '#f8fafc',
+                  textAlign: 'center',
+                }}
+              >
+                {scene.title}
+              </div>
+            ) : null}
+            <div
+              style={{
+                width: '100%',
+                maxWidth: Math.min(layout.contentMaxWidth, 820),
+                display: 'flex',
+                flexDirection: 'column',
+                gap: Math.round(baseUnit * 0.022),
+              }}
+            >
+              {items.map((item, idx) => {
+                const rawVal =
+                  typeof item.value === 'number' && Number.isFinite(item.value)
+                    ? Math.max(0, item.value)
+                    : 0;
+                const barSpring = spring({
+                  frame: Math.max(0, localFrame - idx * 4),
+                  fps,
+                  config: { damping, stiffness, mass },
+                });
+                const pct = Math.max(4, Math.min(100, (rawVal / maxVal) * 100 * barSpring));
+                const barColor = item.accentHex?.trim() || (idx === 0 ? accent : secondary);
+                return (
+                  <div
+                    key={`${scene.id}-bar-${idx}`}
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: Math.round(baseUnit * 0.008),
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        fontSize: Math.max(15, Math.round(baseUnit * 0.024)),
+                        fontWeight: 700,
+                        color: '#e2e8f0',
+                      }}
+                    >
+                      <span>{item.title}</span>
+                      <span style={{ fontVariantNumeric: 'tabular-nums', color: barColor }}>
+                        {item.valueLabel || String(rawVal)}
+                      </span>
+                    </div>
+                    <div
+                      style={{
+                        width: '100%',
+                        height: Math.max(14, Math.round(baseUnit * 0.022)),
+                        borderRadius: 9999,
+                        backgroundColor: 'rgba(255,255,255,0.1)',
+                        overflow: 'hidden',
+                      }}
+                    >
+                      <div
+                        style={{
+                          width: `${pct.toFixed(1)}%`,
+                          height: '100%',
+                          borderRadius: 9999,
+                          backgroundColor: barColor,
+                        }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            {scene.source ? (
+              <div
+                style={{
+                  fontSize: Math.max(12, Math.round(baseUnit * 0.017)),
+                  color: 'rgba(148, 163, 184, 0.9)',
+                }}
+              >
+                {`Sumber: ${scene.source}`}
+              </div>
+            ) : null}
+          </div>
+        </DottedCanvasBackdrop>
+      </AbsoluteFill>
+    );
+  }
+
+  return null;
+};
+
+export interface KineticTitleOverlayProps {
+  title: EdlKineticTitle;
+  durationInFrames: number;
+  layout: VideoLayoutMetrics;
+  accentHex: string;
+  secondaryHex: string;
+  fontFamily?: string;
+  damping: number;
+  stiffness: number;
+  mass: number;
+}
+
+export const KineticTitleOverlay: React.FC<KineticTitleOverlayProps> = ({
+  title,
+  durationInFrames,
+  layout,
+  accentHex,
+  secondaryHex,
+  fontFamily = DEFAULT_VIDEO_FONT_FAMILY,
+  damping,
+  stiffness,
+  mass,
+}) => {
+  const localFrame = useCurrentFrame();
+  const { fps } = useVideoConfig();
+  const enter = spring({
+    frame: localFrame,
+    fps,
+    config: { damping, stiffness, mass },
+  });
+  const fadeOut = interpolate(
+    localFrame,
+    [Math.max(1, durationInFrames - 6), Math.max(2, durationInFrames)],
+    [1, 0],
+    { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' },
+  );
+  const opacity = Math.min(1, enter) * fadeOut;
+  const accent = title.accentHex?.trim() || accentHex;
+  const userScale = typeof title.scale === 'number' && Number.isFinite(title.scale)
+    ? Math.max(0.6, Math.min(1.6, title.scale))
+    : 1;
+  const baseUnit = layout.baseUnit;
+  const outlineShadow = '0 3px 0 #000000, 3px 0 0 #000000, -3px 0 0 #000000, 0 -3px 0 #000000';
+
+  const justify =
+    title.position === 'top'
+      ? 'flex-start'
+      : title.position === 'bottom'
+        ? 'flex-end'
+        : 'center';
+
+  if (title.layout === 'hero-stat') {
+    return (
+      <AbsoluteFill
+        style={{
+          paddingTop: layout.paddingTop,
+          paddingBottom: Math.max(layout.paddingBottom, layout.captionBottom + 100),
+          paddingLeft: layout.paddingLeft,
+          paddingRight: layout.paddingRight,
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: justify,
+          pointerEvents: 'none',
+          opacity,
+          fontFamily,
+        }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            textAlign: 'center',
+            transform: `scale(${(interpolate(enter, [0, 1], [0.78, 1]) * userScale).toFixed(3)})`,
+          }}
+        >
+          {title.eyebrow ? (
+            <span
+              style={{
+                fontSize: Math.max(14, Math.round(baseUnit * 0.022)),
+                fontWeight: 900,
+                letterSpacing: '0.14em',
+                textTransform: 'uppercase',
+                color: '#f8fafc',
+                textShadow: outlineShadow,
+              }}
+            >
+              {title.eyebrow}
+            </span>
+          ) : null}
+          <span
+            style={{
+              fontSize: fitTextToWidth({
+                text: title.primaryText,
+                withinWidth: layout.contentMaxWidth,
+                fontFamily,
+                fontWeight: 900,
+                minFontSize: Math.max(48, Math.round(baseUnit * 0.08)),
+                maxFontSize: Math.max(120, Math.round(baseUnit * 0.2)),
+                fallbackFontSize: Math.max(82, Math.round(baseUnit * 0.14)),
+              }),
+              fontWeight: 900,
+              fontVariantNumeric: 'tabular-nums',
+              lineHeight: 0.94,
+              letterSpacing: '-0.04em',
+              color: accent,
+              textShadow: outlineShadow,
+            }}
+          >
+            {title.primaryText}
+          </span>
+          {title.secondaryText ? (
+            <span
+              style={{
+                marginTop: Math.round(baseUnit * 0.008),
+                fontSize: Math.max(20, Math.round(baseUnit * 0.036)),
+                fontWeight: 900,
+                letterSpacing: '0.06em',
+                textTransform: 'uppercase',
+                color: '#ffffff',
+                textShadow: outlineShadow,
+              }}
+            >
+              {title.secondaryText}
+            </span>
+          ) : null}
+        </div>
+      </AbsoluteFill>
+    );
+  }
+
+  if (title.layout === 'split') {
+    return (
+      <AbsoluteFill
+        style={{
+          paddingLeft: layout.paddingLeft,
+          paddingRight: layout.paddingRight,
+          paddingTop: layout.paddingTop,
+          paddingBottom: Math.max(layout.paddingBottom, layout.captionBottom + 100),
+          display: 'flex',
+          alignItems: justify === 'center' ? 'center' : justify,
+          justifyContent: 'space-between',
+          pointerEvents: 'none',
+          opacity,
+          fontFamily,
+        }}
+      >
+        <div
+          style={{
+            maxWidth: '46%',
+            fontSize: Math.max(20, Math.round(baseUnit * 0.034 * userScale)),
+            fontWeight: 900,
+            textTransform: 'uppercase',
+            color: '#f8fafc',
+            textShadow: outlineShadow,
+            transform: `translateX(${interpolate(enter, [0, 1], [-30, 0]).toFixed(1)}px)`,
+          }}
+        >
+          {title.primaryText}
+        </div>
+        {title.secondaryText ? (
+          <div
+            style={{
+              maxWidth: '46%',
+              textAlign: 'right',
+              fontSize: Math.max(20, Math.round(baseUnit * 0.034 * userScale)),
+              fontWeight: 900,
+              textTransform: 'uppercase',
+              color: accent,
+              textShadow: outlineShadow,
+              transform: `translateX(${interpolate(enter, [0, 1], [30, 0]).toFixed(1)}px)`,
+            }}
+          >
+            {title.secondaryText}
+          </div>
+        ) : null}
+      </AbsoluteFill>
+    );
+  }
+
+  if (title.layout === 'lower-third') {
+    return (
+      <AbsoluteFill
+        style={{
+          paddingLeft: layout.paddingLeft,
+          paddingRight: layout.paddingRight,
+          paddingBottom: Math.max(layout.paddingBottom, layout.captionBottom + 115),
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'flex-start',
+          justifyContent: 'flex-end',
+          pointerEvents: 'none',
+          opacity,
+          fontFamily,
+        }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'stretch',
+            backgroundColor: 'rgba(9, 13, 24, 0.94)',
+            border: '1.5px solid rgba(255,255,255,0.16)',
+            borderRadius: Math.round(baseUnit * 0.014),
+            overflow: 'hidden',
+            transform: `translateX(${interpolate(enter, [0, 1], [-38, 0]).toFixed(1)}px)`,
+            maxWidth: layout.contentMaxWidth * 0.92,
+          }}
+        >
+          <div style={{ width: 8, backgroundColor: accent }} />
+          <div
+            style={{
+              padding: `${Math.round(baseUnit * 0.016)}px ${Math.round(baseUnit * 0.026)}px`,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 3,
+            }}
+          >
+            {title.eyebrow ? (
+              <span
+                style={{
+                  fontSize: Math.max(11, Math.round(baseUnit * 0.016)),
+                  fontWeight: 800,
+                  letterSpacing: '0.12em',
+                  textTransform: 'uppercase',
+                  color: secondaryHex,
+                }}
+              >
+                {title.eyebrow}
+              </span>
+            ) : null}
+            <span
+              style={{
+                fontSize: Math.max(18, Math.round(baseUnit * 0.028)),
+                fontWeight: 900,
+                color: '#ffffff',
+                lineHeight: 1.15,
+              }}
+            >
+              {title.primaryText}
+            </span>
+            {title.secondaryText ? (
+              <span
+                style={{
+                  fontSize: Math.max(13, Math.round(baseUnit * 0.02)),
+                  fontWeight: 600,
+                  color: 'rgba(226, 232, 240, 0.85)',
+                }}
+              >
+                {title.secondaryText}
+              </span>
+            ) : null}
+          </div>
+        </div>
+      </AbsoluteFill>
+    );
+  }
+
+  if (title.layout === 'chapter') {
+    return (
+      <AbsoluteFill
+        style={{
+          paddingTop: layout.paddingTop,
+          paddingLeft: layout.paddingLeft,
+          paddingRight: layout.paddingRight,
+          display: 'flex',
+          alignItems: 'flex-start',
+          justifyContent: 'flex-start',
+          pointerEvents: 'none',
+          opacity,
+          fontFamily,
+        }}
+      >
+        <div
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 10,
+            padding: `${Math.round(baseUnit * 0.012)}px ${Math.round(baseUnit * 0.022)}px`,
+            borderRadius: 9999,
+            backgroundColor: 'rgba(9, 13, 24, 0.92)',
+            border: `1.5px solid ${accent}`,
+            transform: `translateY(${interpolate(enter, [0, 1], [-18, 0]).toFixed(1)}px)`,
+          }}
+        >
+          <span
+            style={{
+              width: 8,
+              height: 8,
+              borderRadius: 9999,
+              backgroundColor: accent,
+            }}
+          />
+          <span
+            style={{
+              fontSize: Math.max(13, Math.round(baseUnit * 0.019)),
+              fontWeight: 800,
+              letterSpacing: '0.06em',
+              textTransform: 'uppercase',
+              color: '#f8fafc',
+            }}
+          >
+            {title.primaryText}
+          </span>
+        </div>
+      </AbsoluteFill>
+    );
+  }
+
+  // Default: 'slam' comedic / motivational word pop
+  return (
+    <AbsoluteFill
+      style={{
+        paddingTop: layout.paddingTop,
+        paddingBottom: Math.max(layout.paddingBottom, layout.captionBottom + 100),
+        paddingLeft: layout.paddingLeft,
+        paddingRight: layout.paddingRight,
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        justifyContent: justify,
+        pointerEvents: 'none',
+        opacity,
+        fontFamily,
+      }}
+    >
+      <div
+        style={{
+          fontSize: fitTextToWidth({
+            text: title.primaryText,
+            withinWidth: layout.contentMaxWidth,
+            fontFamily,
+            fontWeight: 900,
+            minFontSize: Math.max(36, Math.round(baseUnit * 0.06)),
+            maxFontSize: Math.max(92, Math.round(baseUnit * 0.145)),
+            fallbackFontSize: Math.max(60, Math.round(baseUnit * 0.095)),
+          }),
+          fontWeight: 900,
+          textTransform: 'uppercase',
+          letterSpacing: '-0.02em',
+          color: accent,
+          textShadow: outlineShadow,
+          textAlign: 'center',
+          lineHeight: 1.02,
+          transform: `scale(${(interpolate(enter, [0, 1], [1.45, 1]) * userScale).toFixed(3)}) rotate(-2deg)`,
+        }}
+      >
+        {title.primaryText}
+      </div>
+    </AbsoluteFill>
+  );
+};
+
+export interface BeatEffectOverlayProps {
+  effect: EdlBeatEffect;
+  durationInFrames: number;
+  accentHex: string;
+}
+
+export const BeatEffectOverlay: React.FC<BeatEffectOverlayProps> = ({
+  effect,
+  durationInFrames,
+  accentHex,
+}) => {
+  const localFrame = useCurrentFrame();
+  const color = effect.colorHex?.trim() || (effect.kind === 'flash-cut' ? '#ffffff' : accentHex);
+  const strength = Math.max(0.05, Math.min(1, effect.intensity ?? 0.45));
+
+  if (effect.kind === 'flash-cut') {
+    const flashOpacity = interpolate(
+      localFrame,
+      [0, Math.max(1, Math.min(4, durationInFrames))],
+      [strength, 0],
+      { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' },
+    );
+    return (
+      <AbsoluteFill
+        style={{
+          backgroundColor: color,
+          opacity: flashOpacity,
+          pointerEvents: 'none',
+        }}
+      />
+    );
+  }
+
+  if (effect.kind === 'mood-tint') {
+    const env = interpolate(
+      localFrame,
+      [0, 4, Math.max(5, durationInFrames - 5), Math.max(6, durationInFrames)],
+      [0, 1, 1, 0],
+      { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' },
+    );
+    return (
+      <AbsoluteFill
+        style={{
+          backgroundColor: color,
+          opacity: env * strength * 0.55,
+          pointerEvents: 'none',
+        }}
+      />
+    );
+  }
+
+  if (effect.kind === 'vignette-pulse') {
+    const env = interpolate(
+      localFrame,
+      [0, Math.max(2, durationInFrames * 0.25), Math.max(3, durationInFrames)],
+      [0, 1, 0],
+      { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' },
+    );
+    return (
+      <AbsoluteFill
+        style={{
+          background: `radial-gradient(circle at center, transparent 34%, ${color} 100%)`,
+          opacity: env * strength,
+          pointerEvents: 'none',
+        }}
+      />
+    );
+  }
+
+  // 'bars-snap'
+  const barPct = interpolate(
+    localFrame,
+    [0, 4, Math.max(5, durationInFrames - 5), Math.max(6, durationInFrames)],
+    [0, 11 * strength + 4, 11 * strength + 4, 0],
+    { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' },
+  );
+  return (
+    <AbsoluteFill style={{ pointerEvents: 'none' }}>
+      <div
+        style={{
+          position: 'absolute',
+          top: 0,
+          left: 0,
+          right: 0,
+          height: `${barPct.toFixed(1)}%`,
+          backgroundColor: '#000000',
+        }}
+      />
+      <div
+        style={{
+          position: 'absolute',
+          bottom: 0,
+          left: 0,
+          right: 0,
+          height: `${barPct.toFixed(1)}%`,
+          backgroundColor: '#000000',
+        }}
+      />
+    </AbsoluteFill>
+  );
+};
+
+export interface ClipProgressBarProps {
+  frame: number;
+  totalFrames: number;
+  accentHex: string;
+  secondaryHex: string;
+  paddingTop: number;
+  paddingLeft: number;
+  paddingRight: number;
+}
+
+export const ClipProgressBar: React.FC<ClipProgressBarProps> = ({
+  frame,
+  totalFrames,
+  accentHex,
+  secondaryHex,
+  paddingTop,
+  paddingLeft,
+  paddingRight,
+}) => {
+  const pct = Math.max(0, Math.min(100, (Math.max(0, frame) / Math.max(1, totalFrames)) * 100));
+  return (
+    <div
+      style={{
+        position: 'absolute',
+        top: Math.max(12, Math.round(paddingTop * 0.45)),
+        left: paddingLeft,
+        right: paddingRight,
+        height: 5,
+        borderRadius: 9999,
+        backgroundColor: 'rgba(255,255,255,0.18)',
+        overflow: 'hidden',
+        pointerEvents: 'none',
+      }}
+    >
+      <div
+        style={{
+          width: `${pct.toFixed(2)}%`,
+          height: '100%',
+          borderRadius: 9999,
+          background: `linear-gradient(90deg, ${accentHex}, ${secondaryHex})`,
+        }}
+      />
+    </div>
+  );
+};

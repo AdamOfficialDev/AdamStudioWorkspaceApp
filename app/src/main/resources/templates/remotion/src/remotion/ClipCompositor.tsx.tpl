@@ -16,7 +16,7 @@ import {
   buildCameraTransform,
   fitTextToWidth,
   getActiveCaptionPage,
-  getDirectorProfile,
+  resolveEffectiveDirectorProfile,
 } from './director';
 import {
   type EdlCalloutEvent,
@@ -25,13 +25,22 @@ import {
   getActiveEdlClip,
   getEdlSegmentTimeline,
   getEdlTotalFrames,
+  resolveColorGradeFilter,
   resolveEdlReframeFocus,
+  resolveSegmentTransitionVisual,
 } from './edl';
 import {
   LottieOrPresetStickerOverlay,
   RoughAnnotationOverlay,
   resolveEdlMediaSrc,
 } from './GenreOverlays';
+import {
+  BeatEffectOverlay,
+  ClipProgressBar,
+  CutawaySceneOverlay,
+  KineticTitleOverlay,
+  type CustomCutawayProps,
+} from './MotionCutaways';
 import { getSceneStageStyle, getVideoLayoutMetrics } from './layout';
 import type { VideoGenreProfile, VideoLayoutMode } from './types';
 
@@ -49,8 +58,10 @@ export interface ClipCompositorProps {
   captions?: readonly WordCaptionCue[];
   showCaptions?: boolean;
   showHud?: boolean;
+  showProgressBar?: boolean;
   fontFamily?: string;
   emptyLabel?: string;
+  customCutaways?: Record<string, React.ComponentType<CustomCutawayProps>>;
 }
 
 interface CalloutCardProps {
@@ -174,8 +185,10 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
   captions = [],
   showCaptions = true,
   showHud = true,
+  showProgressBar,
   fontFamily = DEFAULT_VIDEO_FONT_FAMILY,
   emptyLabel = 'Belum ada klip EDL aktif.',
+  customCutaways,
 }) => {
   const frame = useCurrentFrame();
   const { width, height, fps, durationInFrames } = useVideoConfig();
@@ -192,8 +205,8 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
   const effectiveGenre: VideoGenreProfile =
     genreProfile ?? clip?.genreProfile ?? 'education';
   const profile = useMemo(
-    () => getDirectorProfile(effectiveGenre),
-    [effectiveGenre],
+    () => resolveEffectiveDirectorProfile(effectiveGenre, clip?.directorOverride),
+    [effectiveGenre, clip?.directorOverride],
   );
 
   const effectiveCaptions =
@@ -210,8 +223,11 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
   const stageStyle = useMemo(() => getSceneStageStyle(layout), [layout]);
 
   const captionPages = useMemo(
-    () => (hasCaptionCues ? buildCaptionPages(effectiveCaptions, effectiveGenre) : []),
-    [hasCaptionCues, effectiveCaptions, effectiveGenre],
+    () =>
+      hasCaptionCues
+        ? buildCaptionPages(effectiveCaptions, effectiveGenre, clip?.directorOverride)
+        : [],
+    [hasCaptionCues, effectiveCaptions, effectiveGenre, clip?.directorOverride],
   );
   const activePage = hasCaptionCues
     ? getActiveCaptionPage(captionPages, frame, fps)
@@ -265,7 +281,15 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
   const callouts = clip.callouts ?? [];
   const annotations = clip.annotations ?? [];
   const stickers = clip.stickers ?? [];
+  const cutaways = clip.cutaways ?? [];
+  const kineticTitles = clip.kineticTitles ?? [];
+  const beatEffects = clip.beatEffects ?? [];
   const zoomEvents = clip.zoomEvents ?? [];
+  const colorGradeFilter = resolveColorGradeFilter(clip.colorGrade);
+  const tintHex = clip.colorGrade?.tintHex?.trim();
+  const tintOpacity = Math.max(0, Math.min(0.45, clip.colorGrade?.tintOpacity ?? 0));
+  const gradeVignette = Math.max(0, Math.min(0.85, clip.colorGrade?.vignette ?? 0));
+  const effectiveProgressBar = showProgressBar ?? Boolean(clip.showProgressBar);
   const showLetterbox = Boolean(clip.genreEffects?.letterbox) && !layout.isPortrait;
   const showZoomFlash =
     Boolean(clip.genreEffects?.flashOnZoom) &&
@@ -278,10 +302,12 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
 
   return (
     <AbsoluteFill style={{ backgroundColor: '#05070d', overflow: 'hidden' }}>
+      {/* Layer 1 — Base Footage, Color Grade & Segment Transitions */}
       <AbsoluteFill
         style={{
           transform: buildCameraTransform(camera),
           transformOrigin: 'center center',
+          filter: colorGradeFilter,
         }}
       >
         {timeline.map((item) => {
@@ -290,10 +316,18 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
             useProxy && seg.proxyPath && seg.proxyPath.trim().length > 0
               ? seg.proxyPath
               : seg.sourcePath;
+          const localFrame = frame - item.fromFrame;
           const localTimeSec =
-            Math.max(0, (frame - item.fromFrame) / Math.max(1, fps)) * item.playbackRate +
+            Math.max(0, localFrame / Math.max(1, fps)) * item.playbackRate +
             Math.max(0, seg.trimBeforeSec || 0);
           const { focusX, focusY } = resolveEdlReframeFocus(seg.reframe, localTimeSec);
+          const segTransition = resolveSegmentTransitionVisual(
+            seg.transition,
+            Math.max(0, localFrame),
+            item.durationInFrames,
+            fps,
+            seg.transitionDurationSec,
+          );
           const segVol =
             muted || seg.muted
               ? 0
@@ -304,24 +338,42 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
               from={item.fromFrame}
               durationInFrames={item.durationInFrames}
             >
-              <OffthreadVideo
-                src={resolveEdlMediaSrc(mediaPath)}
-                trimBefore={item.trimBeforeFrames}
-                durationInFrames={item.durationInFrames}
-                playbackRate={item.playbackRate}
-                volume={segVol}
-                muted={segVol <= 0}
+              <AbsoluteFill
                 style={{
-                  width: '100%',
-                  height: '100%',
-                  objectFit: seg.reframe?.objectFit ?? 'cover',
-                  objectPosition: `${(focusX * 100).toFixed(1)}% ${(focusY * 100).toFixed(1)}%`,
+                  opacity: segTransition.opacity,
+                  transform: segTransition.transform,
+                  clipPath: segTransition.clipPath,
                 }}
-              />
+              >
+                <OffthreadVideo
+                  src={resolveEdlMediaSrc(mediaPath)}
+                  trimBefore={item.trimBeforeFrames}
+                  durationInFrames={item.durationInFrames}
+                  playbackRate={item.playbackRate}
+                  volume={segVol}
+                  muted={segVol <= 0}
+                  style={{
+                    width: '100%',
+                    height: '100%',
+                    objectFit: seg.reframe?.objectFit ?? 'cover',
+                    objectPosition: `${(focusX * 100).toFixed(1)}% ${(focusY * 100).toFixed(1)}%`,
+                  }}
+                />
+              </AbsoluteFill>
             </Sequence>
           );
         })}
       </AbsoluteFill>
+
+      {tintHex && tintOpacity > 0.005 ? (
+        <AbsoluteFill
+          style={{
+            backgroundColor: tintHex,
+            opacity: tintOpacity,
+            pointerEvents: 'none',
+          }}
+        />
+      ) : null}
 
       <AbsoluteFill
         style={{
@@ -329,6 +381,15 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
           pointerEvents: 'none',
         }}
       />
+
+      {gradeVignette > 0.01 ? (
+        <AbsoluteFill
+          style={{
+            background: `radial-gradient(circle at center, transparent 42%, rgba(0, 0, 0, ${gradeVignette.toFixed(2)}) 100%)`,
+            pointerEvents: 'none',
+          }}
+        />
+      ) : null}
 
       {showLetterbox ? (
         <>
@@ -365,6 +426,75 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
           }}
         />
       ) : null}
+
+      {/* Layer 2 — Full-Screen Cutaway Motion Scenes (voice audio continues uninterrupted) */}
+      {cutaways.map((scene, idx) => {
+        const fromF = Math.max(0, Math.round(scene.fromSec * fps));
+        const durF = Math.max(6, Math.round(scene.durationSec * fps));
+        return (
+          <Sequence
+            key={scene.id || `cutaway-${idx}`}
+            from={fromF}
+            durationInFrames={durF}
+          >
+            <CutawaySceneOverlay
+              scene={scene}
+              durationInFrames={durF}
+              layout={layout}
+              accentHex={accentHex}
+              secondaryHex={secondaryHex}
+              fontFamily={fontFamily}
+              damping={profile.springConfig.damping}
+              stiffness={profile.springConfig.stiffness}
+              mass={profile.springConfig.mass}
+              customCutaways={customCutaways}
+            />
+          </Sequence>
+        );
+      })}
+
+      {/* Layer 3 — Beat FX & Dynamic Kinetic Overlays */}
+      {beatEffects.map((eff, idx) => {
+        const fromF = Math.max(0, Math.round(eff.fromSec * fps));
+        const durF = Math.max(2, Math.round(eff.durationSec * fps));
+        return (
+          <Sequence
+            key={eff.id || `beat-${idx}`}
+            from={fromF}
+            durationInFrames={durF}
+          >
+            <BeatEffectOverlay
+              effect={eff}
+              durationInFrames={durF}
+              accentHex={accentHex}
+            />
+          </Sequence>
+        );
+      })}
+
+      {kineticTitles.map((kt, idx) => {
+        const fromF = Math.max(0, Math.round(kt.fromSec * fps));
+        const durF = Math.max(6, Math.round(kt.durationSec * fps));
+        return (
+          <Sequence
+            key={kt.id || `kt-${idx}`}
+            from={fromF}
+            durationInFrames={durF}
+          >
+            <KineticTitleOverlay
+              title={kt}
+              durationInFrames={durF}
+              layout={layout}
+              accentHex={accentHex}
+              secondaryHex={secondaryHex}
+              fontFamily={fontFamily}
+              damping={profile.springConfig.damping}
+              stiffness={profile.springConfig.stiffness}
+              mass={profile.springConfig.mass}
+            />
+          </Sequence>
+        );
+      })}
 
       {annotations.map((annotation, idx) => {
         const fromF = Math.max(0, Math.round(annotation.fromSec * fps));
@@ -457,6 +587,19 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
         );
       })}
 
+      {effectiveProgressBar ? (
+        <ClipProgressBar
+          frame={frame}
+          totalFrames={totalFrames}
+          accentHex={accentHex}
+          secondaryHex={secondaryHex}
+          paddingTop={layout.paddingTop}
+          paddingLeft={layout.paddingLeft}
+          paddingRight={layout.paddingRight}
+        />
+      ) : null}
+
+      {/* Layer 4 — Expressive Captions & Synced SFX */}
       {activePage ? (
         <div
           style={{

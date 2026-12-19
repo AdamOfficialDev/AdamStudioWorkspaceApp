@@ -1,7 +1,7 @@
 import { noise2D } from '@remotion/noise';
 import { interpolate } from 'remotion';
 import type { WordCaptionCue } from './captions';
-import { getDirectorProfile } from './director';
+import { resolveEffectiveDirectorProfile, type DirectorProfileOverride } from './director';
 import type { VideoGenreProfile, VideoLayoutMode } from './types';
 
 export interface EdlReframeKeyframe {
@@ -19,6 +19,13 @@ export interface EdlReframe {
   keyframes?: EdlReframeKeyframe[];
 }
 
+export type EdlSegmentTransition =
+  | 'cut'
+  | 'fade'
+  | 'wipe-left'
+  | 'slide-up'
+  | 'zoom-punch';
+
 export interface EdlClipSegment {
   id: string;
   sourcePath: string;
@@ -30,6 +37,8 @@ export interface EdlClipSegment {
   muted?: boolean;
   reframe?: EdlReframe;
   label?: string;
+  transition?: EdlSegmentTransition;
+  transitionDurationSec?: number;
 }
 
 export interface EdlZoomEvent {
@@ -115,6 +124,90 @@ export interface EdlGenreEffects {
   letterbox?: boolean;
 }
 
+export interface EdlColorGrade {
+  contrast?: number;
+  saturate?: number;
+  brightness?: number;
+  tintHex?: string;
+  tintOpacity?: number;
+  vignette?: number;
+}
+
+export type EdlCutawayKind =
+  | 'steps'
+  | 'stat'
+  | 'compare'
+  | 'quote'
+  | 'bar-chart'
+  | 'custom';
+
+export type EdlCutawayTransition = 'cut' | 'fade' | 'wipe' | 'slide' | 'zoom';
+
+export interface EdlCutawayItem {
+  badge?: string;
+  title: string;
+  subtitle?: string;
+  value?: number;
+  valueLabel?: string;
+  accentHex?: string;
+}
+
+export interface EdlCutawayScene {
+  id: string;
+  kind: EdlCutawayKind;
+  fromSec: number;
+  durationSec: number;
+  eyebrow?: string;
+  title?: string;
+  subtitle?: string;
+  leftLabel?: string;
+  leftTitle?: string;
+  rightLabel?: string;
+  rightTitle?: string;
+  source?: string;
+  items?: EdlCutawayItem[];
+  accentHex?: string;
+  secondaryHex?: string;
+  backgroundHex?: string;
+  customKey?: string;
+  transition?: EdlCutawayTransition;
+}
+
+export type EdlKineticTitleLayout =
+  | 'hero-stat'
+  | 'split'
+  | 'slam'
+  | 'lower-third'
+  | 'chapter';
+
+export interface EdlKineticTitle {
+  id: string;
+  fromSec: number;
+  durationSec: number;
+  layout: EdlKineticTitleLayout;
+  primaryText: string;
+  secondaryText?: string;
+  eyebrow?: string;
+  accentHex?: string;
+  position?: 'top' | 'center' | 'bottom';
+  scale?: number;
+}
+
+export type EdlBeatEffectKind =
+  | 'mood-tint'
+  | 'flash-cut'
+  | 'vignette-pulse'
+  | 'bars-snap';
+
+export interface EdlBeatEffect {
+  id: string;
+  fromSec: number;
+  durationSec: number;
+  kind: EdlBeatEffectKind;
+  colorHex?: string;
+  intensity?: number;
+}
+
 export interface EdlClipSpec {
   id: string;
   title: string;
@@ -122,6 +215,7 @@ export interface EdlClipSpec {
   hookReason?: string;
   genreProfile?: VideoGenreProfile;
   layoutMode?: VideoLayoutMode;
+  directorOverride?: DirectorProfileOverride;
   captions?: WordCaptionCue[];
   segments: EdlClipSegment[];
   zoomEvents?: EdlZoomEvent[];
@@ -129,6 +223,11 @@ export interface EdlClipSpec {
   callouts?: EdlCalloutEvent[];
   annotations?: EdlAnnotationEvent[];
   stickers?: EdlStickerEvent[];
+  cutaways?: EdlCutawayScene[];
+  kineticTitles?: EdlKineticTitle[];
+  beatEffects?: EdlBeatEffect[];
+  colorGrade?: EdlColorGrade;
+  showProgressBar?: boolean;
   genreEffects?: EdlGenreEffects;
 }
 
@@ -248,7 +347,7 @@ export function computeEdlCameraState(
   const safeFps = Math.max(1, fps || 30);
   const safeTotal = Math.max(1, totalFrames);
   const clampedFrame = Math.max(0, Math.min(safeTotal, frame));
-  const profile = getDirectorProfile(clip?.genreProfile);
+  const profile = resolveEffectiveDirectorProfile(clip?.genreProfile, clip?.directorOverride);
 
   const pushScale = interpolate(
     clampedFrame,
@@ -428,4 +527,121 @@ export function sortEdlClipsByHook(clips: readonly EdlClipSpec[] | null | undefi
       return a.idx - b.idx;
     })
     .map((entry) => entry.clip);
+}
+
+/**
+ * Returns a CPU-safe CSS filter string for subtle video color grading (strictly
+ * contrast/saturate/brightness — never blur or heavy shaders).
+ */
+export function resolveColorGradeFilter(grade?: EdlColorGrade): string | undefined {
+  if (!grade) return undefined;
+  const parts: string[] = [];
+  if (typeof grade.contrast === 'number' && Number.isFinite(grade.contrast) && Math.abs(grade.contrast - 1) > 0.01) {
+    parts.push(`contrast(${Math.max(0.5, Math.min(1.8, grade.contrast)).toFixed(2)})`);
+  }
+  if (typeof grade.saturate === 'number' && Number.isFinite(grade.saturate) && Math.abs(grade.saturate - 1) > 0.01) {
+    parts.push(`saturate(${Math.max(0, Math.min(2.2, grade.saturate)).toFixed(2)})`);
+  }
+  if (typeof grade.brightness === 'number' && Number.isFinite(grade.brightness) && Math.abs(grade.brightness - 1) > 0.01) {
+    parts.push(`brightness(${Math.max(0.5, Math.min(1.6, grade.brightness)).toFixed(2)})`);
+  }
+  return parts.length > 0 ? parts.join(' ') : undefined;
+}
+
+export interface SegmentTransitionVisual {
+  opacity: number;
+  transform: string;
+  clipPath?: string;
+}
+
+export function resolveSegmentTransitionVisual(
+  transition: EdlSegmentTransition | undefined,
+  localFrame: number,
+  durationInFrames: number,
+  fps: number,
+  transitionDurationSec = 0.28,
+): SegmentTransitionVisual {
+  const kind = transition ?? 'cut';
+  if (kind === 'cut' || durationInFrames <= 2) {
+    return { opacity: 1, transform: 'none' };
+  }
+  const safeFps = Math.max(1, fps || 30);
+  const trFrames = Math.max(2, Math.min(Math.floor(durationInFrames * 0.45), Math.round(transitionDurationSec * safeFps)));
+  const p = interpolate(localFrame, [0, trFrames], [0, 1], {
+    extrapolateLeft: 'clamp',
+    extrapolateRight: 'clamp',
+  });
+  switch (kind) {
+    case 'fade':
+      return { opacity: p, transform: 'none' };
+    case 'wipe-left':
+      return {
+        opacity: 1,
+        transform: 'none',
+        clipPath: `inset(0 ${((1 - p) * 100).toFixed(1)}% 0 0)`,
+      };
+    case 'slide-up':
+      return {
+        opacity: 0.3 + 0.7 * p,
+        transform: `translateY(${((1 - p) * 6).toFixed(2)}%)`,
+      };
+    case 'zoom-punch':
+      return {
+        opacity: Math.min(1, p * 1.4),
+        transform: `scale(${(1.12 - 0.12 * p).toFixed(3)})`,
+      };
+    default:
+      return { opacity: 1, transform: 'none' };
+  }
+}
+
+export interface CutawayEnvelopeVisual {
+  opacity: number;
+  transform: string;
+  clipPath?: string;
+}
+
+export function resolveCutawayEnvelope(
+  transition: EdlCutawayTransition | undefined,
+  localFrame: number,
+  durationInFrames: number,
+): CutawayEnvelopeVisual {
+  const kind = transition ?? 'fade';
+  if (kind === 'cut' || durationInFrames <= 4) {
+    return { opacity: 1, transform: 'none' };
+  }
+  const inFrames = Math.max(2, Math.min(8, Math.floor(durationInFrames * 0.2)));
+  const outFrames = Math.max(2, Math.min(7, Math.floor(durationInFrames * 0.18)));
+  const enter = interpolate(localFrame, [0, inFrames], [0, 1], {
+    extrapolateLeft: 'clamp',
+    extrapolateRight: 'clamp',
+  });
+  const exit = interpolate(
+    localFrame,
+    [Math.max(inFrames + 0.01, durationInFrames - outFrames), Math.max(inFrames + 0.02, durationInFrames)],
+    [1, 0],
+    { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' },
+  );
+  const alpha = Math.min(enter, exit);
+  switch (kind) {
+    case 'wipe':
+      return {
+        opacity: exit,
+        transform: 'none',
+        clipPath: `inset(0 ${((1 - enter) * 100).toFixed(1)}% 0 0)`,
+      };
+    case 'slide':
+      return {
+        opacity: alpha,
+        transform: `translateY(${((1 - enter) * 5 - (1 - exit) * 3).toFixed(2)}%)`,
+      };
+    case 'zoom':
+      return {
+        opacity: alpha,
+        transform: `scale(${(0.92 + 0.08 * enter).toFixed(3)})`,
+      };
+    case 'fade':
+    default:
+      return { opacity: alpha, transform: 'none' };
+  }
 }

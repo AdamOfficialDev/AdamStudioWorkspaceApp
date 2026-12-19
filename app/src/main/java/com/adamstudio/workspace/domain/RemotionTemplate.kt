@@ -208,6 +208,7 @@ input[type='range'].studio-range::-moz-range-thumb {
     out["src/remotion/director.ts"] = TemplateResourceLoader.load("remotion/src/remotion/director.ts.tpl")
     out["src/remotion/edl.ts"] = TemplateResourceLoader.load("remotion/src/remotion/edl.ts.tpl")
     out["src/remotion/GenreOverlays.tsx"] = TemplateResourceLoader.load("remotion/src/remotion/GenreOverlays.tsx.tpl")
+    out["src/remotion/MotionCutaways.tsx"] = TemplateResourceLoader.load("remotion/src/remotion/MotionCutaways.tsx.tpl")
     out["src/remotion/ClipCompositor.tsx"] = TemplateResourceLoader.load("remotion/src/remotion/ClipCompositor.tsx.tpl")
     out["src/remotion/scenes/HookScene.tsx"] = TemplateResourceLoader.load("remotion/src/remotion/scenes/HookScene.tsx.tpl")
     out["src/remotion/scenes/ShowcaseScene.tsx"] = TemplateResourceLoader.load("remotion/src/remotion/scenes/ShowcaseScene.tsx.tpl")

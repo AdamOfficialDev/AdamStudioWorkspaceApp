@@ -22,12 +22,21 @@ import {
   buildCaptionPages,
   getActiveCaptionPage,
   getDirectorProfile,
+  resolveEffectiveDirectorProfile,
 } from './director';
 import { HookScene } from './scenes/HookScene';
 import { ShowcaseScene } from './scenes/ShowcaseScene';
 import { CtaScene } from './scenes/CtaScene';
 import { ClipCompositor } from './ClipCompositor';
 import { DEFAULT_EDL, getActiveEdlClip, type EdlClipSpec } from './edl';
+import type { CustomCutawayProps } from './MotionCutaways';
+
+/**
+ * Freehand custom cutaway registry — drop bespoke React/Remotion scenes in
+ * `src/remotion/cutaways/*.tsx` and register them here so `kind: 'custom'`
+ * cutaways in DEFAULT_EDL render seamlessly over continuous speaker audio.
+ */
+export const CUSTOM_CUTAWAYS: Record<string, React.ComponentType<CustomCutawayProps>> = {};
 
 const AMBIENT_PARTICLES = [
   { id: 'p1', x: 0.16, y: 0.22, size: 6, speed: 46, sec: false },
@@ -418,7 +427,10 @@ const EdlClipMainVideo: React.FC<MainVideoProps & { clip: EdlClipSpec }> = ({ cl
   const bgmSrc = (props.bgmPath ?? '').trim();
   const voPath = (props.voiceoverPath ?? VOICEOVER_AUDIO_PATH).trim();
   const hasVoiceover = voPath.length > 0;
-  const profile = getDirectorProfile(props.genreProfile ?? clip.genreProfile);
+  const profile = resolveEffectiveDirectorProfile(
+    props.genreProfile ?? clip.genreProfile,
+    clip.directorOverride,
+  );
   const rawBgmVol = props.muted ? 0 : Math.max(0, Math.min(1, props.bgmVolume ?? 0.42));
   const bgmVol = rawBgmVol * profile.bgmDuckFactor * 0.5;
   const voVol = props.muted ? 0 : Math.max(0, Math.min(1, props.voiceoverVolume ?? 0.96));
@@ -446,6 +458,7 @@ const EdlClipMainVideo: React.FC<MainVideoProps & { clip: EdlClipSpec }> = ({ cl
         captions={effectiveCaptions}
         showCaptions={props.showCaptions !== false}
         showHud={false}
+        customCutaways={CUSTOM_CUTAWAYS}
       />
       {bgmSrc && bgmVol > 0.001 ? (
         <Sequence from={0} durationInFrames={durationInFrames}>

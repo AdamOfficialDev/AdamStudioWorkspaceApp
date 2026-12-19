@@ -6,10 +6,12 @@ import com.adamstudio.workspace.data.remote.ALLOWED_WHISPER_MODELS
 import com.adamstudio.workspace.data.remote.ClipSegmentSpec
 import com.adamstudio.workspace.data.remote.DAYTONA_RAW_MEDIA_DIR_NAME
 import com.adamstudio.workspace.data.remote.DAYTONA_RAW_MEDIA_MAX_BYTES
+import com.adamstudio.workspace.data.remote.WHISPER_LOW_CONFIDENCE_THRESHOLD
 import com.adamstudio.workspace.data.remote.checkRemoteFileSize
 import com.adamstudio.workspace.data.remote.computeNonSilentSegments
 import com.adamstudio.workspace.data.remote.cutAndNormalizeClipInSandbox
 import com.adamstudio.workspace.data.remote.detectScenesInSandbox
+import com.adamstudio.workspace.data.remote.extractSpeechMp3Base64InSandbox
 import com.adamstudio.workspace.data.remote.hasRemotionProjectManifest
 import com.adamstudio.workspace.data.remote.inferMediaExtensionFromMime
 import com.adamstudio.workspace.data.remote.listVmMediaInSandbox
@@ -23,6 +25,7 @@ import com.adamstudio.workspace.data.remote.uploadBytesStreaming
 import com.adamstudio.workspace.data.remote.uploadFileStreaming
 import com.adamstudio.workspace.domain.RemotionAudioGenerator
 import com.adamstudio.workspace.domain.RemotionCaptionCue
+import com.adamstudio.workspace.harness.singleturn.SingleTurnAiService
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.domain.WorkspaceEngine
 import com.adamstudio.workspace.harness.automation.syncWorkspaceWriteThroughToVm
@@ -87,7 +90,7 @@ internal object SandboxVideoClipperTool : HarnessTool {
             "probe" -> "probe ${args.optString("remotePath").substringAfterLast('/')}"
             "detect_scenes" -> "scenes ${args.optString("remotePath").substringAfterLast('/')}"
             "track_faces" -> "faces ${args.optString("remotePath").substringAfterLast('/')}"
-            "transcribe" -> "transcribe (${args.optString("model", "base")})"
+            "transcribe" -> "transcribe (${args.optString("model", "small")})"
             "cut_clip" -> "cut ${args.optString("outputName", "clip_01.mp4")}"
             else -> act
         }
@@ -95,8 +98,8 @@ internal object SandboxVideoClipperTool : HarnessTool {
 
     override fun declaration(caps: HarnessCapabilities): JSONObject = toolDecl(
         "sandbox_video_clipper",
-        "Bridge video mentah (streaming multipart upload hingga 200 MB ke \$HOME/.adam-media di Daytona VM) & mesin clipper FFmpeg + faster-whisper + PySceneDetect + MediaPipe (probe metadata/silence, deteksi potongan adegan, face-track auto-reframe ter-smoothing, transkrip per-kata, potong & normalisasi CFR 30fps / -14 LUFS ke public/clips/<out>.mp4).",
-        """{"type":"OBJECT","properties":{"action":{"type":"STRING","enum":["list_attachments","upload_attachment","list_vm_media","probe","detect_scenes","track_faces","transcribe","cut_clip"],"description":"Aksi clipper yang dijalankan."},"attachmentId":{"type":"STRING","description":"Untuk upload_attachment: ID lampiran video dari pesan user (otomatis jika hanya ada 1 video)."},"remotePath":{"type":"STRING","description":"Untuk probe/detect_scenes/track_faces/transcribe/cut_clip: path absolut di ${'$'}HOME/.adam-media/... atau relatif .adam-media/... / public/clips/..."},"genreProfile":{"type":"STRING","enum":["education","meme","podcast","cinematic"],"description":"Opsional untuk probe/cut_clip: menentukan ambang silence default (meme=0.20s, podcast=0.35s, education=0.45s, cinematic=0.90s)."},"noiseDb":{"type":"NUMBER","description":"Untuk probe: ambang kebisingan silencedetect dB (default -32)."},"minSilenceSec":{"type":"NUMBER","description":"Untuk probe: durasi hening minimal detik (override genreProfile)."},"paddingSec":{"type":"NUMBER","description":"Padding lembut di sekitar potongan hening (default 0.08 detik)."},"threshold":{"type":"NUMBER","description":"Untuk detect_scenes: ambang ContentDetector PySceneDetect 5-90 (default 27)."},"minSceneLenSec":{"type":"NUMBER","description":"Untuk detect_scenes: durasi adegan minimal detik (default 0.6)."},"sampleFps":{"type":"NUMBER","description":"Untuk track_faces: laju sampling MediaPipe 1-10 fps (default 3.0)."},"minConfidence":{"type":"NUMBER","description":"Untuk track_faces: ambang kepercayaan wajah 0.15-0.95 (default 0.5)."},"emaAlpha":{"type":"NUMBER","description":"Untuk track_faces: faktor EMA smoothing 0.05-1.0 (default 0.24)."},"deadzoneX":{"type":"NUMBER","description":"Untuk track_faces: deadzone horizontal 0-0.25 agar kamera tidak goyang (default 0.045)."},"deadzoneY":{"type":"NUMBER","description":"Untuk track_faces: deadzone vertikal 0-0.25 (default 0.06)."},"sceneCutTimesSec":{"type":"ARRAY","items":{"type":"NUMBER"},"description":"Untuk track_faces: daftar detik potongan adegan (dari detect_scenes) agar perpindahan kamera snap tajam antar pembicara."},"model":{"type":"STRING","enum":["tiny","base","small"],"description":"Untuk transcribe: model faster-whisper CPU int8 (default 'base')."},"language":{"type":"STRING","description":"Opsional kode bahasa ISO (mis. 'id', 'en'). Kosongkan untuk deteksi otomatis."},"startSec":{"type":"NUMBER","description":"Awal rentang detik (detect_scenes/track_faces/transcribe/cut_clip)."},"endSec":{"type":"NUMBER","description":"Akhir rentang detik (detect_scenes/track_faces/transcribe/cut_clip)."},"writeCaptionsTs":{"type":"BOOLEAN","description":"Untuk transcribe: tulis hasil timestamp ke src/remotion/captions.ts (audioPath='')."},"shiftByStartSec":{"type":"BOOLEAN","description":"Untuk transcribe: geser timestamp mundur sebesar startSec agar mulai dari 0."},"targetCaptionsPath":{"type":"STRING","description":"Opsional path tujuan captions TS di bawah src/remotion/ (default 'src/remotion/captions.ts')."},"outputName":{"type":"STRING","description":"Untuk cut_clip: nama file output di public/clips/ (mis. 'clip_01.mp4')."},"segments":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"startSec":{"type":"NUMBER"},"endSec":{"type":"NUMBER"}},"required":["startSec","endSec"]},"description":"Untuk cut_clip: daftar segmen [startSec, endSec] yang digabung (jump-cut)."},"trimSilences":{"type":"BOOLEAN","description":"Untuk cut_clip dengan startSec/endSec: otomatis buang jeda hening sebelum memotong."},"fps":{"type":"INTEGER","description":"Target frame rate CFR output (default 30)."},"normalizeLoudness":{"type":"BOOLEAN","description":"Normalisasi audio ke targetLufs via loudnorm (default true)."},"targetLufs":{"type":"NUMBER","description":"Target loudness LUFS (default -14)."},"makeProxy":{"type":"BOOLEAN","description":"Buat proxy preview ringan 480px di public/clips/<out>_proxy.mp4 (default false)."},"maxWidth":{"type":"INTEGER","description":"Opsional batas lebar maksimum output video (320-3840)."}},"required":["action"]}""",
+        "Bridge video mentah (streaming multipart upload hingga 200 MB ke \$HOME/.adam-media di Daytona VM) & mesin clipper FFmpeg + faster-whisper (dengan audio preprocessing, beam search, & koreksi audio Gemini) + PySceneDetect + MediaPipe (probe metadata/silence, deteksi potongan adegan, face-track auto-reframe ter-smoothing, transkrip per-kata akurat, potong & normalisasi CFR 30fps / -14 LUFS ke public/clips/<out>.mp4).",
+        """{"type":"OBJECT","properties":{"action":{"type":"STRING","enum":["list_attachments","upload_attachment","list_vm_media","probe","detect_scenes","track_faces","transcribe","cut_clip"],"description":"Aksi clipper yang dijalankan."},"attachmentId":{"type":"STRING","description":"Untuk upload_attachment: ID lampiran video dari pesan user (otomatis jika hanya ada 1 video)."},"remotePath":{"type":"STRING","description":"Untuk probe/detect_scenes/track_faces/transcribe/cut_clip: path absolut di ${'$'}HOME/.adam-media/... atau relatif .adam-media/... / public/clips/..."},"genreProfile":{"type":"STRING","enum":["education","meme","podcast","cinematic"],"description":"Opsional untuk probe/cut_clip: menentukan ambang silence default (meme=0.20s, podcast=0.35s, education=0.45s, cinematic=0.90s)."},"noiseDb":{"type":"NUMBER","description":"Untuk probe: ambang kebisingan silencedetect dB (default -32)."},"minSilenceSec":{"type":"NUMBER","description":"Untuk probe: durasi hening minimal detik (override genreProfile)."},"paddingSec":{"type":"NUMBER","description":"Padding lembut di sekitar potongan hening (default 0.08 detik)."},"threshold":{"type":"NUMBER","description":"Untuk detect_scenes: ambang ContentDetector PySceneDetect 5-90 (default 27)."},"minSceneLenSec":{"type":"NUMBER","description":"Untuk detect_scenes: durasi adegan minimal detik (default 0.6)."},"sampleFps":{"type":"NUMBER","description":"Untuk track_faces: laju sampling MediaPipe 1-10 fps (default 3.0)."},"minConfidence":{"type":"NUMBER","description":"Untuk track_faces: ambang kepercayaan wajah 0.15-0.95 (default 0.5)."},"emaAlpha":{"type":"NUMBER","description":"Untuk track_faces: faktor EMA smoothing 0.05-1.0 (default 0.24)."},"deadzoneX":{"type":"NUMBER","description":"Untuk track_faces: deadzone horizontal 0-0.25 agar kamera tidak goyang (default 0.045)."},"deadzoneY":{"type":"NUMBER","description":"Untuk track_faces: deadzone vertikal 0-0.25 (default 0.06)."},"sceneCutTimesSec":{"type":"ARRAY","items":{"type":"NUMBER"},"description":"Untuk track_faces: daftar detik potongan adegan (dari detect_scenes) agar perpindahan kamera snap tajam antar pembicara."},"model":{"type":"STRING","enum":["tiny","base","small","medium","large-v3-turbo"],"description":"Untuk transcribe: model faster-whisper CPU int8 (default 'small'; gunakan 'medium' atau 'large-v3-turbo' untuk akurasi maksimal podcast Indonesia/bising)."},"language":{"type":"STRING","description":"Opsional kode bahasa ISO (mis. 'id', 'en'). Isi 'id' bila jelas bahasa Indonesia; kosongkan untuk deteksi otomatis."},"initialPrompt":{"type":"STRING","description":"Opsional konteks/petunjuk kosakata untuk transcribe (nama host/tamu, topik podcast, istilah khusus/brand, atau ejaan bahasa gaul) agar ejaan jauh lebih akurat."},"proofreadWithAi":{"type":"BOOLEAN","description":"Untuk transcribe: otomatis dengarkan audio MP3 asli via Gemini untuk mengoreksi salah dengar, bahasa gaul, nama, dan tanda baca sambil mempertahankan timestamp presisi Whisper (default true)."},"startSec":{"type":"NUMBER","description":"Awal rentang detik (detect_scenes/track_faces/transcribe/cut_clip)."},"endSec":{"type":"NUMBER","description":"Akhir rentang detik (detect_scenes/track_faces/transcribe/cut_clip)."},"writeCaptionsTs":{"type":"BOOLEAN","description":"Untuk transcribe: tulis hasil timestamp ke src/remotion/captions.ts (audioPath='')."},"shiftByStartSec":{"type":"BOOLEAN","description":"Untuk transcribe: geser timestamp mundur sebesar startSec agar mulai dari 0."},"targetCaptionsPath":{"type":"STRING","description":"Opsional path tujuan captions TS di bawah src/remotion/ (default 'src/remotion/captions.ts')."},"outputName":{"type":"STRING","description":"Untuk cut_clip: nama file output di public/clips/ (mis. 'clip_01.mp4')."},"segments":{"type":"ARRAY","items":{"type":"OBJECT","properties":{"startSec":{"type":"NUMBER"},"endSec":{"type":"NUMBER"}},"required":["startSec","endSec"]},"description":"Untuk cut_clip: daftar segmen [startSec, endSec] yang digabung (jump-cut)."},"trimSilences":{"type":"BOOLEAN","description":"Untuk cut_clip dengan startSec/endSec: otomatis buang jeda hening sebelum memotong."},"fps":{"type":"INTEGER","description":"Target frame rate CFR output (default 30)."},"normalizeLoudness":{"type":"BOOLEAN","description":"Normalisasi audio ke targetLufs via loudnorm (default true)."},"targetLufs":{"type":"NUMBER","description":"Target loudness LUFS (default -14)."},"makeProxy":{"type":"BOOLEAN","description":"Buat proxy preview ringan 480px di public/clips/<out>_proxy.mp4 (default false)."},"maxWidth":{"type":"INTEGER","description":"Opsional batas lebar maksimum output video (320-3840)."}},"required":["action"]}""",
     )
 
     override suspend fun execute(
@@ -410,11 +413,13 @@ internal object SandboxVideoClipperTool : HarnessTool {
     private suspend fun handleTranscribe(args: JSONObject, ctx: HarnessToolContext): AgentToolResult {
         val remotePath = args.optString("remotePath", "").trim()
         if (remotePath.isBlank()) return err("Parameter 'remotePath' wajib diisi.")
-        val model = args.optString("model", "base").trim().lowercase(Locale.US).ifBlank { "base" }
+        val model = args.optString("model", "small").trim().lowercase(Locale.US).ifBlank { "small" }
         if (model !in ALLOWED_WHISPER_MODELS) {
-            return err("Model Whisper '$model' tidak didukung. Pilih: tiny, base, atau small.")
+            return err("Model Whisper '$model' tidak didukung. Pilih: tiny, base, small, medium, atau large-v3-turbo.")
         }
         val language = args.optString("language", "").trim().takeIf { it.isNotBlank() }
+        val initialPrompt = args.optString("initialPrompt", "").trim().takeIf { it.isNotBlank() }
+        val proofreadWithAi = args.optBoolean("proofreadWithAi", true)
         val startSec = if (args.has("startSec") && !args.isNull("startSec")) args.optDouble("startSec") else null
         val endSec = if (args.has("endSec") && !args.isNull("endSec")) args.optDouble("endSec") else null
         val writeCaptionsTs = args.optBoolean("writeCaptionsTs", false)
@@ -431,7 +436,7 @@ internal object SandboxVideoClipperTool : HarnessTool {
         }
 
         val (ws, sandboxId) = ensureSandbox(ctx).getOrElse { return err("Gagal menyiapkan Daytona VM: ${it.message}") }
-        ctx.onStatus("Mentranskripsi audio dengan faster-whisper ($model)…")
+        ctx.onStatus("Mentranskripsi audio dengan faster-whisper ($model) + pembersihan vokal…")
         val res = ctx.runtime.daytonaClient.transcribeVideoWithWhisperInSandbox(
             sandboxId = sandboxId,
             remotePath = remotePath,
@@ -439,17 +444,77 @@ internal object SandboxVideoClipperTool : HarnessTool {
             language = language,
             startSec = startSec,
             endSec = endSec,
+            initialPrompt = initialPrompt,
             apiKey = ctx.settings.daytonaApiKey,
             apiUrl = ctx.settings.daytonaApiUrl,
         ).getOrElse {
             return err("Transkripsi Whisper gagal (jangan mengarang timestamp palsu): ${it.message}")
         }
 
+        var finalWords = res.words
+        var finalText = res.text
+        var aiProofreadApplied = false
+        var aiProofreadCorrections = 0
+        var aiProofreadNote: String? = null
+        val windowDurSec = if (endSec != null && startSec != null && endSec > startSec) {
+            endSec - startSec
+        } else {
+            res.durationSec
+        }
+        if (proofreadWithAi && finalWords.isNotEmpty() && ctx.settings.apiKey.isNotBlank()) {
+            if (windowDurSec <= 360.0) {
+                ctx.onStatus("Mengoreksi ejaan & bahasa gaul caption langsung dari audio asli…")
+                val mp3Res = ctx.runtime.daytonaClient.extractSpeechMp3Base64InSandbox(
+                    sandboxId = sandboxId,
+                    remotePath = remotePath,
+                    startSec = startSec,
+                    endSec = endSec,
+                    apiKey = ctx.settings.daytonaApiKey,
+                    apiUrl = ctx.settings.daytonaApiUrl,
+                )
+                mp3Res.fold(
+                    onSuccess = { mp3B64 ->
+                        val proofRes = SingleTurnAiService.proofreadWhisperCaptionsWithAudio(
+                            runtime = ctx.runtime,
+                            mp3Base64 = mp3B64,
+                            words = finalWords,
+                            languageHint = language ?: res.language,
+                            contextPrompt = initialPrompt,
+                            rawApiKeys = ctx.settings.apiKey,
+                            model = ctx.preferredModel,
+                            geminiBaseUrl = ctx.settings.geminiBaseUrl,
+                        )
+                        proofRes.fold(
+                            onSuccess = { pr ->
+                                finalWords = pr.words
+                                if (pr.correctionsApplied > 0) {
+                                    finalText = finalWords.joinToString(" ") { it.text }.trim()
+                                }
+                                aiProofreadApplied = true
+                                aiProofreadCorrections = pr.correctionsApplied
+                                aiProofreadNote = pr.note
+                            },
+                            onFailure = { err ->
+                                aiProofreadNote = "Koreksi audio Gemini dilewati: ${err.message}"
+                            },
+                        )
+                    },
+                    onFailure = { err ->
+                        aiProofreadNote = "Ekstraksi MP3 untuk koreksi Gemini dilewati: ${err.message}"
+                    },
+                )
+            } else {
+                aiProofreadNote = "Durasi audio (${windowDurSec.roundToLong()}s) melebihi 360s; gunakan rentang startSec/endSec per klip agar koreksi audio AI tetap presisi."
+            }
+        } else if (proofreadWithAi && ctx.settings.apiKey.isBlank()) {
+            aiProofreadNote = "Koreksi audio Gemini dilewati karena API Key Gemini kosong."
+        }
+
         val shift = if (shiftByStartSec && startSec != null && startSec.isFinite() && startSec > 0.0) startSec else 0.0
         var writtenCaptionsPath: String? = null
         var syncWarn: String? = null
         if (writeCaptionsTs) {
-            val cues = res.words.map { w ->
+            val cues = finalWords.map { w ->
                 val sMs = max(0L, ((w.startSec - shift) * 1000.0).roundToLong())
                 val eMs = max(sMs + 20L, ((w.endSec - shift) * 1000.0).roundToLong())
                 RemotionCaptionCue(text = w.text, startMs = sMs, endMs = eMs)
@@ -478,25 +543,54 @@ internal object SandboxVideoClipperTool : HarnessTool {
             syncWarn = warn
         }
 
-        val shownWords = res.words.take(MAX_RETURNED_WHISPER_WORDS)
+        val shownWords = finalWords.take(MAX_RETURNED_WHISPER_WORDS)
         val wordsArr = JSONArray().apply {
             for (w in shownWords) {
                 val s = max(0.0, w.startSec - shift)
                 val e = max(s + 0.02, w.endSec - shift)
-                put(JSONObject().put("text", w.text).put("startSec", (s * 1000.0).roundToLong() / 1000.0).put("endSec", (e * 1000.0).roundToLong() / 1000.0))
+                put(
+                    JSONObject()
+                        .put("text", w.text)
+                        .put("startSec", (s * 1000.0).roundToLong() / 1000.0)
+                        .put("endSec", (e * 1000.0).roundToLong() / 1000.0)
+                        .put("confidence", (w.confidence * 1000.0).roundToLong() / 1000.0),
+                )
             }
         }
+        val lowConfArr = JSONArray().apply {
+            for (w in finalWords.filter { it.confidence < WHISPER_LOW_CONFIDENCE_THRESHOLD }.take(60)) {
+                val s = max(0.0, w.startSec - shift)
+                put(
+                    JSONObject()
+                        .put("text", w.text)
+                        .put("startSec", (s * 1000.0).roundToLong() / 1000.0)
+                        .put("confidence", (w.confidence * 1000.0).roundToLong() / 1000.0),
+                )
+            }
+        }
+        val aiSummaryTag = if (aiProofreadApplied) " • koreksi AI: $aiProofreadCorrections kata" else ""
         val out = JSONObject()
             .put("ok", true)
             .put("action", "transcribe")
             .put("model", res.model)
             .put("language", res.language)
+            .put("languageProbability", res.languageProbability)
             .put("durationSec", res.durationSec)
-            .put("text", res.text)
-            .put("captionsCount", res.words.size)
-            .put("truncatedWords", res.words.size > shownWords.size)
+            .put("text", finalText)
+            .put("captionsCount", finalWords.size)
+            .put("avgConfidence", res.avgConfidence)
+            .put("lowConfidenceCount", finalWords.count { it.confidence < WHISPER_LOW_CONFIDENCE_THRESHOLD })
+            .put("lowConfidenceWords", lowConfArr)
+            .put("audioPreprocessed", res.audioPreprocessed)
+            .put("usedVadFallback", res.usedVadFallback)
+            .put("aiProofreadApplied", aiProofreadApplied)
+            .put("aiProofreadCorrections", aiProofreadCorrections)
+            .put("truncatedWords", finalWords.size > shownWords.size)
             .put("words", wordsArr)
-            .put("summary", "Transkrip ${res.language.ifBlank { "auto" }}: ${res.words.size} kata (${res.model})")
+            .put("summary", "Transkrip ${res.language.ifBlank { "auto" }}: ${finalWords.size} kata (${res.model}, conf ${(res.avgConfidence * 100).roundToLong()}%$aiSummaryTag)")
+        if (!aiProofreadNote.isNullOrBlank()) {
+            out.put("aiProofreadNote", aiProofreadNote)
+        }
         if (writtenCaptionsPath != null) {
             out.put("captionsPath", writtenCaptionsPath)
         }

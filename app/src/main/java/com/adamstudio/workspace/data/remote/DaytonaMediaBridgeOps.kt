@@ -34,7 +34,10 @@ private val ALLOWED_MEDIA_EXTENSIONS: Set<String> = setOf(
     "mp3", "wav", "m4a", "ogg", "aac",
 )
 
-val ALLOWED_WHISPER_MODELS: Set<String> = setOf("tiny", "base", "small")
+val ALLOWED_WHISPER_MODELS: Set<String> = setOf("tiny", "base", "small", "medium", "large-v3-turbo")
+
+const val WHISPER_LOW_CONFIDENCE_THRESHOLD: Double = 0.65
+const val SPEECH_CLIP_MP3_MAX_BYTES: Long = 6_000_000L
 
 private const val PROBE_START_MARKER = "__ADAM_PROBE_START__"
 private const val PROBE_END_MARKER = "__ADAM_PROBE_END__"
@@ -44,6 +47,8 @@ private const val CLIP_START_MARKER = "__ADAM_CLIP_START__"
 private const val CLIP_END_MARKER = "__ADAM_CLIP_END__"
 private const val MEDIA_LIST_START_MARKER = "__ADAM_MEDIA_LIST_START__"
 private const val MEDIA_LIST_END_MARKER = "__ADAM_MEDIA_LIST_END__"
+private const val AUDIO_B64_START_MARKER = "__ADAM_AUDIO_B64_START__"
+private const val AUDIO_B64_END_MARKER = "__ADAM_AUDIO_B64_END__"
 
 data class DaytonaMediaUploadResult(
     val remotePath: String,
@@ -78,6 +83,7 @@ data class WhisperWord(
     val text: String,
     val startSec: Double,
     val endSec: Double,
+    val confidence: Double = 1.0,
 )
 
 data class DaytonaWhisperResult(
@@ -87,6 +93,11 @@ data class DaytonaWhisperResult(
     val text: String,
     val words: List<WhisperWord>,
     val captionsCount: Int,
+    val languageProbability: Double = 1.0,
+    val avgConfidence: Double = 1.0,
+    val lowConfidenceCount: Int = 0,
+    val usedVadFallback: Boolean = false,
+    val audioPreprocessed: Boolean = false,
 )
 
 data class ClipSegmentSpec(
@@ -488,16 +499,21 @@ PYEOF
 
 fun buildWhisperTranscribeScript(
     remotePathB64: String,
-    modelName: String = "base",
+    modelName: String = "small",
     language: String? = null,
     startSec: Double? = null,
     endSec: Double? = null,
+    initialPrompt: String? = null,
 ): String {
     val cleanB64 = remotePathB64.filter { it.isLetterOrDigit() || it == '+' || it == '/' || it == '=' }
-    val safeModel = modelName.trim().lowercase(Locale.US).takeIf { it in ALLOWED_WHISPER_MODELS } ?: "base"
+    val safeModel = modelName.trim().lowercase(Locale.US).takeIf { it in ALLOWED_WHISPER_MODELS } ?: "small"
     val safeLang = language.orEmpty().trim().lowercase(Locale.US).filter { it in 'a'..'z' }.take(8)
     val startStr = startSec?.takeIf { it.isFinite() && it >= 0.0 }?.let { fmtDouble(it, 3) }.orEmpty()
     val endStr = endSec?.takeIf { it.isFinite() && it > 0.0 }?.let { fmtDouble(it, 3) }.orEmpty()
+    val promptB64 = initialPrompt.orEmpty().trim().take(600)
+        .takeIf { it.isNotEmpty() }
+        ?.let { Base64.getEncoder().encodeToString(it.toByteArray(StandardCharsets.UTF_8)) }
+        .orEmpty()
     return """
 set -e
 ${buildEnsureFfmpegSnippet(requirePython = true)}
@@ -545,15 +561,21 @@ export ADAM_WHISPER_MODEL='$safeModel'
 export ADAM_WHISPER_LANG='$safeLang'
 export ADAM_START_SEC='$startStr'
 export ADAM_END_SEC='$endStr'
+export ADAM_INITIAL_PROMPT_B64='$promptB64'
 "${'$'}PY_BIN" - <<'PYEOF'
 import base64, json, os, subprocess, sys, tempfile
 from faster_whisper import WhisperModel
 
 path = base64.b64decode(os.environ['ADAM_PATH_B64']).decode('utf-8')
-model_name = os.environ['ADAM_WHISPER_MODEL'] or 'base'
+model_name = os.environ['ADAM_WHISPER_MODEL'] or 'small'
 lang = os.environ['ADAM_WHISPER_LANG'] or None
 start_raw = os.environ['ADAM_START_SEC'].strip()
 end_raw = os.environ['ADAM_END_SEC'].strip()
+prompt_b64 = os.environ.get('ADAM_INITIAL_PROMPT_B64', '').strip()
+prompt_text = base64.b64decode(prompt_b64).decode('utf-8').strip() if prompt_b64 else None
+if not prompt_text and lang == 'id':
+    prompt_text = 'Transkrip percakapan bahasa Indonesia yang akurat, lengkap dengan tanda baca dan istilah Inggris bila diucapkan.'
+
 offset = float(start_raw) if start_raw else 0.0
 end_val = float(end_raw) if end_raw else None
 
@@ -567,52 +589,109 @@ if end_val is not None and end_val <= offset:
 
 fd, wav_path = tempfile.mkstemp(prefix='adam_whisper_', suffix='.wav')
 os.close(fd)
+audio_preprocessed = False
 try:
-    cmd = ['ffmpeg', '-y', '-v', 'error', '-i', path]
+    base_cmd = ['ffmpeg', '-y', '-v', 'error', '-i', path]
     if offset > 0.0:
-        cmd += ['-ss', f'{offset:.3f}']
+        base_cmd += ['-ss', f'{offset:.3f}']
     if end_val is not None:
-        cmd += ['-to', f'{end_val:.3f}']
-    cmd += ['-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', wav_path]
-    ext = subprocess.run(cmd, capture_output=True, text=True)
-    if ext.returncode != 0 or not os.path.isfile(wav_path) or os.path.getsize(wav_path) < 100:
-        print(f'ERROR: Gagal mengekstrak audio 16kHz WAV: {ext.stderr.strip()}')
-        sys.exit(1)
+        base_cmd += ['-to', f'{end_val:.3f}']
+    filtered_cmd = base_cmd + [
+        '-vn', '-af', 'highpass=f=80,lowpass=f=7600,dynaudnorm=f=150:g=15',
+        '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', wav_path,
+    ]
+    ext = subprocess.run(filtered_cmd, capture_output=True, text=True)
+    if ext.returncode == 0 and os.path.isfile(wav_path) and os.path.getsize(wav_path) >= 100:
+        audio_preprocessed = True
+    else:
+        raw_cmd = base_cmd + ['-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', wav_path]
+        ext = subprocess.run(raw_cmd, capture_output=True, text=True)
+        if ext.returncode != 0 or not os.path.isfile(wav_path) or os.path.getsize(wav_path) < 100:
+            print(f'ERROR: Gagal mengekstrak audio 16kHz WAV: {ext.stderr.strip()}')
+            sys.exit(1)
 
     model = WhisperModel(model_name, device='cpu', compute_type='int8')
-    segments_iter, info = model.transcribe(
-        wav_path,
-        language=lang,
-        word_timestamps=True,
-        vad_filter=True,
-    )
-    words = []
-    full_parts = []
-    for seg in segments_iter:
-        seg_text = (seg.text or '').strip()
-        if seg_text:
-            full_parts.append(seg_text)
-        seg_words = getattr(seg, 'words', None)
-        if seg_words:
-            for w in seg_words:
-                wt = (getattr(w, 'word', '') or '').strip()
-                if not wt:
-                    continue
-                ws = max(0.0, float(w.start) + offset)
-                we = max(ws + 0.02, float(w.end) + offset)
-                words.append({'text': wt, 'startSec': round(ws, 3), 'endSec': round(we, 3)})
-        elif seg_text:
-            ws = max(0.0, float(seg.start) + offset)
-            we = max(ws + 0.05, float(seg.end) + offset)
-            words.append({'text': seg_text, 'startSec': round(ws, 3), 'endSec': round(we, 3)})
 
+    def run_pass(use_vad):
+        kwargs = {
+            'language': lang,
+            'word_timestamps': True,
+            'beam_size': 5,
+            'best_of': 5,
+            'temperature': [0.0, 0.2, 0.4],
+            'condition_on_previous_text': False,
+            'vad_filter': use_vad,
+        }
+        if use_vad:
+            kwargs['vad_parameters'] = {
+                'min_silence_duration_ms': 400,
+                'speech_pad_ms': 250,
+            }
+        if prompt_text:
+            kwargs['initial_prompt'] = prompt_text
+        try:
+            segs_it, info_obj = model.transcribe(wav_path, hallucination_silence_threshold=1.5, **kwargs)
+        except TypeError:
+            segs_it, info_obj = model.transcribe(wav_path, **kwargs)
+        collected_words = []
+        collected_parts = []
+        for seg in segs_it:
+            seg_text = (seg.text or '').strip()
+            if not seg_text:
+                continue
+            no_speech = float(getattr(seg, 'no_speech_prob', 0.0) or 0.0)
+            avg_lp = float(getattr(seg, 'avg_logprob', 0.0) or 0.0)
+            if no_speech > 0.90 and avg_lp < -1.0:
+                continue
+            collected_parts.append(seg_text)
+            seg_words = getattr(seg, 'words', None)
+            if seg_words:
+                for w in seg_words:
+                    wt = (getattr(w, 'word', '') or '').strip()
+                    if not wt:
+                        continue
+                    ws = max(0.0, float(w.start) + offset)
+                    we = max(ws + 0.02, float(w.end) + offset)
+                    prob_raw = getattr(w, 'probability', None)
+                    prob = float(prob_raw) if prob_raw is not None else 1.0
+                    prob = max(0.0, min(1.0, prob))
+                    collected_words.append({
+                        'text': wt,
+                        'startSec': round(ws, 3),
+                        'endSec': round(we, 3),
+                        'confidence': round(prob, 3),
+                    })
+            else:
+                ws = max(0.0, float(seg.start) + offset)
+                we = max(ws + 0.05, float(seg.end) + offset)
+                collected_words.append({
+                    'text': seg_text,
+                    'startSec': round(ws, 3),
+                    'endSec': round(we, 3),
+                    'confidence': 0.7,
+                })
+        return collected_words, collected_parts, info_obj
+
+    words, full_parts, info = run_pass(True)
+    used_vad_fallback = False
+    if not words:
+        words, full_parts, info = run_pass(False)
+        used_vad_fallback = True
+
+    avg_conf = round(sum(w['confidence'] for w in words) / len(words), 3) if words else 0.0
+    low_conf = sum(1 for w in words if w['confidence'] < 0.65)
     out = {
         'model': model_name,
         'language': str(getattr(info, 'language', '') or (lang or '')),
+        'languageProbability': round(float(getattr(info, 'language_probability', 1.0) or 1.0), 3),
         'durationSec': round(float(getattr(info, 'duration', 0.0) or 0.0), 3),
         'text': ' '.join(full_parts).strip(),
         'words': words,
         'captionsCount': len(words),
+        'avgConfidence': avg_conf,
+        'lowConfidenceCount': low_conf,
+        'usedVadFallback': used_vad_fallback,
+        'audioPreprocessed': audio_preprocessed,
     }
     print('$WHISPER_START_MARKER')
     print(json.dumps(out, ensure_ascii=False))
@@ -621,6 +700,75 @@ finally:
     if os.path.exists(wav_path):
         try:
             os.remove(wav_path)
+        except Exception:
+            pass
+PYEOF
+""".trimIndent()
+}
+
+fun buildExtractSpeechMp3B64Script(
+    remotePathB64: String,
+    startSec: Double? = null,
+    endSec: Double? = null,
+    maxBytes: Long = SPEECH_CLIP_MP3_MAX_BYTES,
+): String {
+    val cleanB64 = remotePathB64.filter { it.isLetterOrDigit() || it == '+' || it == '/' || it == '=' }
+    val startStr = startSec?.takeIf { it.isFinite() && it >= 0.0 }?.let { fmtDouble(it, 3) }.orEmpty()
+    val endStr = endSec?.takeIf { it.isFinite() && it > 0.0 }?.let { fmtDouble(it, 3) }.orEmpty()
+    val clampedMax = maxBytes.coerceIn(100_000L, 10_000_000L)
+    return """
+set -e
+${buildEnsureFfmpegSnippet(requirePython = true)}
+export ADAM_PATH_B64='$cleanB64'
+export ADAM_START_SEC='$startStr'
+export ADAM_END_SEC='$endStr'
+export ADAM_MAX_MP3_BYTES='$clampedMax'
+python3 - <<'PYEOF'
+import base64, os, subprocess, sys, tempfile
+
+path = base64.b64decode(os.environ['ADAM_PATH_B64']).decode('utf-8')
+start_raw = os.environ['ADAM_START_SEC'].strip()
+end_raw = os.environ['ADAM_END_SEC'].strip()
+max_bytes = int(os.environ['ADAM_MAX_MP3_BYTES'])
+offset = float(start_raw) if start_raw else 0.0
+end_val = float(end_raw) if end_raw else None
+
+if not os.path.isfile(path):
+    print(f'ERROR: File video tidak ditemukan: {path}')
+    sys.exit(1)
+
+fd, mp3_path = tempfile.mkstemp(prefix='adam_proof_', suffix='.mp3')
+os.close(fd)
+try:
+    cmd = ['ffmpeg', '-y', '-v', 'error', '-i', path]
+    if offset > 0.0:
+        cmd += ['-ss', f'{offset:.3f}']
+    if end_val is not None:
+        cmd += ['-to', f'{end_val:.3f}']
+    cmd += [
+        '-vn', '-af', 'highpass=f=80,lowpass=f=7600,dynaudnorm=f=150:g=15',
+        '-ac', '1', '-ar', '16000', '-b:a', '48k', '-f', 'mp3', mp3_path,
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    if res.returncode != 0 or not os.path.isfile(mp3_path):
+        print(f'ERROR: Gagal mengekstrak MP3 audio: {res.stderr.strip()}')
+        sys.exit(1)
+    size = os.path.getsize(mp3_path)
+    if size < 100:
+        print('ERROR: File audio MP3 kosong.')
+        sys.exit(1)
+    if size > max_bytes:
+        print(f'ERROR: Audio MP3 terlalu besar ({size} bytes > {max_bytes}).')
+        sys.exit(1)
+    with open(mp3_path, 'rb') as f:
+        b64 = base64.b64encode(f.read()).decode('ascii')
+    print('$AUDIO_B64_START_MARKER')
+    print(b64)
+    print('$AUDIO_B64_END_MARKER')
+finally:
+    if os.path.exists(mp3_path):
+        try:
+            os.remove(mp3_path)
         except Exception:
             pass
 PYEOF
@@ -899,24 +1047,54 @@ fun parseWhisperOutput(raw: String): Result<DaytonaWhisperResult> {
                 val item = wordsArr.optJSONObject(i) ?: continue
                 val text = item.optString("text").trim()
                 if (text.isEmpty()) continue
+                val conf = item.optDouble("confidence", 1.0)
+                    .takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: 1.0
                 add(
                     WhisperWord(
                         text = text,
                         startSec = item.optDouble("startSec", 0.0),
                         endSec = item.optDouble("endSec", 0.0),
+                        confidence = conf,
                     ),
                 )
             }
         }
+        val computedAvg = if (words.isNotEmpty()) {
+            ((words.sumOf { it.confidence } / words.size) * 1000.0).roundToLong() / 1000.0
+        } else {
+            1.0
+        }
+        val computedLow = words.count { it.confidence < WHISPER_LOW_CONFIDENCE_THRESHOLD }
         DaytonaWhisperResult(
-            model = obj.optString("model", "base"),
+            model = obj.optString("model", "small"),
             language = obj.optString("language", ""),
             durationSec = obj.optDouble("durationSec", 0.0),
             text = obj.optString("text", ""),
             words = words,
             captionsCount = obj.optInt("captionsCount", words.size),
+            languageProbability = obj.optDouble("languageProbability", 1.0)
+                .takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: 1.0,
+            avgConfidence = obj.optDouble("avgConfidence", computedAvg)
+                .takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: computedAvg,
+            lowConfidenceCount = obj.optInt("lowConfidenceCount", computedLow).coerceAtLeast(0),
+            usedVadFallback = obj.optBoolean("usedVadFallback", false),
+            audioPreprocessed = obj.optBoolean("audioPreprocessed", false),
         )
     }
+}
+
+fun parseSpeechMp3Base64Output(raw: String): Result<String> {
+    val startIdx = raw.indexOf(AUDIO_B64_START_MARKER)
+    val endIdx = raw.indexOf(AUDIO_B64_END_MARKER)
+    if (startIdx < 0 || endIdx <= startIdx) {
+        return Result.failure(IllegalStateException("Marker audio MP3 tidak ditemukan di output VM."))
+    }
+    val b64 = raw.substring(startIdx + AUDIO_B64_START_MARKER.length, endIdx)
+        .filter { !it.isWhitespace() }
+    if (b64.length < 32) {
+        return Result.failure(IllegalStateException("Output audio MP3 kosong atau terlalu pendek."))
+    }
+    return Result.success(b64)
 }
 
 fun parseClipCutOutput(raw: String): Result<DaytonaClipCutResult> {
@@ -1287,10 +1465,11 @@ suspend fun DaytonaClient.probeVideoInSandbox(
 suspend fun DaytonaClient.transcribeVideoWithWhisperInSandbox(
     sandboxId: String,
     remotePath: String,
-    modelName: String = "base",
+    modelName: String = "small",
     language: String? = null,
     startSec: Double? = null,
     endSec: Double? = null,
+    initialPrompt: String? = null,
     apiKey: String,
     apiUrl: String? = null,
     toolboxBaseUrl: String? = null,
@@ -1306,18 +1485,52 @@ suspend fun DaytonaClient.transcribeVideoWithWhisperInSandbox(
         language = language,
         startSec = startSec,
         endSec = endSec,
+        initialPrompt = initialPrompt,
     )
     return suspendRunCatching {
         val exec = execCommandResilient(
             sandboxId = sandboxId,
             toolboxBaseUrl = toolboxBaseUrl,
             command = script,
-            timeoutSec = 480,
+            timeoutSec = 600,
             apiKey = apiKey,
             apiUrl = apiUrl,
             onProgressOutput = onProgressOutput,
         )
         parseWhisperOutput(exec.output).getOrThrow()
+    }
+}
+
+suspend fun DaytonaClient.extractSpeechMp3Base64InSandbox(
+    sandboxId: String,
+    remotePath: String,
+    startSec: Double? = null,
+    endSec: Double? = null,
+    maxBytes: Long = SPEECH_CLIP_MP3_MAX_BYTES,
+    apiKey: String,
+    apiUrl: String? = null,
+    toolboxBaseUrl: String? = null,
+): Result<String> {
+    val home = resolveSandboxHomeDir(sandboxId, toolboxBaseUrl, apiKey, apiUrl)
+        .getOrElse { return Result.failure(it) }
+    val validated = validateRemoteMediaPath(remotePath, home)
+        .getOrElse { return Result.failure(it) }
+    val script = buildExtractSpeechMp3B64Script(
+        remotePathB64 = Base64.getEncoder().encodeToString(validated.toByteArray(StandardCharsets.UTF_8)),
+        startSec = startSec,
+        endSec = endSec,
+        maxBytes = maxBytes,
+    )
+    return suspendRunCatching {
+        val exec = execCommandResilient(
+            sandboxId = sandboxId,
+            toolboxBaseUrl = toolboxBaseUrl,
+            command = script,
+            timeoutSec = 180,
+            apiKey = apiKey,
+            apiUrl = apiUrl,
+        )
+        parseSpeechMp3Base64Output(exec.output).getOrThrow()
     }
 }
 

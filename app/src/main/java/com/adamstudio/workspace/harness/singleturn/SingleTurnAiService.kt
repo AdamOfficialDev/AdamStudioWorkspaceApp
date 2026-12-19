@@ -7,6 +7,7 @@ import com.adamstudio.workspace.data.model.AppSettings
 import com.adamstudio.workspace.data.model.Attachment
 import com.adamstudio.workspace.data.model.ChatMessage
 import com.adamstudio.workspace.data.model.ModelCatalog
+import com.adamstudio.workspace.data.remote.WhisperWord
 import com.adamstudio.workspace.data.remote.executeCancellable
 import com.adamstudio.workspace.data.remote.suspendRunCatching
 import com.adamstudio.workspace.domain.ContextManagerEngine
@@ -22,6 +23,12 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
+
+internal data class CaptionProofreadResult(
+    val words: List<WhisperWord>,
+    val correctionsApplied: Int,
+    val note: String,
+)
 
 internal object SingleTurnAiService {
 
@@ -243,6 +250,180 @@ Kembalikan hanya pesan commit-nya tanpa markdown fence.
             }
         }
         Result.failure(IllegalStateException("Transkripsi AI Audio gagal. Pastikan API Key valid."))
+    }
+
+    /**
+     * Strictly applies indexed JSON caption corrections (`[{"i":0,"t":"..."}]`) onto Whisper
+     * word cues while preserving original word-level timestamps and guarding against mass deletion.
+     */
+    fun applyCaptionProofreadPatches(
+        words: List<WhisperWord>,
+        rawJsonResponse: String,
+    ): Pair<List<WhisperWord>, Int> {
+        if (words.isEmpty() || rawJsonResponse.isBlank()) return words to 0
+        val cleaned = rawJsonResponse
+            .trim()
+            .removePrefix("```json")
+            .removePrefix("```")
+            .removeSuffix("```")
+            .trim()
+        val arrStart = cleaned.indexOf('[')
+        val arrEnd = cleaned.lastIndexOf(']')
+        if (arrStart < 0 || arrEnd <= arrStart) return words to 0
+        val patchArr = runCatching { JSONArray(cleaned.substring(arrStart, arrEnd + 1)) }.getOrNull()
+            ?: return words to 0
+
+        val replacements = HashMap<Int, String>()
+        var plannedDrops = 0
+        for (k in 0 until patchArr.length()) {
+            val obj = patchArr.optJSONObject(k) ?: continue
+            if (!obj.has("i") || !obj.has("t")) continue
+            val idx = obj.optInt("i", -1)
+            if (idx !in words.indices) continue
+            val newText = obj.optString("t", "").trim()
+            if (newText == words[idx].text.trim()) continue
+            if (newText.isEmpty()) {
+                plannedDrops += 1
+            }
+            replacements[idx] = newText
+        }
+        if (replacements.isEmpty()) return words to 0
+
+        // Guard against accidental mass deletion (>25% of words wiped by a bad model output).
+        val dropBudget = (words.size * 0.25).toInt().coerceAtLeast(1)
+        val allowDrops = plannedDrops <= dropBudget
+        var applied = 0
+        val updated = ArrayList<WhisperWord>(words.size)
+        for (idx in words.indices) {
+            val orig = words[idx]
+            val repl = replacements[idx]
+            if (repl == null) {
+                updated.add(orig)
+            } else if (repl.isEmpty()) {
+                if (allowDrops) {
+                    applied += 1
+                } else {
+                    updated.add(orig)
+                }
+            } else {
+                applied += 1
+                updated.add(orig.copy(text = repl, confidence = maxOf(orig.confidence, 0.9)))
+            }
+        }
+        return if (updated.isEmpty()) words to 0 else updated to applied
+    }
+
+    suspend fun proofreadWhisperCaptionsWithAudio(
+        runtime: HarnessRuntime,
+        mp3Base64: String,
+        words: List<WhisperWord>,
+        languageHint: String?,
+        contextPrompt: String?,
+        rawApiKeys: String,
+        model: String,
+        geminiBaseUrl: String = AppSettings.DEFAULT_GEMINI_BASE_URL,
+    ): Result<CaptionProofreadResult> = withContext(Dispatchers.IO) {
+        if (words.isEmpty()) {
+            return@withContext Result.success(CaptionProofreadResult(words, 0, "Tidak ada kata untuk dikoreksi."))
+        }
+        if (words.size > 1200) {
+            return@withContext Result.failure(IllegalStateException("Transkrip terlalu panjang (${words.size} kata) untuk koreksi AI sekali jalan."))
+        }
+        val keys = StudioFormatUtils.parseUniqueApiKeys(rawApiKeys)
+        if (keys.isEmpty()) {
+            return@withContext Result.failure(IllegalStateException("API Key Gemini belum diisi untuk koreksi caption AI."))
+        }
+        val baseUrl = StudioFormatUtils.normalizeGeminiBaseUrl(geminiBaseUrl)
+        val primaryModel = ModelCatalog.normalizeModelIdInput(model).ifBlank { ModelCatalog.DEFAULT_MODEL_ID }
+        val indexedJson = JSONArray().apply {
+            for (i in words.indices) {
+                val w = words[i]
+                put(
+                    JSONObject()
+                        .put("i", i)
+                        .put("t", w.text)
+                        .put("s", Math.round(w.startSec * 100.0) / 100.0)
+                        .put("e", Math.round(w.endSec * 100.0) / 100.0)
+                        .put("c", Math.round(w.confidence * 100.0) / 100.0),
+                )
+            }
+        }.toString()
+        val langLabel = languageHint?.trim()?.takeIf { it.isNotEmpty() } ?: "deteksi otomatis (utamanya Indonesia/Inggris)"
+        val ctxNote = contextPrompt?.trim()?.takeIf { it.isNotEmpty() }?.let { "\nKonteks tambahan/nama/topik: $it" }.orEmpty()
+        val instruction = """
+Kamu adalah editor subtitle/caption profesional yang sangat teliti (terutama bahasa Indonesia santai/podcast, bahasa gaul seperti gua/lo/nih/dong/banget/gokil, istilah Inggris/code-switching, dan nama orang/brand).
+
+Dengarkan AUDIO MP3 terlampir dengan saksama, lalu bandingkan dengan daftar kata Whisper berindeks di bawah (kolom: i=indeks, t=teks, s=mulai detik, e=selesai detik, c=confidence Whisper).
+Bahasa utama: $langLabel$ctxNote
+
+ATURAN KETAT:
+1. Perbaiki HANYA kata yang salah dengar, salah eja, terpotong, salah tanda baca, atau salah bahasa dibanding ucapan asli di audio.
+2. Pertahankan gaya bicara asli pembicara (jangan merubah bahasa santai/gaul menjadi bahasa baku).
+3. Gunakan "t": "" HANYA jika indeks tersebut jelas halusinasi/noise non-ucapan (mis. tawa/musik yang salah jadi kata).
+4. JANGAN mengubah indeks yang sudah akurat.
+5. Kembalikan HANYA JSON array berisi item yang perlu diubah: [{"i": <indeks>, "t": "<teks_koreksi>"}]. Jika semua sudah benar, kembalikan [].
+
+DAFTAR KATA WHISPER:
+$indexedJson
+""".trimIndent()
+
+        val parts = JSONArray()
+            .put(JSONObject().put("text", instruction))
+            .put(JSONObject().put("inlineData", JSONObject().put("mimeType", "audio/mp3").put("data", mp3Base64)))
+        val payload = JSONObject()
+            .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
+            .put(
+                "generationConfig",
+                JSONObject()
+                    .put("temperature", 0.1)
+                    .put("maxOutputTokens", 4096)
+                    .put("responseMimeType", "application/json"),
+            )
+            .toString()
+
+        val candidates = runtime.keyPoolManager.buildOrderedCandidates(keys, targetModel = primaryModel)
+        val endpoint = "$baseUrl/v1beta/models/${URLEncoder.encode(primaryModel, "UTF-8")}:generateContent"
+        var lastErr = "Koreksi caption AI tidak merespons."
+        for (cand in candidates.take(2)) {
+            val req = Request.Builder()
+                .url(endpoint)
+                .addHeader("Content-Type", "application/json")
+                .addHeader("x-goog-api-key", cand.key)
+                .post(payload.toRequestBody(runtime.mediaJson))
+                .build()
+            val rawOut = suspendRunCatching {
+                runtime.quickClient.newCall(req).executeCancellable(runtime.activeCalls) { resp ->
+                    val bodyStr = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        lastErr = "HTTP ${resp.code}: ${extractGeminiErrorMessage(bodyStr, resp.code)}"
+                        null
+                    } else {
+                        val json = JSONObject(bodyStr)
+                        val resParts = json.optJSONArray("candidates")?.optJSONObject(0)
+                            ?.optJSONObject("content")?.optJSONArray("parts")
+                        buildString {
+                            if (resParts != null) {
+                                for (i in 0 until resParts.length()) {
+                                    val p = resParts.optJSONObject(i) ?: continue
+                                    if (!p.optBoolean("thought", false)) append(p.optString("text"))
+                                }
+                            }
+                        }.trim().takeIf { it.isNotEmpty() }
+                    }
+                }
+            }.getOrNull()
+            if (rawOut != null) {
+                val (patched, count) = applyCaptionProofreadPatches(words, rawOut)
+                return@withContext Result.success(
+                    CaptionProofreadResult(
+                        words = patched,
+                        correctionsApplied = count,
+                        note = if (count > 0) "Gemini audio mengoreksi $count kata sambil mempertahankan timestamp presisi." else "Tidak ada kata yang perlu dikoreksi Gemini audio.",
+                    ),
+                )
+            }
+        }
+        Result.failure(IllegalStateException(lastErr))
     }
 
     suspend fun generateVoiceoverWav(
