@@ -25,6 +25,7 @@ import com.adamstudio.workspace.domain.ArtifactEngine
 import com.adamstudio.workspace.domain.ContextManagerEngine
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.domain.WorkspaceGitEngine
+import com.adamstudio.workspace.harness.transport.FilesUploadRunTracker
 import com.adamstudio.workspace.ui.viewmodel.mergeStreamingWorkspaceSnapshot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -132,6 +133,7 @@ internal class StreamingRunSession(
     private var latestRunJournal: PersistedAgentRunJournal? = continueFromMsg?.runJournal
     private var workingConv = initialConv
     private var shouldAutoSyncToVmAfterStream = false
+    private val filesUploadTracker = FilesUploadRunTracker()
 
     suspend fun run() {
         registerHooksAndInitialStreamState()
@@ -277,7 +279,7 @@ internal class StreamingRunSession(
         while (attempt < maxAttemptRetries) {
             attempt += 1
             val retryRequested = runSingleAttempt(attempt, maxAttemptRetries, apiHistory)
-            if (!retryRequested) break
+            if (!retryRequested || filesUploadTracker.exhausted.get()) break
             requestSnapshotEmit(immediate = true, status = "Auto-Continue ($attempt/$maxAttemptRetries)…")
             scheduleCheckpointSave(urgent = true)
             delay(1200)
@@ -305,7 +307,7 @@ internal class StreamingRunSession(
             buildContinueContextLocked(attempt) to latestRunJournal
         }
 
-        geminiEngine.runChatStream(
+        geminiEngine.runChatStreamInternal(
             model = workingConv.model,
             messages = apiHistory,
             settings = currentCfg,
@@ -329,6 +331,7 @@ internal class StreamingRunSession(
                 }
             },
             initialRunJournal = initialJournalSnapshot,
+            filesUploadTracker = filesUploadTracker,
         )
         return retryRequested
     }

@@ -21,6 +21,7 @@ import okhttp3.OkHttpClient
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.TimeUnit
 
 internal class HarnessRuntime(
     val keyPoolManager: KeyPoolCooldownManager,
@@ -30,6 +31,13 @@ internal class HarnessRuntime(
     val quickClient: OkHttpClient,
     val activeCalls: MutableSet<Call>,
     val mediaJson: MediaType = "application/json; charset=utf-8".toMediaType(),
+    val uploadClient: OkHttpClient = streamClient.newBuilder()
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(600, TimeUnit.SECONDS)
+        .readTimeout(300, TimeUnit.SECONDS)
+        .callTimeout(0, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(false)
+        .build(),
 )
 
 internal data class AgentMultimodalImage(

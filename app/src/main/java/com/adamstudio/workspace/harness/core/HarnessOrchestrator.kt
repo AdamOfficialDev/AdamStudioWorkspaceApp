@@ -35,7 +35,11 @@ import com.adamstudio.workspace.harness.prompt.collectMediaAttachments
 import com.adamstudio.workspace.harness.prompt.collectTextAttachmentsMap
 import com.adamstudio.workspace.harness.prompt.resolveEmergentToolExposure
 import com.adamstudio.workspace.harness.singleturn.runDemoSseStream
+import com.adamstudio.workspace.harness.transport.DaytonaFilesRelayConfig
+import com.adamstudio.workspace.harness.transport.FilesUploadRunTracker
+import com.adamstudio.workspace.harness.transport.GeminiFilesClient
 import com.adamstudio.workspace.harness.transport.GeminiSseClientStreamSingleRound
+import com.adamstudio.workspace.harness.transport.MAX_ROUNDS_WITH_RAW_MEDIA_REF
 import com.adamstudio.workspace.harness.transport.addTokenUsage
 import com.adamstudio.workspace.harness.transport.buildGeminiContents
 import kotlinx.coroutines.CancellationException
@@ -64,6 +68,7 @@ internal object HarnessOrchestrator {
         initialRunJournal: PersistedAgentRunJournal? = null,
         remotionRenderCacheDir: File? = null,
         offlineTtsFallback: (suspend (String) -> ByteArray?)? = null,
+        filesUploadTracker: FilesUploadRunTracker? = null,
     ) = withContext(Dispatchers.IO) {
         if (settings.demoMode) {
             runDemoSseStream(
@@ -291,6 +296,48 @@ internal object HarnessOrchestrator {
         val doomLoopTracker = AgentDoomLoopTracker(DEFAULT_MUTATING_TOOLS)
         val scratchpad = AgentWorkingScratchpad()
         val execState = RoundToolExecutionState(currentWorkspace = currentWorkspace)
+        val canUseDaytonaRelay = daytonaActive &&
+            (isEmergent || !execState.currentWorkspace?.daytonaSandboxId.isNullOrBlank())
+        val relayConfig = if (canUseDaytonaRelay) {
+            DaytonaFilesRelayConfig(
+                sandboxIdProvider = {
+                    val existing = execState.currentWorkspace?.daytonaSandboxId?.takeIf { it.isNotBlank() }
+                    if (existing != null) {
+                        existing
+                    } else if (isEmergent) {
+                        val baseWs = execState.currentWorkspace ?: WorkspaceEngine.createEmptyWorkspace()
+                        callbacks.onStatus("Menyiapkan Daytona VM untuk menerima file media…")
+                        runtime.daytonaClient.ensureSandbox(
+                            sandboxId = null,
+                            projectId = baseWs.projectId.orEmpty(),
+                            apiKey = settings.daytonaApiKey,
+                            apiUrl = settings.daytonaApiUrl,
+                        ).getOrNull()?.also { sbId ->
+                            val updatedWs = baseWs.copy(daytonaSandboxId = sbId)
+                            val syncedWs = syncCheckpointsToWorkspace(updatedWs) ?: updatedWs
+                            execState.currentWorkspace = syncedWs
+                            callbacks.onWorkspaceChanged(syncedWs)
+                        }
+                    } else {
+                        null
+                    }
+                },
+                apiKey = settings.daytonaApiKey,
+                apiUrl = settings.daytonaApiUrl,
+            )
+        } else {
+            null
+        }
+        val uploadTracker = (filesUploadTracker ?: FilesUploadRunTracker()).withRelayConfig(relayConfig)
+        if (!continueFrom.isNullOrBlank() &&
+            uploadTracker.deliveredMediaRounds.get() >= MAX_ROUNDS_WITH_RAW_MEDIA_REF &&
+            GeminiFilesClient.containsPendingFileUpload(workingContents)
+        ) {
+            GeminiFilesClient.replacePendingFileUploadMarkersWithSummary(
+                workingContents,
+                uploadTracker.stagedRemotePathsByLocalPath,
+            )
+        }
         var verifyGateRetries = 0
         val activeModel = ModelCatalog.normalizeModelIdInput(model).ifBlank { ModelCatalog.DEFAULT_MODEL_ID }
         val maxRounds = if (isEmergent) 28 else if (declarationsEnabled) 14 else 8
@@ -435,6 +482,7 @@ internal object HarnessOrchestrator {
                 }
             }
 
+            val hadPendingFileUploadThisRound = GeminiFilesClient.containsPendingFileUpload(roundContents)
             val result = GeminiSseClientStreamSingleRound(
                 runtime = runtime,
                 targetModel = activeModel,
@@ -452,6 +500,7 @@ internal object HarnessOrchestrator {
                 geminiBaseUrl = settings.geminiBaseUrl,
                 allowToolStrippingOn400 = !isEmergent,
                 callbacks = roundCallbacks,
+                filesUploadTracker = uploadTracker,
             )
 
             synchronized(usageLock) {
@@ -473,6 +522,16 @@ internal object HarnessOrchestrator {
                 }
                 callbacks.onError(result.errorMessage ?: "Stream Gemini gagal.", result.retryable)
                 return@withContext
+            }
+
+            if (hadPendingFileUploadThisRound) {
+                val deliveredCount = uploadTracker.deliveredMediaRounds.incrementAndGet()
+                if (deliveredCount >= MAX_ROUNDS_WITH_RAW_MEDIA_REF) {
+                    GeminiFilesClient.replacePendingFileUploadMarkersWithSummary(
+                        workingContents,
+                        uploadTracker.stagedRemotePathsByLocalPath,
+                    )
+                }
             }
 
             finalFinishReason = result.finishReason

@@ -16,6 +16,7 @@ import com.adamstudio.workspace.harness.core.HarnessOrchestrator
 import com.adamstudio.workspace.harness.core.HarnessRuntime
 import com.adamstudio.workspace.harness.guards.GeminiContextCompactor
 import com.adamstudio.workspace.harness.singleturn.SingleTurnAiService
+import com.adamstudio.workspace.harness.transport.FilesUploadRunTracker
 import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -117,6 +118,38 @@ class GeminiEngine(
         initialRunJournal: PersistedAgentRunJournal? = null,
         remotionRenderCacheDir: File? = null,
         offlineTtsFallback: (suspend (String) -> ByteArray?)? = null,
+    ) = runChatStreamInternal(
+        model = model,
+        messages = messages,
+        settings = settings,
+        builderMode = builderMode,
+        workspaceInitial = workspaceInitial,
+        githubProject = githubProject,
+        sessionSystemInstruction = sessionSystemInstruction,
+        continueFrom = continueFrom,
+        callbacks = callbacks,
+        steeringMessageDrain = steeringMessageDrain,
+        initialRunJournal = initialRunJournal,
+        remotionRenderCacheDir = remotionRenderCacheDir,
+        offlineTtsFallback = offlineTtsFallback,
+        filesUploadTracker = null,
+    )
+
+    internal suspend fun runChatStreamInternal(
+        model: String,
+        messages: List<ChatMessage>,
+        settings: AppSettings,
+        builderMode: BuilderMode,
+        workspaceInitial: VirtualWorkspace?,
+        githubProject: GitHubProjectContext?,
+        sessionSystemInstruction: String?,
+        continueFrom: String?,
+        callbacks: GeminiStreamCallbacks,
+        steeringMessageDrain: (() -> List<String>)? = null,
+        initialRunJournal: PersistedAgentRunJournal? = null,
+        remotionRenderCacheDir: File? = null,
+        offlineTtsFallback: (suspend (String) -> ByteArray?)? = null,
+        filesUploadTracker: FilesUploadRunTracker? = null,
     ) {
         HarnessOrchestrator.runChatStream(
             runtime = runtime,
@@ -133,6 +166,7 @@ class GeminiEngine(
             initialRunJournal = initialRunJournal,
             remotionRenderCacheDir = remotionRenderCacheDir,
             offlineTtsFallback = offlineTtsFallback,
+            filesUploadTracker = filesUploadTracker,
         )
     }
 

@@ -77,6 +77,7 @@ internal fun buildGeminiContents(
                                 localPath = localFile!!.absolutePath,
                                 mimeType = att.mimeType,
                                 displayName = att.name,
+                                attachmentId = att.id,
                             ),
                         )
                     } else {

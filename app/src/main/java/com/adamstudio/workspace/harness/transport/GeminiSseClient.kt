@@ -51,6 +51,7 @@ internal suspend fun GeminiSseClientStreamSingleRound(
     geminiBaseUrl: String = AppSettings.DEFAULT_GEMINI_BASE_URL,
     allowToolStrippingOn400: Boolean = true,
     callbacks: GeminiStreamCallbacks,
+    filesUploadTracker: FilesUploadRunTracker? = null,
 ): SingleRoundResult {
     val normalizedBaseUrl = StudioFormatUtils.normalizeGeminiBaseUrl(geminiBaseUrl)
     val cleanFallback = fallbackModel.trim()
@@ -87,7 +88,7 @@ internal suspend fun GeminiSseClientStreamSingleRound(
         var keyIndex = 0
         var attempt = 0
         val triedKeys = HashSet<String>()
-        val fileUploadAttemptedKeys = HashSet<String>()
+        val tracker = filesUploadTracker ?: FilesUploadRunTracker()
         val hasPendingFileUpload = GeminiFilesClient.containsPendingFileUpload(contents)
         val maxAttempts = if (usable.size <= 1) 2 else minOf(usable.size, 150)
 
@@ -98,70 +99,105 @@ internal suspend fun GeminiSseClientStreamSingleRound(
             triedKeys.add(cand.key)
 
             val roundContents = if (hasPendingFileUpload) {
-                if (!fileUploadAttemptedKeys.contains(cand.key) &&
-                    fileUploadAttemptedKeys.size >= MAX_FILES_UPLOAD_KEY_ATTEMPTS
-                ) {
-                    lastError = "Gagal memproses lampiran besar setelah mencoba ${fileUploadAttemptedKeys.size} API key. Berhenti agar tidak mengulang upload terus-menerus."
-                    lastRetryable = false
-                    break
-                }
-                fileUploadAttemptedKeys.add(cand.key)
-                val resolved = GeminiFilesClient.resolvePendingFileUploadParts(
-                    runtime = runtime,
+                val alreadyCachedActive = GeminiFilesClient.areAllPendingUploadsCachedActive(
                     contents = contents,
                     apiKey = cand.key,
                     geminiBaseUrl = normalizedBaseUrl,
-                    onStatus = callbacks::onStatus,
                 )
-                resolved.getOrElse { err ->
-                    if (err is CancellationException) throw err
-                    val errMsg = err.message ?: "Gagal mengunggah lampiran via Gemini Files API."
-                    lastError = errMsg
-                    if (err is GeminiFileProcessingException) {
-                        // Server-side media processing failed/timed out after upload completed:
-                        // do NOT cool down the key or re-upload the full file to another key.
-                        lastRetryable = false
-                        break
-                    }
-                    val isPermanent = errMsg.contains("tidak ditemukan", ignoreCase = true) ||
-                        errMsg.contains("melebihi batas", ignoreCase = true) ||
-                        errMsg.contains("File kosong", ignoreCase = true) ||
-                        errMsg.contains("belum mendukung endpoint /upload/v1beta/files", ignoreCase = true)
-                    if (isPermanent) {
-                        lastRetryable = false
-                        break
-                    }
-                    val uploadCode = Regex("""\((\d{3})\)""").find(errMsg)?.groupValues?.getOrNull(1)?.toIntOrNull()
-                        ?: if (Regex("""api[_ ]?key""", RegexOption.IGNORE_CASE).containsMatchIn(errMsg)) 403 else 502
-                    val uploadPolicy = classifyGeminiKeyFailure(
-                        statusCode = uploadCode,
-                        message = errMsg,
-                        rawBody = errMsg,
+                val maxKeysCap = tracker.activeKeyCap()
+                val alreadyAttempted = tracker.attemptedKeys.contains(cand.key)
+                val alreadyDeliveredEarlier = tracker.deliveredMediaRounds.get() >= 1
+                val shouldSkipDirectReupload = alreadyDeliveredEarlier &&
+                    !alreadyCachedActive &&
+                    !tracker.isRelayCurrentlyAvailable()
+                val wouldExceedCap = !alreadyCachedActive &&
+                    !alreadyAttempted &&
+                    tracker.attemptedKeys.size >= maxKeysCap
+
+                if (shouldSkipDirectReupload || (wouldExceedCap && alreadyDeliveredEarlier)) {
+                    val stripped = JSONArray(contents.toString())
+                    GeminiFilesClient.replacePendingFileUploadMarkersWithSummary(
+                        stripped,
+                        tracker.stagedRemotePathsByLocalPath,
                     )
-                    runtime.keyPoolManager.recordCooldown(
-                        apiKey = cand.key,
-                        durationMs = uploadPolicy?.durationMs ?: 15_000L,
-                        reason = uploadPolicy?.reason ?: "files_upload_error",
-                        statusCode = uploadPolicy?.statusCode ?: 502,
-                        model = currentModel,
-                        message = errMsg,
-                        scope = uploadPolicy?.scope ?: "global",
-                    )
-                    keyIndex += 1
-                    lastRetryable = true
-                    if (usable.size > 1 &&
-                        attempt < maxAttempts &&
-                        fileUploadAttemptedKeys.size < MAX_FILES_UPLOAD_KEY_ATTEMPTS
-                    ) {
-                        val quickSwitch = uploadPolicy?.reason == "billing_limit" || uploadPolicy?.reason == "quota_exhausted"
-                        callbacks.onStatus("${cand.label} gagal upload lampiran. Pindah ke ${usable[keyIndex % usable.size].label}…")
-                        delay(if (quickSwitch) 50L else 300L)
-                        continue
-                    } else if (usable.size == 1 && attempt < maxAttempts) {
-                        delay(800L)
-                        continue
-                    }
+                    stripped
+                } else if (wouldExceedCap) {
+                    lastError = "Gagal memproses lampiran besar setelah mencoba ${tracker.attemptedKeys.size} API key. Berhenti agar tidak mengulang upload terus-menerus."
+                    lastRetryable = false
+                    tracker.exhausted.set(true)
                     break
+                } else {
+                    if (!alreadyCachedActive) {
+                        tracker.attemptedKeys.add(cand.key)
+                    }
+                    val resolved = GeminiFilesClient.resolvePendingFileUploadParts(
+                        runtime = runtime,
+                        contents = contents,
+                        apiKey = cand.key,
+                        geminiBaseUrl = normalizedBaseUrl,
+                        onStatus = callbacks::onStatus,
+                        runTracker = tracker,
+                    )
+                    resolved.getOrElse { err ->
+                        if (err is CancellationException) throw err
+                        val errMsg = err.message ?: "Gagal mengunggah lampiran via Gemini Files API."
+                        lastError = errMsg
+                        if (err is GeminiFileProcessingException) {
+                            // Server-side media processing failed/timed out after upload completed:
+                            // do NOT cool down the key or re-upload the full file to another key.
+                            lastRetryable = false
+                            tracker.exhausted.set(true)
+                            break
+                        }
+                        val isPermanent = errMsg.contains("tidak ditemukan", ignoreCase = true) ||
+                            errMsg.contains("melebihi batas", ignoreCase = true) ||
+                            errMsg.contains("File kosong", ignoreCase = true) ||
+                            errMsg.contains("belum mendukung endpoint /upload/v1beta/files", ignoreCase = true)
+                        if (isPermanent) {
+                            lastRetryable = false
+                            tracker.exhausted.set(true)
+                            break
+                        }
+                        val uploadCode = Regex("""\((\d{3})\)""").find(errMsg)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                            ?: if (Regex("""api[_ ]?key""", RegexOption.IGNORE_CASE).containsMatchIn(errMsg)) 403 else 502
+                        val uploadPolicy = classifyGeminiKeyFailure(
+                            statusCode = uploadCode,
+                            message = errMsg,
+                            rawBody = errMsg,
+                        )
+                        runtime.keyPoolManager.recordCooldown(
+                            apiKey = cand.key,
+                            durationMs = uploadPolicy?.durationMs ?: 15_000L,
+                            reason = uploadPolicy?.reason ?: "files_upload_error",
+                            statusCode = uploadPolicy?.statusCode ?: 502,
+                            model = currentModel,
+                            message = errMsg,
+                            scope = uploadPolicy?.scope ?: "global",
+                        )
+                        keyIndex += 1
+                        val updatedCap = tracker.activeKeyCap()
+                        val hitMultiKeyCap = usable.size > 1 && tracker.attemptedKeys.size >= updatedCap
+                        if (hitMultiKeyCap) {
+                            lastError = "Gagal mengunggah lampiran besar setelah mencoba ${tracker.attemptedKeys.size} API key. Berhenti agar tidak mengulang upload terus-menerus. ($errMsg)"
+                            lastRetryable = false
+                            tracker.exhausted.set(true)
+                            break
+                        }
+                        if (usable.size > 1 && attempt < maxAttempts) {
+                            val quickSwitch = uploadPolicy?.reason == "billing_limit" || uploadPolicy?.reason == "quota_exhausted"
+                            callbacks.onStatus("${cand.label} gagal upload lampiran. Pindah ke ${usable[keyIndex % usable.size].label}…")
+                            lastRetryable = true
+                            delay(if (quickSwitch) 50L else 300L)
+                            continue
+                        } else if (usable.size == 1 && attempt < maxAttempts) {
+                            lastRetryable = true
+                            delay(800L)
+                            continue
+                        }
+                        lastRetryable = false
+                        tracker.exhausted.set(true)
+                        break
+                    }
                 }
             } else {
                 contents
@@ -346,8 +382,12 @@ internal suspend fun GeminiSseClientStreamSingleRound(
                             return@executeCancellable RoundOutcome.RetryAfter(1200L)
                         }
                     }
-                    lastRetryable = resp.code == 429 || resp.code >= 500 ||
-                        failurePolicy?.reason == "billing_limit" || failurePolicy?.reason == "quota_exhausted"
+                    lastRetryable = (resp.code == 429 || resp.code >= 500 ||
+                        failurePolicy?.reason == "billing_limit" || failurePolicy?.reason == "quota_exhausted") &&
+                        !(hasPendingFileUpload && tracker.deliveredMediaRounds.get() == 0 && tracker.attemptedKeys.size >= tracker.activeKeyCap())
+                    if (!lastRetryable && hasPendingFileUpload && tracker.attemptedKeys.size >= tracker.activeKeyCap()) {
+                        tracker.exhausted.set(true)
+                    }
                     RoundOutcome.StopModel
                 }
 
@@ -365,7 +405,10 @@ internal suspend fun GeminiSseClientStreamSingleRound(
             } catch (e: Exception) {
                 if (!coroutineContext.isActive) throw CancellationException("Stream cancelled", e)
                 lastError = e.message ?: "Koneksi terputus"
-                lastRetryable = true
+                lastRetryable = !(hasPendingFileUpload && tracker.deliveredMediaRounds.get() == 0 && tracker.attemptedKeys.size >= tracker.activeKeyCap())
+                if (!lastRetryable && hasPendingFileUpload && tracker.deliveredMediaRounds.get() == 0) {
+                    tracker.exhausted.set(true)
+                }
                 runtime.keyPoolManager.recordCooldown(cand.key, 15_000L, "network", 502, currentModel, lastError, "global")
                 keyIndex += 1
                 delay(450)
@@ -373,10 +416,11 @@ internal suspend fun GeminiSseClientStreamSingleRound(
         }
     }
 
+    val effectiveRetryable = lastRetryable && !(filesUploadTracker?.exhausted?.get() == true)
     return SingleRoundResult(
         ok = false,
         usedModel = lastAttemptedModel,
         errorMessage = lastError,
-        retryable = lastRetryable,
+        retryable = effectiveRetryable,
     )
 }
