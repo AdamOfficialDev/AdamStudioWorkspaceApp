@@ -22,6 +22,7 @@ import com.adamstudio.workspace.harness.core.HarnessCapabilities
 import com.adamstudio.workspace.harness.prompt.buildRawVideoAttachmentsHint
 import com.adamstudio.workspace.harness.tools.SandboxVideoClipperTool
 import com.adamstudio.workspace.harness.tools.resolveEffectiveVideoAspect
+import com.adamstudio.workspace.ui.dialogs.resolveImageSaveMeta
 import com.adamstudio.workspace.domain.RemotionAudioGenerator
 import com.adamstudio.workspace.domain.RemotionCaptionCue
 import com.adamstudio.workspace.domain.WorkspaceEngine
@@ -959,5 +960,34 @@ class ReanimateAdaptiveOverhaulTest {
         assertTrue("Remotion template must pass strict solid verify after speed overhaul: $report", ok)
         val warnings = report["warnings"] as? List<*> ?: emptyList<Any>()
         assertTrue("Expected zero warnings under strictSolidRemotion, got: $warnings", warnings.isEmpty())
+    }
+
+    @Test
+    fun resolveImageSaveMetaNormalizesFilenamesAndMimeTypes() {
+        val (pngName, pngMime) = resolveImageSaveMeta(
+            title = "Remotion Still • TikTokCover • Tik...",
+            filePath = "/cache/renders/tiktok_cover_01.png",
+            mimeType = "image/png",
+        )
+        assertEquals("tiktok_cover_01.png", pngName)
+        assertEquals("image/png", pngMime)
+
+        val (jpgName, jpgMime) = resolveImageSaveMeta(
+            title = "Cover Podcast #1!",
+            filePath = null,
+            mimeType = "image/jpeg",
+            timestampMs = 12345L,
+        )
+        assertEquals("Cover_Podcast_1.jpg", jpgName)
+        assertEquals("image/jpeg", jpgMime)
+
+        val (fallbackName, fallbackMime) = resolveImageSaveMeta(
+            title = "///",
+            filePath = null,
+            mimeType = "image/webp",
+            timestampMs = 999L,
+        )
+        assertEquals("adam_studio_999.webp", fallbackName)
+        assertEquals("image/webp", fallbackMime)
     }
 }

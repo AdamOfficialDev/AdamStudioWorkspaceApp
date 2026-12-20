@@ -1,9 +1,16 @@
 package com.adamstudio.workspace.ui.dialogs
 
+import android.content.ContentValues
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
+import android.media.MediaScannerConnection
+import android.os.Build
+import android.os.Environment
 import android.os.ParcelFileDescriptor
+import android.provider.MediaStore
 import android.util.Base64
+import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -31,6 +38,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Refresh
@@ -61,6 +69,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.adamstudio.workspace.data.local.StudioRepository
 import com.adamstudio.workspace.data.model.Attachment
 import com.adamstudio.workspace.ui.components.StudioAnimatedDialogShell
 import com.adamstudio.workspace.ui.components.StudioCoilPreviewImage
@@ -70,6 +79,8 @@ import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
 import com.adamstudio.workspace.ui.viewmodel.GalleryImageItem
 import java.io.File
+import java.io.FileInputStream
+import java.io.InputStream
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -91,8 +102,10 @@ fun ImagePreviewDialog(
     onDismiss: () -> Unit,
 ) {
     val colors = LocalStudioColors.current
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val zoomState = rememberZoomState(maxScale = 6f)
+    var isSavingGallery by remember { mutableStateOf(false) }
 
     val effectiveItems = remember(galleryItems, dataBase64, title, filePath, fallbackAttachment) {
         if (galleryItems.isNotEmpty()) {
@@ -143,11 +156,59 @@ fun ImagePreviewDialog(
         HorizontalDivider(color = colors.border.copy(alpha = 0.7f))
 
         if (hasSource) {
+            if (!activeItem.badgeLabel.isNullOrBlank() || !activeItem.viewportLabel.isNullOrBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 14.dp, top = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    activeItem.badgeLabel?.takeIf { it.isNotBlank() }?.let { badge ->
+                        val badgeColor = when {
+                            badge.equals("Before", ignoreCase = true) -> colors.amber
+                            badge.equals("After", ignoreCase = true) -> colors.emerald
+                            else -> colors.violet
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(7.dp),
+                            color = badgeColor.copy(alpha = 0.92f),
+                        ) {
+                            Text(
+                                text = badge.uppercase(Locale.US),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+                    activeItem.viewportLabel?.takeIf { it.isNotBlank() }?.let { vp ->
+                        Surface(
+                            shape = RoundedCornerShape(7.dp),
+                            color = colors.cardElevated,
+                            border = BorderStroke(1.dp, colors.border),
+                        ) {
+                            Text(
+                                text = vp,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 9.5.sp,
+                                color = colors.foreground,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 240.dp, max = if (effectiveItems.size > 1) 420.dp else 490.dp)
-                    .padding(14.dp)
+                    .heightIn(min = 240.dp, max = if (effectiveItems.size > 1) 400.dp else 470.dp)
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .background(colors.background)
                     .border(1.dp, colors.border, RoundedCornerShape(14.dp))
@@ -166,56 +227,9 @@ fun ImagePreviewDialog(
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 240.dp, max = if (effectiveItems.size > 1) 410.dp else 480.dp)
+                            .heightIn(min = 240.dp, max = if (effectiveItems.size > 1) 390.dp else 460.dp)
                             .padding(6.dp),
                     )
-                }
-
-                if (!activeItem.badgeLabel.isNullOrBlank() || !activeItem.viewportLabel.isNullOrBlank()) {
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        activeItem.badgeLabel?.takeIf { it.isNotBlank() }?.let { badge ->
-                            val badgeColor = when {
-                                badge.equals("Before", ignoreCase = true) -> colors.amber
-                                badge.equals("After", ignoreCase = true) -> colors.emerald
-                                else -> colors.violet
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(7.dp),
-                                color = badgeColor.copy(alpha = 0.92f),
-                            ) {
-                                Text(
-                                    text = badge.uppercase(Locale.US),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    fontSize = 9.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                                )
-                            }
-                        }
-                        activeItem.viewportLabel?.takeIf { it.isNotBlank() }?.let { vp ->
-                            Surface(
-                                shape = RoundedCornerShape(7.dp),
-                                color = Color.Black.copy(alpha = 0.72f),
-                            ) {
-                                Text(
-                                    text = vp,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    fontSize = 9.5.sp,
-                                    color = Color.White,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                                )
-                            }
-                        }
-                    }
                 }
             }
 
@@ -271,14 +285,33 @@ fun ImagePreviewDialog(
                 }
             }
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                if (effectiveItems.size > 1) {
+            val triggerSaveToGallery: () -> Unit = {
+                if (!isSavingGallery) {
+                    isSavingGallery = true
+                    scope.launch {
+                        val result = withContext(Dispatchers.IO) {
+                            saveImageToGallery(context, activeItem)
+                        }
+                        isSavingGallery = false
+                        val msg = result.fold(
+                            onSuccess = { savedRel -> "Tersimpan ke Galeri: $savedRel" },
+                            onFailure = { err -> "Gagal menyimpan ke Galeri: ${err.message ?: "error"}" },
+                        )
+                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+            val saveAtt = activeItem.attachment
+            val showWorkspaceSave = canSaveToWorkspace && saveAtt != null && onSaveAttachmentToWorkspace != null
+
+            if (effectiveItems.size > 1) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 14.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -292,7 +325,7 @@ fun ImagePreviewDialog(
                             color = colors.secondary,
                             borderColor = colors.border,
                             modifier = Modifier
-                                .size(44.dp)
+                                .size(48.dp)
                                 .testTag("gallery_prev_button"),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
@@ -315,7 +348,7 @@ fun ImagePreviewDialog(
                                 fontFamily = JetBrainsMonoFontFamily,
                                 fontWeight = FontWeight.SemiBold,
                                 color = colors.foreground,
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                             )
                         }
 
@@ -326,7 +359,7 @@ fun ImagePreviewDialog(
                             color = colors.secondary,
                             borderColor = colors.border,
                             modifier = Modifier
-                                .size(44.dp)
+                                .size(48.dp)
                                 .testTag("gallery_next_button"),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
@@ -334,51 +367,6 @@ fun ImagePreviewDialog(
                                     imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                                     contentDescription = "Gambar berikutnya",
                                     tint = if (canNext) colors.foreground else colors.mutedForeground.copy(alpha = 0.38f),
-                                )
-                            }
-                        }
-                    }
-                } else {
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = colors.secondary,
-                        border = BorderStroke(1.dp, colors.border),
-                    ) {
-                        Text(
-                            text = "Cubit untuk zoom • Ketuk 2x",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontFamily = JetBrainsMonoFontFamily,
-                            fontSize = 10.5.sp,
-                            color = colors.mutedForeground,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                        )
-                    }
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    val saveAtt = activeItem.attachment
-                    if (canSaveToWorkspace && saveAtt != null && onSaveAttachmentToWorkspace != null) {
-                        StudioInteractiveSurface(
-                            onClick = { onSaveAttachmentToWorkspace(saveAtt) },
-                            shape = RoundedCornerShape(50),
-                            color = colors.emerald.copy(alpha = 0.13f),
-                            borderColor = colors.emerald.copy(alpha = 0.38f),
-                            modifier = Modifier.testTag("image_preview_save_workspace"),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Icon(Icons.Filled.Save, "Simpan ke Workspace", tint = colors.emerald, modifier = Modifier.size(13.dp))
-                                Text(
-                                    text = "Simpan",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = colors.emerald,
                                 )
                             }
                         }
@@ -392,14 +380,176 @@ fun ImagePreviewDialog(
                         modifier = Modifier.testTag("image_preview_reset_zoom"),
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
-                            Icon(Icons.Filled.Refresh, null, tint = colors.primary, modifier = Modifier.size(13.dp))
+                            Icon(Icons.Filled.Refresh, "Reset zoom", tint = colors.primary, modifier = Modifier.size(14.dp))
                             Text(
                                 text = "Reset",
                                 style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.primary,
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    StudioInteractiveSurface(
+                        onClick = triggerSaveToGallery,
+                        enabled = !isSavingGallery,
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.emerald.copy(alpha = 0.16f),
+                        borderColor = colors.emerald.copy(alpha = 0.45f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("image_preview_save_gallery"),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            Icon(
+                                Icons.Filled.Download,
+                                contentDescription = "Simpan ke Galeri HP",
+                                tint = colors.emerald,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = if (isSavingGallery) "Menyimpan…" else "Simpan ke Galeri",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.emerald,
+                                modifier = Modifier.padding(start = 6.dp),
+                            )
+                        }
+                    }
+
+                    if (showWorkspaceSave) {
+                        StudioInteractiveSurface(
+                            onClick = { onSaveAttachmentToWorkspace(saveAtt) },
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.secondary,
+                            borderColor = colors.border,
+                            modifier = Modifier.testTag("image_preview_save_workspace"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(
+                                    Icons.Filled.Save,
+                                    contentDescription = "Simpan ke Workspace public/assets",
+                                    tint = colors.foreground,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Text(
+                                    text = "Ke Aset",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.foreground,
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    StudioInteractiveSurface(
+                        onClick = triggerSaveToGallery,
+                        enabled = !isSavingGallery,
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.emerald.copy(alpha = 0.16f),
+                        borderColor = colors.emerald.copy(alpha = 0.45f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("image_preview_save_gallery"),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            Icon(
+                                Icons.Filled.Download,
+                                contentDescription = "Simpan ke Galeri HP",
+                                tint = colors.emerald,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = if (isSavingGallery) "Menyimpan…" else "Simpan",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.emerald,
+                                modifier = Modifier.padding(start = 6.dp),
+                            )
+                        }
+                    }
+
+                    if (showWorkspaceSave) {
+                        StudioInteractiveSurface(
+                            onClick = { onSaveAttachmentToWorkspace(saveAtt) },
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.secondary,
+                            borderColor = colors.border,
+                            modifier = Modifier.testTag("image_preview_save_workspace"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(
+                                    Icons.Filled.Save,
+                                    contentDescription = "Simpan ke Workspace public/assets",
+                                    tint = colors.foreground,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = "Ke Aset",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.foreground,
+                                )
+                            }
+                        }
+                    }
+
+                    StudioInteractiveSurface(
+                        onClick = { scope.launch { zoomState.reset() } },
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.primary.copy(alpha = 0.13f),
+                        borderColor = colors.primary.copy(alpha = 0.38f),
+                        modifier = Modifier.testTag("image_preview_reset_zoom"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(Icons.Filled.Refresh, "Reset zoom", tint = colors.primary, modifier = Modifier.size(14.dp))
+                            Text(
+                                text = "Reset",
+                                style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = colors.primary,
                             )
@@ -415,6 +565,131 @@ fun ImagePreviewDialog(
                 modifier = Modifier.padding(24.dp),
             )
         }
+    }
+}
+
+internal fun resolveImageSaveMeta(
+    title: String,
+    filePath: String?,
+    mimeType: String?,
+    timestampMs: Long = System.currentTimeMillis(),
+): Pair<String, String> {
+    val cleanMime = mimeType?.trim()?.lowercase(Locale.US)?.takeIf { it.startsWith("image/") }
+    val rawCandidate = filePath?.takeIf { it.isNotBlank() }?.substringAfterLast('/')?.substringAfterLast('\\')
+        ?: title.substringAfterLast('/').substringAfterLast('\\')
+    val rawExt = rawCandidate.substringAfterLast('.', "").lowercase(Locale.US)
+    val safeExt = when {
+        rawExt in setOf("png", "jpg", "jpeg", "webp", "gif") -> if (rawExt == "jpeg") "jpg" else rawExt
+        cleanMime?.contains("jpeg") == true || cleanMime?.contains("jpg") == true -> "jpg"
+        cleanMime?.contains("webp") == true -> "webp"
+        cleanMime?.contains("gif") == true -> "gif"
+        else -> "png"
+    }
+    val basePart = rawCandidate
+        .substringBeforeLast('.')
+        .replace(Regex("[^a-zA-Z0-9._-]+"), "_")
+        .trim('_', '.', '-')
+        .take(64)
+        .ifBlank { "adam_studio_$timestampMs" }
+    val finalName = "$basePart.$safeExt"
+    val finalMime = when (safeExt) {
+        "jpg" -> "image/jpeg"
+        "webp" -> "image/webp"
+        "gif" -> "image/gif"
+        else -> "image/png"
+    }
+    return finalName to finalMime
+}
+
+private fun saveImageToGallery(
+    context: Context,
+    item: GalleryImageItem,
+): Result<String> = runCatching {
+    val (fileName, mimeType) = resolveImageSaveMeta(
+        title = item.title,
+        filePath = item.filePath,
+        mimeType = item.mimeType.ifBlank { item.attachment?.mimeType },
+    )
+    val diskFile = item.filePath
+        ?.takeIf { it.isNotBlank() }
+        ?.removePrefix("file://")
+        ?.let(::File)
+        ?.takeIf { it.exists() && it.isFile && it.length() > 0L }
+
+    val fallbackDiskFile = if (diskFile == null) {
+        item.attachment?.previewUri
+            ?.takeIf { it.startsWith("/") || it.startsWith("file://") }
+            ?.removePrefix("file://")
+            ?.let(::File)
+            ?.takeIf { it.exists() && it.isFile && it.length() > 0L }
+    } else {
+        null
+    }
+
+    val openSource: () -> InputStream = {
+        val f = diskFile ?: fallbackDiskFile
+        if (f != null) {
+            FileInputStream(f)
+        } else {
+            val b64Raw = item.dataBase64.takeIf { it.isNotBlank() }
+                ?: item.attachment?.data?.takeIf { it.isNotBlank() }
+                ?: item.attachment?.let { runCatching { StudioRepository.readAttachmentBase64(it) }.getOrNull() }
+                ?: error("Sumber gambar tidak ditemukan")
+            val stripped = b64Raw.substringAfter("base64,", b64Raw).replace(Regex("\\s+"), "")
+            val bytes = Base64.decode(stripped, Base64.DEFAULT)
+            if (bytes.isEmpty()) error("Data gambar kosong")
+            bytes.inputStream()
+        }
+    }
+
+    val relDir = "${Environment.DIRECTORY_PICTURES}/AdamStudio"
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val resolver = context.contentResolver
+        val collection = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+            put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, relDir)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val itemUri = resolver.insert(collection, values) ?: error("Gagal membuat entri MediaStore")
+        try {
+            resolver.openOutputStream(itemUri)?.use { out ->
+                openSource().use { inp -> inp.copyTo(out) }
+            } ?: error("Gagal membuka stream output Galeri")
+            values.clear()
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+            resolver.update(itemUri, values, null, null)
+            "$relDir/$fileName"
+        } catch (t: Throwable) {
+            runCatching { resolver.delete(itemUri, null, null) }
+            throw t
+        }
+    } else {
+        @Suppress("DEPRECATION")
+        val picturesDir = File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+            "AdamStudio",
+        )
+        if (!picturesDir.exists() && !picturesDir.mkdirs()) {
+            error("Gagal membuat folder Pictures/AdamStudio")
+        }
+        var target = File(picturesDir, fileName)
+        if (target.exists()) {
+            val base = fileName.substringBeforeLast('.')
+            val ext = fileName.substringAfterLast('.')
+            target = File(picturesDir, "${base}_${System.currentTimeMillis()}.$ext")
+        }
+        target.outputStream().use { out ->
+            openSource().use { inp -> inp.copyTo(out) }
+        }
+        MediaScannerConnection.scanFile(
+            context,
+            arrayOf(target.absolutePath),
+            arrayOf(mimeType),
+            null,
+        )
+        "$relDir/${target.name}"
     }
 }
 
