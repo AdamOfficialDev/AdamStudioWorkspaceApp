@@ -38,7 +38,7 @@ export const CtaScene: React.FC<MainVideoProps> = ({
   const pillPadX = Math.round(baseUnit * 0.048);
   const basePillSize = Math.round(baseUnit * 0.032);
   const pillFontSize = fitTextToWidth({
-    text: ctaLabel || 'Render MP4 Ready',
+    text: ctaLabel || 'Ikuti @adamofficialai',
     withinWidth: Math.max(120, Math.round(layout.contentMaxWidth * 0.9) - pillPadX * 2),
     fontWeight: 800,
     minFontSize: Math.round(baseUnit * 0.02),

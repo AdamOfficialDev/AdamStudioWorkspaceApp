@@ -210,6 +210,63 @@ export interface EdlBeatEffect {
   intensity?: number;
 }
 
+export type EdlVideoEffectKind =
+  | 'black-and-white'
+  | 'bw-dramatic'
+  | 'bw-to-color-reveal'
+  | 'freeze-reaction'
+  | 'sepia-flashback'
+  | 'warm-nostalgia'
+  | 'red-alert'
+  | 'tension-pulse'
+  | 'glitch-snap';
+
+export interface EdlVideoEffect {
+  id: string;
+  fromSec: number;
+  durationSec: number;
+  kind: EdlVideoEffectKind;
+  intensity?: number;
+  freezeAtSec?: number;
+  label?: string;
+  colorHex?: string;
+}
+
+export type EdlIntroHookStyle =
+  | 'headline-slam'
+  | 'breaking-ticker'
+  | 'question-card'
+  | 'minimal-badge';
+
+export interface EdlIntroHook {
+  enabled?: boolean;
+  style?: EdlIntroHookStyle;
+  durationSec?: number;
+  eyebrow?: string;
+  title: string;
+  subtitle?: string;
+  accentHex?: string;
+}
+
+export type EdlOutroCtaStyle =
+  | 'official-ai-card'
+  | 'minimal-banner'
+  | 'subscribe-pill';
+
+export interface EdlOutroCta {
+  enabled?: boolean;
+  style?: EdlOutroCtaStyle;
+  durationSec?: number;
+  /** Defaults to '@adamofficialai' when rendered if omitted. */
+  handle?: string;
+  headline?: string;
+  subtext?: string;
+  badge?: string;
+  accentHex?: string;
+  secondaryHex?: string;
+  sfxSrc?: string;
+}
+
 export interface EdlClipSpec {
   id: string;
   title: string;
@@ -228,6 +285,9 @@ export interface EdlClipSpec {
   cutaways?: EdlCutawayScene[];
   kineticTitles?: EdlKineticTitle[];
   beatEffects?: EdlBeatEffect[];
+  videoEffects?: EdlVideoEffect[];
+  introHook?: EdlIntroHook;
+  outroCta?: EdlOutroCta;
   colorGrade?: EdlColorGrade;
   showProgressBar?: boolean;
   genreEffects?: EdlGenreEffects;
@@ -325,7 +385,13 @@ export function getEdlSegmentTimeline(
   return resolved;
 }
 
-export function getEdlTotalFrames(
+export interface ResolvedEdlOutroTiming {
+  enabled: boolean;
+  fromFrame: number;
+  durationInFrames: number;
+}
+
+export function getEdlContentFrames(
   clip: EdlClipSpec | null,
   fps: number,
   fallbackFrames = 30,
@@ -336,6 +402,45 @@ export function getEdlTotalFrames(
   }
   const last = timeline[timeline.length - 1];
   return Math.max(1, last.fromFrame + last.durationInFrames);
+}
+
+export function getEdlOutroTiming(
+  clip: EdlClipSpec | null,
+  fps: number,
+): ResolvedEdlOutroTiming {
+  const safeFps = Math.max(1, Math.round(fps || 30));
+  const timeline = getEdlSegmentTimeline(clip, safeFps);
+  const contentFrames = timeline.length === 0
+    ? 0
+    : Math.max(1, timeline[timeline.length - 1].fromFrame + timeline[timeline.length - 1].durationInFrames);
+  const outro = clip?.outroCta;
+  if (!outro || outro.enabled === false || contentFrames <= 0) {
+    return { enabled: false, fromFrame: contentFrames, durationInFrames: 0 };
+  }
+  const rawSec =
+    typeof outro.durationSec === 'number' && Number.isFinite(outro.durationSec)
+      ? outro.durationSec
+      : 2.4;
+  const clampedSec = Math.max(1.2, Math.min(6.0, rawSec));
+  return {
+    enabled: true,
+    fromFrame: contentFrames,
+    durationInFrames: Math.max(12, Math.round(clampedSec * safeFps)),
+  };
+}
+
+export function getEdlTotalFrames(
+  clip: EdlClipSpec | null,
+  fps: number,
+  fallbackFrames = 30,
+): number {
+  const timeline = getEdlSegmentTimeline(clip, fps);
+  if (timeline.length === 0) {
+    return Math.max(1, Math.round(fallbackFrames));
+  }
+  const contentFrames = getEdlContentFrames(clip, fps, fallbackFrames);
+  const outro = getEdlOutroTiming(clip, fps);
+  return Math.max(1, contentFrames + outro.durationInFrames);
 }
 
 export function computeEdlCameraState(
@@ -548,6 +653,147 @@ export function resolveColorGradeFilter(grade?: EdlColorGrade): string | undefin
     parts.push(`brightness(${Math.max(0.5, Math.min(1.6, grade.brightness)).toFixed(2)})`);
   }
   return parts.length > 0 ? parts.join(' ') : undefined;
+}
+
+export function combineCssFilters(
+  ...filters: Array<string | undefined | null>
+): string | undefined {
+  const valid = filters
+    .map((f) => (typeof f === 'string' ? f.trim() : ''))
+    .filter((f) => f.length > 0);
+  return valid.length > 0 ? valid.join(' ') : undefined;
+}
+
+export interface ResolvedEdlVideoEffectState {
+  filterCss?: string;
+  cameraScaleBoost: number;
+  offsetX: number;
+  activeEffect: EdlVideoEffect | null;
+  progress: number;
+}
+
+/**
+ * Resolves time-ranged CPU-safe visual effects (B&W, sepia, reveal, red-alert,
+ * tension pulse, glitch snap) strictly using contrast/saturate/grayscale/sepia/
+ * hue-rotate + transforms — never blur shaders.
+ */
+export function resolveEdlVideoEffectsState(
+  clip: EdlClipSpec | null,
+  frame: number,
+  fps: number,
+): ResolvedEdlVideoEffectState {
+  const effects = clip?.videoEffects ?? [];
+  if (effects.length === 0) {
+    return { cameraScaleBoost: 1, offsetX: 0, activeEffect: null, progress: 0 };
+  }
+  const safeFps = Math.max(1, fps || 30);
+  const filters: string[] = [];
+  let cameraScaleBoost = 1;
+  let offsetX = 0;
+  let activeEffect: EdlVideoEffect | null = null;
+  let activeProgress = 0;
+
+  for (let i = 0; i < effects.length; i += 1) {
+    const eff = effects[i];
+    if (!eff) continue;
+    const fromF = Math.max(0, Math.round(eff.fromSec * safeFps));
+    const durF = Math.max(2, Math.round(eff.durationSec * safeFps));
+    if (frame < fromF || frame >= fromF + durF) continue;
+
+    const local = frame - fromF;
+    const progress = Math.max(0, Math.min(1, local / Math.max(1, durF - 1)));
+    const strength =
+      typeof eff.intensity === 'number' && Number.isFinite(eff.intensity)
+        ? Math.max(0.1, Math.min(1, eff.intensity))
+        : 0.9;
+
+    activeEffect = eff;
+    activeProgress = progress;
+
+    switch (eff.kind) {
+      case 'black-and-white': {
+        filters.push(`grayscale(${strength.toFixed(2)})`);
+        filters.push(`contrast(${(1 + 0.14 * strength).toFixed(2)})`);
+        break;
+      }
+      case 'bw-dramatic': {
+        filters.push(`grayscale(${strength.toFixed(2)})`);
+        filters.push(`contrast(${(1 + 0.36 * strength).toFixed(2)})`);
+        filters.push(`brightness(${(1 - 0.08 * strength).toFixed(2)})`);
+        cameraScaleBoost = Math.max(cameraScaleBoost, 1 + 0.06 * strength);
+        break;
+      }
+      case 'bw-to-color-reveal': {
+        const revealCutoff = Math.max(2, Math.round(durF * 0.72));
+        const grayAmount = interpolate(local, [0, revealCutoff], [strength, 0], {
+          extrapolateLeft: 'clamp',
+          extrapolateRight: 'clamp',
+        });
+        if (grayAmount > 0.01) {
+          filters.push(`grayscale(${grayAmount.toFixed(2)})`);
+          filters.push(`contrast(${(1 + 0.18 * grayAmount).toFixed(2)})`);
+        }
+        break;
+      }
+      case 'freeze-reaction': {
+        const zoomEnv = interpolate(
+          local,
+          [0, Math.min(5, Math.max(2, durF * 0.2))],
+          [1, 1 + 0.14 * strength],
+          { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' },
+        );
+        cameraScaleBoost = Math.max(cameraScaleBoost, zoomEnv);
+        filters.push(`grayscale(${(0.92 * strength).toFixed(2)})`);
+        filters.push(`contrast(${(1 + 0.26 * strength).toFixed(2)})`);
+        break;
+      }
+      case 'sepia-flashback': {
+        filters.push(`sepia(${(0.86 * strength).toFixed(2)})`);
+        filters.push(`contrast(${(1 + 0.08 * strength).toFixed(2)})`);
+        filters.push(`brightness(${(1 - 0.06 * strength).toFixed(2)})`);
+        break;
+      }
+      case 'warm-nostalgia': {
+        filters.push(`sepia(${(0.42 * strength).toFixed(2)})`);
+        filters.push(`saturate(${(1 + 0.22 * strength).toFixed(2)})`);
+        filters.push(`contrast(${(1 + 0.06 * strength).toFixed(2)})`);
+        break;
+      }
+      case 'red-alert': {
+        const pulse = (Math.sin(local * 0.65) + 1) * 0.5;
+        filters.push(`contrast(${(1 + 0.22 * strength).toFixed(2)})`);
+        filters.push(`saturate(${(1 + 0.3 * strength * (0.6 + 0.4 * pulse)).toFixed(2)})`);
+        break;
+      }
+      case 'tension-pulse': {
+        const pulse = (Math.sin(local * 0.42) + 1) * 0.5;
+        cameraScaleBoost = Math.max(cameraScaleBoost, 1 + 0.04 * strength * pulse);
+        filters.push(`contrast(${(1 + 0.18 * strength * (0.5 + 0.5 * pulse)).toFixed(2)})`);
+        filters.push(`saturate(${(1 - 0.24 * strength).toFixed(2)})`);
+        break;
+      }
+      case 'glitch-snap': {
+        const jitter = noise2D('edl-glitch-x', local * 1.35, i * 0.7) * 14 * strength;
+        offsetX += jitter;
+        const hue = Math.round(noise2D('edl-glitch-hue', local * 0.9, i) * 35 * strength);
+        filters.push(`contrast(${(1 + 0.28 * strength).toFixed(2)})`);
+        if (Math.abs(hue) > 3) {
+          filters.push(`hue-rotate(${hue}deg)`);
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  return {
+    filterCss: filters.length > 0 ? filters.join(' ') : undefined,
+    cameraScaleBoost,
+    offsetX,
+    activeEffect,
+    progress: activeProgress,
+  };
 }
 
 export interface SegmentTransitionVisual {

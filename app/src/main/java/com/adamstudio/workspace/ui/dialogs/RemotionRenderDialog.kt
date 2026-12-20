@@ -48,6 +48,7 @@ import com.adamstudio.workspace.data.model.RemotionRenderArtifact
 import com.adamstudio.workspace.data.model.VirtualWorkspace
 import com.adamstudio.workspace.data.remote.listRemotionAudioTracks
 import com.adamstudio.workspace.data.remote.parseRemotionCompositions
+import com.adamstudio.workspace.domain.RemotionAudioGenerator
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.ui.components.StudioAnimatedDialogShell
 import com.adamstudio.workspace.ui.components.StudioDialogHeader
@@ -546,7 +547,7 @@ fun RemotionRenderDialog(
                                 .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            listOf("tech-pulse", "cinematic-rise", "lofi-chill", "upbeat-pop").forEach { st ->
+                            RemotionAudioGenerator.SUPPORTED_BGM_STYLES.forEach { st ->
                                 val sel = selectedBgmStyle == st
                                 StudioInteractiveSurface(
                                     onClick = { selectedBgmStyle = st },
@@ -594,7 +595,7 @@ fun RemotionRenderDialog(
                                 .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            listOf("whoosh", "pop", "chime", "bass-drop", "tick").forEach { st ->
+                            RemotionAudioGenerator.SUPPORTED_SFX_STYLES.forEach { st ->
                                 val sel = selectedSfxStyle == st
                                 StudioInteractiveSurface(
                                     onClick = { selectedSfxStyle = st },

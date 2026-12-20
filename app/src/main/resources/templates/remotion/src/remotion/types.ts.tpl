@@ -32,6 +32,9 @@ export type MainVideoProps = {
   useProxy?: boolean;
 }
 
+export const DEFAULT_OFFICIAL_AI_CTA_HANDLE = '@adamofficialai';
+export const DEFAULT_OFFICIAL_AI_CTA_TAGLINE = 'Ikuti @adamofficialai untuk video berikutnya';
+
 export const ASPECT_DIMENSIONS: Record<AspectPreset, { width: number; height: number; label: string }> = {
   '9:16': { width: 1080, height: 1920, label: 'Reels / TikTok 9:16' },
   '16:9': { width: 1920, height: 1080, label: 'YouTube 16:9' },
@@ -43,7 +46,7 @@ export const DEFAULT_VIDEO_PROPS: MainVideoProps = {
   title: {{ESCAPED_TITLE}},
   subtitle: 'Frame-accurate kinetic motion & synchronized audio built with Remotion',
   badgeText: 'REMOTION STUDIO',
-  ctaLabel: 'Render MP4 Ready',
+  ctaLabel: 'Ikuti @adamofficialai',
   accentHex: '#6366f1',
   secondaryHex: '#06b6d4',
   aspect: '9:16',

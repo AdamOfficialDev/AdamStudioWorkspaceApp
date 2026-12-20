@@ -813,6 +813,8 @@ fun buildClipCutNormalizeScript(
     colorContrast: Double? = null,
     colorSaturate: Double? = null,
     colorBrightness: Double? = null,
+    audioFx: String = "none",
+    videoFilterPreset: String = "none",
 ): String {
     val cleanSrcB64 = remotePathB64.filter { it.isLetterOrDigit() || it == '+' || it == '/' || it == '=' }
     val cleanOutB64 = outputRelPathB64.filter { it.isLetterOrDigit() || it == '+' || it == '/' || it == '=' }
@@ -833,6 +835,18 @@ fun buildClipCutNormalizeScript(
     } else {
         ""
     }
+    val audioFxExpr = when (audioFx.trim().lowercase()) {
+        "radio-eq" -> "highpass=f=340,lowpass=f=3200,acompressor=threshold=-16dB:ratio=4"
+        "dramatic-echo" -> "aecho=0.8:0.85:180|360:0.35|0.18"
+        "podcast-warm" -> "highpass=f=85,equalizer=f=180:width_type=h:width=120:g=3,acompressor=threshold=-18dB:ratio=3"
+        else -> ""
+    }
+    val videoPresetExpr = when (videoFilterPreset.trim().lowercase()) {
+        "bw-dramatic" -> "hue=s=0,eq=contrast=1.32:brightness=-0.04"
+        "sepia-vintage" -> "colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131,eq=contrast=1.06:brightness=-0.03"
+        "high-contrast-news" -> "eq=contrast=1.18:saturation=1.12:brightness=0.01"
+        else -> ""
+    }
     return """
 set -e
 ${buildEnsureFfmpegSnippet(requirePython = true)}
@@ -846,6 +860,8 @@ export ADAM_TARGET_LUFS='${fmtDouble(clampedLufs, 1)}'
 export ADAM_MAKE_PROXY='${if (makeProxy && cleanProxyB64.isNotBlank()) "1" else "0"}'
 export ADAM_MAX_WIDTH='$clampedMaxW'
 export ADAM_EQ_FILTER='$eqExpr'
+export ADAM_VIDEO_PRESET_FILTER='$videoPresetExpr'
+export ADAM_AUDIO_FX_FILTER='$audioFxExpr'
 python3 - <<'PYEOF'
 import base64, json, os, subprocess, sys, tempfile
 
@@ -878,6 +894,8 @@ target_lufs = os.environ['ADAM_TARGET_LUFS']
 make_proxy = os.environ['ADAM_MAKE_PROXY'] == '1' and bool(proxy_rel)
 max_width = int(os.environ['ADAM_MAX_WIDTH'])
 eq_filter = os.environ.get('ADAM_EQ_FILTER', '').strip()
+vpreset_filter = os.environ.get('ADAM_VIDEO_PRESET_FILTER', '').strip()
+afx_filter = os.environ.get('ADAM_AUDIO_FX_FILTER', '').strip()
 
 if not os.path.isfile(src):
     print(f'ERROR: File sumber video tidak ditemukan: {src}')
@@ -944,13 +962,15 @@ else:
         v_in, a_in = '[vc]', ''
 
 scale_expr = f"scale='trunc(min({max_width},iw)/2)*2':-2" if max_width > 0 else "scale=trunc(iw/2)*2:trunc(ih/2)*2"
-eq_part = f",{eq_filter}" if eq_filter else ""
+v_filters = [f for f in (vpreset_filter, eq_filter) if f]
+eq_part = ("," + ",".join(v_filters)) if v_filters else ""
 fc_lines.append(f'{v_in}fps={fps},{scale_expr}{eq_part},format=yuv420p[vout]')
 if has_audio:
+    afx_part = f"{afx_filter}," if afx_filter else ""
     if norm_loud:
-        fc_lines.append(f'{a_in}loudnorm=I={target_lufs}:TP=-1.5:LRA=11,aresample=48000[aout]')
+        fc_lines.append(f'{a_in}{afx_part}loudnorm=I={target_lufs}:TP=-1.5:LRA=11,aresample=48000[aout]')
     else:
-        fc_lines.append(f'{a_in}aresample=48000[aout]')
+        fc_lines.append(f'{a_in}{afx_part}aresample=48000[aout]')
 
 fd, fc_path = tempfile.mkstemp(prefix='adam_fc_', suffix='.txt')
 with os.fdopen(fd, 'w', encoding='utf-8') as f:
@@ -1023,7 +1043,7 @@ try:
         'hasAudio': oa is not None,
         'proxyRelPath': proxy_rel if proxy_size is not None else None,
         'proxySizeBytes': proxy_size,
-        'colorGradeBaked': bool(eq_filter),
+        'colorGradeBaked': bool(eq_filter or vpreset_filter),
     }
     print('$CLIP_START_MARKER')
     print(json.dumps(res, ensure_ascii=False))
@@ -1646,6 +1666,8 @@ suspend fun DaytonaClient.cutAndNormalizeClipInSandbox(
     colorContrast: Double? = null,
     colorSaturate: Double? = null,
     colorBrightness: Double? = null,
+    audioFx: String = "none",
+    videoFilterPreset: String = "none",
     apiKey: String,
     apiUrl: String? = null,
     toolboxBaseUrl: String? = null,
@@ -1683,6 +1705,8 @@ suspend fun DaytonaClient.cutAndNormalizeClipInSandbox(
         colorContrast = colorContrast,
         colorSaturate = colorSaturate,
         colorBrightness = colorBrightness,
+        audioFx = audioFx,
+        videoFilterPreset = videoFilterPreset,
     )
     return suspendRunCatching {
         val exec = execCommandResilient(

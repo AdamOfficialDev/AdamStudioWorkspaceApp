@@ -21,12 +21,16 @@ import {
 import {
   type EdlCalloutEvent,
   type EdlDocument,
+  combineCssFilters,
   computeEdlCameraState,
   getActiveEdlClip,
+  getEdlContentFrames,
+  getEdlOutroTiming,
   getEdlSegmentTimeline,
   getEdlTotalFrames,
   resolveColorGradeFilter,
   resolveEdlReframeFocus,
+  resolveEdlVideoEffectsState,
   resolveSegmentTransitionVisual,
 } from './edl';
 import {
@@ -38,7 +42,10 @@ import {
   BeatEffectOverlay,
   ClipProgressBar,
   CutawaySceneOverlay,
+  IntroHookOverlay,
   KineticTitleOverlay,
+  OutroCtaOverlay,
+  VideoEffectOverlay,
   type CustomCutawayProps,
 } from './MotionCutaways';
 import { getSceneStageStyle, getVideoLayoutMetrics } from './layout';
@@ -195,6 +202,11 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
 
   const clip = useMemo(() => getActiveEdlClip(edl, clipId), [edl, clipId]);
   const timeline = useMemo(() => getEdlSegmentTimeline(clip, fps), [clip, fps]);
+  const contentFrames = useMemo(
+    () => getEdlContentFrames(clip, fps, durationInFrames),
+    [clip, fps, durationInFrames],
+  );
+  const outroTiming = useMemo(() => getEdlOutroTiming(clip, fps), [clip, fps]);
   const totalFrames = useMemo(
     () => getEdlTotalFrames(clip, fps, durationInFrames),
     [clip, fps, durationInFrames],
@@ -238,14 +250,20 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
   );
   const activeSegZoom = activeSegment?.segment.reframe?.zoom ?? 1;
 
-  const camera = computeEdlCameraState(
+  const rawCamera = computeEdlCameraState(
     clip,
     frame,
     fps,
-    totalFrames,
+    contentFrames,
     layout.baseUnit,
     activeSegZoom,
   );
+  const videoFxState = resolveEdlVideoEffectsState(clip, frame, fps);
+  const camera = {
+    ...rawCamera,
+    scale: rawCamera.scale * videoFxState.cameraScaleBoost,
+    offsetX: rawCamera.offsetX + videoFxState.offsetX,
+  };
 
   if (!clip || timeline.length === 0) {
     return (
@@ -284,12 +302,25 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
   const cutaways = clip.cutaways ?? [];
   const kineticTitles = clip.kineticTitles ?? [];
   const beatEffects = clip.beatEffects ?? [];
+  const videoEffects = clip.videoEffects ?? [];
   const zoomEvents = clip.zoomEvents ?? [];
   const colorGradeFilter = resolveColorGradeFilter(clip.colorGrade);
+  const combinedVideoFilter = combineCssFilters(colorGradeFilter, videoFxState.filterCss);
   const tintHex = clip.colorGrade?.tintHex?.trim();
   const tintOpacity = Math.max(0, Math.min(0.45, clip.colorGrade?.tintOpacity ?? 0));
   const gradeVignette = Math.max(0, Math.min(0.85, clip.colorGrade?.vignette ?? 0));
   const effectiveProgressBar = showProgressBar ?? Boolean(clip.showProgressBar);
+  const introHook = clip.introHook;
+  const hasIntroHook = Boolean(introHook && introHook.enabled !== false && introHook.title?.trim());
+  const introDurationFrames = hasIntroHook
+    ? Math.max(
+        10,
+        Math.min(
+          contentFrames,
+          Math.round((introHook?.durationSec ?? 2.0) * fps),
+        ),
+      )
+    : 0;
   const showLetterbox = Boolean(clip.genreEffects?.letterbox) && !layout.isPortrait;
   const showZoomFlash =
     Boolean(clip.genreEffects?.flashOnZoom) &&
@@ -355,7 +386,7 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
                     height: '100%',
                     objectFit: seg.reframe?.objectFit ?? 'cover',
                     objectPosition: `${(focusX * 100).toFixed(1)}% ${(focusY * 100).toFixed(1)}%`,
-                    ...(colorGradeFilter ? { filter: colorGradeFilter } : {}),
+                    ...(combinedVideoFilter ? { filter: combinedVideoFilter } : {}),
                   }}
                 />
               </AbsoluteFill>
@@ -452,7 +483,44 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
         );
       })}
 
-      {/* Layer 3 — Beat FX & Dynamic Kinetic Overlays */}
+      {/* Layer 3 — Time-Ranged Video FX, Beat FX & Dynamic Kinetic Overlays */}
+      {videoEffects.map((eff, idx) => {
+        const fromF = Math.max(0, Math.round(eff.fromSec * fps));
+        const durF = Math.max(2, Math.round(eff.durationSec * fps));
+        return (
+          <Sequence
+            key={eff.id || `vfx-${idx}`}
+            from={fromF}
+            durationInFrames={durF}
+          >
+            <VideoEffectOverlay
+              effect={eff}
+              durationInFrames={durF}
+              layout={layout}
+              accentHex={accentHex}
+              secondaryHex={secondaryHex}
+              fontFamily={fontFamily}
+            />
+          </Sequence>
+        );
+      })}
+
+      {hasIntroHook && introHook && introDurationFrames > 0 ? (
+        <Sequence from={0} durationInFrames={introDurationFrames}>
+          <IntroHookOverlay
+            hook={introHook}
+            durationInFrames={introDurationFrames}
+            layout={layout}
+            accentHex={accentHex}
+            secondaryHex={secondaryHex}
+            fontFamily={fontFamily}
+            damping={profile.springConfig.damping}
+            stiffness={profile.springConfig.stiffness}
+            mass={profile.springConfig.mass}
+          />
+        </Sequence>
+      ) : null}
+
       {beatEffects.map((eff, idx) => {
         const fromF = Math.max(0, Math.round(eff.fromSec * fps));
         const durF = Math.max(2, Math.round(eff.durationSec * fps));
@@ -701,6 +769,44 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
             );
           })
         : null}
+      {/* Layer 5 — Adaptive Official AI Outro CTA Card */}
+      {outroTiming.enabled && clip.outroCta ? (
+        <Sequence
+          from={outroTiming.fromFrame}
+          durationInFrames={outroTiming.durationInFrames}
+        >
+          <OutroCtaOverlay
+            outro={clip.outroCta}
+            durationInFrames={outroTiming.durationInFrames}
+            layout={layout}
+            accentHex={accentHex}
+            secondaryHex={secondaryHex}
+            fontFamily={fontFamily}
+            damping={profile.springConfig.damping}
+            stiffness={profile.springConfig.stiffness}
+            mass={profile.springConfig.mass}
+          />
+          {!muted && safeSfxVol > 0 && clip.outroCta.sfxSrc?.trim() ? (
+            <Audio
+              src={resolveEdlMediaSrc(clip.outroCta.sfxSrc.trim())}
+              volume={(f) => {
+                const durF = outroTiming.durationInFrames;
+                const fadeIn = interpolate(f, [0, 2], [0.2, 1], {
+                  extrapolateLeft: 'clamp',
+                  extrapolateRight: 'clamp',
+                });
+                const fadeOut = interpolate(
+                  f,
+                  [Math.max(2, durF - 5), durF],
+                  [1, 0],
+                  { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' },
+                );
+                return Math.max(0, Math.min(1, 0.85 * safeSfxVol)) * fadeIn * fadeOut;
+              }}
+            />
+          ) : null}
+        </Sequence>
+      ) : null}
     </AbsoluteFill>
   );
 };

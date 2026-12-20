@@ -174,6 +174,10 @@ export interface CreativeStyleArchetype {
   baseGenre: VideoGenreProfile;
   visualLanguage: string;
   recommendedMotion: string;
+  recommendedVideoEffects: readonly string[];
+  defaultIntroStyle: string;
+  defaultOutroStyle: string;
+  officialAiCtaHandle: string;
   recommendedLibraries: readonly string[];
 }
 
@@ -185,43 +189,67 @@ export const STYLE_ARCHETYPES: readonly CreativeStyleArchetype[] = [
   {
     id: 'comedy-podcast',
     baseGenre: 'meme',
-    visualLanguage: 'Snappy punch-in zooms, expressive stroke captions, freeze-frame reaction beats, zero stiff boxes.',
-    recommendedMotion: 'kinetic slam titles on punchlines, short beat flashes, sticker pops, whip/vineBoom SFX.',
+    visualLanguage: 'Snappy punch-in zooms, expressive stroke captions, freeze-reaction beats, zero stiff boxes.',
+    recommendedMotion: 'kinetic slam titles on punchlines, short beat flashes, sticker pops, vine-boom/rimshot/record-scratch SFX.',
+    recommendedVideoEffects: ['bw-dramatic', 'freeze-reaction', 'glitch-snap'],
+    defaultIntroStyle: 'headline-slam',
+    defaultOutroStyle: 'subscribe-pill',
+    officialAiCtaHandle: '@adamofficialai',
     recommendedLibraries: ['@remotion/sfx', '@remotion/lottie', 'roughjs'],
   },
   {
     id: 'politics-news',
     baseGenre: 'education',
     visualLanguage: 'Authoritative broadcast look, crisp lower-third speaker bars, source-attributed quotes, clean data bars.',
-    recommendedMotion: 'lower-third entrances, quote & bar-chart cutaways, understated camera pushes, high-contrast palette.',
+    recommendedMotion: 'lower-third entrances, quote & bar-chart cutaways, understated camera pushes, news-stinger/typewriter-tick SFX.',
+    recommendedVideoEffects: ['black-and-white', 'red-alert', 'bw-to-color-reveal'],
+    defaultIntroStyle: 'breaking-ticker',
+    defaultOutroStyle: 'minimal-banner',
+    officialAiCtaHandle: '@adamofficialai',
     recommendedLibraries: ['recharts', 'd3', 'roughjs'],
   },
   {
     id: 'motivation',
     baseGenre: 'education',
     visualLanguage: 'Bold hero stats, split contrast headlines, dramatic mood-tint beats, dark dotted-grid cutaways.',
-    recommendedMotion: 'steps diagram cutaway (01 -> 02 -> 03) over continuous voice audio, hero-stat overlays, beat tints.',
+    recommendedMotion: 'steps diagram cutaway (01 -> 02 -> 03) over continuous voice audio, hero-stat overlays, motivation-piano-drive BGM.',
+    recommendedVideoEffects: ['bw-to-color-reveal', 'warm-nostalgia', 'tension-pulse'],
+    defaultIntroStyle: 'question-card',
+    defaultOutroStyle: 'official-ai-card',
+    officialAiCtaHandle: '@adamofficialai',
     recommendedLibraries: ['@remotion/paths', '@remotion/shapes', '@remotion/sfx'],
   },
   {
     id: 'explainer-tech',
     baseGenre: 'education',
     visualLanguage: 'Structured diagrams, crisp syntax/formula cards, animated connectors, steady readable pacing.',
-    recommendedMotion: 'steps/compare/bar-chart cutaways, hand-drawn roughjs callouts, clear keyword highlights.',
+    recommendedMotion: 'steps/compare/bar-chart cutaways, hand-drawn roughjs callouts, clear keyword highlights, highlight-swish SFX.',
+    recommendedVideoEffects: ['bw-to-color-reveal', 'glitch-snap'],
+    defaultIntroStyle: 'question-card',
+    defaultOutroStyle: 'official-ai-card',
+    officialAiCtaHandle: '@adamofficialai',
     recommendedLibraries: ['shiki', 'katex', 'roughjs', 'recharts'],
   },
   {
     id: 'storytelling',
     baseGenre: 'cinematic',
     visualLanguage: 'Breathing space, warm/moody color grading, smooth Ken Burns drift, subtle letterbox framing.',
-    recommendedMotion: 'gentle fade transitions, restrained kinetic quotes, ambient soundscape ducking.',
+    recommendedMotion: 'gentle fade transitions, restrained kinetic quotes, ambient soundscape ducking, heartbeat-pulse/cinematic-riser.',
+    recommendedVideoEffects: ['sepia-flashback', 'warm-nostalgia', 'bw-to-color-reveal'],
+    defaultIntroStyle: 'minimal-badge',
+    defaultOutroStyle: 'minimal-banner',
+    officialAiCtaHandle: '@adamofficialai',
     recommendedLibraries: ['@remotion/light-leaks', '@remotion/noise'],
   },
   {
     id: 'product-promo',
     baseGenre: 'education',
-    visualLanguage: 'Sharp hook within 1.5s, metric counters, crisp feature reveals, high-contrast CTA card.',
-    recommendedMotion: 'hero-stat + compare cutaways, smooth slide/wipe transitions, upbeat SFX accents.',
+    visualLanguage: 'Sharp hook within 1.5s, metric counters, crisp feature reveals, high-contrast Official AI CTA card.',
+    recommendedMotion: 'hero-stat + compare cutaways, smooth slide/wipe transitions, upbeat SFX accents, camera-shutter.',
+    recommendedVideoEffects: ['bw-to-color-reveal', 'glitch-snap'],
+    defaultIntroStyle: 'headline-slam',
+    defaultOutroStyle: 'official-ai-card',
+    officialAiCtaHandle: '@adamofficialai',
     recommendedLibraries: ['@remotion/transitions', '@remotion/three', '@remotion/rive'],
   },
 ];
