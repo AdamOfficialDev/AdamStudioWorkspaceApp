@@ -832,25 +832,43 @@ internal object SandboxVideoClipperTool : HarnessTool {
 
         val kfArr = JSONArray().apply {
             for (kf in res.keyframes) {
-                put(
-                    JSONObject()
-                        .put("timeSec", kf.timeSec)
-                        .put("focusX", kf.focusX)
-                        .put("focusY", kf.focusY)
-                        .put("confidence", kf.confidence)
-                        .put("faceCount", kf.faceCount),
-                )
+                val obj = JSONObject()
+                    .put("timeSec", kf.timeSec)
+                    .put("focusX", kf.focusX)
+                    .put("focusY", kf.focusY)
+                    .put("confidence", kf.confidence)
+                    .put("faceCount", kf.faceCount)
+                if (kf.faces.isNotEmpty()) {
+                    val fArr = JSONArray()
+                    for (fb in kf.faces.take(4)) {
+                        fArr.put(
+                            JSONObject()
+                                .put("x", fb.x)
+                                .put("y", fb.y)
+                                .put("w", fb.w)
+                                .put("h", fb.h),
+                        )
+                    }
+                    obj.put("faces", fArr)
+                }
+                put(obj)
             }
         }
         val wideArr = JSONArray().apply {
             for (wr in res.wideShotRanges) {
+                val rangeLayout = when {
+                    wr.maxFaceCount >= 3 -> "grid-3"
+                    wr.maxFaceCount == 2 -> "grid-2"
+                    else -> "contain"
+                }
                 put(
                     JSONObject()
                         .put("startSec", wr.startSec)
                         .put("endSec", wr.endSec)
                         .put("maxFaceCount", wr.maxFaceCount)
                         .put("avgFaceCount", wr.avgFaceCount)
-                        .put("objectFit", "contain"),
+                        .put("objectFit", "contain")
+                        .put("layout", rangeLayout),
                 )
             }
         }
@@ -860,11 +878,12 @@ internal object SandboxVideoClipperTool : HarnessTool {
             .put("focusY", firstKf?.focusY ?: 0.38)
             .put("objectFit", res.dominantObjectFit)
             .put("autoObjectFit", true)
+            .put("wideShotLayout", res.recommendedWideShotLayout)
             .put("keyframes", kfArr)
             .put("wideShotRanges", wideArr)
 
         val wideSummary = if (res.wideShotRanges.isNotEmpty()) {
-            " • ${res.wideShotRanges.size} wide-shot (contain)"
+            " • ${res.wideShotRanges.size} wide-shot (${res.recommendedWideShotLayout})"
         } else {
             ""
         }
@@ -884,6 +903,7 @@ internal object SandboxVideoClipperTool : HarnessTool {
                 .put("keyframeCount", res.keyframes.size)
                 .put("wideShotCount", res.wideShotRanges.size)
                 .put("dominantObjectFit", res.dominantObjectFit)
+                .put("recommendedWideShotLayout", res.recommendedWideShotLayout)
                 .put("keyframes", kfArr)
                 .put("wideShotRanges", wideArr)
                 .put("reframe", reframeObj)

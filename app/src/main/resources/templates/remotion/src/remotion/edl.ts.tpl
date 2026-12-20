@@ -4,18 +4,29 @@ import type { WordCaptionCue } from './captions';
 import { resolveEffectiveDirectorProfile, type DirectorProfileOverride } from './director';
 import type { AspectPreset, VideoGenreProfile, VideoLayoutMode } from './types';
 
+export interface EdlFaceBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export type EdlWideShotLayout = 'auto' | 'contain' | 'grid-2' | 'grid-3';
+
 export interface EdlReframeKeyframe {
   timeSec: number;
   focusX: number;
   focusY: number;
   confidence?: number;
   faceCount?: number;
+  faces?: EdlFaceBox[];
 }
 
 export interface EdlObjectFitRange {
   startSec: number;
   endSec: number;
   objectFit?: 'cover' | 'contain';
+  layout?: 'contain' | 'grid-2' | 'grid-3';
   maxFaceCount?: number;
 }
 
@@ -24,8 +35,10 @@ export interface EdlReframe {
   focusY: number;
   zoom?: number;
   objectFit?: 'cover' | 'contain';
-  /** Automatically switches between 'contain' (multi-speaker wide-shot) and 'cover' (close-up). Defaults to true when wideShotRanges or faceCount keyframes exist. */
+  /** Automatically switches between 'grid-2'/'grid-3'/'contain' (multi-speaker wide-shot) and 'cover' (close-up). Defaults to true when wideShotRanges or faceCount keyframes exist. */
   autoObjectFit?: boolean;
+  /** Preferred layout when multiple speakers share the frame ('auto' picks grid-3 for 3+, grid-2 for 2 when face boxes exist, else 'contain'). */
+  wideShotLayout?: EdlWideShotLayout;
   wideShotRanges?: EdlObjectFitRange[];
   keyframes?: EdlReframeKeyframe[];
 }
@@ -671,6 +684,135 @@ export function resolveEdlReframeObjectFit(
     }
     if (activeFaceCount !== null) {
       return activeFaceCount >= 2 ? 'contain' : fallback;
+    }
+  }
+  return fallback;
+}
+
+export function resolveEdlWideShotFaces(
+  reframe: EdlReframe | undefined,
+  localTimeSec: number,
+): EdlFaceBox[] {
+  const keyframes = reframe?.keyframes;
+  if (!Array.isArray(keyframes) || keyframes.length === 0) {
+    return [];
+  }
+  const t = Number.isFinite(localTimeSec) ? localTimeSec : 0;
+  let chosen: EdlFaceBox[] = [];
+  for (let i = 0; i < keyframes.length; i += 1) {
+    const kf = keyframes[i];
+    if (!kf || !Number.isFinite(kf.timeSec)) continue;
+    if (kf.timeSec <= t) {
+      if (Array.isArray(kf.faces) && kf.faces.length > 0) {
+        chosen = kf.faces;
+      }
+    } else {
+      break;
+    }
+  }
+  if (chosen.length === 0) {
+    const firstWithFaces = keyframes.find((k) => Array.isArray(k?.faces) && k.faces.length >= 2);
+    if (firstWithFaces?.faces) {
+      chosen = firstWithFaces.faces;
+    }
+  }
+  return chosen
+    .filter(
+      (f) =>
+        f &&
+        Number.isFinite(f.x) &&
+        Number.isFinite(f.y) &&
+        Number.isFinite(f.w) &&
+        Number.isFinite(f.h) &&
+        f.w > 0.01 &&
+        f.h > 0.01,
+    )
+    .slice(0, 4)
+    .map((f) => ({
+      x: Math.max(0, Math.min(1, f.x)),
+      y: Math.max(0, Math.min(1, f.y)),
+      w: Math.max(0.02, Math.min(1, f.w)),
+      h: Math.max(0.02, Math.min(1, f.h)),
+    }))
+    .sort((a, b) => a.x + a.w * 0.5 - (b.x + b.w * 0.5));
+}
+
+function resolveGridOrContain(
+  preferred: EdlWideShotLayout | undefined,
+  faceBoxes: readonly EdlFaceBox[],
+  maxFaceCount: number,
+): 'contain' | 'grid-2' | 'grid-3' {
+  if (preferred === 'contain') return 'contain';
+  if (preferred === 'grid-3') {
+    return faceBoxes.length >= 3 ? 'grid-3' : faceBoxes.length >= 2 ? 'grid-2' : 'contain';
+  }
+  if (preferred === 'grid-2') {
+    return faceBoxes.length >= 2 ? 'grid-2' : 'contain';
+  }
+  // 'auto': pick split camera grid when speaker face boxes are tracked, else branded contain stage
+  if (faceBoxes.length >= 3 || (maxFaceCount >= 3 && faceBoxes.length >= 3)) {
+    return 'grid-3';
+  }
+  if (faceBoxes.length >= 2) {
+    return 'grid-2';
+  }
+  return 'contain';
+}
+
+export function resolveEdlWideShotLayout(
+  reframe: EdlReframe | undefined,
+  localTimeSec: number,
+): 'cover' | 'contain' | 'grid-2' | 'grid-3' {
+  const fallback: 'cover' | 'contain' = reframe?.objectFit === 'contain' ? 'contain' : 'cover';
+  if (!reframe) return 'cover';
+  const t = Number.isFinite(localTimeSec) ? localTimeSec : 0;
+  const faces = resolveEdlWideShotFaces(reframe, t);
+
+  if (reframe.autoObjectFit === false) {
+    if (reframe.wideShotLayout === 'grid-2' || reframe.wideShotLayout === 'grid-3') {
+      return resolveGridOrContain(reframe.wideShotLayout, faces, faces.length);
+    }
+    return fallback;
+  }
+
+  const ranges = reframe.wideShotRanges;
+  if (Array.isArray(ranges) && ranges.length > 0) {
+    for (let i = 0; i < ranges.length; i += 1) {
+      const r = ranges[i];
+      if (!r || !Number.isFinite(r.startSec) || !Number.isFinite(r.endSec)) continue;
+      if (t >= r.startSec && t <= r.endSec) {
+        if (r.objectFit === 'cover') return 'cover';
+        const requested = r.layout ?? reframe.wideShotLayout ?? 'auto';
+        const maxCount = Math.max(faces.length, r.maxFaceCount ?? 0);
+        return resolveGridOrContain(requested, faces, maxCount);
+      }
+    }
+    // Single-speaker close-ups outside wide-shot ranges always fill the canvas
+    return 'cover';
+  }
+
+  const keyframes = reframe.keyframes;
+  if (
+    Array.isArray(keyframes) &&
+    keyframes.some((k) => typeof k?.faceCount === 'number' && Number.isFinite(k.faceCount))
+  ) {
+    let activeFaceCount: number | null = null;
+    for (let i = 0; i < keyframes.length; i += 1) {
+      const kf = keyframes[i];
+      if (!kf || !Number.isFinite(kf.timeSec)) continue;
+      if (kf.timeSec <= t) {
+        if (typeof kf.faceCount === 'number' && Number.isFinite(kf.faceCount)) {
+          activeFaceCount = kf.faceCount;
+        }
+      } else {
+        break;
+      }
+    }
+    if (activeFaceCount !== null) {
+      if (activeFaceCount >= 2) {
+        return resolveGridOrContain(reframe.wideShotLayout ?? 'auto', faces, activeFaceCount);
+      }
+      return 'cover';
     }
   }
   return fallback;

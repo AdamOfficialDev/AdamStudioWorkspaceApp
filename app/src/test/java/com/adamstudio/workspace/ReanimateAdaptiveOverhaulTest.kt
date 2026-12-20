@@ -5,13 +5,17 @@ import com.adamstudio.workspace.data.remote.AgentToolResult
 import com.adamstudio.workspace.data.remote.AgentWorkingScratchpad
 import com.adamstudio.workspace.data.remote.BehavioralVerificationTracker
 import com.adamstudio.workspace.data.remote.GeminiSystemPrompts
+import com.adamstudio.workspace.data.remote.FaceBox
 import com.adamstudio.workspace.data.remote.FaceTrackSample
 import com.adamstudio.workspace.data.remote.RemotionCompositionInfo
+import com.adamstudio.workspace.data.remote.WideShotRange
 import com.adamstudio.workspace.data.remote.buildClipCutNormalizeScript
 import com.adamstudio.workspace.data.remote.buildWhisperTranscribeScript
 import com.adamstudio.workspace.data.remote.detectWideShotRanges
+import com.adamstudio.workspace.data.remote.parseFaceTrackOutput
 import com.adamstudio.workspace.data.remote.resolveDominantObjectFit
 import com.adamstudio.workspace.data.remote.resolveEffectiveRemotionDimensions
+import com.adamstudio.workspace.data.remote.resolveRecommendedWideShotLayout
 import com.adamstudio.workspace.data.remote.smoothFaceTrackKeyframes
 import com.adamstudio.workspace.harness.prompt.buildRawVideoAttachmentsHint
 import com.adamstudio.workspace.harness.tools.resolveEffectiveVideoAspect
@@ -626,5 +630,220 @@ class ReanimateAdaptiveOverhaulTest {
         assertTrue("Proxy preview clip enforces 1s GOP keyframes", cutScript.contains("'-g', str(fps)"))
 
         assertTrue(GeminiSystemPrompts.buildReanimateSkill().contains("makeProxy=true"))
+    }
+
+    @Test
+    fun multiSpeakerFaceBoxesGridEngineAndBrandedStageWorkEndToEnd() {
+        val raw = """
+            __ADAM_FACES_START__
+            {"remotePath":"public/clips/pod.mp4","backend":"mediapipe","sampleFps":3,"durationSec":10,"width":1920,"height":1080,"samples":[
+              {"timeSec":1.0,"focusX":0.5,"focusY":0.4,"faceWidthNorm":0.12,"confidence":0.9,"faceCount":3,"detected":true,
+               "faces":[
+                 {"x":0.10,"y":0.22,"w":0.12,"h":0.24,"c":0.91},
+                 {"x":0.44,"y":0.25,"w":0.13,"h":0.24,"c":0.94},
+                 {"x":0.76,"y":0.23,"w":0.12,"h":0.24,"c":0.89}
+               ]}
+            ]}
+            __ADAM_FACES_END__
+        """.trimIndent()
+        val parsed = parseFaceTrackOutput(raw).getOrThrow()
+        assertEquals(1, parsed.samples.size)
+        assertEquals(3, parsed.samples[0].faces.size)
+        assertEquals(0.10, parsed.samples[0].faces[0].x, 1e-6)
+        assertEquals(0.94, parsed.samples[0].faces[1].confidence, 1e-6)
+
+        val smoothed = smoothFaceTrackKeyframes(parsed.samples)
+        assertEquals(1, smoothed.size)
+        assertEquals(3, smoothed[0].faces.size)
+
+        assertEquals("contain", resolveRecommendedWideShotLayout(emptyList()))
+        assertEquals(
+            "grid-2",
+            resolveRecommendedWideShotLayout(listOf(WideShotRange(0.0, 5.0, maxFaceCount = 2, avgFaceCount = 2.0))),
+        )
+        assertEquals(
+            "grid-3",
+            resolveRecommendedWideShotLayout(listOf(WideShotRange(0.0, 5.0, maxFaceCount = 3, avgFaceCount = 2.8))),
+        )
+
+        val (ws, _) = WorkspaceEngine.initProjectTemplate(
+            ws = WorkspaceEngine.createEmptyWorkspace(),
+            template = "remotion",
+            projectTitle = "Grid Engine Check",
+            port = 5173,
+        )
+        val edlTs = ws.files.getValue("src/remotion/edl.ts").content
+        val compositorTsx = ws.files.getValue("src/remotion/ClipCompositor.tsx").content
+        val cutawaysTsx = ws.files.getValue("src/remotion/MotionCutaways.tsx").content
+
+        listOf(
+            "export interface EdlFaceBox",
+            "export type EdlWideShotLayout",
+            "wideShotLayout?: EdlWideShotLayout;",
+            "faces?: EdlFaceBox[];",
+            "export function resolveEdlWideShotFaces(",
+            "export function resolveEdlWideShotLayout(",
+        ).forEach { token ->
+            assertTrue("Expected '$token' in edl.ts", edlTs.contains(token))
+        }
+
+        listOf(
+            "resolveEdlWideShotLayout(seg.reframe, localTimeSec)",
+            "resolveEdlWideShotFaces(seg.reframe, localTimeSec)",
+            "useGrid3",
+            "useGrid2",
+            "useBrandedContain",
+            "<DottedCanvasBackdrop",
+            "volume={panelIdx === 0 ? segVol : 0}",
+            "muted={panelIdx > 0 || segVol <= 0}",
+            "paddingTop={layout.safeTop}",
+        ).forEach { token ->
+            assertTrue("Expected '$token' in ClipCompositor.tsx", compositorTsx.contains(token))
+        }
+
+        assertFalse("ClipCompositor.tsx must not reference undefined layout.paddingTop", compositorTsx.contains("layout.paddingTop"))
+        assertFalse("MotionCutaways.tsx must not reference undefined layout.paddingTop", cutawaysTsx.contains("layout.paddingTop"))
+        assertFalse("MotionCutaways.tsx must not reference undefined layout.paddingBottom", cutawaysTsx.contains("layout.paddingBottom"))
+
+        val (ok, report) = WorkspaceToolHelpers.verifyWorkspaceProject(
+            files = ws.files,
+            strictSolidRemotion = true,
+        )
+        assertTrue("Remotion template must pass strict solid verify after grid engine: $report", ok)
+        val warnings = report["warnings"] as? List<*> ?: emptyList<Any>()
+        assertTrue("Expected zero warnings under strictSolidRemotion, got: $warnings", warnings.isEmpty())
+    }
+
+    @Test
+    fun mobileProTypographyScaleRemovesTinyPrimaryLabels() {
+        val (ws, _) = WorkspaceEngine.initProjectTemplate(
+            ws = WorkspaceEngine.createEmptyWorkspace(),
+            template = "remotion",
+            projectTitle = "Typography Check",
+            port = 5173,
+        )
+        val layoutTs = ws.files.getValue("src/remotion/layout.ts").content
+        val cutawaysTsx = ws.files.getValue("src/remotion/MotionCutaways.tsx").content
+        val compositorTsx = ws.files.getValue("src/remotion/ClipCompositor.tsx").content
+
+        assertTrue(
+            "Portrait captionFontSize must use >= 0.056 scale",
+            layoutTs.contains("Math.max(26, Math.round(baseUnit * (isLandscape ? 0.044 : 0.056)))"),
+        )
+        assertTrue(
+            "CalloutCard badge must be mobile-pro readable",
+            compositorTsx.contains("const badgeFontSize = Math.max(18, Math.round(baseUnit * 0.025));"),
+        )
+        val tinyFontRegex = Regex("""fontSize:\s*Math\.max\(\s*\d+\s*,\s*Math\.round\(\s*baseUnit\s*\*\s*0\.01[0-9]""")
+        assertFalse(
+            "MotionCutaways.tsx must not contain tiny 0.01x fontSize labels: ${tinyFontRegex.find(cutawaysTsx)?.value}",
+            tinyFontRegex.containsMatchIn(cutawaysTsx),
+        )
+        assertFalse(
+            "ClipCompositor.tsx must not contain tiny 0.01x fontSize labels: ${tinyFontRegex.find(compositorTsx)?.value}",
+            tinyFontRegex.containsMatchIn(compositorTsx),
+        )
+    }
+
+    @Test
+    fun editorialQualityGuardCatchesFlatUncutClipAndHardContainWithoutBlockingCleanEdl() {
+        val (emptyWs, _) = WorkspaceEngine.initProjectTemplate(
+            ws = WorkspaceEngine.createEmptyWorkspace(),
+            template = "remotion",
+            projectTitle = "EDL Quality Check",
+            port = 5173,
+        )
+        val tracker = BehavioralVerificationTracker(isReanimateMode = true)
+        assertTrue(tracker.inspectRemotionEdlQuality(emptyWs).isEmpty())
+
+        val badEdl = """
+            export const DEFAULT_EDL: EdlDocument = {
+              version: 1,
+              fps: 30,
+              activeClipId: 'clip-1',
+              clips: [
+                {
+                  id: 'clip-1',
+                  title: 'Fans MU',
+                  segments: [
+                    { id: 'seg-1', sourcePath: 'public/clips/c1.mp4', trimBeforeSec: 0, durationSec: 87, reframe: { focusX: 0.5, focusY: 0.5, objectFit: 'contain' } }
+                  ],
+                  zoomEvents: [],
+                  videoEffects: [],
+                  sfxEvents: []
+                }
+              ],
+            };
+        """.trimIndent()
+        val badWs = emptyWs.copy(
+            files = emptyWs.files.toMutableMap().apply {
+                put("src/remotion/edl.ts", getValue("src/remotion/edl.ts").copy(content = badEdl))
+            },
+        )
+        val badFindings = tracker.inspectRemotionEdlQuality(badWs)
+        assertEquals("Expected both flat-segment and hard-contain findings, got: $badFindings", 2, badFindings.size)
+        assertTrue(badFindings.any { it.contains("1 segmen datar") })
+        assertTrue(badFindings.any { it.contains("wideShotRanges") })
+
+        // Ensure soft polish skip downgrades to advisory notes so retry cap cannot loop forever
+        tracker.recordToolOutcome(
+            toolName = "workspace_write_file",
+            args = JSONObject().put("path", "src/remotion/edl.ts"),
+            result = AgentToolResult(true, JSONObject().put("ok", true)),
+        )
+        tracker.recordToolOutcome(
+            toolName = "workspace_verify_project",
+            args = JSONObject().put("checkType", "all"),
+            result = AgentToolResult(true, JSONObject().put("ok", true).put("vmBuildRan", true)),
+        )
+        tracker.recordToolOutcome(
+            toolName = "sandbox_render_remotion",
+            args = JSONObject().put("renderType", "video"),
+            result = AgentToolResult(true, JSONObject().put("ok", true).put("renderType", "video")),
+        )
+        val blocking = tracker.missingGateRequirements(daytonaActive = true, workspace = badWs, allowSoftPolishSkip = false)
+        assertTrue(blocking.any { it.contains("1 segmen datar") })
+        val afterSkip = tracker.missingGateRequirements(daytonaActive = true, workspace = badWs, allowSoftPolishSkip = true)
+        assertTrue("Expected empty blockers after allowSoftPolishSkip, got $afterSkip", afterSkip.isEmpty())
+        assertTrue(tracker.advisoryVisualNotesInRun.any { it.contains("1 segmen datar") })
+
+        val goodEdl = """
+            export const DEFAULT_EDL: EdlDocument = {
+              version: 1,
+              fps: 30,
+              activeClipId: 'clip-1',
+              clips: [
+                {
+                  id: 'clip-1',
+                  title: 'Fans MU',
+                  segments: [
+                    {
+                      id: 'seg-1',
+                      sourcePath: 'public/clips/c1.mp4',
+                      trimBeforeSec: 0,
+                      durationSec: 22,
+                      reframe: {
+                        focusX: 0.5,
+                        focusY: 0.4,
+                        objectFit: 'cover',
+                        wideShotLayout: 'grid-3',
+                        wideShotRanges: [{ startSec: 12, endSec: 20, layout: 'grid-3', maxFaceCount: 3 }]
+                      }
+                    },
+                    { id: 'seg-2', sourcePath: 'public/clips/c1.mp4', trimBeforeSec: 22, durationSec: 18, reframe: { focusX: 0.5, focusY: 0.4, objectFit: 'contain' } }
+                  ],
+                  zoomEvents: [{ id: 'z1', fromSec: 5, durationSec: 2, scale: 1.15 }],
+                  videoEffects: [{ id: 'v1', fromSec: 18, durationSec: 1.4, kind: 'bw-dramatic' }],
+                  sfxEvents: [{ id: 's1', fromSec: 18, src: 'audio/sfx-vine-boom.wav' }]
+                }
+              ],
+            };
+        """.trimIndent()
+        val goodWs = emptyWs.copy(
+            files = emptyWs.files.toMutableMap().apply {
+                put("src/remotion/edl.ts", getValue("src/remotion/edl.ts").copy(content = goodEdl))
+            },
+        )
+        assertTrue("Expected clean multi-beat EDL to pass, got: ${tracker.inspectRemotionEdlQuality(goodWs)}", tracker.inspectRemotionEdlQuality(goodWs).isEmpty())
     }
 }

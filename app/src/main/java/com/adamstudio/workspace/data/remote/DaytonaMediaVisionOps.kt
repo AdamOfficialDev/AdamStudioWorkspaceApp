@@ -37,6 +37,14 @@ data class DaytonaSceneDetectResult(
         get() = if (scenes.size <= 1) emptyList() else scenes.drop(1).map { it.startSec }
 }
 
+data class FaceBox(
+    val x: Double,
+    val y: Double,
+    val w: Double,
+    val h: Double,
+    val confidence: Double = 0.0,
+)
+
 data class FaceTrackSample(
     val timeSec: Double,
     val focusX: Double,
@@ -45,6 +53,7 @@ data class FaceTrackSample(
     val confidence: Double,
     val faceCount: Int,
     val detected: Boolean,
+    val faces: List<FaceBox> = emptyList(),
 )
 
 data class ReframeKeyframe(
@@ -53,6 +62,7 @@ data class ReframeKeyframe(
     val focusY: Double,
     val confidence: Double,
     val faceCount: Int = 1,
+    val faces: List<FaceBox> = emptyList(),
 )
 
 data class WideShotRange(
@@ -84,7 +94,24 @@ data class DaytonaFaceTrackResult(
     val keyframes: List<ReframeKeyframe>,
     val wideShotRanges: List<WideShotRange> = emptyList(),
     val dominantObjectFit: String = "cover",
+    val recommendedWideShotLayout: String = "contain",
 )
+
+/**
+ * Recommends a multi-speaker wide-shot presentation layout for portrait/cropped outputs:
+ * - `'grid-3'` when any sustained wide-shot shows 3+ speakers at once
+ * - `'grid-2'` when sustained wide-shots show 2 speakers at once
+ * - `'contain'` when no multi-speaker wide-shots are present
+ */
+fun resolveRecommendedWideShotLayout(wideShotRanges: List<WideShotRange>): String {
+    if (wideShotRanges.isEmpty()) return "contain"
+    val peak = wideShotRanges.maxOf { it.maxFaceCount }
+    return when {
+        peak >= 3 -> "grid-3"
+        peak == 2 -> "grid-2"
+        else -> "contain"
+    }
+}
 
 private fun round3v(value: Double): Double = (value * 1000.0).roundToLong() / 1000.0
 
@@ -137,10 +164,11 @@ fun smoothFaceTrackKeyframes(
     var curY = firstDet.focusY.coerceIn(0.12, 0.85)
     var curConf = firstDet.confidence.coerceIn(0.0, 1.0)
     var curFaceCount = firstDet.faceCount.coerceAtLeast(1)
+    var curFaces = firstDet.faces.take(4)
     var prevTime = sorted.first().timeSec
 
     val out = ArrayList<ReframeKeyframe>(min(sorted.size + cuts.size, 64))
-    out.add(ReframeKeyframe(round3v(max(0.0, prevTime)), round3v(curX), round3v(curY), round3v(curConf), curFaceCount))
+    out.add(ReframeKeyframe(round3v(max(0.0, prevTime)), round3v(curX), round3v(curY), round3v(curConf), curFaceCount, curFaces))
 
     var cutIdx = 0
     while (cutIdx < cuts.size && cuts[cutIdx] <= prevTime) {
@@ -164,6 +192,7 @@ fun smoothFaceTrackKeyframes(
             val rawY = s.focusY.coerceIn(0.12, 0.85)
             curConf = s.confidence.coerceIn(0.0, 1.0)
             curFaceCount = s.faceCount.coerceAtLeast(1)
+            curFaces = s.faces.take(4)
 
             val crossedCut = pendingSnapAfterCut
             if (crossedCut != null) {
@@ -173,11 +202,11 @@ fun smoothFaceTrackKeyframes(
                 val holdT = round3v(max(lastKf.timeSec, snapTarget - 0.001))
                 val snapT = round3v(max(holdT + 0.001, snapTarget))
                 if (holdT > lastKf.timeSec + 0.0005) {
-                    out.add(ReframeKeyframe(holdT, round3v(curX), round3v(curY), round3v(lastKf.confidence), lastKf.faceCount))
+                    out.add(ReframeKeyframe(holdT, round3v(curX), round3v(curY), round3v(lastKf.confidence), lastKf.faceCount, lastKf.faces))
                 }
                 curX = rawX
                 curY = rawY
-                out.add(ReframeKeyframe(snapT, round3v(curX), round3v(curY), round3v(curConf), curFaceCount))
+                out.add(ReframeKeyframe(snapT, round3v(curX), round3v(curY), round3v(curConf), curFaceCount, curFaces))
                 pendingSnapAfterCut = null
                 prevTime = t
                 continue
@@ -196,8 +225,11 @@ fun smoothFaceTrackKeyframes(
         val last = out.last()
         val movedEnough = max(abs(curX - last.focusX), abs(curY - last.focusY)) >= minDelta
         val faceCountChanged = curFaceCount != last.faceCount
-        if ((movedEnough || faceCountChanged || (isLast && t > last.timeSec)) && t > last.timeSec) {
-            out.add(ReframeKeyframe(round3v(t), round3v(curX), round3v(curY), round3v(curConf), curFaceCount))
+        val multiFaceShifted = curFaceCount >= 2 && curFaces.size == last.faces.size && curFaces.zip(last.faces).any { (a, b) ->
+            max(abs(a.x - b.x), abs(a.y - b.y)) >= 0.06
+        }
+        if ((movedEnough || faceCountChanged || multiFaceShifted || (isLast && t > last.timeSec)) && t > last.timeSec) {
+            out.add(ReframeKeyframe(round3v(t), round3v(curX), round3v(curY), round3v(curConf), curFaceCount, curFaces))
         }
         prevTime = t
     }
@@ -704,6 +736,17 @@ try:
             best = max(faces, key=rank_face)
             cx, cy, wn, _, sc = best
             prev_cx = cx
+            sorted_faces = sorted(faces, key=lambda item: item[0])[:4]
+            face_boxes = [
+                {
+                    'x': round(fx, 3),
+                    'y': round(fy, 3),
+                    'w': round(fw_n, 3),
+                    'h': round(fh_n, 3),
+                    'c': round(fsc, 2),
+                }
+                for (fx, fy, fw_n, fh_n, fsc) in sorted_faces
+            ]
             samples.append({
                 'timeSec': round(t_sec, 3),
                 'focusX': round(cx, 4),
@@ -711,6 +754,7 @@ try:
                 'faceWidthNorm': round(wn, 4),
                 'confidence': round(sc, 3),
                 'faceCount': len(faces),
+                'faces': face_boxes,
                 'detected': True,
             })
         else:
@@ -793,6 +837,25 @@ fun parseFaceTrackOutput(raw: String): Result<DaytonaFaceTrackRawResult> {
         val samples = buildList(arr.length()) {
             for (i in 0 until arr.length()) {
                 val it = arr.optJSONObject(i) ?: continue
+                val facesArr = it.optJSONArray("faces")
+                val parsedFaces = if (facesArr != null && facesArr.length() > 0) {
+                    buildList(min(4, facesArr.length())) {
+                        for (j in 0 until min(4, facesArr.length())) {
+                            val fb = facesArr.optJSONObject(j) ?: continue
+                            add(
+                                FaceBox(
+                                    x = fb.optDouble("x", 0.5).coerceIn(0.0, 1.0),
+                                    y = fb.optDouble("y", 0.38).coerceIn(0.0, 1.0),
+                                    w = fb.optDouble("w", 0.16).coerceIn(0.01, 1.0),
+                                    h = fb.optDouble("h", 0.2).coerceIn(0.01, 1.0),
+                                    confidence = fb.optDouble("c", fb.optDouble("confidence", 0.0)).coerceIn(0.0, 1.0),
+                                ),
+                            )
+                        }
+                    }
+                } else {
+                    emptyList()
+                }
                 add(
                     FaceTrackSample(
                         timeSec = it.optDouble("timeSec", 0.0),
@@ -802,6 +865,7 @@ fun parseFaceTrackOutput(raw: String): Result<DaytonaFaceTrackRawResult> {
                         confidence = it.optDouble("confidence", 0.0),
                         faceCount = it.optInt("faceCount", 0),
                         detected = it.optBoolean("detected", false),
+                        faces = parsedFaces,
                     ),
                 )
             }
@@ -917,6 +981,7 @@ suspend fun DaytonaClient.trackFacesInSandbox(
             minConfidence = minConfidence * 0.7,
         )
         val dominantFit = resolveDominantObjectFit(wideShotRanges, effectiveDur)
+        val recWideLayout = resolveRecommendedWideShotLayout(wideShotRanges)
         DaytonaFaceTrackResult(
             remotePath = raw.remotePath,
             backend = raw.backend,
@@ -929,6 +994,7 @@ suspend fun DaytonaClient.trackFacesInSandbox(
             keyframes = keyframes,
             wideShotRanges = wideShotRanges,
             dominantObjectFit = dominantFit,
+            recommendedWideShotLayout = recWideLayout,
         )
     }
 }

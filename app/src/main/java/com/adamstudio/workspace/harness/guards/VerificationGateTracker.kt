@@ -862,6 +862,18 @@ internal class BehavioralVerificationTracker(
             missing.add("Jalankan `sandbox_e2e_verify` untuk memverifikasi form/alur interaktif atau endpoint API yang baru ditulis")
         }
         if (daytonaActive && touchedRemotionInRun) {
+            val edlQualityFindings = inspectRemotionEdlQuality(workspace)
+            if (edlQualityFindings.isNotEmpty()) {
+                if (allowSoftPolishSkip) {
+                    edlQualityFindings.forEach { note ->
+                        if (!_advisoryVisualNotesInRun.contains(note)) {
+                            _advisoryVisualNotesInRun.add(note)
+                        }
+                    }
+                } else {
+                    missing.addAll(edlQualityFindings)
+                }
+            }
             if (clipperCutInRun && !remotionRenderedVideoInRun) {
                 missing.add("Jalankan `sandbox_render_remotion(renderType=\"video\", compositionId=\"MainVideo\", scale=1.0, muted=false)` untuk menghasilkan file MP4 final ber-audio nyata (bukan hanya still preview) setelah `cut_clip` selesai")
             } else if (!remotionRenderedInRun) {
@@ -890,5 +902,161 @@ internal class BehavioralVerificationTracker(
             missing.add("Ambil inspeksi visual multimodal wajib menggunakan `sandbox_capture_screenshot` (Desktop & Mobile) sebelum finalisasi UI")
         }
         return missing
+    }
+
+    internal fun inspectRemotionEdlQuality(workspace: VirtualWorkspace?): List<String> {
+        val edlContent = workspace?.files?.entries
+            ?.firstOrNull { (path, _) ->
+                val norm = path.replace('\\', '/').trimStart('/')
+                norm == "src/remotion/edl.ts" || norm.endsWith("/src/remotion/edl.ts")
+            }
+            ?.value
+            ?.content
+            ?: return emptyList()
+        if (edlContent.isBlank()) return emptyList()
+        val defaultIdx = edlContent.indexOf("export const DEFAULT_EDL")
+        if (defaultIdx < 0) return emptyList()
+        val edlBlock = edlContent.substring(defaultIdx)
+        val clipsBody = extractTsPropertyArrayBody(edlBlock, "clips") ?: return emptyList()
+        if (clipsBody.isBlank()) return emptyList()
+
+        val clipObjects = splitTopLevelTsObjects(clipsBody)
+        if (clipObjects.isEmpty()) return emptyList()
+
+        val findings = mutableListOf<String>()
+        val beatArrayKeys = listOf(
+            "videoEffects",
+            "zoomEvents",
+            "kineticTitles",
+            "cutaways",
+            "callouts",
+            "annotations",
+            "stickers",
+            "beatEffects",
+            "sfxEvents",
+        )
+        val durationRegex = Regex("""durationSec\s*:\s*([0-9]+(?:\.[0-9]+)?)""")
+        val faceCountGe2Regex = Regex("""faceCount\s*:\s*([2-9]|[1-9][0-9]+)""")
+        val hardContainRegex = Regex("""objectFit\s*:\s*['"]contain['"]""")
+
+        for (clipObj in clipObjects) {
+            val segmentsBody = extractTsPropertyArrayBody(clipObj, "segments") ?: continue
+            val segmentObjects = splitTopLevelTsObjects(segmentsBody)
+                .filter { it.contains("sourcePath") }
+            if (segmentObjects.isEmpty()) continue
+
+            val totalDurationSec = segmentObjects.sumOf { seg ->
+                durationRegex.find(seg)?.groupValues?.getOrNull(1)?.toDoubleOrNull() ?: 0.0
+            }
+            val editorialBeatCount = beatArrayKeys.sumOf { key ->
+                val body = extractTsPropertyArrayBody(clipObj, key)
+                if (body.isNullOrBlank()) 0 else splitTopLevelTsObjects(body).size
+            }
+
+            if (segmentObjects.size == 1 && totalDurationSec >= 25.0 && editorialBeatCount < 2) {
+                findings.add(
+                    "Kualitas EDL kurang dinamis: klip hanya berisi 1 segmen datar (${"%.0f".format(totalDurationSec)}s) dengan $editorialBeatCount beat editorial. Pecah segmen sesuai alur setup–punchline/reaksi (atau potong jeda) dan tambahkan minimal 2 beat (`videoEffects`, `zoomEvents`, `kineticTitles`, `cutaways`, `sfxEvents`, atau `callouts`).",
+                )
+            }
+
+            val usesHardContain = hardContainRegex.containsMatchIn(clipObj)
+            val wideShotBody = extractTsPropertyArrayBody(clipObj, "wideShotRanges")
+            val hasWideShotRanges = !wideShotBody.isNullOrBlank() && splitTopLevelTsObjects(wideShotBody).isNotEmpty()
+            val hasWideShotLayout = Regex("""wideShotLayout\s*:\s*['"](?:auto|grid-2|grid-3|contain)['"]""").containsMatchIn(clipObj)
+            val hasMultiFaceKeyframe = faceCountGe2Regex.containsMatchIn(clipObj)
+            if (usesHardContain && !hasWideShotRanges && !hasWideShotLayout && !hasMultiFaceKeyframe) {
+                findings.add(
+                    "EDL mengunci `objectFit: 'contain'` tanpa `wideShotRanges`/`wideShotLayout` multi-pembicara sehingga close-up 1 orang terjebak di letterbox. Gunakan `objectFit: 'cover'` untuk 1 orang dan `wideShotRanges` + `wideShotLayout: 'auto'|'grid-2'|'grid-3'` untuk wide-shot 2–3+ orang.",
+                )
+            }
+        }
+        return findings
+    }
+
+    private fun extractTsPropertyArrayBody(source: String, propertyName: String): String? {
+        val pattern = Regex("""\b${Regex.escape(propertyName)}\s*:\s*\[""")
+        val match = pattern.find(source) ?: return null
+        val openIdx = match.range.last
+        var depth = 0
+        var inSingle = false
+        var inDouble = false
+        var inTemplate = false
+        var escaped = false
+        var i = openIdx
+        while (i < source.length) {
+            val ch = source[i]
+            if (escaped) {
+                escaped = false
+                i++
+                continue
+            }
+            if (ch == '\\' && (inSingle || inDouble || inTemplate)) {
+                escaped = true
+                i++
+                continue
+            }
+            when {
+                inSingle -> if (ch == '\'') inSingle = false
+                inDouble -> if (ch == '"') inDouble = false
+                inTemplate -> if (ch == '`') inTemplate = false
+                ch == '\'' -> inSingle = true
+                ch == '"' -> inDouble = true
+                ch == '`' -> inTemplate = true
+                ch == '[' -> depth++
+                ch == ']' -> {
+                    depth--
+                    if (depth == 0) {
+                        return source.substring(openIdx + 1, i).trim()
+                    }
+                }
+            }
+            i++
+        }
+        return null
+    }
+
+    private fun splitTopLevelTsObjects(arrayBody: String): List<String> {
+        val objects = mutableListOf<String>()
+        var depth = 0
+        var objStart = -1
+        var inSingle = false
+        var inDouble = false
+        var inTemplate = false
+        var escaped = false
+        var i = 0
+        while (i < arrayBody.length) {
+            val ch = arrayBody[i]
+            if (escaped) {
+                escaped = false
+                i++
+                continue
+            }
+            if (ch == '\\' && (inSingle || inDouble || inTemplate)) {
+                escaped = true
+                i++
+                continue
+            }
+            when {
+                inSingle -> if (ch == '\'') inSingle = false
+                inDouble -> if (ch == '"') inDouble = false
+                inTemplate -> if (ch == '`') inTemplate = false
+                ch == '\'' -> inSingle = true
+                ch == '"' -> inDouble = true
+                ch == '`' -> inTemplate = true
+                ch == '{' -> {
+                    if (depth == 0) objStart = i
+                    depth++
+                }
+                ch == '}' -> {
+                    depth--
+                    if (depth == 0 && objStart >= 0) {
+                        objects.add(arrayBody.substring(objStart, i + 1))
+                        objStart = -1
+                    }
+                }
+            }
+            i++
+        }
+        return objects
     }
 }

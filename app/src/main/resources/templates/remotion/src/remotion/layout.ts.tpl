@@ -85,18 +85,18 @@ export function getVideoLayoutMetrics(
     : Math.round(baseUnit * (isTallPortrait ? 0.068 : 0.056));
 
   const hudTopEdge = showHud ? hudBottom + hudHeight : hudBottom;
-  const hudCaptionGap = Math.round(baseUnit * 0.022);
+  const hudCaptionGap = Math.round(baseUnit * 0.024);
   const captionBottom = hudTopEdge + hudCaptionGap;
-  const captionFontSize = Math.max(18, Math.round(baseUnit * (isLandscape ? 0.036 : 0.038)));
-  const captionGap = Math.max(8, Math.round(baseUnit * 0.013));
-  const captionPaddingX = Math.max(16, Math.round(baseUnit * 0.026));
-  const captionPaddingY = Math.max(10, Math.round(baseUnit * 0.013));
-  const captionRadius = Math.max(12, Math.round(baseUnit * 0.02));
+  const captionFontSize = Math.max(26, Math.round(baseUnit * (isLandscape ? 0.044 : 0.056)));
+  const captionGap = Math.max(10, Math.round(baseUnit * 0.016));
+  const captionPaddingX = Math.max(20, Math.round(baseUnit * 0.032));
+  const captionPaddingY = Math.max(12, Math.round(baseUnit * 0.016));
+  const captionRadius = Math.max(14, Math.round(baseUnit * 0.022));
 
-  const estimatedCaptionHeight = Math.round(captionFontSize * 1.3 + captionPaddingY * 2 + baseUnit * 0.016);
+  const estimatedCaptionHeight = Math.round(captionFontSize * 1.35 + captionPaddingY * 2 + baseUnit * 0.02);
   const contentHudGap = Math.round(baseUnit * (isTallPortrait ? 0.05 : 0.042));
   const safeBottom = hasCaptions
-    ? captionBottom + estimatedCaptionHeight + Math.round(baseUnit * 0.03)
+    ? captionBottom + estimatedCaptionHeight + Math.round(baseUnit * 0.032)
     : hudTopEdge + contentHudGap;
 
   const waveformBarCount = 16;

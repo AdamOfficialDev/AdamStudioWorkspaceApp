@@ -51,11 +51,11 @@ export interface CutawaySceneOverlayProps {
   customCutaways?: Record<string, React.ComponentType<CustomCutawayProps>>;
 }
 
-const DottedCanvasBackdrop: React.FC<{
+export const DottedCanvasBackdrop: React.FC<{
   bgHex: string;
   accentHex: string;
   backdropStyle?: BackdropStyleVariant;
-  children: React.ReactNode;
+  children?: React.ReactNode;
 }> = ({ bgHex, accentHex, backdropStyle = 'dotted-grid', children }) => (
   <AbsoluteFill
     style={{
@@ -166,8 +166,8 @@ export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
 
   const stagePad = {
     position: 'absolute' as const,
-    top: layout.paddingTop,
-    bottom: Math.max(layout.paddingBottom, layout.captionBottom + 110),
+    top: layout.safeTop,
+    bottom: Math.max(layout.safeBottom, layout.captionBottom + 110),
     left: layout.paddingLeft,
     right: layout.paddingRight,
     display: 'flex',
@@ -217,9 +217,9 @@ export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
             {scene.eyebrow ? (
               <div
                 style={{
-                  fontSize: Math.max(13, Math.round(baseUnit * 0.02)),
-                  fontWeight: 800,
-                  letterSpacing: '0.14em',
+                  fontSize: Math.max(18, Math.round(baseUnit * 0.026)),
+                  fontWeight: 900,
+                  letterSpacing: '0.12em',
                   textTransform: 'uppercase',
                   color: accent,
                   marginBottom: Math.round(baseUnit * 0.015),
@@ -344,9 +344,9 @@ export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
                     {item.subtitle ? (
                       <div
                         style={{
-                          fontSize: Math.max(14, Math.round(baseUnit * 0.022)),
-                          fontWeight: 500,
-                          color: 'rgba(226, 232, 240, 0.82)',
+                          fontSize: Math.max(17, Math.round(baseUnit * 0.026)),
+                          fontWeight: 600,
+                          color: 'rgba(226, 232, 240, 0.9)',
                           lineHeight: 1.35,
                         }}
                       >
@@ -382,11 +382,11 @@ export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
             {scene.eyebrow ? (
               <div
                 style={{
-                  fontSize: Math.max(15, Math.round(baseUnit * 0.024)),
-                  fontWeight: 800,
-                  letterSpacing: '0.16em',
+                  fontSize: Math.max(18, Math.round(baseUnit * 0.028)),
+                  fontWeight: 900,
+                  letterSpacing: '0.14em',
                   textTransform: 'uppercase',
-                  color: 'rgba(248, 250, 252, 0.78)',
+                  color: 'rgba(248, 250, 252, 0.88)',
                   marginBottom: Math.round(baseUnit * 0.018),
                 }}
               >
@@ -493,11 +493,11 @@ export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
               >
                 <span
                   style={{
-                    fontSize: Math.max(12, Math.round(baseUnit * 0.018)),
-                    fontWeight: 800,
-                    letterSpacing: '0.12em',
+                    fontSize: Math.max(18, Math.round(baseUnit * 0.025)),
+                    fontWeight: 900,
+                    letterSpacing: '0.1em',
                     textTransform: 'uppercase',
-                    color: 'rgba(148, 163, 184, 0.95)',
+                    color: 'rgba(203, 213, 225, 0.95)',
                   }}
                 >
                   {scene.leftLabel || 'SEBELUM'}
@@ -529,9 +529,9 @@ export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
               >
                 <span
                   style={{
-                    fontSize: Math.max(12, Math.round(baseUnit * 0.018)),
-                    fontWeight: 800,
-                    letterSpacing: '0.12em',
+                    fontSize: Math.max(18, Math.round(baseUnit * 0.025)),
+                    fontWeight: 900,
+                    letterSpacing: '0.1em',
                     textTransform: 'uppercase',
                     color: accent,
                   }}
@@ -584,9 +584,9 @@ export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
               {scene.eyebrow ? (
                 <span
                   style={{
-                    fontSize: Math.max(13, Math.round(baseUnit * 0.019)),
-                    fontWeight: 800,
-                    letterSpacing: '0.14em',
+                    fontSize: Math.max(18, Math.round(baseUnit * 0.026)),
+                    fontWeight: 900,
+                    letterSpacing: '0.12em',
                     textTransform: 'uppercase',
                     color: accent,
                   }}
@@ -615,8 +615,8 @@ export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
               {scene.source ? (
                 <span
                   style={{
-                    fontSize: Math.max(14, Math.round(baseUnit * 0.022)),
-                    fontWeight: 700,
+                    fontSize: Math.max(18, Math.round(baseUnit * 0.026)),
+                    fontWeight: 800,
                     color: secondary,
                   }}
                 >
@@ -650,9 +650,9 @@ export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
             {scene.eyebrow ? (
               <div
                 style={{
-                  fontSize: Math.max(13, Math.round(baseUnit * 0.019)),
-                  fontWeight: 800,
-                  letterSpacing: '0.14em',
+                  fontSize: Math.max(18, Math.round(baseUnit * 0.026)),
+                  fontWeight: 900,
+                  letterSpacing: '0.12em',
                   textTransform: 'uppercase',
                   color: accent,
                 }}
@@ -706,9 +706,9 @@ export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
                       style={{
                         display: 'flex',
                         justifyContent: 'space-between',
-                        fontSize: Math.max(15, Math.round(baseUnit * 0.024)),
-                        fontWeight: 700,
-                        color: '#e2e8f0',
+                        fontSize: Math.max(18, Math.round(baseUnit * 0.028)),
+                        fontWeight: 800,
+                        color: '#f8fafc',
                       }}
                     >
                       <span>{item.title}</span>
@@ -741,8 +741,9 @@ export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
             {scene.source ? (
               <div
                 style={{
-                  fontSize: Math.max(12, Math.round(baseUnit * 0.017)),
-                  color: 'rgba(148, 163, 184, 0.9)',
+                  fontSize: Math.max(16, Math.round(baseUnit * 0.022)),
+                  fontWeight: 600,
+                  color: 'rgba(203, 213, 225, 0.92)',
                 }}
               >
                 {`Sumber: ${scene.source}`}
@@ -812,8 +813,8 @@ export const KineticTitleOverlay: React.FC<KineticTitleOverlayProps> = ({
     return (
       <AbsoluteFill
         style={{
-          paddingTop: layout.paddingTop,
-          paddingBottom: Math.max(layout.paddingBottom, layout.captionBottom + 100),
+          paddingTop: layout.safeTop,
+          paddingBottom: Math.max(layout.safeBottom, layout.captionBottom + 100),
           paddingLeft: layout.paddingLeft,
           paddingRight: layout.paddingRight,
           display: 'flex',
@@ -837,9 +838,9 @@ export const KineticTitleOverlay: React.FC<KineticTitleOverlayProps> = ({
           {title.eyebrow ? (
             <span
               style={{
-                fontSize: Math.max(14, Math.round(baseUnit * 0.022)),
+                fontSize: Math.max(18, Math.round(baseUnit * 0.028)),
                 fontWeight: 900,
-                letterSpacing: '0.14em',
+                letterSpacing: '0.12em',
                 textTransform: 'uppercase',
                 color: '#f8fafc',
                 textShadow: outlineShadow,
@@ -855,9 +856,9 @@ export const KineticTitleOverlay: React.FC<KineticTitleOverlayProps> = ({
                 withinWidth: layout.contentMaxWidth,
                 fontFamily,
                 fontWeight: 900,
-                minFontSize: Math.max(48, Math.round(baseUnit * 0.08)),
-                maxFontSize: Math.max(120, Math.round(baseUnit * 0.2)),
-                fallbackFontSize: Math.max(82, Math.round(baseUnit * 0.14)),
+                minFontSize: Math.max(54, Math.round(baseUnit * 0.092)),
+                maxFontSize: Math.max(132, Math.round(baseUnit * 0.22)),
+                fallbackFontSize: Math.max(90, Math.round(baseUnit * 0.155)),
               }),
               fontWeight: 900,
               fontVariantNumeric: 'tabular-nums',
@@ -872,10 +873,10 @@ export const KineticTitleOverlay: React.FC<KineticTitleOverlayProps> = ({
           {title.secondaryText ? (
             <span
               style={{
-                marginTop: Math.round(baseUnit * 0.008),
-                fontSize: Math.max(20, Math.round(baseUnit * 0.036)),
+                marginTop: Math.round(baseUnit * 0.01),
+                fontSize: Math.max(24, Math.round(baseUnit * 0.042)),
                 fontWeight: 900,
-                letterSpacing: '0.06em',
+                letterSpacing: '0.05em',
                 textTransform: 'uppercase',
                 color: '#ffffff',
                 textShadow: outlineShadow,
@@ -895,8 +896,8 @@ export const KineticTitleOverlay: React.FC<KineticTitleOverlayProps> = ({
         style={{
           paddingLeft: layout.paddingLeft,
           paddingRight: layout.paddingRight,
-          paddingTop: layout.paddingTop,
-          paddingBottom: Math.max(layout.paddingBottom, layout.captionBottom + 100),
+          paddingTop: layout.safeTop,
+          paddingBottom: Math.max(layout.safeBottom, layout.captionBottom + 100),
           display: 'flex',
           alignItems: justify === 'center' ? 'center' : justify,
           justifyContent: 'space-between',
@@ -908,7 +909,7 @@ export const KineticTitleOverlay: React.FC<KineticTitleOverlayProps> = ({
         <div
           style={{
             maxWidth: '46%',
-            fontSize: Math.max(20, Math.round(baseUnit * 0.034 * userScale)),
+            fontSize: Math.max(26, Math.round(baseUnit * 0.042 * userScale)),
             fontWeight: 900,
             textTransform: 'uppercase',
             color: '#f8fafc',
@@ -923,7 +924,7 @@ export const KineticTitleOverlay: React.FC<KineticTitleOverlayProps> = ({
             style={{
               maxWidth: '46%',
               textAlign: 'right',
-              fontSize: Math.max(20, Math.round(baseUnit * 0.034 * userScale)),
+              fontSize: Math.max(26, Math.round(baseUnit * 0.042 * userScale)),
               fontWeight: 900,
               textTransform: 'uppercase',
               color: accent,
@@ -944,7 +945,7 @@ export const KineticTitleOverlay: React.FC<KineticTitleOverlayProps> = ({
         style={{
           paddingLeft: layout.paddingLeft,
           paddingRight: layout.paddingRight,
-          paddingBottom: Math.max(layout.paddingBottom, layout.captionBottom + 115),
+          paddingBottom: Math.max(layout.safeBottom, layout.captionBottom + 115),
           display: 'flex',
           flexDirection: 'column',
           alignItems: 'flex-start',
@@ -966,21 +967,21 @@ export const KineticTitleOverlay: React.FC<KineticTitleOverlayProps> = ({
             maxWidth: layout.contentMaxWidth * 0.92,
           }}
         >
-          <div style={{ width: 8, backgroundColor: accent }} />
+          <div style={{ width: 10, backgroundColor: accent }} />
           <div
             style={{
-              padding: `${Math.round(baseUnit * 0.016)}px ${Math.round(baseUnit * 0.026)}px`,
+              padding: `${Math.round(baseUnit * 0.02)}px ${Math.round(baseUnit * 0.03)}px`,
               display: 'flex',
               flexDirection: 'column',
-              gap: 3,
+              gap: 4,
             }}
           >
             {title.eyebrow ? (
               <span
                 style={{
-                  fontSize: Math.max(11, Math.round(baseUnit * 0.016)),
-                  fontWeight: 800,
-                  letterSpacing: '0.12em',
+                  fontSize: Math.max(16, Math.round(baseUnit * 0.024)),
+                  fontWeight: 900,
+                  letterSpacing: '0.1em',
                   textTransform: 'uppercase',
                   color: secondaryHex,
                 }}
@@ -990,10 +991,10 @@ export const KineticTitleOverlay: React.FC<KineticTitleOverlayProps> = ({
             ) : null}
             <span
               style={{
-                fontSize: Math.max(18, Math.round(baseUnit * 0.028)),
+                fontSize: Math.max(24, Math.round(baseUnit * 0.04)),
                 fontWeight: 900,
                 color: '#ffffff',
-                lineHeight: 1.15,
+                lineHeight: 1.12,
               }}
             >
               {title.primaryText}
@@ -1001,9 +1002,9 @@ export const KineticTitleOverlay: React.FC<KineticTitleOverlayProps> = ({
             {title.secondaryText ? (
               <span
                 style={{
-                  fontSize: Math.max(13, Math.round(baseUnit * 0.02)),
-                  fontWeight: 600,
-                  color: 'rgba(226, 232, 240, 0.85)',
+                  fontSize: Math.max(17, Math.round(baseUnit * 0.026)),
+                  fontWeight: 700,
+                  color: 'rgba(226, 232, 240, 0.92)',
                 }}
               >
                 {title.secondaryText}
@@ -1019,7 +1020,7 @@ export const KineticTitleOverlay: React.FC<KineticTitleOverlayProps> = ({
     return (
       <AbsoluteFill
         style={{
-          paddingTop: layout.paddingTop,
+          paddingTop: layout.safeTop,
           paddingLeft: layout.paddingLeft,
           paddingRight: layout.paddingRight,
           display: 'flex',
@@ -1034,27 +1035,27 @@ export const KineticTitleOverlay: React.FC<KineticTitleOverlayProps> = ({
           style={{
             display: 'inline-flex',
             alignItems: 'center',
-            gap: 10,
-            padding: `${Math.round(baseUnit * 0.012)}px ${Math.round(baseUnit * 0.022)}px`,
+            gap: 12,
+            padding: `${Math.round(baseUnit * 0.015)}px ${Math.round(baseUnit * 0.028)}px`,
             borderRadius: 9999,
-            backgroundColor: 'rgba(9, 13, 24, 0.92)',
-            border: `1.5px solid ${accent}`,
+            backgroundColor: 'rgba(9, 13, 24, 0.94)',
+            border: `2.5px solid ${accent}`,
             transform: `translateY(${interpolate(enter, [0, 1], [-18, 0]).toFixed(1)}px)`,
           }}
         >
           <span
             style={{
-              width: 8,
-              height: 8,
+              width: 11,
+              height: 11,
               borderRadius: 9999,
               backgroundColor: accent,
             }}
           />
           <span
             style={{
-              fontSize: Math.max(13, Math.round(baseUnit * 0.019)),
-              fontWeight: 800,
-              letterSpacing: '0.06em',
+              fontSize: Math.max(18, Math.round(baseUnit * 0.026)),
+              fontWeight: 900,
+              letterSpacing: '0.07em',
               textTransform: 'uppercase',
               color: '#f8fafc',
             }}
@@ -1070,8 +1071,8 @@ export const KineticTitleOverlay: React.FC<KineticTitleOverlayProps> = ({
   return (
     <AbsoluteFill
       style={{
-        paddingTop: layout.paddingTop,
-        paddingBottom: Math.max(layout.paddingBottom, layout.captionBottom + 100),
+        paddingTop: layout.safeTop,
+        paddingBottom: Math.max(layout.safeBottom, layout.captionBottom + 100),
         paddingLeft: layout.paddingLeft,
         paddingRight: layout.paddingRight,
         display: 'flex',
@@ -1310,7 +1311,7 @@ export const VideoEffectOverlay: React.FC<VideoEffectOverlayProps> = ({
           <div
             style={{
               position: 'absolute',
-              top: layout.paddingTop,
+              top: layout.safeTop,
               left: layout.paddingLeft,
               right: layout.paddingRight,
               display: 'flex',
@@ -1320,13 +1321,13 @@ export const VideoEffectOverlay: React.FC<VideoEffectOverlayProps> = ({
           >
             <div
               style={{
-                padding: `${Math.round(baseUnit * 0.01)}px ${Math.round(baseUnit * 0.024)}px`,
+                padding: `${Math.round(baseUnit * 0.012)}px ${Math.round(baseUnit * 0.028)}px`,
                 borderRadius: 9999,
                 backgroundColor: alertHex,
                 color: '#ffffff',
-                fontSize: Math.max(13, Math.round(baseUnit * 0.02)),
+                fontSize: Math.max(18, Math.round(baseUnit * 0.028)),
                 fontWeight: 900,
-                letterSpacing: '0.12em',
+                letterSpacing: '0.1em',
                 textTransform: 'uppercase',
               }}
             >
@@ -1387,7 +1388,7 @@ export const VideoEffectOverlay: React.FC<VideoEffectOverlayProps> = ({
     <AbsoluteFill
       style={{
         pointerEvents: 'none',
-        paddingTop: layout.paddingTop,
+        paddingTop: layout.safeTop,
         paddingLeft: layout.paddingLeft,
         paddingRight: layout.paddingRight,
         display: 'flex',
@@ -1399,14 +1400,14 @@ export const VideoEffectOverlay: React.FC<VideoEffectOverlayProps> = ({
     >
       <div
         style={{
-          padding: `${Math.round(baseUnit * 0.01)}px ${Math.round(baseUnit * 0.022)}px`,
-          borderRadius: Math.round(baseUnit * 0.014),
-          backgroundColor: 'rgba(9, 13, 24, 0.92)',
-          border: `2px solid ${badgeAccent}`,
+          padding: `${Math.round(baseUnit * 0.013)}px ${Math.round(baseUnit * 0.026)}px`,
+          borderRadius: Math.round(baseUnit * 0.016),
+          backgroundColor: 'rgba(9, 13, 24, 0.94)',
+          border: `2.5px solid ${badgeAccent}`,
           color: '#f8fafc',
-          fontSize: Math.max(13, Math.round(baseUnit * 0.02)),
+          fontSize: Math.max(18, Math.round(baseUnit * 0.026)),
           fontWeight: 900,
-          letterSpacing: '0.1em',
+          letterSpacing: '0.09em',
           textTransform: 'uppercase',
         }}
       >
@@ -1461,12 +1462,12 @@ export const IntroHookOverlay: React.FC<IntroHookOverlayProps> = ({
 
   const titleFontSize = fitTextToWidth({
     text: titleText,
-    withinWidth: Math.max(200, layout.contentMaxWidth * 0.88),
+    withinWidth: Math.max(200, layout.contentMaxWidth * 0.92),
     fontFamily,
     fontWeight: 900,
-    minFontSize: Math.max(22, Math.round(baseUnit * 0.032)),
-    maxFontSize: Math.max(40, Math.round(baseUnit * 0.064)),
-    fallbackFontSize: Math.max(28, Math.round(baseUnit * 0.044)),
+    minFontSize: Math.max(28, Math.round(baseUnit * 0.042)),
+    maxFontSize: Math.max(52, Math.round(baseUnit * 0.076)),
+    fallbackFontSize: Math.max(36, Math.round(baseUnit * 0.056)),
   });
 
   if (styleKind === 'breaking-ticker') {
@@ -1474,7 +1475,7 @@ export const IntroHookOverlay: React.FC<IntroHookOverlayProps> = ({
       <AbsoluteFill
         style={{
           pointerEvents: 'none',
-          paddingTop: layout.paddingTop,
+          paddingTop: layout.safeTop,
           paddingLeft: layout.paddingLeft,
           paddingRight: layout.paddingRight,
           display: 'flex',
@@ -1500,10 +1501,10 @@ export const IntroHookOverlay: React.FC<IntroHookOverlayProps> = ({
             style={{
               backgroundColor: accent,
               color: '#05070d',
-              padding: `${Math.round(baseUnit * 0.008)}px ${Math.round(baseUnit * 0.02)}px`,
-              fontSize: Math.max(12, Math.round(baseUnit * 0.018)),
+              padding: `${Math.round(baseUnit * 0.011)}px ${Math.round(baseUnit * 0.024)}px`,
+              fontSize: Math.max(17, Math.round(baseUnit * 0.024)),
               fontWeight: 900,
-              letterSpacing: '0.14em',
+              letterSpacing: '0.12em',
               textTransform: 'uppercase',
             }}
           >
@@ -1511,17 +1512,17 @@ export const IntroHookOverlay: React.FC<IntroHookOverlayProps> = ({
           </div>
           <div
             style={{
-              padding: `${Math.round(baseUnit * 0.018)}px ${Math.round(baseUnit * 0.022)}px`,
+              padding: `${Math.round(baseUnit * 0.022)}px ${Math.round(baseUnit * 0.026)}px`,
               display: 'flex',
               flexDirection: 'column',
-              gap: 4,
+              gap: 6,
             }}
           >
-            <div style={{ fontSize: titleFontSize * 0.85, fontWeight: 900, color: '#f8fafc', lineHeight: 1.12 }}>
+            <div style={{ fontSize: titleFontSize * 0.9, fontWeight: 900, color: '#f8fafc', lineHeight: 1.12 }}>
               {titleText}
             </div>
             {hook.subtitle?.trim() ? (
-              <div style={{ fontSize: Math.max(13, Math.round(baseUnit * 0.02)), color: secondaryHex, fontWeight: 700 }}>
+              <div style={{ fontSize: Math.max(18, Math.round(baseUnit * 0.028)), color: secondaryHex, fontWeight: 800 }}>
                 {hook.subtitle.trim()}
               </div>
             ) : null}
@@ -1536,7 +1537,7 @@ export const IntroHookOverlay: React.FC<IntroHookOverlayProps> = ({
       <AbsoluteFill
         style={{
           pointerEvents: 'none',
-          paddingTop: layout.paddingTop,
+          paddingTop: layout.safeTop,
           paddingLeft: layout.paddingLeft,
           paddingRight: layout.paddingRight,
           display: 'flex',
@@ -1559,7 +1560,7 @@ export const IntroHookOverlay: React.FC<IntroHookOverlayProps> = ({
         >
           <span
             style={{
-              fontSize: Math.max(15, Math.round(baseUnit * 0.024)),
+              fontSize: Math.max(20, Math.round(baseUnit * 0.032)),
               fontWeight: 900,
               color: '#f8fafc',
               letterSpacing: '0.02em',
@@ -1578,7 +1579,7 @@ export const IntroHookOverlay: React.FC<IntroHookOverlayProps> = ({
     <AbsoluteFill
       style={{
         pointerEvents: 'none',
-        paddingTop: layout.paddingTop,
+        paddingTop: layout.safeTop,
         paddingLeft: layout.paddingLeft,
         paddingRight: layout.paddingRight,
         display: 'flex',
@@ -1607,9 +1608,9 @@ export const IntroHookOverlay: React.FC<IntroHookOverlayProps> = ({
         {hook.eyebrow?.trim() ? (
           <span
             style={{
-              fontSize: Math.max(12, Math.round(baseUnit * 0.017)),
+              fontSize: Math.max(17, Math.round(baseUnit * 0.024)),
               fontWeight: 900,
-              letterSpacing: '0.14em',
+              letterSpacing: '0.12em',
               textTransform: 'uppercase',
               color: isQuestion ? accent : '#05070d',
             }}
@@ -1621,7 +1622,7 @@ export const IntroHookOverlay: React.FC<IntroHookOverlayProps> = ({
           style={{
             fontSize: titleFontSize,
             fontWeight: 900,
-            lineHeight: 1.08,
+            lineHeight: 1.06,
             color: isQuestion ? '#f8fafc' : '#05070d',
           }}
         >
@@ -1630,9 +1631,9 @@ export const IntroHookOverlay: React.FC<IntroHookOverlayProps> = ({
         {hook.subtitle?.trim() ? (
           <span
             style={{
-              fontSize: Math.max(14, Math.round(baseUnit * 0.022)),
-              fontWeight: 700,
-              color: isQuestion ? 'rgba(226, 232, 240, 0.88)' : '#0f172a',
+              fontSize: Math.max(18, Math.round(baseUnit * 0.028)),
+              fontWeight: 800,
+              color: isQuestion ? 'rgba(226, 232, 240, 0.92)' : '#0f172a',
             }}
           >
             {hook.subtitle.trim()}
@@ -1702,8 +1703,8 @@ export const OutroCtaOverlay: React.FC<OutroCtaOverlayProps> = ({
 
   const stageStyle: React.CSSProperties = {
     position: 'absolute',
-    top: layout.paddingTop,
-    bottom: layout.paddingBottom,
+    top: layout.safeTop,
+    bottom: layout.safeBottom,
     left: layout.paddingLeft,
     right: layout.paddingRight,
     display: 'flex',
@@ -1749,8 +1750,8 @@ export const OutroCtaOverlay: React.FC<OutroCtaOverlayProps> = ({
             {subtext ? (
               <div
                 style={{
-                  fontSize: Math.max(14, Math.round(baseUnit * 0.022)),
-                  fontWeight: 700,
+                  fontSize: Math.max(18, Math.round(baseUnit * 0.026)),
+                  fontWeight: 800,
                   color: secondary,
                   textAlign: 'center',
                 }}
@@ -1787,13 +1788,13 @@ export const OutroCtaOverlay: React.FC<OutroCtaOverlayProps> = ({
           >
             <div
               style={{
-                padding: `${Math.round(baseUnit * 0.008)}px ${Math.round(baseUnit * 0.024)}px`,
+                padding: `${Math.round(baseUnit * 0.01)}px ${Math.round(baseUnit * 0.028)}px`,
                 borderRadius: 9999,
                 backgroundColor: accent,
                 color: '#05070d',
-                fontSize: Math.max(12, Math.round(baseUnit * 0.018)),
+                fontSize: Math.max(17, Math.round(baseUnit * 0.024)),
                 fontWeight: 900,
-                letterSpacing: '0.14em',
+                letterSpacing: '0.12em',
                 textTransform: 'uppercase',
               }}
             >
@@ -1826,9 +1827,9 @@ export const OutroCtaOverlay: React.FC<OutroCtaOverlayProps> = ({
             {subtext ? (
               <div
                 style={{
-                  fontSize: Math.max(14, Math.round(baseUnit * 0.022)),
-                  fontWeight: 600,
-                  color: 'rgba(226, 232, 240, 0.85)',
+                  fontSize: Math.max(18, Math.round(baseUnit * 0.026)),
+                  fontWeight: 700,
+                  color: 'rgba(226, 232, 240, 0.92)',
                   lineHeight: 1.35,
                 }}
               >

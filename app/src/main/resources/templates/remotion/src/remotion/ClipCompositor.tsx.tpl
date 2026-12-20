@@ -23,6 +23,7 @@ import { getGenreFontFamily } from './fonts';
 import {
   type EdlCalloutEvent,
   type EdlDocument,
+  type EdlFaceBox,
   combineCssFilters,
   computeEdlCameraState,
   getActiveEdlClip,
@@ -35,6 +36,8 @@ import {
   resolveEdlReframeFocus,
   resolveEdlReframeObjectFit,
   resolveEdlVideoEffectsState,
+  resolveEdlWideShotFaces,
+  resolveEdlWideShotLayout,
   resolveSegmentTransitionVisual,
 } from './edl';
 import {
@@ -46,6 +49,7 @@ import {
   BeatEffectOverlay,
   ClipProgressBar,
   CutawaySceneOverlay,
+  DottedCanvasBackdrop,
   IntroHookOverlay,
   KineticTitleOverlay,
   OutroCtaOverlay,
@@ -126,14 +130,14 @@ const CalloutCard: React.FC<CalloutCardProps> = ({
   const cardMaxWidth = Math.max(220, Math.round(maxWidth * 0.92));
   const textFontSize = fitTextToWidth({
     text: callout.text,
-    withinWidth: Math.max(160, cardMaxWidth - padX * 2),
+    withinWidth: Math.max(180, cardMaxWidth - padX * 2),
     fontFamily,
-    fontWeight: 800,
-    minFontSize: Math.max(18, Math.round(baseUnit * 0.028)),
-    maxFontSize: Math.max(24, Math.round(baseUnit * 0.044)),
-    fallbackFontSize: Math.max(20, Math.round(baseUnit * 0.034)),
+    fontWeight: 900,
+    minFontSize: Math.max(22, Math.round(baseUnit * 0.034)),
+    maxFontSize: Math.max(30, Math.round(baseUnit * 0.052)),
+    fallbackFontSize: Math.max(24, Math.round(baseUnit * 0.04)),
   });
-  const badgeFontSize = Math.max(12, Math.round(baseUnit * 0.017));
+  const badgeFontSize = Math.max(18, Math.round(baseUnit * 0.025));
   const borderColor = callout.accentHex?.trim() || accentHex;
 
   return (
@@ -181,6 +185,32 @@ const CalloutCard: React.FC<CalloutCardProps> = ({
     </div>
   );
 };
+
+function computeSpeakerPanelStyle(
+  face: EdlFaceBox,
+  combinedVideoFilter?: string,
+  extraZoomCap = 1.22,
+): React.CSSProperties {
+  const cx = Math.max(0.08, Math.min(0.92, face.x + face.w * 0.5));
+  const cy = Math.max(0.14, Math.min(0.84, face.y + face.h * 0.55));
+  const zoom =
+    face.w < 0.12
+      ? Math.max(1.0, Math.min(extraZoomCap, 0.14 / Math.max(0.05, face.w)))
+      : 1.0;
+  return {
+    width: '100%',
+    height: '100%',
+    objectFit: 'cover',
+    objectPosition: `${(cx * 100).toFixed(1)}% ${(cy * 100).toFixed(1)}%`,
+    ...(zoom > 1.02
+      ? {
+          transform: `scale(${zoom.toFixed(2)})`,
+          transformOrigin: `${(cx * 100).toFixed(1)}% ${(cy * 100).toFixed(1)}%`,
+        }
+      : {}),
+    ...(combinedVideoFilter ? { filter: combinedVideoFilter } : {}),
+  };
+}
 
 export const ClipCompositor: React.FC<ClipCompositorProps> = ({
   edl,
@@ -371,6 +401,8 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
               Math.max(0, seg.trimBeforeSec || 0);
             const { focusX, focusY } = resolveEdlReframeFocus(seg.reframe, localTimeSec);
             const segObjectFit = resolveEdlReframeObjectFit(seg.reframe, localTimeSec);
+            const segWideLayout = resolveEdlWideShotLayout(seg.reframe, localTimeSec);
+            const segWideFaces = resolveEdlWideShotFaces(seg.reframe, localTimeSec);
             const segObjectPosition =
               segObjectFit === 'contain'
                 ? '50% 50%'
@@ -386,6 +418,37 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
               muted || seg.muted || videoFxState.isFrozen
                 ? 0
                 : Math.max(0, Math.min(1, (seg.volume ?? 1) * safeMasterVol));
+            const srcUrl = resolveEdlMediaSrc(mediaPath);
+            const useGrid3 = segWideLayout === 'grid-3' && segWideFaces.length >= 3;
+            const useGrid2 =
+              !useGrid3 && (segWideLayout === 'grid-2' || segWideLayout === 'grid-3') && segWideFaces.length >= 2;
+            const useBrandedContain = !useGrid3 && !useGrid2 && (segWideLayout === 'contain' || segObjectFit === 'contain');
+            const tileBorderPx = Math.max(4, Math.round(layout.baseUnit * 0.006));
+            const renderVideoTile = (
+              face: EdlFaceBox,
+              panelIdx: number,
+              tileStyle: React.CSSProperties,
+              extraZoomCap = 1.22,
+            ) => (
+              <div
+                key={`tile-${item.index}-${panelIdx}`}
+                style={{
+                  position: 'relative',
+                  overflow: 'hidden',
+                  backgroundColor: '#070b14',
+                  ...tileStyle,
+                }}
+              >
+                <OffthreadVideo
+                  src={srcUrl}
+                  trimBefore={item.trimBeforeFrames}
+                  playbackRate={item.playbackRate}
+                  volume={panelIdx === 0 ? segVol : 0}
+                  muted={panelIdx > 0 || segVol <= 0}
+                  style={computeSpeakerPanelStyle(face, combinedVideoFilter, extraZoomCap)}
+                />
+              </div>
+            );
             return (
               <Sequence
                 key={seg.id || `seg-${item.index}`}
@@ -400,20 +463,160 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
                     clipPath: segTransition.clipPath,
                   }}
                 >
-                  <OffthreadVideo
-                    src={resolveEdlMediaSrc(mediaPath)}
-                    trimBefore={item.trimBeforeFrames}
-                    playbackRate={item.playbackRate}
-                    volume={segVol}
-                    muted={segVol <= 0}
-                    style={{
-                      width: '100%',
-                      height: '100%',
-                      objectFit: segObjectFit,
-                      objectPosition: segObjectPosition,
-                      ...(combinedVideoFilter ? { filter: combinedVideoFilter } : {}),
-                    }}
-                  />
+                  {useGrid3 ? (
+                    <div
+                      style={{
+                        width: '100%',
+                        height: '100%',
+                        backgroundColor: '#05070d',
+                        display: 'flex',
+                        flexDirection: layout.isPortrait ? 'column' : 'row',
+                        gap: tileBorderPx,
+                        padding: tileBorderPx,
+                        boxSizing: 'border-box',
+                      }}
+                    >
+                      {layout.isPortrait ? (
+                        <>
+                          {renderVideoTile(segWideFaces[0], 0, {
+                            flex: 1.05,
+                            width: '100%',
+                            borderRadius: Math.round(layout.baseUnit * 0.016),
+                            border: `2px solid ${accentHex}aa`,
+                          })}
+                          <div
+                            style={{
+                              flex: 1,
+                              width: '100%',
+                              display: 'flex',
+                              flexDirection: 'row',
+                              gap: tileBorderPx,
+                            }}
+                          >
+                            {renderVideoTile(segWideFaces[1], 1, {
+                              flex: 1,
+                              height: '100%',
+                              borderRadius: Math.round(layout.baseUnit * 0.016),
+                              border: `2px solid ${secondaryHex}88`,
+                            }, 1.0)}
+                            {renderVideoTile(segWideFaces[2], 2, {
+                              flex: 1,
+                              height: '100%',
+                              borderRadius: Math.round(layout.baseUnit * 0.016),
+                              border: '2px solid rgba(255,255,255,0.22)',
+                            }, 1.0)}
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          {segWideFaces.slice(0, 3).map((face, panelIdx) =>
+                            renderVideoTile(face, panelIdx, {
+                              flex: 1,
+                              height: '100%',
+                              borderRadius: Math.round(layout.baseUnit * 0.016),
+                              border:
+                                panelIdx === 0
+                                  ? `2px solid ${accentHex}aa`
+                                  : panelIdx === 1
+                                    ? `2px solid ${secondaryHex}88`
+                                    : '2px solid rgba(255,255,255,0.22)',
+                            }),
+                          )}
+                        </>
+                      )}
+                    </div>
+                  ) : useGrid2 ? (
+                    <div
+                      style={{
+                        width: '100%',
+                        height: '100%',
+                        backgroundColor: '#05070d',
+                        display: 'flex',
+                        flexDirection: layout.isPortrait ? 'column' : 'row',
+                        gap: tileBorderPx,
+                        padding: tileBorderPx,
+                        boxSizing: 'border-box',
+                      }}
+                    >
+                      {segWideFaces.slice(0, 2).map((face, panelIdx) =>
+                        renderVideoTile(face, panelIdx, {
+                          flex: 1,
+                          width: layout.isPortrait ? '100%' : undefined,
+                          height: layout.isPortrait ? undefined : '100%',
+                          borderRadius: Math.round(layout.baseUnit * 0.016),
+                          border:
+                            panelIdx === 0
+                              ? `2px solid ${accentHex}aa`
+                              : `2px solid ${secondaryHex}88`,
+                        }),
+                      )}
+                    </div>
+                  ) : useBrandedContain ? (
+                    <DottedCanvasBackdrop
+                      bgHex="#0b1020"
+                      accentHex={accentHex}
+                      backdropStyle={profile.backdropStyle}
+                    >
+                      <div
+                        style={{
+                          position: 'absolute',
+                          inset: 0,
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          paddingLeft: Math.round(layout.baseUnit * 0.02),
+                          paddingRight: Math.round(layout.baseUnit * 0.02),
+                          boxSizing: 'border-box',
+                        }}
+                      >
+                        <div
+                          style={{
+                            width: '100%',
+                            height: 'auto',
+                            maxHeight: '100%',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            borderTop: `3px solid ${accentHex}`,
+                            borderBottom: `3px solid ${secondaryHex}`,
+                            backgroundColor: '#05070d',
+                          }}
+                        >
+                          <OffthreadVideo
+                            src={srcUrl}
+                            trimBefore={item.trimBeforeFrames}
+                            playbackRate={item.playbackRate}
+                            volume={segVol}
+                            muted={segVol <= 0}
+                            style={{
+                              width: '100%',
+                              height: 'auto',
+                              maxHeight: '100%',
+                              display: 'block',
+                              objectFit: segObjectFit,
+                              objectPosition: segObjectPosition,
+                              ...(combinedVideoFilter ? { filter: combinedVideoFilter } : {}),
+                            }}
+                          />
+                        </div>
+                      </div>
+                    </DottedCanvasBackdrop>
+                  ) : (
+                    <OffthreadVideo
+                      src={srcUrl}
+                      trimBefore={item.trimBeforeFrames}
+                      playbackRate={item.playbackRate}
+                      volume={segVol}
+                      muted={segVol <= 0}
+                      style={{
+                        width: '100%',
+                        height: '100%',
+                        objectFit: segObjectFit,
+                        objectPosition: segObjectPosition,
+                        ...(combinedVideoFilter ? { filter: combinedVideoFilter } : {}),
+                      }}
+                    />
+                  )}
                 </AbsoluteFill>
               </Sequence>
             );
@@ -691,7 +894,7 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
           totalFrames={totalFrames}
           accentHex={accentHex}
           secondaryHex={secondaryHex}
-          paddingTop={layout.paddingTop}
+          paddingTop={layout.safeTop}
           paddingLeft={layout.paddingLeft}
           paddingRight={layout.paddingRight}
         />
