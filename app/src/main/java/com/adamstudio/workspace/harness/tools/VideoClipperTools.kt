@@ -830,7 +830,20 @@ internal object SandboxVideoClipperTool : HarnessTool {
                         .put("timeSec", kf.timeSec)
                         .put("focusX", kf.focusX)
                         .put("focusY", kf.focusY)
-                        .put("confidence", kf.confidence),
+                        .put("confidence", kf.confidence)
+                        .put("faceCount", kf.faceCount),
+                )
+            }
+        }
+        val wideArr = JSONArray().apply {
+            for (wr in res.wideShotRanges) {
+                put(
+                    JSONObject()
+                        .put("startSec", wr.startSec)
+                        .put("endSec", wr.endSec)
+                        .put("maxFaceCount", wr.maxFaceCount)
+                        .put("avgFaceCount", wr.avgFaceCount)
+                        .put("objectFit", "contain"),
                 )
             }
         }
@@ -838,9 +851,16 @@ internal object SandboxVideoClipperTool : HarnessTool {
         val reframeObj = JSONObject()
             .put("focusX", firstKf?.focusX ?: 0.5)
             .put("focusY", firstKf?.focusY ?: 0.38)
-            .put("objectFit", "cover")
+            .put("objectFit", res.dominantObjectFit)
+            .put("autoObjectFit", true)
             .put("keyframes", kfArr)
+            .put("wideShotRanges", wideArr)
 
+        val wideSummary = if (res.wideShotRanges.isNotEmpty()) {
+            " • ${res.wideShotRanges.size} wide-shot (contain)"
+        } else {
+            ""
+        }
         return AgentToolResult(
             true,
             JSONObject()
@@ -855,11 +875,14 @@ internal object SandboxVideoClipperTool : HarnessTool {
                 .put("sampleCount", res.sampleCount)
                 .put("detectedCount", res.detectedCount)
                 .put("keyframeCount", res.keyframes.size)
+                .put("wideShotCount", res.wideShotRanges.size)
+                .put("dominantObjectFit", res.dominantObjectFit)
                 .put("keyframes", kfArr)
+                .put("wideShotRanges", wideArr)
                 .put("reframe", reframeObj)
                 .put(
                     "summary",
-                    "${res.detectedCount}/${res.sampleCount} frame terdeteksi -> ${res.keyframes.size} keyframe (${res.backend})",
+                    "${res.detectedCount}/${res.sampleCount} frame terdeteksi -> ${res.keyframes.size} keyframe$wideSummary (${res.backend})",
                 ),
         )
     }

@@ -52,6 +52,14 @@ data class ReframeKeyframe(
     val focusX: Double,
     val focusY: Double,
     val confidence: Double,
+    val faceCount: Int = 1,
+)
+
+data class WideShotRange(
+    val startSec: Double,
+    val endSec: Double,
+    val maxFaceCount: Int,
+    val avgFaceCount: Double,
 )
 
 data class DaytonaFaceTrackRawResult(
@@ -74,6 +82,8 @@ data class DaytonaFaceTrackResult(
     val sampleCount: Int,
     val detectedCount: Int,
     val keyframes: List<ReframeKeyframe>,
+    val wideShotRanges: List<WideShotRange> = emptyList(),
+    val dominantObjectFit: String = "cover",
 )
 
 private fun round3v(value: Double): Double = (value * 1000.0).roundToLong() / 1000.0
@@ -126,10 +136,11 @@ fun smoothFaceTrackKeyframes(
     var curX = firstDet.focusX.coerceIn(0.08, 0.92)
     var curY = firstDet.focusY.coerceIn(0.12, 0.85)
     var curConf = firstDet.confidence.coerceIn(0.0, 1.0)
+    var curFaceCount = firstDet.faceCount.coerceAtLeast(1)
     var prevTime = sorted.first().timeSec
 
     val out = ArrayList<ReframeKeyframe>(min(sorted.size + cuts.size, 64))
-    out.add(ReframeKeyframe(round3v(max(0.0, prevTime)), round3v(curX), round3v(curY), round3v(curConf)))
+    out.add(ReframeKeyframe(round3v(max(0.0, prevTime)), round3v(curX), round3v(curY), round3v(curConf), curFaceCount))
 
     var cutIdx = 0
     while (cutIdx < cuts.size && cuts[cutIdx] <= prevTime) {
@@ -152,6 +163,7 @@ fun smoothFaceTrackKeyframes(
             val rawX = s.focusX.coerceIn(0.08, 0.92)
             val rawY = s.focusY.coerceIn(0.12, 0.85)
             curConf = s.confidence.coerceIn(0.0, 1.0)
+            curFaceCount = s.faceCount.coerceAtLeast(1)
 
             val crossedCut = pendingSnapAfterCut
             if (crossedCut != null) {
@@ -161,11 +173,11 @@ fun smoothFaceTrackKeyframes(
                 val holdT = round3v(max(lastKf.timeSec, snapTarget - 0.001))
                 val snapT = round3v(max(holdT + 0.001, snapTarget))
                 if (holdT > lastKf.timeSec + 0.0005) {
-                    out.add(ReframeKeyframe(holdT, round3v(curX), round3v(curY), round3v(lastKf.confidence)))
+                    out.add(ReframeKeyframe(holdT, round3v(curX), round3v(curY), round3v(lastKf.confidence), lastKf.faceCount))
                 }
                 curX = rawX
                 curY = rawY
-                out.add(ReframeKeyframe(snapT, round3v(curX), round3v(curY), round3v(curConf)))
+                out.add(ReframeKeyframe(snapT, round3v(curX), round3v(curY), round3v(curConf), curFaceCount))
                 pendingSnapAfterCut = null
                 prevTime = t
                 continue
@@ -183,13 +195,128 @@ fun smoothFaceTrackKeyframes(
 
         val last = out.last()
         val movedEnough = max(abs(curX - last.focusX), abs(curY - last.focusY)) >= minDelta
-        if ((movedEnough || (isLast && t > last.timeSec)) && t > last.timeSec) {
-            out.add(ReframeKeyframe(round3v(t), round3v(curX), round3v(curY), round3v(curConf)))
+        val faceCountChanged = curFaceCount != last.faceCount
+        if ((movedEnough || faceCountChanged || (isLast && t > last.timeSec)) && t > last.timeSec) {
+            out.add(ReframeKeyframe(round3v(t), round3v(curX), round3v(curY), round3v(curConf), curFaceCount))
         }
         prevTime = t
     }
 
     return out
+}
+
+/**
+ * Detects multi-speaker wide-shot time ranges (`faceCount >= minFaces`) so vertical outputs
+ * (e.g. 9:16) automatically switch to `objectFit: 'contain'` and avoid cropping speakers at
+ * the edges. Never merges spans across known [sceneCutTimesSec], and snaps whole shots
+ * cleanly to cut boundaries when >= 50% of valid frames in that shot show multiple faces.
+ */
+fun detectWideShotRanges(
+    samples: List<FaceTrackSample>,
+    durationSec: Double = 0.0,
+    sceneCutTimesSec: List<Double> = emptyList(),
+    minFaces: Int = 2,
+    minDurationSec: Double = 0.35,
+    minConfidence: Double = 0.35,
+    mergeGapSec: Double = 0.45,
+): List<WideShotRange> {
+    if (samples.isEmpty()) return emptyList()
+    val sorted = samples.sortedBy { it.timeSec }
+    val safeMinFaces = minFaces.coerceAtLeast(2)
+    val safeMinDur = minDurationSec.coerceAtLeast(0.0)
+    val safeGap = mergeGapSec.coerceAtLeast(0.0)
+    val firstT = max(0.0, sorted.first().timeSec)
+    val inferredEnd = max(durationSec, sorted.last().timeSec)
+    val cuts = sceneCutTimesSec
+        .filter { it.isFinite() && it > firstT && it < inferredEnd }
+        .sorted()
+        .distinct()
+
+    val sampleStep = if (sorted.size >= 2) {
+        val diffs = sorted.zipWithNext { a, b -> b.timeSec - a.timeSec }.filter { it > 0.01 }.sorted()
+        diffs.getOrNull(diffs.size / 2) ?: 0.33
+    } else {
+        0.5
+    }
+    val halfStep = sampleStep * 0.5
+
+    val shotBounds = ArrayList<Pair<Double, Double>>(cuts.size + 1)
+    var bStart = 0.0
+    for (cut in cuts) {
+        if (cut > bStart + 0.05) {
+            shotBounds.add(bStart to cut)
+            bStart = cut
+        }
+    }
+    val tailEnd = max(bStart, inferredEnd)
+    shotBounds.add(bStart to tailEnd)
+
+    val out = mutableListOf<WideShotRange>()
+    for ((idx, bound) in shotBounds.withIndex()) {
+        val (shotStart, shotEnd) = bound
+        val isLastShot = idx == shotBounds.lastIndex
+        val shotSamples = sorted.filter { s ->
+            s.timeSec >= shotStart - 0.001 && (if (isLastShot) s.timeSec <= shotEnd + 0.001 else s.timeSec < shotEnd)
+        }
+        val valid = shotSamples.filter { it.detected && it.confidence >= minConfidence }
+        if (valid.isEmpty()) continue
+        val multiValid = valid.filter { it.faceCount >= safeMinFaces }
+        if (multiValid.isEmpty()) continue
+
+        val hasCutBoundaries = cuts.isNotEmpty()
+        val majorityMulti = multiValid.size * 2 >= valid.size && (multiValid.size >= 2 || valid.size == 1)
+        if (hasCutBoundaries && majorityMulti && shotEnd > shotStart) {
+            val avg = multiValid.map { it.faceCount }.average()
+            out.add(
+                WideShotRange(
+                    startSec = round3v(shotStart),
+                    endSec = round3v(shotEnd),
+                    maxFaceCount = multiValid.maxOf { it.faceCount },
+                    avgFaceCount = round3v(avg),
+                ),
+            )
+            continue
+        }
+
+        // Fallback: cluster consecutive multi-face spans within the shot.
+        val rawSpans = mutableListOf<MutableList<FaceTrackSample>>()
+        for (s in multiValid) {
+            val prev = rawSpans.lastOrNull()
+            if (prev != null && (s.timeSec - prev.last().timeSec) <= max(safeGap, sampleStep * 1.6)) {
+                prev.add(s)
+            } else {
+                rawSpans.add(mutableListOf(s))
+            }
+        }
+        for (span in rawSpans) {
+            val rawStart = max(shotStart, span.first().timeSec - halfStep)
+            val rawEnd = min(shotEnd, span.last().timeSec + halfStep)
+            val dur = rawEnd - rawStart
+            if (dur + 1e-6 >= safeMinDur || (span.size == 1 && shotSamples.size == 1)) {
+                val avg = span.map { it.faceCount }.average()
+                out.add(
+                    WideShotRange(
+                        startSec = round3v(rawStart),
+                        endSec = round3v(max(rawStart + 0.1, rawEnd)),
+                        maxFaceCount = span.maxOf { it.faceCount },
+                        avgFaceCount = round3v(avg),
+                    ),
+                )
+            }
+        }
+    }
+
+    return out
+}
+
+fun resolveDominantObjectFit(
+    wideShotRanges: List<WideShotRange>,
+    durationSec: Double,
+    thresholdFraction: Double = 0.6,
+): String {
+    if (wideShotRanges.isEmpty() || durationSec <= 0.0) return "cover"
+    val wideTotal = wideShotRanges.sumOf { max(0.0, it.endSec - it.startSec) }
+    return if (wideTotal / durationSec >= thresholdFraction) "contain" else "cover"
 }
 
 fun buildEnsureVisionVenvSnippet(
@@ -778,6 +905,18 @@ suspend fun DaytonaClient.trackFacesInSandbox(
             sceneCutTimesSec = sceneCutTimesSec,
             minConfidence = minConfidence * 0.7,
         )
+        val effectiveDur = if (raw.durationSec > 0.0) {
+            raw.durationSec
+        } else {
+            raw.samples.maxOfOrNull { it.timeSec } ?: 0.0
+        }
+        val wideShotRanges = detectWideShotRanges(
+            samples = raw.samples,
+            durationSec = effectiveDur,
+            sceneCutTimesSec = sceneCutTimesSec,
+            minConfidence = minConfidence * 0.7,
+        )
+        val dominantFit = resolveDominantObjectFit(wideShotRanges, effectiveDur)
         DaytonaFaceTrackResult(
             remotePath = raw.remotePath,
             backend = raw.backend,
@@ -788,6 +927,8 @@ suspend fun DaytonaClient.trackFacesInSandbox(
             sampleCount = raw.samples.size,
             detectedCount = raw.samples.count { it.detected },
             keyframes = keyframes,
+            wideShotRanges = wideShotRanges,
+            dominantObjectFit = dominantFit,
         )
     }
 }

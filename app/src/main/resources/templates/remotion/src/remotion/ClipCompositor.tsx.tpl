@@ -32,6 +32,7 @@ import {
   getEdlTotalFrames,
   resolveColorGradeFilter,
   resolveEdlReframeFocus,
+  resolveEdlReframeObjectFit,
   resolveEdlVideoEffectsState,
   resolveSegmentTransitionVisual,
 } from './edl';
@@ -362,6 +363,11 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
               Math.max(0, localFrame / Math.max(1, fps)) * item.playbackRate +
               Math.max(0, seg.trimBeforeSec || 0);
             const { focusX, focusY } = resolveEdlReframeFocus(seg.reframe, localTimeSec);
+            const segObjectFit = resolveEdlReframeObjectFit(seg.reframe, localTimeSec);
+            const segObjectPosition =
+              segObjectFit === 'contain'
+                ? '50% 50%'
+                : `${(focusX * 100).toFixed(1)}% ${(focusY * 100).toFixed(1)}%`;
             const segTransition = resolveSegmentTransitionVisual(
               seg.transition,
               Math.max(0, localFrame),
@@ -395,8 +401,8 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
                     style={{
                       width: '100%',
                       height: '100%',
-                      objectFit: seg.reframe?.objectFit ?? 'cover',
-                      objectPosition: `${(focusX * 100).toFixed(1)}% ${(focusY * 100).toFixed(1)}%`,
+                      objectFit: segObjectFit,
+                      objectPosition: segObjectPosition,
                       ...(combinedVideoFilter ? { filter: combinedVideoFilter } : {}),
                     }}
                   />

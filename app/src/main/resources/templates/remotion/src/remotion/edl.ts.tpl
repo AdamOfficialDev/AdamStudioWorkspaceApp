@@ -9,6 +9,14 @@ export interface EdlReframeKeyframe {
   focusX: number;
   focusY: number;
   confidence?: number;
+  faceCount?: number;
+}
+
+export interface EdlObjectFitRange {
+  startSec: number;
+  endSec: number;
+  objectFit?: 'cover' | 'contain';
+  maxFaceCount?: number;
 }
 
 export interface EdlReframe {
@@ -16,6 +24,9 @@ export interface EdlReframe {
   focusY: number;
   zoom?: number;
   objectFit?: 'cover' | 'contain';
+  /** Automatically switches between 'contain' (multi-speaker wide-shot) and 'cover' (close-up). Defaults to true when wideShotRanges or faceCount keyframes exist. */
+  autoObjectFit?: boolean;
+  wideShotRanges?: EdlObjectFitRange[];
   keyframes?: EdlReframeKeyframe[];
 }
 
@@ -598,6 +609,47 @@ export function resolveEdlReframeFocus(
     }
   }
   return { focusX: baseX, focusY: baseY };
+}
+
+export function resolveEdlReframeObjectFit(
+  reframe: EdlReframe | undefined,
+  localTimeSec: number,
+): 'cover' | 'contain' {
+  const fallback: 'cover' | 'contain' = reframe?.objectFit === 'contain' ? 'contain' : 'cover';
+  if (!reframe || reframe.autoObjectFit === false) {
+    return fallback;
+  }
+  const t = Number.isFinite(localTimeSec) ? localTimeSec : 0;
+  const ranges = reframe.wideShotRanges;
+  if (Array.isArray(ranges) && ranges.length > 0) {
+    for (let i = 0; i < ranges.length; i += 1) {
+      const r = ranges[i];
+      if (!r || !Number.isFinite(r.startSec) || !Number.isFinite(r.endSec)) continue;
+      if (t >= r.startSec && t <= r.endSec) {
+        return r.objectFit === 'cover' ? 'cover' : 'contain';
+      }
+    }
+    return 'cover';
+  }
+  const keyframes = reframe.keyframes;
+  if (Array.isArray(keyframes) && keyframes.some((k) => typeof k?.faceCount === 'number' && Number.isFinite(k.faceCount))) {
+    let activeFaceCount: number | null = null;
+    for (let i = 0; i < keyframes.length; i += 1) {
+      const kf = keyframes[i];
+      if (!kf || !Number.isFinite(kf.timeSec)) continue;
+      if (kf.timeSec <= t) {
+        if (typeof kf.faceCount === 'number' && Number.isFinite(kf.faceCount)) {
+          activeFaceCount = kf.faceCount;
+        }
+      } else {
+        break;
+      }
+    }
+    if (activeFaceCount !== null) {
+      return activeFaceCount >= 2 ? 'contain' : fallback;
+    }
+  }
+  return fallback;
 }
 
 export function getEdlFps(doc: EdlDocument | null | undefined, fallbackFps = 30): number {

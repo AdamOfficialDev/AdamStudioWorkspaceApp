@@ -5,8 +5,12 @@ import com.adamstudio.workspace.data.remote.AgentToolResult
 import com.adamstudio.workspace.data.remote.AgentWorkingScratchpad
 import com.adamstudio.workspace.data.remote.BehavioralVerificationTracker
 import com.adamstudio.workspace.data.remote.GeminiSystemPrompts
+import com.adamstudio.workspace.data.remote.FaceTrackSample
 import com.adamstudio.workspace.data.remote.RemotionCompositionInfo
+import com.adamstudio.workspace.data.remote.detectWideShotRanges
+import com.adamstudio.workspace.data.remote.resolveDominantObjectFit
 import com.adamstudio.workspace.data.remote.resolveEffectiveRemotionDimensions
+import com.adamstudio.workspace.data.remote.smoothFaceTrackKeyframes
 import com.adamstudio.workspace.harness.prompt.buildRawVideoAttachmentsHint
 import com.adamstudio.workspace.harness.tools.resolveEffectiveVideoAspect
 import com.adamstudio.workspace.domain.RemotionAudioGenerator
@@ -356,5 +360,81 @@ class ReanimateAdaptiveOverhaulTest {
         assertTrue(skill.contains("suggestedAspect"))
         assertTrue(skill.contains("jangan memaksa `9:16` untuk video landscape"))
         assertTrue(skill.contains("1920×1080"))
+    }
+
+    @Test
+    fun wideShotDetectionAndAutoObjectFitWorkEndToEnd() {
+        val soloSamples = listOf(
+            FaceTrackSample(0.0, 0.5, 0.36, 0.22, 0.9, faceCount = 1, detected = true),
+            FaceTrackSample(0.5, 0.5, 0.36, 0.22, 0.9, faceCount = 1, detected = true),
+            FaceTrackSample(1.0, 0.5, 0.36, 0.22, 0.9, faceCount = 1, detected = true),
+        )
+        assertTrue(detectWideShotRanges(soloSamples, durationSec = 1.5).isEmpty())
+        assertEquals("cover", resolveDominantObjectFit(emptyList(), 1.5))
+
+        // Mixed 3-camera podcast: close-up [0..4], 3-person wide-shot [4..9] (with 1 hiccup), close-up [9..12]
+        val mixedSamples = listOf(
+            FaceTrackSample(0.5, 0.42, 0.35, 0.22, 0.92, faceCount = 1, detected = true),
+            FaceTrackSample(2.0, 0.43, 0.35, 0.22, 0.90, faceCount = 1, detected = true),
+            FaceTrackSample(3.5, 0.42, 0.36, 0.21, 0.91, faceCount = 1, detected = true),
+            FaceTrackSample(4.5, 0.50, 0.40, 0.10, 0.86, faceCount = 3, detected = true),
+            FaceTrackSample(5.5, 0.50, 0.40, 0.10, 0.88, faceCount = 3, detected = true),
+            // One person momentarily turns away (drops to 1 face), still majority wide-shot
+            FaceTrackSample(6.5, 0.49, 0.40, 0.11, 0.80, faceCount = 1, detected = true),
+            FaceTrackSample(7.5, 0.50, 0.40, 0.10, 0.89, faceCount = 2, detected = true),
+            FaceTrackSample(8.5, 0.50, 0.40, 0.10, 0.87, faceCount = 3, detected = true),
+            FaceTrackSample(9.5, 0.62, 0.36, 0.23, 0.92, faceCount = 1, detected = true),
+            FaceTrackSample(11.0, 0.61, 0.36, 0.22, 0.91, faceCount = 1, detected = true),
+        )
+        val cuts = listOf(4.0, 9.0)
+        val ranges = detectWideShotRanges(mixedSamples, durationSec = 12.0, sceneCutTimesSec = cuts)
+        assertEquals(1, ranges.size)
+        assertEquals(4.0, ranges[0].startSec, 1e-6)
+        assertEquals(9.0, ranges[0].endSec, 1e-6)
+        assertEquals(3, ranges[0].maxFaceCount)
+        assertEquals("cover", resolveDominantObjectFit(ranges, durationSec = 12.0))
+
+        // Mostly wide-shot video defaults dominantObjectFit to 'contain'
+        assertEquals("contain", resolveDominantObjectFit(ranges, durationSec = 7.0))
+
+        // Continuous shot (no cuts) with isolated 1-frame flicker vs sustained 2-person stretch
+        val continuousSamples = listOf(
+            FaceTrackSample(0.0, 0.5, 0.36, 0.20, 0.9, faceCount = 1, detected = true),
+            FaceTrackSample(0.5, 0.5, 0.36, 0.20, 0.9, faceCount = 1, detected = true),
+            FaceTrackSample(1.0, 0.5, 0.36, 0.20, 0.9, faceCount = 2, detected = true),
+            FaceTrackSample(1.5, 0.5, 0.36, 0.20, 0.9, faceCount = 2, detected = true),
+            FaceTrackSample(2.0, 0.5, 0.36, 0.20, 0.9, faceCount = 2, detected = true),
+            FaceTrackSample(2.5, 0.5, 0.36, 0.20, 0.9, faceCount = 1, detected = true),
+        )
+        val contRanges = detectWideShotRanges(continuousSamples, durationSec = 3.0)
+        assertEquals(1, contRanges.size)
+        assertTrue(contRanges[0].startSec >= 0.7 && contRanges[0].startSec <= 1.0)
+        assertTrue(contRanges[0].endSec >= 2.0 && contRanges[0].endSec <= 2.3)
+
+        // smoothFaceTrackKeyframes emits keyframe when faceCount changes even at identical center coordinates
+        val kfs = smoothFaceTrackKeyframes(continuousSamples)
+        assertTrue("Expected faceCount=2 keyframe", kfs.any { it.faceCount == 2 })
+        assertEquals(1, kfs.first().faceCount)
+        assertEquals(1, kfs.last().faceCount)
+
+        // Template wiring check
+        val (ws, _) = WorkspaceEngine.initProjectTemplate(
+            ws = WorkspaceEngine.createEmptyWorkspace(),
+            template = "remotion",
+            projectTitle = "Multi Speaker Check",
+            port = 5173,
+        )
+        val edlTs = ws.files.getValue("src/remotion/edl.ts").content
+        val compositorTsx = ws.files.getValue("src/remotion/ClipCompositor.tsx").content
+        assertTrue(edlTs.contains("export interface EdlObjectFitRange"))
+        assertTrue(edlTs.contains("wideShotRanges?: EdlObjectFitRange[];"))
+        assertTrue(edlTs.contains("autoObjectFit?: boolean;"))
+        assertTrue(edlTs.contains("faceCount?: number;"))
+        assertTrue(edlTs.contains("export function resolveEdlReframeObjectFit("))
+        assertTrue(compositorTsx.contains("resolveEdlReframeObjectFit(seg.reframe, localTimeSec)"))
+        assertTrue(compositorTsx.contains("segObjectFit === 'contain'"))
+        assertTrue(compositorTsx.contains("'50% 50%'"))
+
+        assertTrue(GeminiSystemPrompts.buildReanimateSkill().contains("wideShotRanges"))
     }
 }
