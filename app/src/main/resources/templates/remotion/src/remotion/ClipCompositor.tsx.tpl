@@ -391,6 +391,7 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
                 key={seg.id || `seg-${item.index}`}
                 from={item.fromFrame}
                 durationInFrames={item.durationInFrames}
+                premountFor={Math.round(fps * 1.5)}
               >
                 <AbsoluteFill
                   style={{
@@ -842,6 +843,7 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
                 key={ev.id || `sfx-${idx}`}
                 from={fromF}
                 durationInFrames={durF}
+                premountFor={Math.round(fps)}
               >
                 <Audio
                   src={resolveEdlMediaSrc(ev.src)}

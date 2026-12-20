@@ -7,6 +7,7 @@ import com.adamstudio.workspace.data.remote.BehavioralVerificationTracker
 import com.adamstudio.workspace.data.remote.GeminiSystemPrompts
 import com.adamstudio.workspace.data.remote.FaceTrackSample
 import com.adamstudio.workspace.data.remote.RemotionCompositionInfo
+import com.adamstudio.workspace.data.remote.buildClipCutNormalizeScript
 import com.adamstudio.workspace.data.remote.buildWhisperTranscribeScript
 import com.adamstudio.workspace.data.remote.detectWideShotRanges
 import com.adamstudio.workspace.data.remote.resolveDominantObjectFit
@@ -578,5 +579,52 @@ class ReanimateAdaptiveOverhaulTest {
             strictSolidRemotion = true,
         )
         assertTrue("Remotion template must stay strict-solid clean after sync changes: $report", ok)
+    }
+
+    @Test
+    fun previewBufferingFixesAreWiredCleanly() {
+        val (ws, _) = WorkspaceEngine.initProjectTemplate(
+            ws = WorkspaceEngine.createEmptyWorkspace(),
+            template = "remotion",
+            projectTitle = "Preview Stream Check",
+            port = 5173,
+        )
+        val viteCfg = ws.files.getValue("vite.config.ts").content
+        assertTrue(viteCfg.contains("urlPath.startsWith('/audio/')"))
+        assertTrue(viteCfg.contains("'public, max-age=300, must-revalidate'"))
+        assertTrue(viteCfg.contains("'private, max-age=3600, must-revalidate'"))
+        assertTrue(viteCfg.contains("if-none-match"))
+        assertTrue(viteCfg.contains("res.writeHead(304"))
+        assertTrue(viteCfg.contains("res.writeHead(416"))
+        assertTrue(viteCfg.contains("req.method === 'HEAD'"))
+        assertTrue(viteCfg.contains("rs.destroy()"))
+        assertFalse("vite.config.ts must not force no-store on clips/renders", viteCfg.contains("no-cache, no-store, must-revalidate"))
+
+        val compositorTsx = ws.files.getValue("src/remotion/ClipCompositor.tsx").content
+        assertTrue(compositorTsx.contains("premountFor={Math.round(fps * 1.5)}"))
+        assertTrue(compositorTsx.contains("premountFor={Math.round(fps)}"))
+
+        val appTsx = ws.files.getValue("src/App.tsx").content
+        assertTrue(appTsx.contains("import { preloadAudio, preloadVideo } from '@remotion/preload';"))
+        assertTrue(appTsx.contains("preloadVideo(url)"))
+        assertTrue(appTsx.contains("activeClip?.sfxEvents"))
+
+        val cutScript = buildClipCutNormalizeScript(
+            remotePathB64 = "L3RtcC9pbi5tcDQ=",
+            outputRelPathB64 = "cHVibGljL2NsaXBzL2MxLm1wNA==",
+            proxyRelPathB64 = "cHVibGljL2NsaXBzL2MxX3Byb3h5Lm1wNA==",
+            segmentsJsonB64 = "W3sic3RhcnRTZWMiOjAsImVuZFNlYyI6MTB9XQ==",
+            fps = 30,
+            normalizeLoudness = true,
+            targetLufs = -14.0,
+            makeProxy = true,
+            maxWidth = 1080,
+        )
+        assertTrue("Master cut clip keeps CRF 17 quality", cutScript.contains("'-crf', '17'"))
+        assertTrue("Master cut clip enforces short GOP keyframes", cutScript.contains("'-g', str(fps * 2)"))
+        assertTrue("Proxy preview clip caps streaming bitrate", cutScript.contains("'-maxrate', '900k'"))
+        assertTrue("Proxy preview clip enforces 1s GOP keyframes", cutScript.contains("'-g', str(fps)"))
+
+        assertTrue(GeminiSystemPrompts.buildReanimateSkill().contains("makeProxy=true"))
     }
 }

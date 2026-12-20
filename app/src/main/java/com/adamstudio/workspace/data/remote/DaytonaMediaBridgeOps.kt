@@ -998,6 +998,7 @@ try:
         cmd += ['-map', '[aout]']
     cmd += [
         '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '17',
+        '-g', str(fps * 2), '-keyint_min', str(fps), '-sc_threshold', '0',
         '-pix_fmt', 'yuv420p', '-movflags', '+faststart',
     ]
     if has_audio:
@@ -1015,7 +1016,9 @@ try:
         pcmd = [
             'ffmpeg', '-y', '-v', 'error', '-i', out_abs,
             '-vf', "scale='trunc(min(480,iw)/2)*2':-2,format=yuv420p",
-            '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '28',
+            '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '27',
+            '-g', str(fps), '-keyint_min', str(fps), '-sc_threshold', '0',
+            '-maxrate', '900k', '-bufsize', '1800k',
             '-movflags', '+faststart',
         ]
         if has_audio:

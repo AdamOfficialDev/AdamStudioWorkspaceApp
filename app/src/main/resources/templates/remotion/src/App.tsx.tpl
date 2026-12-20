@@ -1,6 +1,6 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { staticFile } from 'remotion';
-import { preloadAudio } from '@remotion/preload';
+import { preloadAudio, preloadVideo } from '@remotion/preload';
 import { Player, type PlayerRef } from '@remotion/player';
 import {
   Activity,
@@ -527,21 +527,42 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
-    const rawPaths = [
+    const toMediaUrl = (raw: string): string => {
+      const trimmed = raw.trim();
+      if (/^(https?:|data:|\/)/i.test(trimmed)) return trimmed;
+      return staticFile(trimmed.replace(/^public\//i, ''));
+    };
+
+    const audioPaths = [
       editableProps.bgmPath,
       editableProps.voiceoverPath,
       'audio/sfx-pop.wav',
       'audio/sfx-whoosh.wav',
+      ...(activeClip?.sfxEvents ?? []).map((ev) => ev?.src || ''),
+      activeClip?.outroCta?.sfxSrc || '',
     ]
       .map((p) => (p || '').trim())
       .filter(Boolean);
-    const uniquePaths = Array.from(new Set(rawPaths));
-    const resolvedUrls = uniquePaths.map((p) => staticFile(p));
-    const cleanups = resolvedUrls.map((url) => preloadAudio(url));
+    const uniqueAudioUrls = Array.from(new Set(audioPaths)).map(toMediaUrl);
+
+    const videoPaths = (activeClip?.segments ?? [])
+      .map((seg) =>
+        activeClipHasProxy && useProxy && seg?.proxyPath?.trim()
+          ? seg.proxyPath
+          : seg?.sourcePath || '',
+      )
+      .map((p) => (p || '').trim())
+      .filter(Boolean);
+    const uniqueVideoUrls = Array.from(new Set(videoPaths)).map(toMediaUrl);
+
+    const cleanups = [
+      ...uniqueAudioUrls.map((url) => preloadAudio(url)),
+      ...uniqueVideoUrls.map((url) => preloadVideo(url)),
+    ];
 
     setAudioReady(false);
     Promise.all(
-      resolvedUrls.map((url) =>
+      [...uniqueAudioUrls, ...uniqueVideoUrls].map((url) =>
         fetch(url, { headers: { Range: 'bytes=0-1' } }).catch(() => null),
       ),
     ).then(() => {
@@ -552,7 +573,7 @@ export default function App() {
       active = false;
       cleanups.forEach((fn) => fn());
     };
-  }, [editableProps.bgmPath, editableProps.voiceoverPath]);
+  }, [editableProps.bgmPath, editableProps.voiceoverPath, activeClip, activeClipHasProxy, useProxy]);
 
   useEffect(() => {
     let active = true;

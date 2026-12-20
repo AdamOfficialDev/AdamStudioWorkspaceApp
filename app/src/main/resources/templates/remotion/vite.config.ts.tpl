@@ -444,7 +444,10 @@ function remotionRenderBridgePlugin(): Plugin {
         sendJson(res, 200, job);
         return;
       }
-      if (servePublicMedia && (urlPath.startsWith('/renders/') || urlPath.startsWith('/clips/'))) {
+      if (
+        servePublicMedia &&
+        (urlPath.startsWith('/renders/') || urlPath.startsWith('/clips/') || urlPath.startsWith('/audio/'))
+      ) {
         let decodedPath = urlPath;
         try {
           decodedPath = decodeURIComponent(urlPath);
@@ -465,33 +468,79 @@ function remotionRenderBridgePlugin(): Plugin {
                 ? 'video/mp4'
                 : ext === '.mov'
                   ? 'video/quicktime'
-                  : 'application/octet-stream';
+                  : ext === '.wav'
+                    ? 'audio/wav'
+                    : ext === '.mp3'
+                      ? 'audio/mpeg'
+                      : ext === '.m4a'
+                        ? 'audio/mp4'
+                        : 'application/octet-stream';
           const st = fs.statSync(target);
           const total = st.size;
-          const headers = {
+          const etag = `W/"${total}-${Math.trunc(st.mtimeMs)}"`;
+          const lastModified = st.mtime.toUTCString();
+          const isJson = ext === '.json';
+          const cacheControl = isJson
+            ? 'no-store'
+            : urlPath.startsWith('/renders/')
+              ? 'private, max-age=3600, must-revalidate'
+              : 'public, max-age=300, must-revalidate';
+          const headers: Record<string, string> = {
             'Content-Type': ctype,
-            'Cache-Control': 'no-cache, no-store, must-revalidate',
+            'Cache-Control': cacheControl,
             'Accept-Ranges': 'bytes',
+            'ETag': etag,
+            'Last-Modified': lastModified,
+          };
+          if (!isJson && req.headers['if-none-match'] === etag && !req.headers.range) {
+            res.writeHead(304, headers);
+            res.end();
+            return;
+          }
+          const pipeStream = (opts?: { start: number; end: number }) => {
+            if (req.method === 'HEAD') {
+              res.end();
+              return;
+            }
+            const rs = opts ? fs.createReadStream(target, opts) : fs.createReadStream(target);
+            rs.on('error', () => {
+              if (!res.destroyed) res.destroy();
+            });
+            res.on('close', () => {
+              if (!rs.destroyed) rs.destroy();
+            });
+            rs.pipe(res);
           };
           const rangeHeader = req.headers.range;
           if (rangeHeader && rangeHeader.startsWith('bytes=')) {
             const m = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
-            if (m) {
-              const start = m[1] ? parseInt(m[1], 10) : 0;
-              const end = Math.min(m[2] ? parseInt(m[2], 10) : total - 1, total - 1);
-              if (start <= end && start < total) {
-                res.writeHead(206, {
-                  ...headers,
-                  'Content-Range': `bytes ${start}-${end}/${total}`,
-                  'Content-Length': String(end - start + 1),
-                });
-                fs.createReadStream(target, { start, end }).pipe(res);
-                return;
-              }
+            if (!m) {
+              res.writeHead(416, { ...headers, 'Content-Range': `bytes */${total}` });
+              res.end();
+              return;
             }
+            let start = m[1] ? parseInt(m[1], 10) : 0;
+            let end = m[2] ? parseInt(m[2], 10) : total - 1;
+            if (!m[1] && m[2]) {
+              start = Math.max(0, total - parseInt(m[2], 10));
+              end = total - 1;
+            }
+            end = Math.min(end, total - 1);
+            if (Number.isNaN(start) || Number.isNaN(end) || start > end || start >= total) {
+              res.writeHead(416, { ...headers, 'Content-Range': `bytes */${total}` });
+              res.end();
+              return;
+            }
+            res.writeHead(206, {
+              ...headers,
+              'Content-Range': `bytes ${start}-${end}/${total}`,
+              'Content-Length': String(end - start + 1),
+            });
+            pipeStream({ start, end });
+            return;
           }
           res.writeHead(200, { ...headers, 'Content-Length': String(total) });
-          fs.createReadStream(target).pipe(res);
+          pipeStream();
           return;
         }
       }
