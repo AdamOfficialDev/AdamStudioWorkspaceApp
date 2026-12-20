@@ -2,6 +2,7 @@ import React, { useMemo } from 'react';
 import {
   AbsoluteFill,
   Audio,
+  Freeze,
   OffthreadVideo,
   Sequence,
   interpolate,
@@ -18,6 +19,7 @@ import {
   getActiveCaptionPage,
   resolveEffectiveDirectorProfile,
 } from './director';
+import { getGenreFontFamily } from './fonts';
 import {
   type EdlCalloutEvent,
   type EdlDocument,
@@ -220,6 +222,14 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
     () => resolveEffectiveDirectorProfile(effectiveGenre, clip?.directorOverride),
     [effectiveGenre, clip?.directorOverride],
   );
+  const resolvedFontFamily = useMemo(() => {
+    if (fontFamily && fontFamily !== DEFAULT_VIDEO_FONT_FAMILY) {
+      return fontFamily;
+    }
+    const fontRole =
+      profile.captionStyle === 'news-bar' ? 'news' : effectiveGenre;
+    return getGenreFontFamily(fontRole) || profile.fontFamily || DEFAULT_VIDEO_FONT_FAMILY;
+  }, [fontFamily, effectiveGenre, profile.captionStyle, profile.fontFamily]);
 
   const effectiveCaptions =
     clip?.captions && clip.captions.length > 0 ? clip.captions : captions;
@@ -333,66 +343,72 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
 
   return (
     <AbsoluteFill style={{ backgroundColor: '#05070d', overflow: 'hidden' }}>
-      {/* Layer 1 — Base Footage & Segment Transitions */}
+      {/* Layer 1 — Base Footage, Segment Transitions & True Freeze-Frame */}
       <AbsoluteFill
         style={{
           transform: buildCameraTransform(camera),
           transformOrigin: 'center center',
         }}
       >
-        {timeline.map((item) => {
-          const seg = item.segment;
-          const mediaPath =
-            useProxy && seg.proxyPath && seg.proxyPath.trim().length > 0
-              ? seg.proxyPath
-              : seg.sourcePath;
-          const localFrame = frame - item.fromFrame;
-          const localTimeSec =
-            Math.max(0, localFrame / Math.max(1, fps)) * item.playbackRate +
-            Math.max(0, seg.trimBeforeSec || 0);
-          const { focusX, focusY } = resolveEdlReframeFocus(seg.reframe, localTimeSec);
-          const segTransition = resolveSegmentTransitionVisual(
-            seg.transition,
-            Math.max(0, localFrame),
-            item.durationInFrames,
-            fps,
-            seg.transitionDurationSec,
-          );
-          const segVol =
-            muted || seg.muted
-              ? 0
-              : Math.max(0, Math.min(1, (seg.volume ?? 1) * safeMasterVol));
-          return (
-            <Sequence
-              key={seg.id || `seg-${item.index}`}
-              from={item.fromFrame}
-              durationInFrames={item.durationInFrames}
-            >
-              <AbsoluteFill
-                style={{
-                  opacity: segTransition.opacity,
-                  transform: segTransition.transform,
-                  clipPath: segTransition.clipPath,
-                }}
+        {(() => {
+          const footageNodes = timeline.map((item) => {
+            const seg = item.segment;
+            const mediaPath =
+              useProxy && seg.proxyPath && seg.proxyPath.trim().length > 0
+                ? seg.proxyPath
+                : seg.sourcePath;
+            const localFrame = frame - item.fromFrame;
+            const localTimeSec =
+              Math.max(0, localFrame / Math.max(1, fps)) * item.playbackRate +
+              Math.max(0, seg.trimBeforeSec || 0);
+            const { focusX, focusY } = resolveEdlReframeFocus(seg.reframe, localTimeSec);
+            const segTransition = resolveSegmentTransitionVisual(
+              seg.transition,
+              Math.max(0, localFrame),
+              item.durationInFrames,
+              fps,
+              seg.transitionDurationSec,
+            );
+            const segVol =
+              muted || seg.muted || videoFxState.isFrozen
+                ? 0
+                : Math.max(0, Math.min(1, (seg.volume ?? 1) * safeMasterVol));
+            return (
+              <Sequence
+                key={seg.id || `seg-${item.index}`}
+                from={item.fromFrame}
+                durationInFrames={item.durationInFrames}
               >
-                <OffthreadVideo
-                  src={resolveEdlMediaSrc(mediaPath)}
-                  trimBefore={item.trimBeforeFrames}
-                  playbackRate={item.playbackRate}
-                  volume={segVol}
-                  muted={segVol <= 0}
+                <AbsoluteFill
                   style={{
-                    width: '100%',
-                    height: '100%',
-                    objectFit: seg.reframe?.objectFit ?? 'cover',
-                    objectPosition: `${(focusX * 100).toFixed(1)}% ${(focusY * 100).toFixed(1)}%`,
-                    ...(combinedVideoFilter ? { filter: combinedVideoFilter } : {}),
+                    opacity: segTransition.opacity,
+                    transform: segTransition.transform,
+                    clipPath: segTransition.clipPath,
                   }}
-                />
-              </AbsoluteFill>
-            </Sequence>
-          );
-        })}
+                >
+                  <OffthreadVideo
+                    src={resolveEdlMediaSrc(mediaPath)}
+                    trimBefore={item.trimBeforeFrames}
+                    playbackRate={item.playbackRate}
+                    volume={segVol}
+                    muted={segVol <= 0}
+                    style={{
+                      width: '100%',
+                      height: '100%',
+                      objectFit: seg.reframe?.objectFit ?? 'cover',
+                      objectPosition: `${(focusX * 100).toFixed(1)}% ${(focusY * 100).toFixed(1)}%`,
+                      ...(combinedVideoFilter ? { filter: combinedVideoFilter } : {}),
+                    }}
+                  />
+                </AbsoluteFill>
+              </Sequence>
+            );
+          });
+          if (videoFxState.freezeFrame !== null) {
+            return <Freeze frame={videoFxState.freezeFrame}>{footageNodes}</Freeze>;
+          }
+          return footageNodes;
+        })()}
       </AbsoluteFill>
 
       {tintHex && tintOpacity > 0.005 ? (
@@ -473,7 +489,8 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
               layout={layout}
               accentHex={accentHex}
               secondaryHex={secondaryHex}
-              fontFamily={fontFamily}
+              fontFamily={resolvedFontFamily}
+              backdropStyle={profile.backdropStyle}
               damping={profile.springConfig.damping}
               stiffness={profile.springConfig.stiffness}
               mass={profile.springConfig.mass}
@@ -513,7 +530,7 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
             layout={layout}
             accentHex={accentHex}
             secondaryHex={secondaryHex}
-            fontFamily={fontFamily}
+            fontFamily={resolvedFontFamily}
             damping={profile.springConfig.damping}
             stiffness={profile.springConfig.stiffness}
             mass={profile.springConfig.mass}
@@ -666,70 +683,127 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
         />
       ) : null}
 
-      {/* Layer 4 — Expressive Captions & Synced SFX */}
-      {activePage ? (
-        <div
-          style={{
-            position: 'absolute',
-            left: layout.paddingLeft,
-            right: layout.paddingRight,
-            bottom: layout.captionBottom,
-            display: 'flex',
-            justifyContent: 'center',
-            pointerEvents: 'none',
-            fontFamily,
-          }}
-        >
+      {/* Layer 4 — Adaptive Per-Genre Caption Styles & Synced SFX */}
+      {activePage ? (() => {
+        const capStyle = profile.captionStyle ?? 'edu-pill';
+        const activeColor = profile.captionHighlightHex || secondaryHex;
+        const containerStyle: React.CSSProperties =
+          capStyle === 'meme-pop'
+            ? {
+                maxWidth: layout.contentMaxWidth,
+                backgroundColor: 'transparent',
+                border: 'none',
+                borderRadius: 0,
+                padding: `${Math.round(layout.captionPaddingY * 0.4)}px ${Math.round(layout.captionPaddingX * 0.4)}px`,
+              }
+            : capStyle === 'news-bar'
+              ? {
+                  width: '100%',
+                  maxWidth: layout.contentMaxWidth,
+                  backgroundColor: '#090d16',
+                  borderTop: '1px solid rgba(255,255,255,0.18)',
+                  borderRight: '1px solid rgba(255,255,255,0.18)',
+                  borderBottom: '1px solid rgba(255,255,255,0.18)',
+                  borderLeft: `6px solid ${accentHex}`,
+                  borderRadius: 6,
+                  padding: `${layout.captionPaddingY}px ${Math.round(layout.captionPaddingX * 1.15)}px`,
+                }
+              : capStyle === 'cinematic-minimal'
+                ? {
+                    maxWidth: layout.contentMaxWidth,
+                    backgroundColor: 'rgba(6, 8, 14, 0.68)',
+                    border: 'none',
+                    borderBottom: `1.5px solid ${activeColor}66`,
+                    borderRadius: 4,
+                    padding: `${Math.round(layout.captionPaddingY * 0.85)}px ${Math.round(layout.captionPaddingX * 1.25)}px`,
+                  }
+                : {
+                    maxWidth: layout.contentMaxWidth,
+                    backgroundColor: profile.captionBg,
+                    borderRadius: layout.captionRadius,
+                    padding: `${layout.captionPaddingY}px ${layout.captionPaddingX}px`,
+                    border:
+                      capStyle === 'edu-pill'
+                        ? `2px solid ${accentHex}aa`
+                        : '1.5px solid rgba(255, 255, 255, 0.16)',
+                  };
+
+        return (
           <div
             style={{
-              maxWidth: layout.contentMaxWidth,
-              backgroundColor: profile.captionBg,
-              borderRadius: layout.captionRadius,
-              padding: profile.captionStroke
-                ? `${Math.round(layout.captionPaddingY * 0.5)}px ${Math.round(layout.captionPaddingX * 0.5)}px`
-                : `${layout.captionPaddingY}px ${layout.captionPaddingX}px`,
-              border: profile.captionStroke
-                ? 'none'
-                : '1.5px solid rgba(255, 255, 255, 0.16)',
+              position: 'absolute',
+              left: layout.paddingLeft,
+              right: layout.paddingRight,
+              bottom: layout.captionBottom,
               display: 'flex',
-              flexWrap: 'wrap',
               justifyContent: 'center',
-              alignItems: 'center',
-              gap: layout.captionGap,
-              textAlign: 'center',
+              pointerEvents: 'none',
+              fontFamily: resolvedFontFamily,
             }}
           >
-            {activePage.tokens.map((tok, tIdx) => {
-              const isActive = currentMs >= tok.fromMs && currentMs <= tok.toMs;
-              const rawText = tok.text.trim();
-              if (!rawText) return null;
-              const displayText = profile.captionUppercase
-                ? rawText.toUpperCase()
-                : rawText;
-              const fontSize = Math.round(
-                layout.captionFontSize * (isActive ? profile.captionActiveScale : 1),
-              );
-              return (
-                <span
-                  key={`${activePage.startMs}-${tIdx}`}
-                  style={{
-                    fontSize,
-                    fontWeight: profile.captionFontWeight,
-                    letterSpacing: profile.captionLetterSpacing,
-                    lineHeight: 1.15,
-                    color: isActive ? secondaryHex : '#ffffff',
-                    textShadow: profile.captionStroke
-                      ? '2px 2px 0 #000000, -2px -2px 0 #000000, 2px -2px 0 #000000, -2px 2px 0 #000000'
-                      : 'none',
-                  }}
-                >
-                  {displayText}
-                </span>
-              );
-            })}
+            <div
+              style={{
+                ...containerStyle,
+                display: 'flex',
+                flexWrap: 'wrap',
+                justifyContent: capStyle === 'news-bar' ? 'flex-start' : 'center',
+                alignItems: 'center',
+                gap: layout.captionGap,
+                textAlign: capStyle === 'news-bar' ? 'left' : 'center',
+              }}
+            >
+              {activePage.tokens.map((tok, tIdx) => {
+                const isActive = currentMs >= tok.fromMs && currentMs <= tok.toMs;
+                const rawText = tok.text.trim();
+                if (!rawText) return null;
+                const displayText =
+                  profile.captionUppercase || capStyle === 'meme-pop'
+                    ? rawText.toUpperCase()
+                    : rawText;
+                const fontSize = Math.round(
+                  layout.captionFontSize * (isActive ? profile.captionActiveScale : 1),
+                );
+                const memeTilt =
+                  capStyle === 'meme-pop' && isActive
+                    ? ` rotate(${tIdx % 2 === 0 ? -3 : 3}deg)`
+                    : '';
+                const eduPillHighlight = capStyle === 'edu-pill' && isActive;
+                const podcastBar = capStyle === 'podcast-highlight' && isActive;
+                return (
+                  <span
+                    key={`${activePage.startMs}-${tIdx}`}
+                    style={{
+                      display: 'inline-block',
+                      fontSize,
+                      fontWeight: profile.captionFontWeight,
+                      letterSpacing: profile.captionLetterSpacing,
+                      lineHeight: 1.15,
+                      color: eduPillHighlight
+                        ? '#05070d'
+                        : isActive
+                          ? activeColor
+                          : capStyle === 'cinematic-minimal'
+                            ? 'rgba(248, 250, 252, 0.72)'
+                            : '#ffffff',
+                      backgroundColor: eduPillHighlight ? activeColor : 'transparent',
+                      padding: eduPillHighlight ? '2px 10px' : '0px',
+                      borderRadius: eduPillHighlight ? 8 : 0,
+                      borderBottom: podcastBar ? `4px solid ${activeColor}` : 'none',
+                      transform: `scale(${isActive ? (capStyle === 'meme-pop' ? 1.06 : 1) : 1})${memeTilt}`,
+                      textShadow:
+                        capStyle === 'meme-pop' || profile.captionStroke
+                          ? '3px 0 0 #000000, -3px 0 0 #000000, 0 3px 0 #000000, 0 -3px 0 #000000, 3px 3px 0 #000000, -3px 3px 0 #000000, 3px -3px 0 #000000, -3px -3px 0 #000000'
+                          : 'none',
+                    }}
+                  >
+                    {displayText}
+                  </span>
+                );
+              })}
+            </div>
           </div>
-        </div>
-      ) : null}
+        );
+      })() : null}
 
       {!muted && safeSfxVol > 0
         ? sfxEvents.map((ev, idx) => {
@@ -781,7 +855,8 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
             layout={layout}
             accentHex={accentHex}
             secondaryHex={secondaryHex}
-            fontFamily={fontFamily}
+            fontFamily={resolvedFontFamily}
+            backdropStyle={profile.backdropStyle}
             damping={profile.springConfig.damping}
             stiffness={profile.springConfig.stiffness}
             mass={profile.springConfig.mass}

@@ -250,7 +250,12 @@ internal suspend fun DaytonaClient.renderRemotionVideoInSandbox(
 
         val compositions = parseRemotionCompositions(workspace.files)
         val compInfo = compositions.firstOrNull { it.id == cleanComp } ?: compositions.first()
-        val safeScale = resolveSafeRemotionScale(cleanScale, compInfo.width, compInfo.height)
+        val (effectiveWidth, effectiveHeight) = resolveEffectiveRemotionDimensions(
+            compInfo = compInfo,
+            propsJson = propsJson,
+            files = workspace.files,
+        )
+        val safeScale = resolveSafeRemotionScale(cleanScale, effectiveWidth, effectiveHeight)
         val explicitStartFrame = cleanRange?.substringBefore('-')?.toIntOrNull()?.coerceAtLeast(0)
         val explicitEndFrame = cleanRange?.let { r ->
             if (r.contains('-')) r.substringAfter('-').toIntOrNull()?.coerceAtLeast(0) else explicitStartFrame
@@ -930,6 +935,26 @@ internal fun resolveRequestedRemotionRenderScale(
         }
     }
     return clamped
+}
+
+private val DEFAULT_ASPECT_PROP_RX = Regex("""DEFAULT_VIDEO_PROPS\b[\s\S]*?\baspect\s*:\s*['"](9:16|16:9|1:1|4:5)['"]""")
+
+internal fun resolveEffectiveRemotionDimensions(
+    compInfo: RemotionCompositionInfo,
+    propsJson: JSONObject? = null,
+    files: Map<String, WorkspaceFile> = emptyMap(),
+): Pair<Int, Int> {
+    val explicitAspect = propsJson?.optString("aspect", "")?.trim()?.takeIf { it.isNotBlank() }
+    val defaultAspect = files["src/remotion/types.ts"]?.content
+        ?.let { DEFAULT_ASPECT_PROP_RX.find(it)?.groupValues?.getOrNull(1) }
+    val aspect = explicitAspect ?: defaultAspect
+    return when (aspect) {
+        "9:16" -> 1080 to 1920
+        "16:9" -> 1920 to 1080
+        "1:1" -> 1080 to 1080
+        "4:5" -> 1080 to 1350
+        else -> compInfo.width to compInfo.height
+    }
 }
 
 internal fun resolveSafeRemotionScale(rawScale: Double, width: Int, height: Int): Double {

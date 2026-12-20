@@ -36,7 +36,7 @@ internal const val INLINE_ATTACHMENT_MAX_BYTES = 12_000_000L
 internal const val FILES_API_ATTACHMENT_MAX_BYTES = 200_000_000L
 internal const val PENDING_FILE_UPLOAD_MARKER_KEY = "__adamPendingFileUpload"
 internal const val MAX_RELAY_UPLOAD_KEY_ATTEMPTS = 3
-internal const val MAX_ROUNDS_WITH_RAW_MEDIA_REF = 2
+internal const val MAX_ROUNDS_WITH_RAW_MEDIA_REF = 3
 
 internal class GeminiFileProcessingException(
     message: String,

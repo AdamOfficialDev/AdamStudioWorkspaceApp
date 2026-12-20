@@ -40,6 +40,7 @@ import org.json.JSONObject
 import java.io.File
 import java.util.Base64
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.roundToLong
@@ -382,6 +383,7 @@ internal object SandboxVideoClipperTool : HarnessTool {
                 put(JSONObject().put("startSec", seg.startSec).put("endSec", seg.endSec))
             }
         }
+        val aspectRec = resolveEffectiveVideoAspect(probe.width, probe.height, probe.rotation)
         return AgentToolResult(
             true,
             JSONObject()
@@ -393,6 +395,11 @@ internal object SandboxVideoClipperTool : HarnessTool {
                 .put("width", probe.width)
                 .put("height", probe.height)
                 .put("rotation", probe.rotation)
+                .put("displayWidth", aspectRec.displayWidth)
+                .put("displayHeight", aspectRec.displayHeight)
+                .put("orientation", aspectRec.orientation)
+                .put("suggestedAspect", aspectRec.suggestedAspect)
+                .put("suggestedLayoutMode", aspectRec.suggestedLayoutMode)
                 .put("videoCodec", probe.videoCodec)
                 .put("audioCodec", probe.audioCodec ?: JSONObject.NULL)
                 .put("hasAudio", probe.hasAudio)
@@ -405,7 +412,7 @@ internal object SandboxVideoClipperTool : HarnessTool {
                 .put("nonSilentSegments", nonSilArr)
                 .put(
                     "summary",
-                    "${probe.width}x${probe.height} • ${probe.durationSec}s • ${probe.avgFps}fps${if (probe.isVfr) " (VFR)" else ""} • ${probe.silences.size} jeda",
+                    "${aspectRec.displayWidth}x${aspectRec.displayHeight} (${aspectRec.suggestedAspect} ${aspectRec.orientation}) • ${probe.durationSec}s • ${probe.avgFps}fps${if (probe.isVfr) " (VFR)" else ""} • ${probe.silences.size} jeda",
                 ),
         )
     }
@@ -694,6 +701,7 @@ internal object SandboxVideoClipperTool : HarnessTool {
         val nextTree = (ws.vmFileTree + listOfNotNull(cut.outputRelPath, cut.proxyRelPath)).distinct().sorted()
         ctx.onWorkspaceUpdate(ws.copy(daytonaSandboxId = sandboxId, vmBacked = true, vmFileTree = nextTree))
 
+        val cutAspectRec = resolveEffectiveVideoAspect(cut.width, cut.height, 0)
         val out = JSONObject()
             .put("ok", true)
             .put("action", "cut_clip")
@@ -703,13 +711,15 @@ internal object SandboxVideoClipperTool : HarnessTool {
             .put("durationSec", cut.durationSec)
             .put("width", cut.width)
             .put("height", cut.height)
+            .put("orientation", cutAspectRec.orientation)
+            .put("suggestedAspect", cutAspectRec.suggestedAspect)
             .put("fps", cut.fps)
             .put("hasAudio", cut.hasAudio)
             .put("colorGradeBaked", cut.colorGradeBaked)
             .put("segmentCount", segments.size)
             .put(
                 "summary",
-                "Klip $outputName siap (${cut.durationSec}s, ${StudioFormatUtils.formatBytes(cut.outputSizeBytes)}, ${cut.fps}fps)",
+                "Klip $outputName siap (${cut.durationSec}s, ${cut.width}x${cut.height} ${cutAspectRec.suggestedAspect}, ${StudioFormatUtils.formatBytes(cut.outputSizeBytes)}, ${cut.fps}fps)",
             )
         if (audioFx != "none") out.put("audioFx", audioFx)
         if (videoFilterPreset != "none") out.put("videoFilterPreset", videoFilterPreset)
@@ -856,4 +866,65 @@ internal object SandboxVideoClipperTool : HarnessTool {
 
     private fun err(message: String): AgentToolResult =
         AgentToolResult(false, JSONObject().put("ok", false).put("error", message))
+}
+
+internal data class VideoAspectRecommendation(
+    val displayWidth: Int,
+    val displayHeight: Int,
+    val orientation: String,
+    val suggestedAspect: String,
+    val suggestedLayoutMode: String,
+)
+
+internal fun resolveEffectiveVideoAspect(
+    width: Int,
+    height: Int,
+    rotation: Int = 0,
+): VideoAspectRecommendation {
+    val normRot = ((rotation % 360) + 360) % 360
+    val swap = abs(normRot - 90) <= 1 || abs(normRot - 270) <= 1
+    val safeW = width.coerceAtLeast(0)
+    val safeH = height.coerceAtLeast(0)
+    val displayW = if (swap) safeH else safeW
+    val displayH = if (swap) safeW else safeH
+    if (displayW <= 0 || displayH <= 0) {
+        return VideoAspectRecommendation(
+            displayWidth = displayW,
+            displayHeight = displayH,
+            orientation = "unknown",
+            suggestedAspect = "9:16",
+            suggestedLayoutMode = "standard",
+        )
+    }
+    val ratio = displayW.toDouble() / displayH.toDouble()
+    return when {
+        ratio >= 1.25 -> VideoAspectRecommendation(
+            displayWidth = displayW,
+            displayHeight = displayH,
+            orientation = "landscape",
+            suggestedAspect = "16:9",
+            suggestedLayoutMode = "standard",
+        )
+        ratio <= 0.68 -> VideoAspectRecommendation(
+            displayWidth = displayW,
+            displayHeight = displayH,
+            orientation = "portrait",
+            suggestedAspect = "9:16",
+            suggestedLayoutMode = "social",
+        )
+        ratio <= 0.88 -> VideoAspectRecommendation(
+            displayWidth = displayW,
+            displayHeight = displayH,
+            orientation = "portrait",
+            suggestedAspect = "4:5",
+            suggestedLayoutMode = "social",
+        )
+        else -> VideoAspectRecommendation(
+            displayWidth = displayW,
+            displayHeight = displayH,
+            orientation = "square",
+            suggestedAspect = "1:1",
+            suggestedLayoutMode = "standard",
+        )
+    }
 }

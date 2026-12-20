@@ -273,28 +273,53 @@ object RemotionAudioGenerator {
         }
 
         val fadeSamples = (0.06 * sampleRate).roundToInt().coerceAtLeast(1)
+        var snareLp = 0.0
         for (i in 0 until totalSamples) {
             val t = i.toDouble() / sampleRate
             val barPos = (t / (beatSec * 4.0))
             val chordIdx = (barPos.toInt()) % chordProgression.size
             val chord = chordProgression[chordIdx]
+            val rootFreq = chord[0] * 0.5
 
-            // Warm pad chords (lighter/plucky on comedy-quirky)
+            // Warm detuned pad chords (lighter/plucky on comedy-quirky)
             var pad = 0.0
             for (freq in chord) {
-                pad += sin(2.0 * PI * freq * t) * 0.22 + sin(2.0 * PI * freq * 0.5 * t) * 0.12
+                pad += sin(2.0 * PI * freq * t) * 0.19 +
+                    sin(2.0 * PI * (freq * 1.003) * t) * 0.08 +
+                    sin(2.0 * PI * freq * 0.5 * t) * 0.10
             }
             pad /= chord.size.toDouble()
             val padMix = when (cleanStyle) {
-                "comedy-quirky" -> 0.24
-                "investigative-tension" -> 0.34
-                "motivation-piano-drive" -> 0.48
-                else -> 0.45
+                "comedy-quirky" -> 0.22
+                "investigative-tension" -> 0.36
+                "motivation-piano-drive" -> 0.50
+                else -> 0.44
             }
 
-            // Kick on every beat (style-specific rhythmic emphasis)
+            // Anchored bassline groove following chord root
             val beatIdx = (t / beatSec).toInt()
             val beatLocal = t - beatIdx * beatSec
+            val bassFreq = when (cleanStyle) {
+                "comedy-quirky" -> if (beatIdx % 2 == 1) rootFreq * 1.5 else rootFreq
+                "investigative-tension" -> if (beatIdx % 4 == 3) rootFreq * 1.189 else rootFreq
+                else -> rootFreq
+            }.coerceIn(40.0, 220.0)
+            val bassDecay = when (cleanStyle) {
+                "comedy-quirky" -> 11.0
+                "cinematic-rise" -> 2.8
+                "investigative-tension" -> 5.5
+                else -> 6.5
+            }
+            val bassEnv = exp(-beatLocal * bassDecay) * min(1.0, beatLocal / 0.008)
+            val bassGain = when (cleanStyle) {
+                "comedy-quirky" -> 0.24
+                "cinematic-rise" -> 0.32
+                "investigative-tension" -> 0.30
+                else -> 0.26
+            }
+            val bass = (sin(2.0 * PI * bassFreq * t) + 0.22 * sin(2.0 * PI * bassFreq * 2.0 * t)) * bassEnv * bassGain
+
+            // Kick on every beat (style-specific rhythmic emphasis)
             val hasKick = when (cleanStyle) {
                 "cinematic-rise" -> beatIdx % 4 == 0
                 "lofi-chill" -> beatIdx % 2 == 0
@@ -302,24 +327,42 @@ object RemotionAudioGenerator {
                 else -> true
             }
             val kick = if (hasKick && beatLocal < 0.18) {
-                val baseLow = if (cleanStyle == "investigative-tension") 44.0 else 52.0
-                val pitchEnv = baseLow + 98.0 * exp(-beatLocal * 28.0)
-                val ampEnv = exp(-beatLocal * 16.0)
-                val gain = if (cleanStyle == "comedy-quirky") 0.36 else 0.48
+                val baseLow = if (cleanStyle == "investigative-tension") 44.0 else 50.0
+                val pitchEnv = baseLow + 104.0 * exp(-beatLocal * 29.0)
+                val ampEnv = exp(-beatLocal * 15.5)
+                val gain = if (cleanStyle == "comedy-quirky") 0.34 else 0.46
                 sin(2.0 * PI * pitchEnv * beatLocal) * ampEnv * gain
             } else {
                 0.0
             }
 
+            // Crisp snare/clap backbeat on beats 2 & 4
+            val isBackbeat = beatIdx % 2 == 1
+            val snare = when (cleanStyle) {
+                "tech-pulse", "upbeat-pop", "motivation-piano-drive" -> if (isBackbeat && beatLocal < 0.11) {
+                    snareLp += 0.38 * (nextWhiteNoise() - snareLp)
+                    val tone = sin(2.0 * PI * 195.0 * beatLocal) * exp(-beatLocal * 36.0) * 0.28
+                    (snareLp * 0.78 + tone) * exp(-beatLocal * 24.0) * 0.30
+                } else 0.0
+                "lofi-chill" -> if (isBackbeat && beatLocal < 0.09) {
+                    snareLp += 0.22 * (nextWhiteNoise() - snareLp)
+                    snareLp * exp(-beatLocal * 28.0) * 0.18
+                } else 0.0
+                "comedy-quirky" -> if (isBackbeat && beatLocal < 0.06) {
+                    (sin(2.0 * PI * 680.0 * beatLocal) * 0.55 + nextWhiteNoise() * 0.45) * exp(-beatLocal * 58.0) * 0.20
+                } else 0.0
+                else -> 0.0
+            }
+
             // Soft hi-hat / woodblock / suspense tick on 8th notes
             val eighthIdx = (t / eighthSec).toInt()
             val eighthLocal = t - eighthIdx * eighthSec
-            val hatAmp = if (eighthIdx % 2 == 1) 0.075 else 0.035
+            val hatAmp = if (eighthIdx % 2 == 1) 0.08 else 0.035
             val hat = when (cleanStyle) {
                 "cinematic-rise" -> 0.0
                 "investigative-tension" -> if (eighthLocal < 0.035) {
                     (sin(2.0 * PI * 1950.0 * eighthLocal) * 0.55 + nextWhiteNoise() * 0.45) *
-                        exp(-eighthLocal * 90.0) * (if (eighthIdx % 2 == 0) 0.14 else 0.06)
+                        exp(-eighthLocal * 90.0) * (if (eighthIdx % 2 == 0) 0.15 else 0.065)
                 } else {
                     0.0
                 }
@@ -337,27 +380,36 @@ object RemotionAudioGenerator {
                 }
             }
 
+            // Subtle warm crackle texture for lofi-chill
+            val crackle = if (cleanStyle == "lofi-chill") {
+                val n = nextWhiteNoise()
+                if (n > 0.996) (n - 0.996) * 28.0 else 0.0
+            } else {
+                0.0
+            }
+
             // Melodic pluck / pizzicato / driving piano arp
             val arpNote = arpNotes[eighthIdx % arpNotes.size]
             val arpDecay = when (cleanStyle) {
-                "lofi-chill" -> 7.5
+                "lofi-chill" -> 7.0
                 "comedy-quirky" -> 18.0
                 "investigative-tension" -> 14.0
-                "motivation-piano-drive" -> 8.5
-                else -> 11.0
+                "motivation-piano-drive" -> 7.8
+                else -> 10.5
             }
             val arpEnv = exp(-eighthLocal * arpDecay)
             val arpBody = when (cleanStyle) {
                 "comedy-quirky" -> sin(2.0 * PI * arpNote * t) + 0.35 * sin(2.0 * PI * arpNote * 3.0 * t)
                 "motivation-piano-drive" -> sin(2.0 * PI * arpNote * t) +
-                    0.32 * sin(2.0 * PI * arpNote * 2.0 * t) +
-                    0.18 * sin(2.0 * PI * arpNote * 0.5 * t)
+                    0.34 * sin(2.0 * PI * arpNote * 2.0 * t) +
+                    0.20 * sin(2.0 * PI * arpNote * 0.5 * t) +
+                    0.10 * sin(2.0 * PI * (arpNote * 1.004) * t)
                 else -> sin(2.0 * PI * arpNote * t) + 0.25 * sin(2.0 * PI * arpNote * 2.0 * t)
             }
             val arpGain = when (cleanStyle) {
                 "comedy-quirky" -> 0.24
-                "motivation-piano-drive" -> 0.22
-                "investigative-tension" -> 0.15
+                "motivation-piano-drive" -> 0.23
+                "investigative-tension" -> 0.16
                 else -> 0.18
             }
             val arp = arpBody * arpEnv * arpGain
@@ -375,7 +427,7 @@ object RemotionAudioGenerator {
                 else -> 1.0
             }
 
-            val mixed = (pad * padMix + kick + hat + arp) * swellGain * loopFade
+            val mixed = (pad * padMix + bass + kick + snare + hat + crackle + arp) * swellGain * loopFade
             val clamped = mixed.coerceIn(-0.92, 0.92)
             pcm[i] = (clamped * Short.MAX_VALUE).roundToInt().toShort()
         }
@@ -394,6 +446,41 @@ object RemotionAudioGenerator {
             source = "synthesizer:$cleanStyle",
         )
     }
+
+    private val starterAudioBundleCache: Map<String, String> by lazy {
+        val bundle = LinkedHashMap<String, String>()
+        val bgmSampleRate = 16_000
+        val bgmDurationSec = 6.0
+        for (style in SUPPORTED_BGM_STYLES) {
+            val targetPath = if (style == "tech-pulse") {
+                "public/audio/bgm-pulse.wav"
+            } else {
+                "public/audio/bgm-$style.wav"
+            }
+            val track = generateBgmTrack(
+                style = style,
+                durationSec = bgmDurationSec,
+                targetPath = targetPath,
+                sampleRate = bgmSampleRate,
+            )
+            bundle[track.path] = track.dataUri
+        }
+        for (style in SUPPORTED_SFX_STYLES) {
+            val track = generateSfxTrack(
+                style = style,
+                targetPath = "public/audio/sfx-$style.wav",
+                sampleRate = DEFAULT_SAMPLE_RATE,
+            )
+            bundle[track.path] = track.dataUri
+        }
+        bundle
+    }
+
+    /**
+     * Returns all 24 pre-bundled starter WAV tracks (7 genre BGMs + 17 punchline/news/cinematic SFX)
+     * as `public/audio/ *.wav` -> data URI map, cached lazily so project scaffolding is instant.
+     */
+    fun getStarterAudioBundle(): Map<String, String> = starterAudioBundleCache
 
     fun generateSfxTrack(
         style: String = "whoosh",

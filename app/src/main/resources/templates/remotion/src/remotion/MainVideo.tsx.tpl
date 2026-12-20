@@ -52,10 +52,10 @@ const MotionMainVideo: React.FC<MainVideoProps> = (props) => {
   const { durationInFrames, fps, width, height } = useVideoConfig();
   const progress = Math.min(1, Math.max(0, frame / Math.max(1, durationInFrames - 1)));
 
-  const bgmSrc = (props.bgmPath ?? '').trim();
+  const profile = getDirectorProfile(props.genreProfile);
+  const bgmSrc = (props.bgmPath ?? '').trim() || profile.recommendedBgmPath;
   const voPath = (props.voiceoverPath ?? VOICEOVER_AUDIO_PATH).trim();
   const hasVoiceover = voPath.length > 0;
-  const profile = getDirectorProfile(props.genreProfile);
   const rawBgmVol = props.muted ? 0 : Math.max(0, Math.min(1, props.bgmVolume ?? 0.42));
   const defaultDuckedBgm = hasVoiceover ? rawBgmVol * 0.42 : rawBgmVol;
   const bgmVol = hasVoiceover ? rawBgmVol * profile.bgmDuckFactor : defaultDuckedBgm;

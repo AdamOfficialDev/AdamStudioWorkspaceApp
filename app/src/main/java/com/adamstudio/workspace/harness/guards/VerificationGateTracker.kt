@@ -135,6 +135,10 @@ internal class BehavioralVerificationTracker(
         private set
     var remotionRenderedInRun: Boolean = false
         private set
+    var clipperCutInRun: Boolean = false
+        private set
+    var remotionRenderedVideoInRun: Boolean = false
+        private set
 
     private var beforeVisualBaseline: VisualCaptureIssueSnapshot? = null
     private var requiresMandatoryVisualScreenshot: Boolean = false
@@ -165,6 +169,8 @@ internal class BehavioralVerificationTracker(
         requiresMandatoryVisualScreenshot = journal.requiresMandatoryVisualScreenshot
         touchedRemotionInRun = journal.touchedRemotionInRun
         remotionRenderedInRun = journal.remotionRenderedInRun
+        clipperCutInRun = journal.clipperCutInRun
+        remotionRenderedVideoInRun = journal.remotionRenderedVideoInRun
         touchedUiPathsInRun.clear()
         touchedUiPathsInRun.addAll(journal.touchedUiPathsInRun.take(64))
         _softVisualPolishNotesInRun.clear()
@@ -230,6 +236,8 @@ internal class BehavioralVerificationTracker(
             requiresMandatoryVisualScreenshot = requiresMandatoryVisualScreenshot,
             touchedRemotionInRun = touchedRemotionInRun,
             remotionRenderedInRun = remotionRenderedInRun,
+            clipperCutInRun = clipperCutInRun,
+            remotionRenderedVideoInRun = remotionRenderedVideoInRun,
             touchedUiPathsInRun = touchedUiPathsInRun.toList().take(64),
             softVisualPolishNotesInRun = _softVisualPolishNotesInRun.toList().take(24),
             beforeVisualBaseline = beforeVisualBaseline?.let { b ->
@@ -558,9 +566,10 @@ internal class BehavioralVerificationTracker(
             (stagedArr?.length() ?: 0) > 0 || result.json.optBoolean("workspaceUpdated", false)
             )
         val isSnapshotRollback = toolName == "workspace_snapshot" && isWorkspaceSnapshotRollback(args)
+        val clipperAct = args.optString("action", "").trim().lowercase()
         val isClipperWorkspaceWrite = toolName == "sandbox_video_clipper" && (
-            args.optString("action", "").trim().lowercase() == "cut_clip" ||
-                (args.optString("action", "").trim().lowercase() == "transcribe" && args.optBoolean("writeCaptionsTs", false))
+            clipperAct == "cut_clip" ||
+                (clipperAct == "transcribe" && args.optBoolean("writeCaptionsTs", false))
             )
         if (ok && (
                 toolName in setOf(
@@ -598,6 +607,10 @@ internal class BehavioralVerificationTracker(
             touchedRemotionInRun = true
             if (isClipperWorkspaceWrite) {
                 remotionRenderedInRun = false
+                remotionRenderedVideoInRun = false
+                if (clipperAct == "cut_clip") {
+                    clipperCutInRun = true
+                }
             }
         }
         val directUiPaths = if (ok) extractTouchedUiPaths(toolName, args, result) else emptyList()
@@ -670,6 +683,7 @@ internal class BehavioralVerificationTracker(
             testPassedInRun = false
             e2ePassedInRun = false
             remotionRenderedInRun = false
+            remotionRenderedVideoInRun = false
             hasSelfReviewBlockers = false
         }
         when (toolName) {
@@ -799,7 +813,13 @@ internal class BehavioralVerificationTracker(
                 }
             }
             "sandbox_render_remotion" -> {
+                val rType = args.optString("renderType", result.json.optString("renderType", "video"))
+                    .trim()
+                    .lowercase()
                 remotionRenderedInRun = ok
+                if (rType == "video" || rType.isBlank()) {
+                    remotionRenderedVideoInRun = ok
+                }
             }
         }
     }
@@ -841,8 +861,12 @@ internal class BehavioralVerificationTracker(
         if (daytonaActive && wroteInteractiveCodeInRun && !e2ePassedInRun && !e2eFailedInRun) {
             missing.add("Jalankan `sandbox_e2e_verify` untuk memverifikasi form/alur interaktif atau endpoint API yang baru ditulis")
         }
-        if (daytonaActive && touchedRemotionInRun && !remotionRenderedInRun) {
-            missing.add("Jalankan `sandbox_render_remotion(renderType=\"still\")` (atau `renderType=\"video\"`) untuk memverifikasi hasil render visual komposisi Remotion sebelum selesai")
+        if (daytonaActive && touchedRemotionInRun) {
+            if (clipperCutInRun && !remotionRenderedVideoInRun) {
+                missing.add("Jalankan `sandbox_render_remotion(renderType=\"video\", compositionId=\"MainVideo\", scale=1.0, muted=false)` untuk menghasilkan file MP4 final ber-audio nyata (bukan hanya still preview) setelah `cut_clip` selesai")
+            } else if (!remotionRenderedInRun) {
+                missing.add("Jalankan `sandbox_render_remotion(renderType=\"still\")` (atau `renderType=\"video\"`) untuk memverifikasi hasil render visual komposisi Remotion sebelum selesai")
+            }
         }
         val effectiveVisualPending = visualIssuesPendingInRun && !(allowSoftPolishSkip && !hasCriticalVisualBlockerInRun)
         val effectiveBrowserQaPassed = browserQaPassedInRun || (allowSoftPolishSkip && !hasCriticalVisualBlockerInRun && _softVisualPolishNotesInRun.isNotEmpty())

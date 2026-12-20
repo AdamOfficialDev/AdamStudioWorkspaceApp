@@ -411,7 +411,9 @@ export default function App() {
     [hasEdlClips, edlClips],
   );
 
-  const [aspect, setAspect] = useState<AspectPreset>(DEFAULT_VIDEO_PROPS.aspect ?? '9:16');
+  const [aspect, setAspect] = useState<AspectPreset>(
+    initialClip?.aspect ?? DEFAULT_VIDEO_PROPS.aspect ?? '9:16',
+  );
   const [safeZone, setSafeZone] = useState(
     (initialClip?.layoutMode ?? DEFAULT_VIDEO_PROPS.layoutMode) === 'social',
   );
@@ -468,7 +470,9 @@ export default function App() {
   }, [hasEdlClips, activeClip, effectiveFps]);
 
   const dims = ASPECT_DIMENSIONS[aspect] ?? ASPECT_DIMENSIONS['9:16'];
-  const isPortrait = dims.height >= dims.width;
+  const isPortrait = dims.height > dims.width;
+  const isTallOrSquare = dims.height >= dims.width;
+  const showSafeZoneOverlay = safeZone && isPortrait;
 
   const accentHex = editableProps.accentHex || '#6366f1';
   const secondaryHex = editableProps.secondaryHex || '#06b6d4';
@@ -812,7 +816,7 @@ export default function App() {
       });
       const clipProps: MainVideoProps = {
         ...editableProps,
-        aspect,
+        aspect: clip.aspect ?? aspect,
         muted,
         activeClipId: clip.id,
         useProxy: false,
@@ -895,6 +899,9 @@ export default function App() {
         genreProfile: found.genreProfile ?? prev.genreProfile,
         layoutMode: found.layoutMode ?? prev.layoutMode,
       }));
+      if (found.aspect) {
+        setAspect(found.aspect);
+      }
       if (found.layoutMode) {
         setSafeZone(found.layoutMode === 'social');
       }
@@ -936,7 +943,7 @@ export default function App() {
       ...(initialClip?.genreProfile ? { genreProfile: initialClip.genreProfile } : {}),
       ...(initialClip?.layoutMode ? { layoutMode: initialClip.layoutMode } : {}),
     });
-    setAspect(DEFAULT_VIDEO_PROPS.aspect ?? '9:16');
+    setAspect(initialClip?.aspect ?? DEFAULT_VIDEO_PROPS.aspect ?? '9:16');
     setMuted(Boolean(DEFAULT_VIDEO_PROPS.muted));
     if (initialClip) {
       setActiveClipId(initialClip.id);
@@ -1066,9 +1073,10 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setSafeZone((v) => !v)}
-                style={safeZone ? { borderColor: accentHex } : undefined}
+                style={showSafeZoneOverlay ? { borderColor: accentHex } : undefined}
+                title={isPortrait ? 'Toggle TikTok / Reels Safe Zone' : 'Safe Zone hanya berlaku untuk rasio portrait (9:16 / 4:5)'}
                 className={`min-h-[44px] sm:min-h-[36px] px-3 rounded-xl text-xs font-semibold border flex items-center gap-1.5 active:scale-[0.98] ${
-                  safeZone
+                  showSafeZoneOverlay
                     ? 'bg-[var(--surface-elevated)] text-[var(--ink)]'
                     : 'bg-[var(--surface)] border-[var(--border)] text-[var(--ink-muted)] hover:text-[var(--ink)]'
                 }`}
@@ -1084,9 +1092,9 @@ export default function App() {
               className="relative rounded-xl overflow-hidden bg-[#06070c] border border-white/10 shadow-lg flex items-center justify-center"
               style={{
                 aspectRatio: `${dims.width} / ${dims.height}`,
-                width: isPortrait ? 'auto' : '100%',
-                height: isPortrait ? 'min(56svh, 540px)' : 'auto',
-                maxWidth: isPortrait ? '100%' : '780px',
+                width: isTallOrSquare ? 'auto' : '100%',
+                height: isTallOrSquare ? 'min(56svh, 540px)' : 'auto',
+                maxWidth: isTallOrSquare ? '100%' : '780px',
                 maxHeight: '64svh',
               }}
             >
@@ -1099,7 +1107,7 @@ export default function App() {
                 height={dims.height}
               />
 
-              {safeZone && (
+              {showSafeZoneOverlay && (
                 <div className="pointer-events-none absolute inset-0 border-2 border-dashed border-rose-400/70 rounded-xl">
                   <div className="absolute right-2.5 bottom-20 flex flex-col gap-2 text-[11px] text-white/85">
                     <div className="w-7 h-7 rounded-full bg-black/55 border border-white/30 grid place-items-center">♥</div>

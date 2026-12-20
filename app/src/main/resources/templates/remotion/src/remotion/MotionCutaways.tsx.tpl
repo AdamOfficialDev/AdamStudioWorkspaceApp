@@ -8,7 +8,11 @@ import {
   useCurrentFrame,
   useVideoConfig,
 } from 'remotion';
-import { DEFAULT_VIDEO_FONT_FAMILY, fitTextToWidth } from './director';
+import {
+  DEFAULT_VIDEO_FONT_FAMILY,
+  fitTextToWidth,
+  type BackdropStyleVariant,
+} from './director';
 import {
   resolveCutawayEnvelope,
   type EdlBeatEffect,
@@ -40,6 +44,7 @@ export interface CutawaySceneOverlayProps {
   accentHex: string;
   secondaryHex: string;
   fontFamily?: string;
+  backdropStyle?: BackdropStyleVariant;
   damping: number;
   stiffness: number;
   mass: number;
@@ -49,23 +54,68 @@ export interface CutawaySceneOverlayProps {
 const DottedCanvasBackdrop: React.FC<{
   bgHex: string;
   accentHex: string;
+  backdropStyle?: BackdropStyleVariant;
   children: React.ReactNode;
-}> = ({ bgHex, children }) => (
+}> = ({ bgHex, accentHex, backdropStyle = 'dotted-grid', children }) => (
   <AbsoluteFill
     style={{
       backgroundColor: bgHex,
       overflow: 'hidden',
     }}
   >
-    <div
-      style={{
-        position: 'absolute',
-        inset: 0,
-        backgroundImage: 'radial-gradient(rgba(255,255,255,0.12) 1.5px, transparent 1.5px)',
-        backgroundSize: '34px 34px',
-        pointerEvents: 'none',
-      }}
-    />
+    {backdropStyle === 'broadcast-strip' ? (
+      <>
+        <div
+          style={{
+            position: 'absolute',
+            inset: 0,
+            backgroundImage:
+              'repeating-linear-gradient(0deg, rgba(255,255,255,0.04) 0px, rgba(255,255,255,0.04) 2px, transparent 2px, transparent 36px)',
+            pointerEvents: 'none',
+          }}
+        />
+        <div
+          style={{
+            position: 'absolute',
+            top: 0,
+            left: 0,
+            right: 0,
+            height: 10,
+            backgroundColor: accentHex,
+            pointerEvents: 'none',
+          }}
+        />
+      </>
+    ) : backdropStyle === 'comic-hatch' ? (
+      <div
+        style={{
+          position: 'absolute',
+          inset: 0,
+          backgroundImage:
+            'repeating-linear-gradient(45deg, rgba(255,255,255,0.05) 0px, rgba(255,255,255,0.05) 2px, transparent 2px, transparent 22px)',
+          pointerEvents: 'none',
+        }}
+      />
+    ) : backdropStyle === 'editorial-hairline' ? (
+      <div
+        style={{
+          position: 'absolute',
+          inset: '6% 5%',
+          border: '1px solid rgba(255,255,255,0.14)',
+          pointerEvents: 'none',
+        }}
+      />
+    ) : (
+      <div
+        style={{
+          position: 'absolute',
+          inset: 0,
+          backgroundImage: 'radial-gradient(rgba(255,255,255,0.12) 1.5px, transparent 1.5px)',
+          backgroundSize: '34px 34px',
+          pointerEvents: 'none',
+        }}
+      />
+    )}
     {children}
   </AbsoluteFill>
 );
@@ -77,6 +127,7 @@ export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
   accentHex,
   secondaryHex,
   fontFamily = DEFAULT_VIDEO_FONT_FAMILY,
+  backdropStyle = 'dotted-grid',
   damping,
   stiffness,
   mass,
@@ -161,7 +212,7 @@ export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
           pointerEvents: 'none',
         }}
       >
-        <DottedCanvasBackdrop bgHex={bgHex} accentHex={accent}>
+        <DottedCanvasBackdrop bgHex={bgHex} accentHex={accent} backdropStyle={backdropStyle}>
           <div style={{ ...stagePad, justifyContent: 'flex-start', paddingTop: Math.round(baseUnit * 0.08) }}>
             {scene.eyebrow ? (
               <div
@@ -326,7 +377,7 @@ export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
           pointerEvents: 'none',
         }}
       >
-        <DottedCanvasBackdrop bgHex={bgHex} accentHex={accent}>
+        <DottedCanvasBackdrop bgHex={bgHex} accentHex={accent} backdropStyle={backdropStyle}>
           <div style={stagePad}>
             {scene.eyebrow ? (
               <div
@@ -404,7 +455,7 @@ export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
           pointerEvents: 'none',
         }}
       >
-        <DottedCanvasBackdrop bgHex={bgHex} accentHex={accent}>
+        <DottedCanvasBackdrop bgHex={bgHex} accentHex={accent} backdropStyle={backdropStyle}>
           <div style={{ ...stagePad, gap: Math.round(baseUnit * 0.028) }}>
             {scene.title ? (
               <div
@@ -515,7 +566,7 @@ export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
           pointerEvents: 'none',
         }}
       >
-        <DottedCanvasBackdrop bgHex={bgHex} accentHex={accent}>
+        <DottedCanvasBackdrop bgHex={bgHex} accentHex={accent} backdropStyle={backdropStyle}>
           <div style={{ ...stagePad, alignItems: 'flex-start' }}>
             <div
               style={{
@@ -594,7 +645,7 @@ export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
           pointerEvents: 'none',
         }}
       >
-        <DottedCanvasBackdrop bgHex={bgHex} accentHex={accent}>
+        <DottedCanvasBackdrop bgHex={bgHex} accentHex={accent} backdropStyle={backdropStyle}>
           <div style={{ ...stagePad, gap: Math.round(baseUnit * 0.026) }}>
             {scene.eyebrow ? (
               <div
@@ -1599,6 +1650,7 @@ export interface OutroCtaOverlayProps {
   accentHex: string;
   secondaryHex: string;
   fontFamily?: string;
+  backdropStyle?: BackdropStyleVariant;
   damping: number;
   stiffness: number;
   mass: number;
@@ -1611,6 +1663,7 @@ export const OutroCtaOverlay: React.FC<OutroCtaOverlayProps> = ({
   accentHex,
   secondaryHex,
   fontFamily = DEFAULT_VIDEO_FONT_FAMILY,
+  backdropStyle = 'dotted-grid',
   damping,
   stiffness,
   mass,
@@ -1664,7 +1717,7 @@ export const OutroCtaOverlay: React.FC<OutroCtaOverlayProps> = ({
     const pulse = 1 + Math.sin(localFrame * 0.22) * 0.025;
     return (
       <AbsoluteFill style={{ opacity: Math.min(1, enter) * fadeOut }}>
-        <DottedCanvasBackdrop bgHex="#060913" accentHex={accent}>
+        <DottedCanvasBackdrop bgHex="#060913" accentHex={accent} backdropStyle={backdropStyle}>
           <div style={{ ...stageStyle, gap: Math.round(baseUnit * 0.024) }}>
             <div
               style={{
@@ -1714,7 +1767,7 @@ export const OutroCtaOverlay: React.FC<OutroCtaOverlayProps> = ({
   // 'official-ai-card' or 'minimal-banner'
   return (
     <AbsoluteFill style={{ opacity: Math.min(1, enter) * fadeOut }}>
-      <DottedCanvasBackdrop bgHex="#060913" accentHex={accent}>
+      <DottedCanvasBackdrop bgHex="#060913" accentHex={accent} backdropStyle={backdropStyle}>
         <div style={stageStyle}>
           <div
             style={{

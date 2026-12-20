@@ -104,26 +104,12 @@ internal fun remotionTemplateFilesMap(
         .toString(2) + "\n"
 
     val escapedTitle = JSONObject.quote(title)
-    val bgmPulse = RemotionAudioGenerator.generateBgmTrack(
-        style = "tech-pulse",
-        durationSec = 6.0,
-        targetPath = "public/audio/bgm-pulse.wav",
-    )
-    val sfxWhoosh = RemotionAudioGenerator.generateSfxTrack(
-        style = "whoosh",
-        targetPath = "public/audio/sfx-whoosh.wav",
-    )
-    val sfxPop = RemotionAudioGenerator.generateSfxTrack(
-        style = "pop",
-        targetPath = "public/audio/sfx-pop.wav",
-    )
+    val starterAudioBundle = RemotionAudioGenerator.getStarterAudioBundle()
 
     val out = linkedMapOf<String, String>()
     out["package.json"] = pkgJson
     out[".gitignore"] = "node_modules/\ndist/\nout/\n.remotion/\n.env\n.env.local\n.DS_Store\n"
-    out[bgmPulse.path] = bgmPulse.dataUri
-    out[sfxWhoosh.path] = sfxWhoosh.dataUri
-    out[sfxPop.path] = sfxPop.dataUri
+    starterAudioBundle.forEach { (path, dataUri) -> out[path] = dataUri }
     out["remotion.config.ts"] = """import fs from 'fs';
 import { Config } from '@remotion/cli/config';
 
@@ -243,6 +229,8 @@ input[type='range'].studio-range::-moz-range-thumb {
         mapOf("ESCAPED_TITLE" to escapedTitle),
     )
     out["src/remotion/layout.ts"] = TemplateResourceLoader.load("remotion/src/remotion/layout.ts.tpl")
+    out["src/remotion/audioCatalog.ts"] = TemplateResourceLoader.load("remotion/src/remotion/audioCatalog.ts.tpl")
+    out["src/remotion/fonts.ts"] = TemplateResourceLoader.load("remotion/src/remotion/fonts.ts.tpl")
     out["src/remotion/director.ts"] = TemplateResourceLoader.load("remotion/src/remotion/director.ts.tpl")
     out["src/remotion/edl.ts"] = TemplateResourceLoader.load("remotion/src/remotion/edl.ts.tpl")
     out["src/remotion/GenreOverlays.tsx"] = TemplateResourceLoader.load("remotion/src/remotion/GenreOverlays.tsx.tpl")
@@ -255,7 +243,7 @@ input[type='range'].studio-range::-moz-range-thumb {
     out["src/remotion/Root.tsx"] = """import React from 'react';
 import { Composition, type CalculateMetadataFunction } from 'remotion';
 import { MainVideo } from './MainVideo';
-import { DEFAULT_EDL, getActiveEdlClip, getEdlFps, getEdlTotalFrames } from './edl';
+import { DEFAULT_EDL, getActiveEdlClip, getEdlFps, getEdlTotalFrames, resolveEdlClipAspect } from './edl';
 import {
   ASPECT_DIMENSIONS,
   DEFAULT_VIDEO_PROPS,
@@ -264,9 +252,13 @@ import {
 } from './types';
 
 const calculateMetadata: CalculateMetadataFunction<MainVideoProps> = ({ props }) => {
-  const dims = ASPECT_DIMENSIONS[props.aspect] ?? ASPECT_DIMENSIONS['9:16'];
   const edlFps = getEdlFps(DEFAULT_EDL);
   const activeClip = getActiveEdlClip(DEFAULT_EDL, props.activeClipId);
+  const resolvedAspect = props.aspect ?? resolveEdlClipAspect(activeClip, DEFAULT_VIDEO_PROPS.aspect);
+  const dims =
+    ASPECT_DIMENSIONS[resolvedAspect] ??
+    ASPECT_DIMENSIONS[resolveEdlClipAspect(activeClip, DEFAULT_VIDEO_PROPS.aspect)] ??
+    ASPECT_DIMENSIONS['9:16'];
   const hasClip = Boolean(activeClip && activeClip.segments.length > 0);
   return {
     durationInFrames: hasClip ? getEdlTotalFrames(activeClip, edlFps, TOTAL_VIDEO_FRAMES) : TOTAL_VIDEO_FRAMES,
@@ -277,15 +269,18 @@ const calculateMetadata: CalculateMetadataFunction<MainVideoProps> = ({ props })
 };
 
 export const RemotionRoot: React.FC = () => {
+  const defaultClip = getActiveEdlClip(DEFAULT_EDL);
+  const defaultAspect = resolveEdlClipAspect(defaultClip, DEFAULT_VIDEO_PROPS.aspect);
+  const defaultDims = ASPECT_DIMENSIONS[defaultAspect] ?? ASPECT_DIMENSIONS['9:16'];
   return (
     <Composition
       id="MainVideo"
       component={MainVideo}
       durationInFrames={TOTAL_VIDEO_FRAMES}
       fps={30}
-      width={1080}
-      height={1920}
-      defaultProps={DEFAULT_VIDEO_PROPS}
+      width={defaultDims.width}
+      height={defaultDims.height}
+      defaultProps={{ ...DEFAULT_VIDEO_PROPS, aspect: defaultAspect }}
       calculateMetadata={calculateMetadata}
     />
   );

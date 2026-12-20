@@ -341,7 +341,7 @@ internal object HarnessOrchestrator {
         }
         var verifyGateRetries = 0
         val activeModel = ModelCatalog.normalizeModelIdInput(model).ifBlank { ModelCatalog.DEFAULT_MODEL_ID }
-        val maxRounds = if (isEmergent) 28 else if (declarationsEnabled) 14 else 8
+        val maxRounds = if (isReanimate) 36 else if (isEmergent) 28 else if (declarationsEnabled) 14 else 8
         var finalFinishReason: String? = null
         var hitMaxRounds = false
         val runTag = (System.currentTimeMillis() % 100_000L).toString()

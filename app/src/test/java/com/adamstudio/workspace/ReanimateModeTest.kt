@@ -10,6 +10,7 @@ import com.adamstudio.workspace.data.remote.GeminiSystemPrompts
 import com.adamstudio.workspace.data.remote.hasRemotionProjectManifest
 import com.adamstudio.workspace.data.remote.renderRemotionVideoInSandbox
 import com.adamstudio.workspace.domain.ArtifactEngine
+import com.adamstudio.workspace.domain.RemotionAudioGenerator
 import com.adamstudio.workspace.domain.SidebarFilter
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.domain.WorkspaceEngine
@@ -160,7 +161,12 @@ class ReanimateModeTest {
         assertTrue(ws.files["src/remotion/MainVideo.tsx"]?.content.orEmpty().contains("<Audio"))
         assertTrue(ws.files["src/App.tsx"]?.content.orEmpty().contains("@remotion/player"))
         assertTrue(hasRemotionProjectManifest(ws.files))
-        assertEquals(3, com.adamstudio.workspace.data.remote.listRemotionAudioTracks(ws.files).size)
+        assertTrue(createdPaths.contains("src/remotion/audioCatalog.ts"))
+        assertTrue(createdPaths.contains("src/remotion/fonts.ts"))
+        val expectedTracks =
+            RemotionAudioGenerator.SUPPORTED_BGM_STYLES.size +
+                RemotionAudioGenerator.SUPPORTED_SFX_STYLES.size
+        assertEquals(expectedTracks, com.adamstudio.workspace.data.remote.listRemotionAudioTracks(ws.files).size)
         val comps = com.adamstudio.workspace.data.remote.parseRemotionCompositions(ws.files)
         assertTrue(comps.any { it.id == "MainVideo" })
     }

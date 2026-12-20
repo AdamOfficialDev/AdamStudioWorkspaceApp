@@ -2,7 +2,7 @@ import { noise2D } from '@remotion/noise';
 import { interpolate } from 'remotion';
 import type { WordCaptionCue } from './captions';
 import { resolveEffectiveDirectorProfile, type DirectorProfileOverride } from './director';
-import type { VideoGenreProfile, VideoLayoutMode } from './types';
+import type { AspectPreset, VideoGenreProfile, VideoLayoutMode } from './types';
 
 export interface EdlReframeKeyframe {
   timeSec: number;
@@ -274,6 +274,7 @@ export interface EdlClipSpec {
   hookReason?: string;
   genreProfile?: VideoGenreProfile;
   layoutMode?: VideoLayoutMode;
+  aspect?: AspectPreset;
   directorOverride?: DirectorProfileOverride;
   captions?: WordCaptionCue[];
   segments: EdlClipSegment[];
@@ -324,6 +325,13 @@ export const DEFAULT_EDL: EdlDocument = {
   activeClipId: 'clip-1',
   clips: [],
 };
+
+export function resolveEdlClipAspect(
+  clip: EdlClipSpec | null | undefined,
+  fallbackAspect?: AspectPreset,
+): AspectPreset {
+  return clip?.aspect ?? fallbackAspect ?? '9:16';
+}
 
 export function getActiveEdlClip(
   doc: EdlDocument,
@@ -670,12 +678,14 @@ export interface ResolvedEdlVideoEffectState {
   offsetX: number;
   activeEffect: EdlVideoEffect | null;
   progress: number;
+  isFrozen: boolean;
+  freezeFrame: number | null;
 }
 
 /**
  * Resolves time-ranged CPU-safe visual effects (B&W, sepia, reveal, red-alert,
- * tension pulse, glitch snap) strictly using contrast/saturate/grayscale/sepia/
- * hue-rotate + transforms — never blur shaders.
+ * tension pulse, glitch snap, true freeze-reaction) strictly using contrast/
+ * saturate/grayscale/sepia/hue-rotate + transforms — never blur shaders.
  */
 export function resolveEdlVideoEffectsState(
   clip: EdlClipSpec | null,
@@ -684,7 +694,14 @@ export function resolveEdlVideoEffectsState(
 ): ResolvedEdlVideoEffectState {
   const effects = clip?.videoEffects ?? [];
   if (effects.length === 0) {
-    return { cameraScaleBoost: 1, offsetX: 0, activeEffect: null, progress: 0 };
+    return {
+      cameraScaleBoost: 1,
+      offsetX: 0,
+      activeEffect: null,
+      progress: 0,
+      isFrozen: false,
+      freezeFrame: null,
+    };
   }
   const safeFps = Math.max(1, fps || 30);
   const filters: string[] = [];
@@ -692,6 +709,8 @@ export function resolveEdlVideoEffectsState(
   let offsetX = 0;
   let activeEffect: EdlVideoEffect | null = null;
   let activeProgress = 0;
+  let isFrozen = false;
+  let freezeFrame: number | null = null;
 
   for (let i = 0; i < effects.length; i += 1) {
     const eff = effects[i];
@@ -736,6 +755,12 @@ export function resolveEdlVideoEffectsState(
         break;
       }
       case 'freeze-reaction': {
+        const targetFreezeSec =
+          typeof eff.freezeAtSec === 'number' && Number.isFinite(eff.freezeAtSec)
+            ? Math.max(0, eff.freezeAtSec)
+            : Math.max(0, eff.fromSec);
+        isFrozen = true;
+        freezeFrame = Math.max(0, Math.round(targetFreezeSec * safeFps));
         const zoomEnv = interpolate(
           local,
           [0, Math.min(5, Math.max(2, durF * 0.2))],
@@ -793,6 +818,8 @@ export function resolveEdlVideoEffectsState(
     offsetX,
     activeEffect,
     progress: activeProgress,
+    isFrozen,
+    freezeFrame,
   };
 }
 
