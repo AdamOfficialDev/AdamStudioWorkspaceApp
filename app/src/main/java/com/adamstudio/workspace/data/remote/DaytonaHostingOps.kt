@@ -567,7 +567,9 @@ import http from 'node:http';
 import net from 'node:net';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import os from 'node:os';
+import { spawn, spawnSync } from 'node:child_process';
 
 const port = Number(process.env.HOST_PORT || process.env.PORT || 5173);
 const apiPort = process.env.API_PORT ? Number(process.env.API_PORT) : null;
@@ -683,6 +685,180 @@ function readJsonBody(req, maxBytes = 512 * 1024) {
   });
 }
 
+const REMOTION_CHUNK_SIZE = 300;
+const REMOTION_SUB_CHUNK_SIZE = 150;
+
+function canonicalizeJson(value) {
+  if (value === null || value === undefined) return 'null';
+  if (Array.isArray(value)) return '[' + value.map(canonicalizeJson).join(',') + ']';
+  if (typeof value === 'object') {
+    return '{' + Object.keys(value).sort().map((k) => JSON.stringify(k) + ':' + canonicalizeJson(value[k])).join(',') + '}';
+  }
+  return JSON.stringify(value);
+}
+
+function computeRemotionSourceHash(rootDir) {
+  try {
+    const h = crypto.createHash('sha256');
+    const skipDirs = new Set(['renders', '.adam-media', 'raw', 'node_modules', '.git', '.remotion', 'out', 'dist']);
+    const SAMPLE = 65536;
+    const walk = (rel) => {
+      const full = path.join(rootDir, rel);
+      if (!fs.existsSync(full)) return;
+      const st = fs.statSync(full);
+      if (st.isDirectory()) {
+        for (const name of fs.readdirSync(full).sort()) {
+          if (!skipDirs.has(name)) walk(path.join(rel, name));
+        }
+      } else if (st.size > 2 * 1024 * 1024) {
+        h.update(`${'$'}{rel}:${'$'}{st.size}:`);
+        const fd = fs.openSync(full, 'r');
+        try {
+          const head = Buffer.alloc(Math.min(SAMPLE, st.size));
+          fs.readSync(fd, head, 0, head.length, 0);
+          h.update(head);
+          if (st.size > SAMPLE) {
+            const tailLen = Math.min(SAMPLE, st.size - SAMPLE);
+            const tail = Buffer.alloc(tailLen);
+            fs.readSync(fd, tail, 0, tailLen, st.size - tailLen);
+            h.update(tail);
+          }
+        } finally { fs.closeSync(fd); }
+        h.update('\n');
+      } else {
+        h.update(`${'$'}{rel}:${'$'}{st.size}:`);
+        h.update(fs.readFileSync(full));
+        h.update('\n');
+      }
+    };
+    ['package.json', 'remotion.config.ts', 'remotion.config.mjs', 'src', 'public'].forEach(walk);
+    return h.digest('hex');
+  } catch { return ''; }
+}
+
+function computeSafeRemotionConcurrency(rootDir) {
+  try {
+    for (const cfg of ['remotion.config.ts', 'remotion.config.mjs']) {
+      const p = path.join(rootDir, cfg);
+      if (fs.existsSync(p) && /setConcurrency\s*\(/.test(fs.readFileSync(p, 'utf8'))) return null;
+    }
+    let memMb = Math.floor(os.totalmem() / (1024 * 1024));
+    if (fs.existsSync('/sys/fs/cgroup/memory.max')) {
+      const raw = fs.readFileSync('/sys/fs/cgroup/memory.max', 'utf8').trim();
+      const cgMb = /^\d+${'$'}/.test(raw) ? Math.floor(Number(raw) / (1024 * 1024)) : 0;
+      if (cgMb > 0 && (memMb <= 0 || cgMb < memMb)) memMb = cgMb;
+    }
+    if (memMb > 0 && memMb < 9216) return 1;
+    return Math.min(2, Math.max(1, os.cpus().length || 2));
+  } catch { return 1; }
+}
+
+function getDiskFreeMb(dir) {
+  try {
+    const r = spawnSync('df', ['-Pm', dir], { encoding: 'utf8' });
+    if (r.status !== 0 || !r.stdout) return 0;
+    const lines = r.stdout.trim().split('\n');
+    const val = lines.length >= 2 ? Number(lines[1].trim().split(/\s+/)[3] || '0') : 0;
+    return Number.isFinite(val) ? val : 0;
+  } catch { return 0; }
+}
+
+function hasFfmpegBin() {
+  try { return spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' }).status === 0; } catch { return false; }
+}
+
+function readStaticCompositionFrames(rootDir, compId) {
+  try {
+    for (const rel of ['src/remotion/Root.tsx', 'src/remotion/Root.jsx']) {
+      const p = path.join(rootDir, rel);
+      if (!fs.existsSync(p)) continue;
+      const tags = fs.readFileSync(p, 'utf8').match(/<Composition\b[\s\S]*?\/>/g) || [];
+      for (const tag of tags) {
+        const idM = /\bid\s*=\s*["']([^"']+)["']/.exec(tag);
+        if (idM && idM[1] === compId) {
+          const dM = /\bdurationInFrames\s*=\s*\{(\d+)\}/.exec(tag);
+          if (dM && Number(dM[1]) > 0) return Number(dM[1]);
+        }
+      }
+    }
+  } catch {}
+  return 0;
+}
+
+function cleanTempRemotionDirs() {
+  try {
+    const tmp = os.tmpdir();
+    for (const entry of fs.readdirSync(tmp)) {
+      if (entry.startsWith('remotion-') || entry.startsWith('react-motion-render')) {
+        fs.rmSync(path.join(tmp, entry), { recursive: true, force: true });
+      }
+    }
+  } catch {}
+}
+
+function isNonEmptyFile(p) {
+  try { return fs.existsSync(p) && fs.statSync(p).size > 0; } catch { return false; }
+}
+
+function readTrimmed(p) {
+  try { return fs.existsSync(p) ? fs.readFileSync(p, 'utf8').trim() : ''; } catch { return ''; }
+}
+
+function writeAtomic(p, txt) {
+  const tmp = `${'$'}{p}.tmp`;
+  fs.writeFileSync(tmp, txt, 'utf8');
+  fs.renameSync(tmp, p);
+}
+
+function runRenderCli(cmd, args, onLog) {
+  return new Promise((resolve) => {
+    if (renderCancelRequested) { resolve({ code: -1, stdout: '', tailErr: 'cancelled' }); return; }
+    const child = spawn(cmd, args, {
+      cwd: appDir,
+      env: { ...process.env, CI: 'true' },
+      detached: process.platform !== 'win32',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    activeRenderChild = child;
+    let stdout = '';
+    let tailErr = '';
+    child.stdout.on('data', (buf) => {
+      const txt = buf.toString('utf8');
+      stdout = (stdout + txt).slice(-8000);
+      if (onLog) onLog(txt);
+    });
+    child.stderr.on('data', (buf) => {
+      const txt = buf.toString('utf8');
+      tailErr = (tailErr + txt).slice(-2000);
+      if (onLog) onLog(txt);
+    });
+    child.on('error', (err) => {
+      if (activeRenderChild === child) activeRenderChild = null;
+      resolve({ code: -1, stdout, tailErr: err.message || 'Spawn error' });
+    });
+    child.on('close', (code) => {
+      if (activeRenderChild === child) activeRenderChild = null;
+      resolve({ code: code ?? 1, stdout, tailErr });
+    });
+  });
+}
+
+function resetCancelledRenderJob() {
+  renderJob = {
+    status: 'idle', progress: 0, stage: 'Render dibatalkan', error: null,
+    clipId: null, latest: renderJob.latest, output: renderJob.output,
+    rendersByClip: renderJob.rendersByClip, updatedAt: Date.now(),
+  };
+}
+
+function failRenderJob(stage, error, clipId) {
+  renderJob = {
+    status: 'error', progress: 0, stage, error, clipId,
+    latest: renderJob.latest, output: renderJob.output,
+    rendersByClip: renderJob.rendersByClip, updatedAt: Date.now(),
+  };
+}
+
 function startRemotionRenderJob(payload) {
   if (renderJob.status === 'rendering') {
     return { started: false, alreadyRunning: true, job: renderJob };
@@ -707,33 +883,15 @@ function startRemotionRenderJob(payload) {
 
   const propsPath = '/tmp/adam_web_preview_props.json';
   fs.writeFileSync(propsPath, JSON.stringify(inputProps), 'utf8');
+  const cleanupProps = () => { try { if (fs.existsSync(propsPath)) fs.unlinkSync(propsPath); } catch {} };
 
-  const bundleDir = path.join(appDir, '.remotion', 'bundle');
-  const entrySrc = fs.existsSync(path.join(bundleDir, 'index.html')) ? bundleDir : 'src/remotion/index.ts';
   const outFile = path.join(outDir, outName);
   const pubFile = path.join(pubRendersDir, outName);
-
-  const cliArgs = [
-    'remotion', 'render', entrySrc, compId, outFile,
-    `--codec=${'$'}{codec}`,
-    `--props=${'$'}{propsPath}`,
-    '--gl=swangle',
-    '--enable-multi-process-on-linux',
-    '--image-format=jpeg',
-    '--jpeg-quality=85',
-    '--overwrite',
-  ];
-  if (codec === 'h264') {
-    cliArgs.push('--x264-preset=veryfast', '--crf=18');
-  }
-  if (mutedFlag) {
-    cliArgs.push('--muted');
-  }
 
   renderCancelRequested = false;
   renderJob = {
     status: 'rendering',
-    progress: 5,
+    progress: 4,
     stage: clipId ? `Menyiapkan render klip ${'$'}{clipId}…` : 'Menyiapkan render Remotion di VM…',
     error: null,
     clipId,
@@ -743,156 +901,246 @@ function startRemotionRenderJob(payload) {
     updatedAt: Date.now(),
   };
 
-  const child = spawn('npx', cliArgs, {
-    cwd: appDir,
-    env: { ...process.env, CI: 'true' },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  activeRenderChild = child;
-
-  const handleLog = (buf) => {
-    const txt = buf.toString('utf8');
-    const renderedMatch = /Rendered\s+(\d+)\s*\/\s*(\d+)/i.exec(txt);
-    const encodedMatch = /Encoded\s+(\d+)\s*\/\s*(\d+)/i.exec(txt);
-    if (renderedMatch) {
-      const done = Number(renderedMatch[1]) || 0;
-      const tot = Math.max(1, Number(renderedMatch[2]) || 1);
-      renderJob.progress = Math.min(82, 10 + Math.round((done / tot) * 72));
-      renderJob.stage = `Merender frame ${'$'}{done}/${'$'}{tot}…`;
+  const makeLogHandler = (basePct, spanPct, label) => (txt) => {
+    const rM = /Rendered\s+(\d+)\s*\/\s*(\d+)/i.exec(txt);
+    const eM = /Encoded\s+(\d+)\s*\/\s*(\d+)/i.exec(txt);
+    if (rM) {
+      const done = Number(rM[1]) || 0;
+      const tot = Math.max(1, Number(rM[2]) || 1);
+      renderJob.progress = Math.min(95, Math.round(basePct + (done / tot) * spanPct));
+      renderJob.stage = `${'$'}{label} • frame ${'$'}{done}/${'$'}{tot}`;
       renderJob.updatedAt = Date.now();
-    } else if (encodedMatch) {
-      const done = Number(encodedMatch[1]) || 0;
-      const tot = Math.max(1, Number(encodedMatch[2]) || 1);
-      renderJob.progress = Math.min(96, 82 + Math.round((done / tot) * 14));
-      renderJob.stage = `Encoding audio & video ${'$'}{done}/${'$'}{tot}…`;
-      renderJob.updatedAt = Date.now();
-    } else if (/Bundling/i.test(txt)) {
-      renderJob.stage = 'Bundling komposisi Remotion…';
+    } else if (eM) {
+      const done = Number(eM[1]) || 0;
+      const tot = Math.max(1, Number(eM[2]) || 1);
+      renderJob.stage = `${'$'}{label} • encode ${'$'}{done}/${'$'}{tot}`;
       renderJob.updatedAt = Date.now();
     }
   };
 
-  let tailErr = '';
-  child.stdout.on('data', handleLog);
-  child.stderr.on('data', (buf) => {
-    tailErr = (tailErr + buf.toString('utf8')).slice(-1500);
-    handleLog(buf);
-  });
-
-  child.on('error', (err) => {
-    if (activeRenderChild === child) activeRenderChild = null;
-    if (renderCancelRequested) {
-      renderJob = {
-        status: 'idle',
-        progress: 0,
-        stage: 'Render dibatalkan',
-        error: null,
-        clipId: null,
-        latest: renderJob.latest,
-        output: renderJob.output,
-        rendersByClip: renderJob.rendersByClip,
-        updatedAt: Date.now(),
-      };
-      return;
-    }
-    renderJob = {
-      status: 'error',
-      progress: 0,
-      stage: 'Render gagal dijalankan',
-      error: err.message || 'Spawn error',
-      clipId,
-      latest: renderJob.latest,
-      output: renderJob.output,
-      rendersByClip: renderJob.rendersByClip,
-      updatedAt: Date.now(),
-    };
-  });
-
-  child.on('close', (code) => {
-    if (activeRenderChild === child) activeRenderChild = null;
-    if (renderCancelRequested) {
-      renderJob = {
-        status: 'idle',
-        progress: 0,
-        stage: 'Render dibatalkan',
-        error: null,
-        clipId: null,
-        latest: renderJob.latest,
-        output: renderJob.output,
-        rendersByClip: renderJob.rendersByClip,
-        updatedAt: Date.now(),
-      };
-      return;
-    }
-    if (code !== 0 || !fs.existsSync(outFile)) {
-      renderJob = {
-        status: 'error',
-        progress: 0,
-        stage: 'Render gagal',
-        error: tailErr.trim() || `npx remotion exited with code ${'$'}{code}`,
-        clipId,
-        latest: renderJob.latest,
-        output: renderJob.output,
-        rendersByClip: renderJob.rendersByClip,
-        updatedAt: Date.now(),
-      };
-      return;
-    }
+  (async () => {
     try {
-      fs.copyFileSync(outFile, pubFile);
+      cleanTempRemotionDirs();
+      const freeMbStart = getDiskFreeMb(appDir);
+      if (freeMbStart > 0 && freeMbStart < 1536) {
+        try { fs.rmSync(path.join(os.homedir(), '.cache', 'npm'), { recursive: true, force: true }); } catch {}
+      }
+      const bundleDir = path.join(appDir, '.remotion', 'bundle');
+      const hashFile = path.join(bundleDir, '.adam-hash');
+      const srcHash = computeRemotionSourceHash(appDir);
+      let entrySrc = 'src/remotion/index.ts';
+      if (srcHash && fs.existsSync(path.join(bundleDir, 'index.html')) && readTrimmed(hashFile) === srcHash) {
+        entrySrc = bundleDir;
+      } else {
+        renderJob.stage = 'Bundling komposisi Remotion…';
+        renderJob.progress = 7;
+        renderJob.updatedAt = Date.now();
+        const bRes = await runRenderCli('npx', ['remotion', 'bundle', 'src/remotion/index.ts', '--out-dir=.remotion/bundle']);
+        if (renderCancelRequested) { resetCancelledRenderJob(); return; }
+        if (bRes.code === 0 && fs.existsSync(path.join(bundleDir, 'index.html'))) {
+          entrySrc = bundleDir;
+          if (srcHash) { try { fs.writeFileSync(hashFile, srcHash, 'utf8'); } catch {} }
+        }
+      }
+
+      const safeConc = computeSafeRemotionConcurrency(appDir);
+      const concArgs = safeConc !== null ? [`--concurrency=${'$'}{safeConc}`] : [];
+      const retryConcArgs = ['--concurrency=1'];
+      const commonArgs = ['--gl=swangle', '--enable-multi-process-on-linux', '--image-format=jpeg', '--jpeg-quality=85', '--overwrite'];
+      if (codec === 'h264') commonArgs.push('--x264-preset=veryfast', '--crf=18', '--pixel-format=yuv420p');
+
+      let totalFrames = 0;
+      const hasFfmpeg = hasFfmpegBin();
+      if (codec === 'h264' && hasFfmpeg) {
+        renderJob.stage = 'Membaca durasi komposisi…';
+        renderJob.progress = 9;
+        renderJob.updatedAt = Date.now();
+        const cRes = await runRenderCli('npx', ['remotion', 'compositions', entrySrc, `--props=${'$'}{propsPath}`, '--gl=swangle', '--enable-multi-process-on-linux', '--quiet']);
+        if (renderCancelRequested) { resetCancelledRenderJob(); return; }
+        const rx = new RegExp(`^\\s*${'$'}{compId}\\b.*?(\\d+)\\s*frames`, 'im');
+        const m = rx.exec(`${'$'}{cRes.stdout}\n${'$'}{cRes.tailErr}`);
+        if (m) totalFrames = Number(m[1]) || 0;
+        if (totalFrames <= 0) totalFrames = readStaticCompositionFrames(appDir, compId);
+      }
+
+      if (codec === 'h264' && hasFfmpeg && totalFrames > REMOTION_CHUNK_SIZE) {
+        const totalChunks = Math.ceil(totalFrames / REMOTION_CHUNK_SIZE);
+        const propsHash = crypto.createHash('sha256').update(canonicalizeJson(inputProps)).digest('hex');
+        const ckptKey = crypto.createHash('sha256')
+          .update([srcHash || 'nosrc', compId, totalFrames, codec, mutedFlag, REMOTION_CHUNK_SIZE, propsHash].join('|'))
+          .digest('hex').slice(0, 16);
+        const ckptRoot = path.join(outDir, '.adam_ckpt');
+        const ckptDir = path.join(ckptRoot, ckptKey);
+        fs.mkdirSync(ckptRoot, { recursive: true });
+        const keepSibs = getDiskFreeMb(appDir) > 0 && getDiskFreeMb(appDir) < 2048 ? 0 : 2;
+        const sibs = fs.readdirSync(ckptRoot).filter((e) => e !== ckptKey).map((e) => {
+          const full = path.join(ckptRoot, e);
+          try { const st = fs.statSync(full); return st.isDirectory() ? { full, mtimeMs: st.mtimeMs } : null; } catch { return null; }
+        }).filter(Boolean).sort((a, b) => b.mtimeMs - a.mtimeMs);
+        sibs.slice(keepSibs).forEach(({ full }) => { try { fs.rmSync(full, { recursive: true, force: true }); } catch {} });
+        fs.mkdirSync(ckptDir, { recursive: true });
+        try { const now = new Date(); fs.utimesSync(ckptDir, now, now); } catch {}
+
+        const concatLines = [];
+        const spanPct = 76 / Math.max(1, totalChunks);
+        const buildSegArgs = (target, tag, extraConc) => [
+          'remotion', 'render', entrySrc, compId, target, '--codec=h264', `--frames=${'$'}{tag}`, '--muted', `--props=${'$'}{propsPath}`, ...extraConc, ...commonArgs,
+        ];
+
+        for (let idx = 0; idx < totalChunks; idx += 1) {
+          if (renderCancelRequested) { resetCancelledRenderJob(); return; }
+          const chunkNum = idx + 1;
+          const curS = idx * REMOTION_CHUNK_SIZE;
+          const curE = Math.min(totalFrames - 1, curS + REMOTION_CHUNK_SIZE - 1);
+          const tag = `${'$'}{curS}-${'$'}{curE}`;
+          const segFile = path.join(ckptDir, `seg_${'$'}{chunkNum}.mp4`);
+          const doneMarker = path.join(ckptDir, `seg_${'$'}{chunkNum}.done`);
+          const basePct = 10 + idx * spanPct;
+          const label = `Chunk ${'$'}{chunkNum}/${'$'}{totalChunks} (${'$'}{tag})`;
+
+          if (isNonEmptyFile(segFile) && readTrimmed(doneMarker) === tag) {
+            renderJob.progress = Math.round(basePct + spanPct);
+            renderJob.stage = `${'$'}{label} • resume checkpoint`;
+            renderJob.updatedAt = Date.now();
+          } else {
+            if (fs.existsSync(doneMarker)) fs.unlinkSync(doneMarker);
+            renderJob.progress = Math.round(basePct);
+            renderJob.stage = `${'$'}{label}…`;
+            renderJob.updatedAt = Date.now();
+            const onLog = makeLogHandler(basePct, spanPct * 0.96, label);
+            let segRes = await runRenderCli('npx', buildSegArgs(segFile, tag, concArgs), onLog);
+            if (renderCancelRequested) { resetCancelledRenderJob(); return; }
+            let segOk = segRes.code === 0 && isNonEmptyFile(segFile);
+            if (!segOk) {
+              cleanTempRemotionDirs();
+              segRes = await runRenderCli('npx', buildSegArgs(segFile, tag, retryConcArgs), onLog);
+              if (renderCancelRequested) { resetCancelledRenderJob(); return; }
+              segOk = segRes.code === 0 && isNonEmptyFile(segFile);
+            }
+            if (!segOk && (curE - curS + 1) > REMOTION_SUB_CHUNK_SIZE) {
+              const subLines = [];
+              const subClean = [];
+              let subOkAll = true;
+              let subIdx = 0;
+              for (let s = curS; s <= curE; s += REMOTION_SUB_CHUNK_SIZE) {
+                if (renderCancelRequested) { resetCancelledRenderJob(); return; }
+                subIdx += 1;
+                const e = Math.min(curE, s + REMOTION_SUB_CHUNK_SIZE - 1);
+                const subTag = `${'$'}{s}-${'$'}{e}`;
+                const subFile = path.join(ckptDir, `sub_${'$'}{chunkNum}_${'$'}{subIdx}.mp4`);
+                const subDone = path.join(ckptDir, `sub_${'$'}{chunkNum}_${'$'}{subIdx}.done`);
+                subClean.push(subFile, subDone);
+                if (!(isNonEmptyFile(subFile) && readTrimmed(subDone) === subTag)) {
+                  if (fs.existsSync(subDone)) fs.unlinkSync(subDone);
+                  const subRes = await runRenderCli('npx', buildSegArgs(subFile, subTag, retryConcArgs), makeLogHandler(basePct, spanPct * 0.96, `Sub-chunk ${'$'}{chunkNum}.${'$'}{subIdx} (${'$'}{subTag})`));
+                  if (renderCancelRequested) { resetCancelledRenderJob(); return; }
+                  if (subRes.code !== 0 || !isNonEmptyFile(subFile)) { subOkAll = false; segRes = subRes; break; }
+                  writeAtomic(subDone, subTag);
+                  cleanTempRemotionDirs();
+                }
+                subLines.push(`file '${'$'}{subFile.replace(/'/g, "'\\''")}'`);
+              }
+              if (subOkAll) {
+                const subList = path.join(ckptDir, `sub_${'$'}{chunkNum}.txt`);
+                fs.writeFileSync(subList, subLines.join('\n') + '\n', 'utf8');
+                const subConcat = await runRenderCli('ffmpeg', ['-y', '-f', 'concat', '-safe', '0', '-i', subList, '-c:v', 'copy', segFile]);
+                if (subConcat.code === 0 && isNonEmptyFile(segFile)) {
+                  segOk = true;
+                  [...subClean, subList].forEach((f) => { try { if (fs.existsSync(f)) fs.unlinkSync(f); } catch {} });
+                } else { segRes = subConcat; }
+              }
+            }
+            if (!segOk) {
+              failRenderJob(`Chunk ${'$'}{chunkNum}/${'$'}{totalChunks} gagal (checkpoint tersimpan untuk resume)`, segRes.tailErr.trim() || `exit ${'$'}{segRes.code}`, clipId);
+              return;
+            }
+            writeAtomic(doneMarker, tag);
+            cleanTempRemotionDirs();
+          }
+          concatLines.push(`file '${'$'}{segFile.replace(/'/g, "'\\''")}'`);
+        }
+
+        const concatPath = path.join(ckptDir, 'concat.txt');
+        fs.writeFileSync(concatPath, concatLines.join('\n') + '\n', 'utf8');
+        let audioReady = false;
+        const audioFile = path.join(ckptDir, 'audio.m4a');
+        const audioDone = path.join(ckptDir, 'audio.done');
+        if (!mutedFlag) {
+          if (isNonEmptyFile(audioFile) && readTrimmed(audioDone) === 'ok') { audioReady = true; }
+          else {
+            renderJob.progress = 89;
+            renderJob.stage = 'Merender trek audio…';
+            renderJob.updatedAt = Date.now();
+            const aRes = await runRenderCli('npx', ['remotion', 'render', entrySrc, compId, audioFile, '--codec=aac', '--image-format=none', `--frames=0-${'$'}{totalFrames - 1}`, `--props=${'$'}{propsPath}`, '--overwrite']);
+            if (renderCancelRequested) { resetCancelledRenderJob(); return; }
+            if (aRes.code === 0 && isNonEmptyFile(audioFile)) { writeAtomic(audioDone, 'ok'); audioReady = true; }
+          }
+        }
+        renderJob.progress = 94;
+        renderJob.stage = 'Menggabungkan chunk video & audio…';
+        renderJob.updatedAt = Date.now();
+        const muxArgs = audioReady
+          ? ['-y', '-f', 'concat', '-safe', '0', '-i', concatPath, '-i', audioFile, '-c:v', 'copy', '-c:a', 'copy', '-shortest', '-movflags', '+faststart', outFile]
+          : ['-y', '-f', 'concat', '-safe', '0', '-i', concatPath, '-c:v', 'copy', '-movflags', '+faststart', outFile];
+        const muxRes = await runRenderCli('ffmpeg', muxArgs);
+        if (renderCancelRequested) { resetCancelledRenderJob(); return; }
+        if (muxRes.code !== 0 || !isNonEmptyFile(outFile)) {
+          failRenderJob('Gagal menggabungkan chunk video', muxRes.tailErr.trim() || `ffmpeg exit ${'$'}{muxRes.code}`, clipId);
+          return;
+        }
+        try { fs.rmSync(ckptDir, { recursive: true, force: true }); } catch {}
+        cleanTempRemotionDirs();
+      } else {
+        const buildSingle = (extraConc) => {
+          const args = ['remotion', 'render', entrySrc, compId, outFile, `--codec=${'$'}{codec}`, `--props=${'$'}{propsPath}`, ...extraConc, ...commonArgs];
+          if (mutedFlag) args.push('--muted');
+          return args;
+        };
+        let res = await runRenderCli('npx', buildSingle(concArgs), makeLogHandler(10, 82, 'Merender'));
+        if (renderCancelRequested) { resetCancelledRenderJob(); return; }
+        if (res.code !== 0 || !isNonEmptyFile(outFile)) {
+          res = await runRenderCli('npx', buildSingle(retryConcArgs), makeLogHandler(10, 82, 'Retry render'));
+          if (renderCancelRequested) { resetCancelledRenderJob(); return; }
+        }
+        if (res.code !== 0 || !isNonEmptyFile(outFile)) {
+          failRenderJob('Render gagal', res.tailErr.trim() || `npx remotion exited with code ${'$'}{res.code}`, clipId);
+          return;
+        }
+      }
+
+      try { if (fs.existsSync(pubFile)) fs.unlinkSync(pubFile); fs.renameSync(outFile, pubFile); }
+      catch { fs.copyFileSync(outFile, pubFile); try { fs.unlinkSync(outFile); } catch {} }
       const st = fs.statSync(pubFile);
       const kb = st.size / 1024;
       const sizeLabel = kb >= 1024 ? `${'$'}{(kb / 1024).toFixed(2)} MB` : `${'$'}{Math.max(1, Math.round(kb))} KB`;
       const latest = {
         fileName: outName,
         publicUrl: `/renders/${'$'}{outName}?v=${'$'}{Date.now()}`,
-        sizeBytes: st.size,
-        sizeLabel,
-        compositionId: compId,
-        clipId,
-        codec,
-        renderType: 'video',
-        mimeType: mime,
-        renderedAt: Date.now(),
-        renderedProps: inputProps,
+        sizeBytes: st.size, sizeLabel, compositionId: compId, clipId,
+        codec, renderType: 'video', mimeType: mime, renderedAt: Date.now(), renderedProps: inputProps,
       };
       const mergedByClip = { ...readExistingRendersByClip(pubRendersDir), ...renderJob.rendersByClip };
-      if (clipId) {
-        mergedByClip[clipId] = { ...latest };
-      }
+      if (clipId) mergedByClip[clipId] = { ...latest };
       const trimmedByClip = Object.fromEntries(Object.entries(mergedByClip).slice(-50));
       const latestJson = JSON.stringify({ ...latest, rendersByClip: trimmedByClip }, null, 2);
       fs.writeFileSync(path.join(pubRendersDir, 'latest.json'), latestJson, 'utf8');
       if (fs.existsSync(distDir)) {
         fs.mkdirSync(distRendersDir, { recursive: true });
-        fs.copyFileSync(pubFile, path.join(distRendersDir, outName));
+        const distOut = path.join(distRendersDir, outName);
+        try { if (fs.existsSync(distOut)) fs.unlinkSync(distOut); } catch {}
+        try { fs.linkSync(pubFile, distOut); } catch { fs.copyFileSync(pubFile, distOut); }
         fs.writeFileSync(path.join(distRendersDir, 'latest.json'), latestJson, 'utf8');
       }
       renderJob = {
-        status: 'done',
-        progress: 100,
-        stage: 'Selesai',
-        error: null,
-        clipId,
-        latest,
-        output: latest,
-        rendersByClip: trimmedByClip,
-        updatedAt: Date.now(),
+        status: 'done', progress: 100, stage: 'Selesai', error: null, clipId,
+        latest, output: latest, rendersByClip: trimmedByClip, updatedAt: Date.now(),
       };
     } catch (err) {
-      renderJob = {
-        status: 'error',
-        progress: 0,
-        stage: 'Gagal menyimpan output render',
-        error: err.message || 'Write error',
-        clipId,
-        latest: renderJob.latest,
-        output: renderJob.output,
-        rendersByClip: renderJob.rendersByClip,
-        updatedAt: Date.now(),
-      };
+      failRenderJob('Gagal menyimpan output render', err?.message || 'Render pipeline error', clipId);
+    } finally {
+      cleanupProps();
     }
-  });
+  })();
 
   return { started: true, alreadyRunning: false, job: renderJob };
 }
@@ -900,7 +1148,13 @@ function startRemotionRenderJob(payload) {
 function cancelRemotionRenderJob() {
   if (renderJob.status === 'rendering' && activeRenderChild) {
     renderCancelRequested = true;
-    try { activeRenderChild.kill('SIGTERM'); } catch {}
+    try {
+      if (process.platform !== 'win32' && activeRenderChild.pid) {
+        process.kill(-activeRenderChild.pid, 'SIGTERM');
+      } else {
+        activeRenderChild.kill('SIGTERM');
+      }
+    } catch {}
     return { ok: true, cancelled: true, job: renderJob };
   }
   return { ok: true, cancelled: false, job: renderJob };

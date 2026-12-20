@@ -273,9 +273,16 @@ internal suspend fun DaytonaClient.renderRemotionVideoInSandbox(
             else -> (300 + (estFrames * 0.5).toInt()).coerceIn(360, 1800)
         }
 
+        val canonicalPropsStr = canonicalizeJsonForCheckpoint(propsJson)
         val propsB64 = propsJson?.toString()?.let {
             Base64.getEncoder().encodeToString(it.toByteArray(StandardCharsets.UTF_8))
         }.orEmpty()
+        val canonicalPropsHash = if (canonicalPropsStr.isNotBlank()) {
+            sha256Hex(canonicalPropsStr)
+        } else {
+            "noprops"
+        }
+        val fallbackCompFrames = compInfo.durationInFrames.coerceAtLeast(0)
         val compB64 = Base64.getEncoder().encodeToString(cleanComp.toByteArray(StandardCharsets.UTF_8))
         val entryB64 = Base64.getEncoder().encodeToString(cleanEntry.toByteArray(StandardCharsets.UTF_8))
         val outNameB64 = Base64.getEncoder().encodeToString(finalFileName.toByteArray(StandardCharsets.UTF_8))
@@ -378,6 +385,23 @@ fi
 SRC_HASH="${'$'}(node --input-type=commonjs -e "
 const fs=require('fs'), path=require('path'), crypto=require('crypto');
 const h=crypto.createHash('sha256');
+const SAMPLE_BYTES=65536;
+function hashLargeFile(p, size){
+  h.update(p+':'+size+':');
+  const fd=fs.openSync(p,'r');
+  try {
+    const head=Buffer.alloc(Math.min(SAMPLE_BYTES,size));
+    fs.readSync(fd,head,0,head.length,0);
+    h.update(head);
+    if(size>SAMPLE_BYTES){
+      const tailLen=Math.min(SAMPLE_BYTES,size-SAMPLE_BYTES);
+      const tail=Buffer.alloc(tailLen);
+      fs.readSync(fd,tail,0,tailLen,size-tailLen);
+      h.update(tail);
+    }
+  } finally { fs.closeSync(fd); }
+  h.update('\n');
+}
 function walk(p){
   if(!fs.existsSync(p)) return;
   const st=fs.statSync(p);
@@ -388,7 +412,7 @@ function walk(p){
     }
   } else {
     if(st.size > 2*1024*1024){
-      h.update(p); h.update(':'); h.update(String(st.size)); h.update(':'); h.update(String(Math.trunc(st.mtimeMs))); h.update('\n');
+      hashLargeFile(p, st.size);
     } else {
       h.update(p); h.update(':'); h.update(String(st.size)); h.update(':'); h.update(fs.readFileSync(p)); h.update('\n');
     }
@@ -437,15 +461,12 @@ if grep -Eq 'setConcurrency\s*\(' remotion.config.ts remotion.config.mjs 2>/dev/
 fi
 _CONC_ARG=""
 if [ "${'$'}_HAS_CONFIG_CONC" = "0" ]; then
-  if [ "${'$'}_MEM_MB" -gt 0 ] && [ "${'$'}_MEM_MB" -lt 5120 ]; then
+  if [ "${'$'}_MEM_MB" -gt 0 ] && [ "${'$'}_MEM_MB" -lt 9216 ]; then
+    # CPU-only VM <= 8 GB RAM (mis. Daytona Tier 1: 4 vCPU / 8 GB): jaga concurrency=1 agar Chromium swangle stabil & anti-OOM
     _CONC=1
-  elif [ "${'$'}_MEM_MB" -gt 0 ] && [ "${'$'}_MEM_MB" -lt 9216 ]; then
-    _CONC="${'$'}_NPROC"
-    if [ "${'$'}_CONC" -gt 2 ]; then _CONC=2; fi
-    if [ "${'$'}_CONC" -lt 1 ]; then _CONC=1; fi
   else
     _CONC="${'$'}_NPROC"
-    if [ "${'$'}_CONC" -gt 3 ]; then _CONC=3; fi
+    if [ "${'$'}_CONC" -gt 2 ]; then _CONC=2; fi
     if [ "${'$'}_CONC" -lt 1 ]; then _CONC=1; fi
   fi
   _CONC_ARG="--concurrency=${'$'}_CONC"
@@ -472,17 +493,27 @@ else
         ;;
     esac
   else
+    FALLBACK_COMP_FRAMES="$fallbackCompFrames"
     COMP_FRAMES="${'$'}(_PROPS_FILE="${'$'}PROPS_FILE" node --input-type=commonjs -e "
 (async () => {
   const { selectComposition } = require('@remotion/renderer');
   const fs = require('fs');
   const p = process.env._PROPS_FILE && fs.existsSync(process.env._PROPS_FILE) ? JSON.parse(fs.readFileSync(process.env._PROPS_FILE, 'utf8')) : {};
-  const c = await selectComposition({ serveUrl: process.argv[1], id: process.argv[2], inputProps: p });
-  if (c && Number.isFinite(c.durationInFrames) && c.durationInFrames > 0) console.log(c.durationInFrames);
-})().catch(() => {});
-" "${'$'}RENDER_SRC" "${'$'}COMP_ID" 2>/dev/null || true)"
+  const c = await selectComposition({
+    serveUrl: process.argv[1],
+    id: process.argv[2],
+    inputProps: p,
+    chromiumOptions: { gl: 'swangle', enableMultiProcessOnLinux: true },
+  });
+  if (c && Number.isFinite(c.durationInFrames) && c.durationInFrames > 0) console.log(Math.trunc(c.durationInFrames));
+})().catch((e) => { process.stderr.write('selectComposition err: ' + (e && e.message ? e.message : e) + '\n'); });
+" "${'$'}RENDER_SRC" "${'$'}COMP_ID" 2>&1 | grep -oE '^[0-9]+$' | tail -n 1 || true)"
     if [ -z "${'$'}COMP_FRAMES" ]; then
-      COMP_FRAMES="${'$'}(npx remotion compositions "${'$'}RENDER_SRC" ${'$'}PROPS_ARG --quiet 2>/dev/null | grep -E "^[[:space:]]*${'$'}COMP_ID([[:space:]]|\$)" | grep -oE "[0-9]+[[:space:]]*frames" | head -n 1 | grep -oE "[0-9]+" || true)"
+      COMP_FRAMES="${'$'}(npx remotion compositions "${'$'}RENDER_SRC" ${'$'}PROPS_ARG ${'$'}_COMMON_FLAGS --quiet 2>&1 | grep -iE "^[[:space:]]*${'$'}COMP_ID([[:space:]]|\$)" | grep -oiE "[0-9]+[[:space:]]*frames" | head -n 1 | grep -oE "[0-9]+" || true)"
+    fi
+    if [ -z "${'$'}COMP_FRAMES" ] && [ "${'$'}FALLBACK_COMP_FRAMES" -gt 0 ] 2>/dev/null; then
+      echo "WARNING: Deteksi durasi CLI gagal; memakai fallback durasi komposisi (${'$'}FALLBACK_COMP_FRAMES frame) agar chunking tetap aktif."
+      COMP_FRAMES="${'$'}FALLBACK_COMP_FRAMES"
     fi
     if [ -n "${'$'}COMP_FRAMES" ] && [ "${'$'}COMP_FRAMES" -gt 0 ] 2>/dev/null; then
       START_F="0"
@@ -499,26 +530,32 @@ else
   SUB_CHUNK_SIZE=150
   if [ "$cleanCodec" = "h264" ] && [ "${'$'}TOTAL_RANGE_FRAMES" -gt "${'$'}CHUNK_SIZE" ] && command -v ffmpeg >/dev/null 2>&1; then
     TOTAL_CHUNKS="${'$'}(((TOTAL_RANGE_FRAMES + CHUNK_SIZE - 1) / CHUNK_SIZE))"
-    PROPS_HASH="noprops"
-    if [ -n "${'$'}PROPS_FILE" ] && [ -s "${'$'}PROPS_FILE" ]; then
-      PROPS_HASH="${'$'}(node --input-type=commonjs -e "
-const fs=require('fs'), crypto=require('crypto');
-console.log(crypto.createHash('sha256').update(fs.readFileSync(process.argv[1])).digest('hex'));
-" "${'$'}PROPS_FILE" 2>/dev/null || echo "props_err")"
-    fi
+    PROPS_HASH="$canonicalPropsHash"
     CKPT_KEY="${'$'}(node --input-type=commonjs -e "
 const crypto=require('crypto');
 console.log(crypto.createHash('sha256').update(process.argv.slice(1).join('|')).digest('hex').slice(0,16));
-" "${'$'}{SRC_HASH:-nosrc}" "${'$'}COMP_ID" "${'$'}OUT_FILE" "${'$'}START_F" "${'$'}END_F" "$cleanCodec" "$scaleFlag" "$mutedFlag" "${'$'}CHUNK_SIZE" "${'$'}PROPS_HASH")"
+" "${'$'}{SRC_HASH:-nosrc}" "${'$'}COMP_ID" "${'$'}START_F" "${'$'}END_F" "$cleanCodec" "$scaleFlag" "$mutedFlag" "${'$'}CHUNK_SIZE" "${'$'}PROPS_HASH")"
     CKPT_ROOT="out/.adam_ckpt"
     CKPT_DIR="${'$'}{CKPT_ROOT}/${'$'}{CKPT_KEY}"
     mkdir -p "${'$'}CKPT_ROOT"
-    for _old_ckpt in "${'$'}CKPT_ROOT"/*; do
+    _CKPT_FREE_MB="${'$'}(df -Pm . 2>/dev/null | awk 'NR==2{print ${'$'}4}' || echo 0)"
+    _KEEP_SIBLINGS=2
+    if [ "${'$'}_CKPT_FREE_MB" -gt 0 ] 2>/dev/null && [ "${'$'}_CKPT_FREE_MB" -lt 2048 ]; then
+      _KEEP_SIBLINGS=0
+    fi
+    _SIB_IDX=0
+    while IFS= read -r _old_ckpt; do
+      _old_ckpt="${'$'}{_old_ckpt%/}"
       if [ -d "${'$'}_old_ckpt" ] && [ "${'$'}(basename "${'$'}_old_ckpt")" != "${'$'}CKPT_KEY" ]; then
-        rm -rf "${'$'}_old_ckpt"
+        _SIB_IDX="${'$'}((_SIB_IDX + 1))"
+        if [ "${'$'}_SIB_IDX" -gt "${'$'}_KEEP_SIBLINGS" ]; then
+          rm -rf "${'$'}_old_ckpt"
+        fi
       fi
-    done
+    done < <(ls -1dt "${'$'}CKPT_ROOT"/*/ 2>/dev/null || true)
     mkdir -p "${'$'}CKPT_DIR"
+    touch "${'$'}CKPT_DIR"
+    echo "Chunking ACTIVE: ${'$'}TOTAL_RANGE_FRAMES frames -> ${'$'}TOTAL_CHUNKS chunk(s) (size=${'$'}CHUNK_SIZE, key=${'$'}CKPT_KEY, conc=${'$'}_CONC_ARG)"
     CONCAT_FILE="${'$'}{CKPT_DIR}/concat.txt"
     : > "${'$'}CONCAT_FILE"
     CHUNK_IDX=0
@@ -618,6 +655,7 @@ console.log(crypto.createHash('sha256').update(process.argv.slice(1).join('|')).
       ffmpeg -y -f concat -safe 0 -i "${'$'}CONCAT_FILE" -c:v copy -movflags +faststart "out/${'$'}OUT_FILE" 2>&1
     fi
   else
+    echo "WARNING: Chunking SKIPPED (codec=$cleanCodec, totalFrames=${'$'}TOTAL_RANGE_FRAMES, ffmpeg=$(command -v ffmpeg >/dev/null 2>&1 && echo ok || echo missing))."
     FRAMES_ARG=""
     if [ -n "${'$'}EXPLICIT_RANGE" ]; then
       case "${'$'}EXPLICIT_RANGE" in
@@ -714,21 +752,33 @@ if (fs.existsSync('out/_adam_thumb.jpg')) {
 
         val labelMode = if (cleanRenderType == "still") "frame PNG" else "$cleanCodec"
         onStatus("Merender $labelMode ($cleanComp) di Daytona VM…")
-        val exec = execCommandResilient(
-            sandboxId = sbId,
-            toolboxBaseUrl = tb,
-            command = renderScript,
-            timeoutSec = dynamicTimeoutSec,
-            apiKey = apiKey,
-            apiUrl = apiUrl,
-            onProgressOutput = { chunk ->
-                val progressMatch = PROGRESS_LINE_RX.findAll(chunk).lastOrNull()?.value?.trim()
-                if (!progressMatch.isNullOrBlank()) {
-                    onStatus("Render $cleanComp: $progressMatch")
-                }
-            },
-        )
-        tb = exec.toolboxBaseUrl
+        val maxAutoResumeAttempts = if (cleanRenderType == "video" && cleanCodec == "h264") 3 else 1
+        var exec = DaytonaExecResult(exitCode = 1, output = "", toolboxBaseUrl = tb)
+        var prevCompletedCount = 0
+        for (attempt in 1..maxAutoResumeAttempts) {
+            if (attempt > 1) {
+                onStatus("Timeout sesi — melanjutkan render $cleanComp dari checkpoint ($attempt/$maxAutoResumeAttempts)…")
+            }
+            exec = execCommandResilient(
+                sandboxId = sbId,
+                toolboxBaseUrl = tb,
+                command = renderScript,
+                timeoutSec = dynamicTimeoutSec,
+                apiKey = apiKey,
+                apiUrl = apiUrl,
+                onProgressOutput = { chunk ->
+                    val progressMatch = PROGRESS_LINE_RX.findAll(chunk).lastOrNull()?.value?.trim()
+                    if (!progressMatch.isNullOrBlank()) {
+                        onStatus("Render $cleanComp: $progressMatch")
+                    }
+                },
+            )
+            tb = exec.toolboxBaseUrl
+            if (exec.exitCode != 124 || attempt >= maxAutoResumeAttempts) break
+            val curCompletedCount = countCompletedChunksInLog(exec.output)
+            if (curCompletedCount <= prevCompletedCount) break
+            prevCompletedCount = curCompletedCount
+        }
 
         val metaLine = exec.output.lineSequence()
             .firstOrNull { it.startsWith("__ADAM_REMOTION_META__=") }
@@ -1001,6 +1051,53 @@ internal fun resolveSafeRemotionScale(rawScale: Double, width: Int, height: Int)
 
 internal fun formatRemotionScale(scale: Double): String =
     String.format(Locale.US, "%.4f", scale).trimEnd('0').trimEnd('.')
+
+internal fun canonicalizeJsonForCheckpoint(obj: JSONObject?): String {
+    if (obj == null) return ""
+    fun writeCanonical(value: Any?, sb: StringBuilder) {
+        when (value) {
+            null, JSONObject.NULL -> sb.append("null")
+            is JSONObject -> {
+                sb.append('{')
+                val keys = value.keys().asSequence().toList().sorted()
+                keys.forEachIndexed { idx, k ->
+                    if (idx > 0) sb.append(',')
+                    sb.append(JSONObject.quote(k)).append(':')
+                    writeCanonical(value.opt(k), sb)
+                }
+                sb.append('}')
+            }
+            is org.json.JSONArray -> {
+                sb.append('[')
+                for (i in 0 until value.length()) {
+                    if (i > 0) sb.append(',')
+                    writeCanonical(value.opt(i), sb)
+                }
+                sb.append(']')
+            }
+            is String -> sb.append(JSONObject.quote(value))
+            is Number, is Boolean -> sb.append(value.toString())
+            else -> sb.append(JSONObject.quote(value.toString()))
+        }
+    }
+    return buildString { writeCanonical(obj, this) }
+}
+
+private fun sha256Hex(input: String): String {
+    val md = java.security.MessageDigest.getInstance("SHA-256")
+    return md.digest(input.toByteArray(StandardCharsets.UTF_8))
+        .joinToString("") { "%02x".format(it) }
+}
+
+private val CHUNK_DONE_LOG_RX = Regex("""Chunk\s+(\d+)/(\d+)\s+\(frames\s+\d+-\d+\)\s+resumed from checkpoint\.""")
+private val CHUNK_START_LOG_RX = Regex("""Chunk\s+(\d+)/(\d+)\s+\(frames\s+\d+-\d+\)\.\.\.""")
+
+internal fun countCompletedChunksInLog(log: String): Int {
+    val resumedMax = CHUNK_DONE_LOG_RX.findAll(log).mapNotNull { it.groupValues[1].toIntOrNull() }.maxOrNull() ?: 0
+    val startedNums = CHUNK_START_LOG_RX.findAll(log).mapNotNull { it.groupValues[1].toIntOrNull() }.toList()
+    val completedByAdvance = if (startedNums.size >= 2) (startedNums.maxOrNull() ?: 1) - 1 else 0
+    return maxOf(resumedMax, completedByAdvance)
+}
 
 internal fun buildRemotionToolboxDownloadUrls(
     toolboxBaseUrl: String,

@@ -49,6 +49,64 @@ const readExistingRendersByClip = (
   }
 };
 
+const hashLargeMediaFile = (h: crypto.Hash, rel: string, full: string, size: number): void => {
+  const SAMPLE_BYTES = 65536;
+  h.update(`${rel}:${size}:`);
+  const fd = fs.openSync(full, 'r');
+  try {
+    const head = Buffer.alloc(Math.min(SAMPLE_BYTES, size));
+    fs.readSync(fd, head, 0, head.length, 0);
+    h.update(head);
+    if (size > SAMPLE_BYTES) {
+      const tailLen = Math.min(SAMPLE_BYTES, size - SAMPLE_BYTES);
+      const tail = Buffer.alloc(tailLen);
+      fs.readSync(fd, tail, 0, tailLen, size - tailLen);
+      h.update(tail);
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  h.update('\n');
+};
+
+const canonicalizeJson = (value: unknown): string => {
+  if (value === null || value === undefined) return 'null';
+  if (Array.isArray(value)) return `[${value.map(canonicalizeJson).join(',')}]`;
+  if (typeof value === 'object') {
+    const obj = value as Record<string, unknown>;
+    const keys = Object.keys(obj).sort();
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalizeJson(obj[k])}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+};
+
+const readStaticCompositionFrames = (rootDir: string, compId: string): number => {
+  try {
+    const candidates = [
+      path.join(rootDir, 'src', 'remotion', 'Root.tsx'),
+      path.join(rootDir, 'src', 'remotion', 'Root.jsx'),
+    ];
+    for (const file of candidates) {
+      if (!fs.existsSync(file)) continue;
+      const content = fs.readFileSync(file, 'utf8');
+      const tags = content.match(/<Composition\b[\s\S]*?\/>/g) || [];
+      for (const tag of tags) {
+        const idMatch = /\bid\s*=\s*["']([^"']+)["']/.exec(tag);
+        if (idMatch && idMatch[1] === compId) {
+          const durMatch = /\bdurationInFrames\s*=\s*\{(\d+)\}/.exec(tag);
+          if (durMatch) {
+            const parsed = Number(durMatch[1]);
+            if (Number.isFinite(parsed) && parsed > 0) return parsed;
+          }
+        }
+      }
+    }
+  } catch {
+    // Ignore static parse error
+  }
+  return 0;
+};
+
 const computeRemotionSourceHash = (rootDir: string): string => {
   try {
     const h = crypto.createHash('sha256');
@@ -63,7 +121,7 @@ const computeRemotionSourceHash = (rootDir: string): string => {
           walk(path.join(rel, name));
         }
       } else if (st.size > 2 * 1024 * 1024) {
-        h.update(`${rel}:${st.size}:${Math.trunc(st.mtimeMs)}\n`);
+        hashLargeMediaFile(h, rel, full, st.size);
       } else {
         h.update(`${rel}:${st.size}:`);
         h.update(fs.readFileSync(full));
@@ -92,9 +150,8 @@ const computeSafeConcurrency = (rootDir: string): number | null => {
       if (cgVal > 0 && (memMb <= 0 || cgVal < memMb)) memMb = cgVal;
     }
     const cpus = Math.max(1, os.cpus().length || 2);
-    if (memMb > 0 && memMb < 5120) return 1;
-    if (memMb > 0 && memMb < 9216) return Math.min(2, cpus);
-    return Math.min(3, cpus);
+    if (memMb > 0 && memMb < 9216) return 1;
+    return Math.min(2, cpus);
   } catch {
     return 1;
   }
@@ -484,6 +541,8 @@ function remotionRenderBridgePlugin(): Plugin {
             'compositions',
             entrySrc,
             `--props=${propsPath}`,
+            '--gl=swangle',
+            '--enable-multi-process-on-linux',
             '--quiet',
           ]);
           if (cancelRequested) {
@@ -494,6 +553,9 @@ function remotionRenderBridgePlugin(): Plugin {
           const match = lineRx.exec(`${compRes.stdout}\n${compRes.tailErr}`);
           if (match) {
             totalFrames = Number(match[1]) || 0;
+          }
+          if (totalFrames <= 0) {
+            totalFrames = readStaticCompositionFrames(rootDir, compId);
           }
         }
 
@@ -516,26 +578,45 @@ function remotionRenderBridgePlugin(): Plugin {
 
         if (codec === 'h264' && hasFfmpeg && totalFrames > CHUNK_SIZE) {
           const totalChunks = Math.ceil(totalFrames / CHUNK_SIZE);
-          const propsHash = crypto.createHash('sha256').update(propsJsonStr).digest('hex');
+          const propsHash = crypto.createHash('sha256').update(canonicalizeJson(inputProps)).digest('hex');
           const ckptKey = crypto
             .createHash('sha256')
-            .update([srcHash || 'nosrc', compId, outName, totalFrames, codec, isMuted, CHUNK_SIZE, propsHash].join('|'))
+            .update([srcHash || 'nosrc', compId, totalFrames, codec, isMuted, CHUNK_SIZE, propsHash].join('|'))
             .digest('hex')
             .slice(0, 16);
           const ckptRoot = path.join(outDir, '.adam_ckpt');
           const ckptDir = path.join(ckptRoot, ckptKey);
           fs.mkdirSync(ckptRoot, { recursive: true });
-          for (const entry of fs.readdirSync(ckptRoot)) {
-            const full = path.join(ckptRoot, entry);
-            if (entry !== ckptKey && fs.existsSync(full)) {
+          const freeMbCkpt = getDiskFreeMb(rootDir);
+          const keepSiblings = freeMbCkpt > 0 && freeMbCkpt < 2048 ? 0 : 2;
+          const siblings = fs
+            .readdirSync(ckptRoot)
+            .filter((entry) => entry !== ckptKey)
+            .map((entry) => {
+              const full = path.join(ckptRoot, entry);
               try {
-                fs.rmSync(full, { recursive: true, force: true });
+                const st = fs.statSync(full);
+                return st.isDirectory() ? { full, mtimeMs: st.mtimeMs } : null;
               } catch {
-                // Ignore stale ckpt removal failure
+                return null;
               }
+            })
+            .filter((x): x is { full: string; mtimeMs: number } => x !== null)
+            .sort((a, b) => b.mtimeMs - a.mtimeMs);
+          siblings.slice(keepSiblings).forEach(({ full }) => {
+            try {
+              fs.rmSync(full, { recursive: true, force: true });
+            } catch {
+              // Ignore stale ckpt removal failure
             }
-          }
+          });
           fs.mkdirSync(ckptDir, { recursive: true });
+          try {
+            const now = new Date();
+            fs.utimesSync(ckptDir, now, now);
+          } catch {
+            // Ignore mtime touch error
+          }
 
           const concatLines: string[] = [];
           const chunkSpanPct = 76 / Math.max(1, totalChunks);
