@@ -35,10 +35,22 @@ object ArtifactEngine {
         }
     }
 
+    private fun hasAtLeastLines(text: String, targetLines: Int): Boolean {
+        if (targetLines <= 1) return true
+        var lines = 1
+        var idx = text.indexOf('\n')
+        while (idx >= 0) {
+            lines += 1
+            if (lines >= targetLines) return true
+            idx = text.indexOf('\n', idx + 1)
+        }
+        return false
+    }
+
     fun isArtifactCandidate(language: String, code: String): Boolean {
         val norm = language.lowercase()
         if ((previewableLangs.contains(norm) || isRemotionCode(norm, code)) && code.trim().length > 20) return true
-        return code.split('\n').size >= 8
+        return hasAtLeastLines(code, 8)
     }
 
     fun extractArtifactsFromMarkdown(messageId: String, markdown: String): List<ArtifactItem> {

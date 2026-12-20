@@ -26,6 +26,7 @@ import com.adamstudio.workspace.domain.ContextManagerEngine
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.domain.WorkspaceGitEngine
 import com.adamstudio.workspace.harness.transport.FilesUploadRunTracker
+import com.adamstudio.workspace.ui.viewmodel.adaptiveStreamEmitIntervalMs
 import com.adamstudio.workspace.ui.viewmodel.mergeStreamingWorkspaceSnapshot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -882,10 +883,11 @@ internal class StreamingRunSession(
     }
 
     private fun requestSnapshotEmit(immediate: Boolean = false, status: String? = null) {
-        val minIntervalMs = 55L
         synchronized(streamLock) {
             if (stopRequested || !isStillCurrentHandle()) return
             if (status != null) latestStatusText = status
+            val bufferedChars = if (isBackgroundRunMode) liveRoundBuf.length else contentBuf.length
+            val minIntervalMs = adaptiveStreamEmitIntervalMs(bufferedChars)
             val nowMs = System.currentTimeMillis()
             if (immediate || (nowMs - lastEmitAtMs >= minIntervalMs)) {
                 pendingEmitJob?.cancel()

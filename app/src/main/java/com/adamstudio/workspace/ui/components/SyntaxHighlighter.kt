@@ -479,6 +479,29 @@ private fun buildLineNumbersText(lineCount: Int): String {
     }
 }
 
+internal fun countCodeLines(code: String): Int {
+    if (code.isEmpty()) return 1
+    var count = 1
+    var idx = code.indexOf('\n')
+    while (idx >= 0) {
+        count += 1
+        idx = code.indexOf('\n', idx + 1)
+    }
+    return count
+}
+
+internal fun extractFirstCodeLines(code: String, maxLines: Int): String {
+    if (maxLines <= 0 || code.isEmpty()) return ""
+    var lines = 1
+    var idx = code.indexOf('\n')
+    while (idx >= 0) {
+        if (lines >= maxLines) return code.substring(0, idx)
+        lines += 1
+        idx = code.indexOf('\n', idx + 1)
+    }
+    return code
+}
+
 /**
  * Rich IDE-grade code fence card for chat markdown with:
  * - Window chrome dots, language accent badge, line counter
@@ -502,8 +525,7 @@ fun IdeCodeBlockCard(
 
     var copied by remember { mutableStateOf(false) }
     var wrapLines by remember { mutableStateOf(false) }
-    val allLines = remember(code) { code.lines() }
-    val totalLines = allLines.size
+    val totalLines = remember(code) { countCodeLines(code) }
     val isLongBlock = totalLines > 16
     var collapsed by remember(totalLines > 140) { mutableStateOf(totalLines > 140) }
 
@@ -515,9 +537,9 @@ fun IdeCodeBlockCard(
     }
 
     val previewLineCap = if (totalLines > 140) 24 else 12
-    val visibleCode = remember(code, collapsed, allLines, previewLineCap) {
-        if (collapsed && allLines.size > previewLineCap) {
-            allLines.take(previewLineCap).joinToString("\n")
+    val visibleCode = remember(code, collapsed, totalLines, previewLineCap) {
+        if (collapsed && totalLines > previewLineCap) {
+            extractFirstCodeLines(code, previewLineCap)
         } else {
             code
         }

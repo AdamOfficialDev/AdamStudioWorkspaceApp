@@ -14,8 +14,12 @@ import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 import kotlin.coroutines.coroutineContext
 
-private val skipSyncPrefixes = listOf(".adam-")
+private val skipSyncPrefixes = listOf(".adam-", ".remotion/")
 private val skipSyncExact = setOf("package-lock.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb", ".DS_Store")
+private val noiseBundleOrCacheRegex = Regex(
+    """(?:^|/)\.remotion/|\.(?:js|mjs|cjs|css)\.map$|(?:^|/)\d+\.bundle\.js$""",
+    RegexOption.IGNORE_CASE,
+)
 private val binaryExtensions = setOf(
     "png", "jpg", "jpeg", "webp", "gif", "ico", "bmp", "tiff",
     "woff", "woff2", "ttf", "otf", "eot",
@@ -27,10 +31,17 @@ private val prioritySyncRegex = Regex(
     RegexOption.IGNORE_CASE,
 )
 
-private fun isSyncableTextPath(path: String): Boolean {
+internal fun isNoiseBundleOrCachePath(path: String): Boolean {
+    val clean = path.trim().trimStart('/')
+    if (clean.isBlank()) return false
+    return noiseBundleOrCacheRegex.containsMatchIn(clean)
+}
+
+internal fun isSyncableTextPath(path: String): Boolean {
     val clean = path.trim().trimStart('/')
     if (clean.isBlank()) return false
     if (skipSyncPrefixes.any { clean.startsWith(it) }) return false
+    if (isNoiseBundleOrCachePath(clean)) return false
     val name = clean.substringAfterLast('/')
     if (name in skipSyncExact) return false
     val ext = name.substringAfterLast('.', "").lowercase()
@@ -1945,9 +1956,11 @@ internal fun buildVmTreeFindCommand(root: String, appDir: String): String {
     val excludes = listOf(
         ".git", "node_modules", "dist", ".next", ".turbo",
         "coverage", "out", ".cache", "build", ".vite",
-        ".venv", "__pycache__", ".pytest_cache",
+        ".venv", "__pycache__", ".pytest_cache", ".remotion",
     ).joinToString(" ") { "! -path '*/$it/*'" }
-    return "find $root -type f $excludes 2>/dev/null | sed 's|^'\"$appDir\"'/||' | sort | head -n 2000"
+    val nameExcludes = listOf("*.js.map", "*.mjs.map", "*.cjs.map", "*.css.map")
+        .joinToString(" ") { "! -name '$it'" }
+    return "find $root -type f $excludes $nameExcludes 2>/dev/null | sed 's|^'\"$appDir\"'/||' | sort | head -n 2000"
 }
 
 internal fun isReadOnlySandboxCommand(command: String): Boolean {
@@ -2069,7 +2082,7 @@ internal suspend fun DaytonaClient.listTreeImpl(
     val qLower = query.trim().lowercase()
     val paths = res.output.lineSequence()
         .map { it.trim() }
-        .filter { it.isNotEmpty() && (qLower.isEmpty() || it.lowercase().contains(qLower)) }
+        .filter { it.isNotEmpty() && !isNoiseBundleOrCachePath(it) && (qLower.isEmpty() || it.lowercase().contains(qLower)) }
         .toList()
     return paths to res.toolboxBaseUrl
 }

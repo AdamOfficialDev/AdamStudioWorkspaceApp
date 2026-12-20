@@ -15,6 +15,13 @@ internal fun mergeRestoredSettingsPreservingSecrets(
     cloudflareTunnelToken = restored.cloudflareTunnelToken.ifBlank { current.cloudflareTunnelToken },
 )
 
+internal fun adaptiveStreamEmitIntervalMs(bufferedChars: Int): Long = when {
+    bufferedChars >= 96_000 -> 400L
+    bufferedChars >= 48_000 -> 260L
+    bufferedChars >= 16_000 -> 150L
+    else -> 55L
+}
+
 internal fun computeVmConfirmedFilesForCache(
     vmAllPaths: List<String>,
     pulledFiles: List<Pair<String, String>>,

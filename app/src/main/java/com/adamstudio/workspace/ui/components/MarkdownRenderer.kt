@@ -23,7 +23,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -32,6 +37,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.adamstudio.workspace.data.model.ArtifactItem
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+private const val ASYNC_MARKDOWN_PARSE_THRESHOLD = 4_000
 
 @Composable
 fun MarkdownRenderer(
@@ -44,8 +53,30 @@ fun MarkdownRenderer(
 ) {
     val colors = LocalStudioColors.current
     val textColor = baseColor ?: colors.foreground
-    val chunks = remember(markdown) {
-        groupBlocksIntoRenderChunks(parseMarkdownBlocks(markdown))
+    val shouldParseAsync = markdown.length >= ASYNC_MARKDOWN_PARSE_THRESHOLD
+    var lastChunks by remember(messageId) { mutableStateOf<List<RenderChunk>>(emptyList()) }
+    val syncChunks = remember(markdown, shouldParseAsync) {
+        if (!shouldParseAsync) {
+            groupBlocksIntoRenderChunks(parseMarkdownBlocks(markdown))
+        } else {
+            null
+        }
+    }
+    val asyncChunks by produceState(
+        initialValue = syncChunks ?: lastChunks,
+        key1 = messageId,
+        key2 = if (shouldParseAsync) markdown else "",
+        key3 = shouldParseAsync,
+    ) {
+        if (shouldParseAsync) {
+            value = withContext(Dispatchers.Default) {
+                groupBlocksIntoRenderChunks(parseMarkdownBlocks(markdown))
+            }
+        }
+    }
+    val chunks = syncChunks ?: asyncChunks.ifEmpty { lastChunks }
+    SideEffect {
+        if (chunks.isNotEmpty()) lastChunks = chunks
     }
     val blockSpacing = if (compact) 6.dp else 9.dp
     val bodyStyle = if (compact) {
