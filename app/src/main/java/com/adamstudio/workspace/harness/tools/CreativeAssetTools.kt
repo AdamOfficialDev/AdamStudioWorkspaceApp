@@ -2,8 +2,11 @@ package com.adamstudio.workspace.harness.tools
 
 import com.adamstudio.workspace.data.model.ModelCatalog
 import com.adamstudio.workspace.data.remote.hasRemotionProjectManifest
+import com.adamstudio.workspace.data.remote.resolveSandboxHomeDir
+import com.adamstudio.workspace.data.remote.transcribeVideoWithWhisperInSandbox
 import com.adamstudio.workspace.domain.GeneratedRemotionAudio
 import com.adamstudio.workspace.domain.RemotionAudioGenerator
+import com.adamstudio.workspace.domain.RemotionCaptionCue
 import com.adamstudio.workspace.domain.StudioImageCompressor
 import com.adamstudio.workspace.domain.WebAssetGenerator
 import com.adamstudio.workspace.domain.WorkspaceEngine
@@ -224,9 +227,14 @@ internal object GenerateRemotionAudioTool : HarnessTool {
         val fps = args.optInt("fps", 30).coerceIn(15, 60)
         val generateCaptionsTs = args.optBoolean("generateCaptionsTs", kind in setOf("voiceover", "tts", "narration"))
 
+        val voiceoverScriptText = if (kind in setOf("voiceover", "tts", "narration")) {
+            args.optString("text", "").trim()
+        } else {
+            ""
+        }
         val generated = when (kind) {
             "voiceover", "tts", "narration" -> {
-                val scriptText = args.optString("text", "").trim()
+                val scriptText = voiceoverScriptText
                 if (scriptText.isBlank()) {
                     return AgentToolResult(
                         false,
@@ -346,7 +354,7 @@ internal object GenerateRemotionAudioTool : HarnessTool {
                 }
             }
         }
-        val (syncedWs, vmWarn) = if (ctx.deferVmSync) {
+        var (syncedWs, vmWarn) = if (ctx.deferVmSync) {
             rawNextWs to null
         } else {
             syncWorkspaceWriteThroughToVm(
@@ -355,6 +363,65 @@ internal object GenerateRemotionAudioTool : HarnessTool {
                 settings = settings,
                 onStatus = ctx.onStatus,
             )
+        }
+        var finalCaptions = generated.captions
+        val targetCaptionsPath = captionsPath
+        var captionAlignment = if (targetCaptionsPath != null) "pcm-phrase-aligned" else null
+        val activeSandboxId = syncedWs.daytonaSandboxId
+        if (!ctx.deferVmSync && targetCaptionsPath != null && voiceoverScriptText.isNotBlank() &&
+            settings.daytonaApiKey.isNotBlank() && !activeSandboxId.isNullOrBlank()
+        ) {
+            val home = ctx.runtime.daytonaClient.resolveSandboxHomeDir(
+                sandboxId = activeSandboxId,
+                apiKey = settings.daytonaApiKey,
+                apiUrl = settings.daytonaApiUrl,
+            ).getOrNull()
+            if (!home.isNullOrBlank()) {
+                ctx.onStatus("Menyelaraskan timing kata voiceover dengan audio asli (faster-whisper)…")
+                val remoteWavPath = "$home/adam-app/${generated.path}"
+                val alignRes = ctx.runtime.daytonaClient.transcribeVideoWithWhisperInSandbox(
+                    sandboxId = activeSandboxId,
+                    remotePath = remoteWavPath,
+                    modelName = "small",
+                    language = null,
+                    apiKey = settings.daytonaApiKey,
+                    apiUrl = settings.daytonaApiUrl,
+                )
+                alignRes.onSuccess { tr ->
+                    if (tr.words.isNotEmpty()) {
+                        val whisperCues = tr.words.map { w ->
+                            val sMs = (w.startSec * 1000.0).toLong().coerceAtLeast(0L)
+                            val eMs = kotlin.math.max(sMs + 25L, (w.endSec * 1000.0).toLong())
+                            RemotionCaptionCue(text = w.text, startMs = sMs, endMs = eMs)
+                        }
+                        val totalMs = kotlin.math.max(500L, (generated.durationSec * 1000.0).toLong())
+                        val aligned = RemotionAudioGenerator.alignScriptToWhisperWords(
+                            scriptText = voiceoverScriptText,
+                            whisperWords = whisperCues,
+                            totalMs = totalMs,
+                        )
+                        if (aligned.isNotEmpty()) {
+                            finalCaptions = aligned
+                            captionAlignment = "whisper-aligned"
+                            val alignedCapTs = RemotionAudioGenerator.buildCaptionsTsFile(
+                                cues = aligned,
+                                fps = fps,
+                                audioPath = generated.staticFileArg,
+                                durationFrames = durationFrames,
+                            )
+                            val updatedCapWs = WorkspaceEngine.upsertWorkspaceFile(syncedWs, targetCaptionsPath, alignedCapTs)
+                            val (reSynced, reWarn) = syncWorkspaceWriteThroughToVm(
+                                runtime = ctx.runtime,
+                                ws = updatedCapWs,
+                                settings = settings,
+                                onStatus = ctx.onStatus,
+                            )
+                            syncedWs = reSynced
+                            if (reWarn != null) vmWarn = reWarn
+                        }
+                    }
+                }
+            }
         }
         ctx.onWorkspaceUpdate(syncedWs)
         val out = JSONObject()
@@ -371,9 +438,10 @@ internal object GenerateRemotionAudioTool : HarnessTool {
             .put("source", generated.source)
             .put("vmSynced", if (ctx.deferVmSync) false else syncedWs.vmBacked)
             .put("summary", "Generated $kind audio at ${generated.path} (${String.format(Locale.US, "%.1fs", generated.durationSec)})")
-        if (captionsPath != null) {
-            out.put("captionsPath", captionsPath)
-            out.put("captionWordCount", generated.captions.size)
+        if (targetCaptionsPath != null) {
+            out.put("captionsPath", targetCaptionsPath)
+            out.put("captionWordCount", finalCaptions.size)
+            if (captionAlignment != null) out.put("captionAlignment", captionAlignment)
         }
         if (ctx.deferVmSync) out.put("vmSyncDeferred", true)
         if (vmWarn != null) out.put("vmSyncWarning", vmWarn)

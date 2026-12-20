@@ -609,14 +609,14 @@ try:
     if end_val is not None:
         base_cmd += ['-to', f'{end_val:.3f}']
     filtered_cmd = base_cmd + [
-        '-vn', '-af', 'highpass=f=80,lowpass=f=7600,dynaudnorm=f=150:g=15',
+        '-vn', '-af', 'highpass=f=80,lowpass=f=7600,dynaudnorm=f=150:g=15,aresample=async=1:first_pts=0',
         '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', wav_path,
     ]
     ext = subprocess.run(filtered_cmd, capture_output=True, text=True)
     if ext.returncode == 0 and os.path.isfile(wav_path) and os.path.getsize(wav_path) >= 100:
         audio_preprocessed = True
     else:
-        raw_cmd = base_cmd + ['-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', wav_path]
+        raw_cmd = base_cmd + ['-vn', '-af', 'aresample=async=1:first_pts=0', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', wav_path]
         ext = subprocess.run(raw_cmd, capture_output=True, text=True)
         if ext.returncode != 0 or not os.path.isfile(wav_path) or os.path.getsize(wav_path) < 100:
             print(f'ERROR: Gagal mengekstrak audio 16kHz WAV: {ext.stderr.strip()}')
@@ -650,7 +650,7 @@ try:
         if use_vad:
             kwargs['vad_parameters'] = {
                 'min_silence_duration_ms': 400,
-                'speech_pad_ms': 250,
+                'speech_pad_ms': 150,
             }
         if prompt_text:
             kwargs['initial_prompt'] = prompt_text
@@ -695,6 +695,15 @@ try:
                     'endSec': round(we, 3),
                     'confidence': 0.7,
                 })
+        # Pull overlapping previous endSec back to next startSec (never push next word forward).
+        for idx in range(1, len(collected_words)):
+            prev_w = collected_words[idx - 1]
+            curr_w = collected_words[idx]
+            if curr_w['startSec'] < prev_w['startSec']:
+                curr_w['startSec'] = prev_w['startSec']
+                curr_w['endSec'] = round(max(curr_w['startSec'] + 0.02, curr_w['endSec']), 3)
+            if prev_w['endSec'] > curr_w['startSec']:
+                prev_w['endSec'] = round(max(prev_w['startSec'] + 0.01, curr_w['startSec']), 3)
         return collected_words, collected_parts, info_obj
 
     words, full_parts, info = run_pass(True)

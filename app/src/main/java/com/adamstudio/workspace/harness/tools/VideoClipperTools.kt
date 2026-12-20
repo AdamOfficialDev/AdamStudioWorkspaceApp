@@ -521,11 +521,12 @@ internal object SandboxVideoClipperTool : HarnessTool {
         var writtenCaptionsPath: String? = null
         var syncWarn: String? = null
         if (writeCaptionsTs) {
-            val cues = finalWords.map { w ->
+            val rawCues = finalWords.map { w ->
                 val sMs = max(0L, ((w.startSec - shift) * 1000.0).roundToLong())
                 val eMs = max(sMs + 20L, ((w.endSec - shift) * 1000.0).roundToLong())
                 RemotionCaptionCue(text = w.text, startMs = sMs, endMs = eMs)
             }
+            val cues = RemotionAudioGenerator.normalizeMonotonicCues(rawCues)
             val maxEndMs = cues.maxOfOrNull { it.endMs } ?: 0L
             val durFrames = if (maxEndMs > 0L) ceil((maxEndMs / 1000.0) * fps).toInt() else 0
             val capTs = RemotionAudioGenerator.buildCaptionsTsFile(
@@ -721,6 +722,12 @@ internal object SandboxVideoClipperTool : HarnessTool {
                 "summary",
                 "Klip $outputName siap (${cut.durationSec}s, ${cut.width}x${cut.height} ${cutAspectRec.suggestedAspect}, ${StudioFormatUtils.formatBytes(cut.outputSizeBytes)}, ${cut.fps}fps)",
             )
+        if (segments.size > 1 || args.optBoolean("trimSilences", false)) {
+            out.put(
+                "syncTip",
+                "Klip telah dipotong/di-trim silence. Wajib jalankan transcribe(remotePath='${cut.outputRelPath}', writeCaptionsTs=true, shiftByStartSec=false) langsung pada klip hasil potong agar auto-caption 100% sinkron dengan audio final.",
+            )
+        }
         if (audioFx != "none") out.put("audioFx", audioFx)
         if (videoFilterPreset != "none") out.put("videoFilterPreset", videoFilterPreset)
         if (!cut.proxyRelPath.isNullOrBlank()) {

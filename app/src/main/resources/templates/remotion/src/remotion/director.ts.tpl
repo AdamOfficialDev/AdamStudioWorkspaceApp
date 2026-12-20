@@ -442,11 +442,15 @@ export function getActiveCaptionPage(
   pages: readonly TikTokPage[],
   frame: number,
   fps: number,
+  overrideCurrentMs?: number,
 ): TikTokPage | null {
   if (pages.length === 0) {
     return null;
   }
-  const currentMs = (Math.max(0, frame) / Math.max(1, fps)) * 1000;
+  const currentMs =
+    typeof overrideCurrentMs === 'number' && Number.isFinite(overrideCurrentMs)
+      ? Math.max(0, overrideCurrentMs)
+      : (Math.max(0, frame) / Math.max(1, fps)) * 1000;
   for (let i = 0; i < pages.length; i += 1) {
     const page = pages[i];
     const nextPage = pages[i + 1];

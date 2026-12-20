@@ -287,6 +287,7 @@ export interface EdlClipSpec {
   layoutMode?: VideoLayoutMode;
   aspect?: AspectPreset;
   directorOverride?: DirectorProfileOverride;
+  captionTimebase?: 'output' | 'source';
   captions?: WordCaptionCue[];
   segments: EdlClipSegment[];
   zoomEvents?: EdlZoomEvent[];
@@ -402,6 +403,29 @@ export function getEdlSegmentTimeline(
     cursor += durationInFrames;
   }
   return resolved;
+}
+
+export function resolveEdlCaptionTimeMs(
+  timeline: readonly ResolvedEdlSegment[],
+  frame: number,
+  fps: number,
+  timebase: 'output' | 'source' = 'output',
+): number {
+  const safeFps = Math.max(1, fps || 30);
+  const clampedFrame = Math.max(0, frame);
+  if (timebase !== 'source' || timeline.length === 0) {
+    return (clampedFrame / safeFps) * 1000;
+  }
+  const active = timeline.find(
+    (item) => clampedFrame >= item.fromFrame && clampedFrame < item.fromFrame + item.durationInFrames,
+  );
+  if (!active) {
+    return (clampedFrame / safeFps) * 1000;
+  }
+  const localFrames = Math.max(0, clampedFrame - active.fromFrame);
+  const trimBeforeSec = Math.max(0, active.segment.trimBeforeSec || 0);
+  const sourceSec = trimBeforeSec + (localFrames / safeFps) * active.playbackRate;
+  return Math.max(0, sourceSec * 1000);
 }
 
 export interface ResolvedEdlOutroTiming {

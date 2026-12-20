@@ -7,6 +7,7 @@ import com.adamstudio.workspace.data.remote.BehavioralVerificationTracker
 import com.adamstudio.workspace.data.remote.GeminiSystemPrompts
 import com.adamstudio.workspace.data.remote.FaceTrackSample
 import com.adamstudio.workspace.data.remote.RemotionCompositionInfo
+import com.adamstudio.workspace.data.remote.buildWhisperTranscribeScript
 import com.adamstudio.workspace.data.remote.detectWideShotRanges
 import com.adamstudio.workspace.data.remote.resolveDominantObjectFit
 import com.adamstudio.workspace.data.remote.resolveEffectiveRemotionDimensions
@@ -14,8 +15,13 @@ import com.adamstudio.workspace.data.remote.smoothFaceTrackKeyframes
 import com.adamstudio.workspace.harness.prompt.buildRawVideoAttachmentsHint
 import com.adamstudio.workspace.harness.tools.resolveEffectiveVideoAspect
 import com.adamstudio.workspace.domain.RemotionAudioGenerator
+import com.adamstudio.workspace.domain.RemotionCaptionCue
 import com.adamstudio.workspace.domain.WorkspaceEngine
 import com.adamstudio.workspace.domain.WorkspaceToolHelpers
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.PI
+import kotlin.math.sin
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -436,5 +442,141 @@ class ReanimateAdaptiveOverhaulTest {
         assertTrue(compositorTsx.contains("'50% 50%'"))
 
         assertTrue(GeminiSystemPrompts.buildReanimateSkill().contains("wideShotRanges"))
+    }
+
+    @Test
+    fun normalizeMonotonicCuesPullsBackOverlapWithoutPushingNextStartForward() {
+        val raw = listOf(
+            RemotionCaptionCue("Halo", 100L, 480L),
+            RemotionCaptionCue("semua,", 360L, 760L),
+            RemotionCaptionCue("selamat", 700L, 1100L),
+            RemotionCaptionCue("datang!", 1100L, 1500L),
+        )
+        val normalized = RemotionAudioGenerator.normalizeMonotonicCues(raw, totalMs = 2000L)
+        assertEquals(4, normalized.size)
+        // Next word startMs stays locked to its original acoustic timestamp
+        assertEquals(100L, normalized[0].startMs)
+        assertEquals(360L, normalized[1].startMs)
+        assertEquals(700L, normalized[2].startMs)
+        assertEquals(1100L, normalized[3].startMs)
+        // Previous word endMs is pulled back to prevent dual highlight & cumulative drift
+        assertEquals(360L, normalized[0].endMs)
+        assertEquals(700L, normalized[1].endMs)
+        assertEquals(1100L, normalized[2].endMs)
+        assertEquals(1500L, normalized[3].endMs)
+    }
+
+    @Test
+    fun multiSegmentPcmCaptionSyncWaitsAcrossSilenceGap() {
+        // Build a synthetic 16kHz mono 16-bit PCM WAV:
+        // [0..100ms silence] [100..600ms speech burst 1] [600..1200ms silence (600ms gap)] [1200..1800ms speech burst 2] [1800..2000ms silence]
+        val sampleRate = 16000
+        val totalSamples = sampleRate * 2 // 2.0s
+        val dataSize = totalSamples * 2
+        val buf = ByteBuffer.allocate(44 + dataSize).order(ByteOrder.LITTLE_ENDIAN)
+        buf.put("RIFF".toByteArray())
+        buf.putInt(36 + dataSize)
+        buf.put("WAVE".toByteArray())
+        buf.put("fmt ".toByteArray())
+        buf.putInt(16)
+        buf.putShort(1) // PCM
+        buf.putShort(1) // mono
+        buf.putInt(sampleRate)
+        buf.putInt(sampleRate * 2)
+        buf.putShort(2) // blockAlign
+        buf.putShort(16) // bitsPerSample
+        buf.put("data".toByteArray())
+        buf.putInt(dataSize)
+        for (i in 0 until totalSamples) {
+            val ms = i * 1000.0 / sampleRate
+            val active = (ms in 100.0..600.0) || (ms in 1200.0..1800.0)
+            val sample = if (active) (16000.0 * sin(2.0 * PI * 240.0 * i / sampleRate)).toInt().toShort() else 0.toShort()
+            buf.putShort(sample)
+        }
+        val wavBytes = buf.array()
+
+        val segs = RemotionAudioGenerator.detectSpeechSegmentsMs(wavBytes, totalMs = 2000L)
+        assertEquals("Expected 2 detected speech segments, got $segs", 2, segs.size)
+        assertTrue("Burst 1 should start near 100ms, got ${segs[0]}", segs[0].first in 60L..160L)
+        assertTrue("Burst 2 should start near 1200ms, got ${segs[1]}", segs[1].first in 1140L..1260L)
+
+        val cues = RemotionAudioGenerator.buildWordCaptionCues(
+            text = "Halo semua. Ini bagian kedua!",
+            durationSec = 2.0,
+            wavBytes = wavBytes,
+        )
+        assertEquals(5, cues.size)
+        val firstClauseEnd = cues[1].endMs
+        val secondClauseStart = cues[2].startMs
+        assertTrue("Clause 1 must finish before the silence gap, got $firstClauseEnd", firstClauseEnd <= 700L)
+        assertTrue("Clause 2 must wait until after the 600ms silence gap, got $secondClauseStart", secondClauseStart >= 1140L)
+        assertTrue("Non-overlapping monotonic cues required", secondClauseStart > firstClauseEnd)
+    }
+
+    @Test
+    fun alignScriptToWhisperWordsPreservesScriptSpellingAndLocksAcousticAnchors() {
+        val script = "Halo, semuanya! Ini brand AdamStudioAI keren."
+        val whisperWords = listOf(
+            RemotionCaptionCue("halo", 120L, 420L),
+            RemotionCaptionCue("semuanya", 440L, 900L),
+            RemotionCaptionCue("ini", 1150L, 1380L),
+            RemotionCaptionCue("brand", 1400L, 1680L),
+            // Mismatched ASR spelling for brand name
+            RemotionCaptionCue("adamstudio", 1700L, 2320L),
+            RemotionCaptionCue("keren", 2360L, 2800L),
+        )
+        val aligned = RemotionAudioGenerator.alignScriptToWhisperWords(
+            scriptText = script,
+            whisperWords = whisperWords,
+            totalMs = 3000L,
+        )
+        assertEquals(6, aligned.size)
+        assertEquals("Halo,", aligned[0].text)
+        assertEquals(120L, aligned[0].startMs)
+        assertEquals("semuanya!", aligned[1].text)
+        assertEquals(440L, aligned[1].startMs)
+        assertEquals("Ini", aligned[2].text)
+        assertEquals(1150L, aligned[2].startMs)
+        assertEquals("AdamStudioAI", aligned[4].text)
+        assertTrue(
+            "Unmatched word must interpolate strictly inside neighbor anchors [1680, 2360], got ${aligned[4]}",
+            aligned[4].startMs >= 1680L && aligned[4].endMs <= 2360L,
+        )
+        assertEquals("keren.", aligned[5].text)
+        assertEquals(2360L, aligned[5].startMs)
+    }
+
+    @Test
+    fun whisperScriptAndRemotionTemplatesEnforceAudioCaptionSync() {
+        val script = buildWhisperTranscribeScript(remotePathB64 = "L3RtcC92aWRlby5tcDQ=", modelName = "small")
+        assertTrue(script.contains("aresample=async=1:first_pts=0"))
+        assertTrue(script.contains("highpass=f=80,lowpass=f=7600,dynaudnorm=f=150:g=15"))
+        assertTrue(script.contains("'min_silence_duration_ms': 400"))
+        assertTrue(script.contains("'speech_pad_ms': 150"))
+        assertTrue(script.contains("collected_words"))
+
+        val (ws, _) = WorkspaceEngine.initProjectTemplate(
+            ws = WorkspaceEngine.createEmptyWorkspace(),
+            template = "remotion",
+            projectTitle = "Sync Check",
+            port = 5173,
+        )
+        val edlTs = ws.files.getValue("src/remotion/edl.ts").content
+        val directorTs = ws.files.getValue("src/remotion/director.ts").content
+        val compositorTsx = ws.files.getValue("src/remotion/ClipCompositor.tsx").content
+        val mainVideoTsx = ws.files.getValue("src/remotion/MainVideo.tsx").content
+
+        assertTrue(edlTs.contains("captionTimebase?: 'output' | 'source';"))
+        assertTrue(edlTs.contains("export function resolveEdlCaptionTimeMs("))
+        assertTrue(directorTs.contains("overrideCurrentMs?: number"))
+        assertTrue(compositorTsx.contains("resolveEdlCaptionTimeMs("))
+        assertTrue(compositorTsx.contains("captionTimeMs < tokEndMs"))
+        assertTrue(mainVideoTsx.contains("currentMs < tokEndMs"))
+
+        val (ok, report) = WorkspaceToolHelpers.verifyWorkspaceProject(
+            files = ws.files,
+            strictSolidRemotion = true,
+        )
+        assertTrue("Remotion template must stay strict-solid clean after sync changes: $report", ok)
     }
 }

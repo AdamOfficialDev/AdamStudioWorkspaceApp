@@ -674,18 +674,103 @@ object RemotionAudioGenerator {
         )
     }
 
-    private fun detectSpeechWindowMs(wavBytes: ByteArray?, totalMs: Long): Pair<Long, Long> {
-        if (wavBytes == null || wavBytes.size <= 44 + 256 || String(wavBytes, 0, min(4, wavBytes.size)) != "RIFF") {
-            return 0L to totalMs
+    /**
+     * Pulls overlapping previous word endMs back to the next word's startMs so words never flash
+     * simultaneously and NEVER push subsequent words forward (eliminates cumulative drift).
+     */
+    fun normalizeMonotonicCues(
+        cues: List<RemotionCaptionCue>,
+        totalMs: Long = Long.MAX_VALUE,
+    ): List<RemotionCaptionCue> {
+        if (cues.isEmpty()) return emptyList()
+        val hasBound = totalMs < Long.MAX_VALUE && totalMs > 0L
+        val ordered = cues
+            .filter { it.text.isNotBlank() }
+            .sortedBy { it.startMs }
+        if (ordered.isEmpty()) return emptyList()
+
+        val out = ArrayList<RemotionCaptionCue>(ordered.size)
+        for (i in ordered.indices) {
+            val raw = ordered[i]
+            var startMs = raw.startMs.coerceAtLeast(0L)
+            if (hasBound) startMs = startMs.coerceAtMost(max(0L, totalMs - 20L))
+            var endMs = max(startMs + 20L, raw.endMs)
+            if (hasBound) endMs = endMs.coerceAtMost(totalMs)
+
+            if (out.isNotEmpty()) {
+                val prev = out.last()
+                if (startMs < prev.startMs) {
+                    startMs = prev.startMs
+                    endMs = max(startMs + 20L, endMs)
+                    if (hasBound) endMs = endMs.coerceAtMost(totalMs)
+                }
+                if (prev.endMs > startMs) {
+                    val clampedPrevEnd = if (startMs > prev.startMs) {
+                        max(prev.startMs + 1L, startMs)
+                    } else {
+                        prev.endMs
+                    }
+                    out[out.lastIndex] = prev.copy(endMs = clampedPrevEnd)
+                }
+            }
+            out.add(RemotionCaptionCue(text = raw.text.trim(), startMs = startMs, endMs = max(startMs + 1L, endMs)))
         }
-        val hdr = ByteBuffer.wrap(wavBytes, 0, 44).order(ByteOrder.LITTLE_ENDIAN)
-        val sampleRate = hdr.getInt(24).coerceIn(8_000, 96_000)
-        val blockAlign = hdr.getShort(32).toInt().coerceIn(2, 8)
-        val pcmBytes = wavBytes.size - 44
+        return out
+    }
+
+    private fun findWavPcmLayout(wavBytes: ByteArray): Triple<Int, Int, Int>? {
+        if (wavBytes.size <= 44 || String(wavBytes, 0, 4) != "RIFF" || String(wavBytes, 8, 4) != "WAVE") {
+            return null
+        }
+        val buf = ByteBuffer.wrap(wavBytes).order(ByteOrder.LITTLE_ENDIAN)
+        var offset = 12
+        var sampleRate = 0
+        var blockAlign = 0
+        var dataOffset = -1
+        var dataSize = 0
+        while (offset + 8 <= wavBytes.size) {
+            val chunkId = String(wavBytes, offset, 4)
+            val chunkSize = buf.getInt(offset + 4).coerceAtLeast(0)
+            val payloadOffset = offset + 8
+            if (chunkId == "fmt " && chunkSize >= 16 && payloadOffset + 16 <= wavBytes.size) {
+                sampleRate = buf.getInt(payloadOffset + 4).coerceIn(8_000, 96_000)
+                blockAlign = buf.getShort(payloadOffset + 12).toInt().coerceIn(2, 8)
+            } else if (chunkId == "data") {
+                dataOffset = payloadOffset
+                dataSize = min(chunkSize, wavBytes.size - payloadOffset)
+                break
+            }
+            val next = payloadOffset + chunkSize + (chunkSize and 1)
+            if (next <= offset) break
+            offset = next
+        }
+        if (sampleRate <= 0 || blockAlign <= 0 || dataOffset < 0 || dataSize < blockAlign * 4) {
+            return null
+        }
+        // Return packed (sampleRate, blockAlign, dataOffset); caller reads available bytes from dataOffset.
+        return Triple(sampleRate, blockAlign, dataOffset)
+    }
+
+    /**
+     * Detects real spoken phrase segments in a 16-bit PCM WAV by finding silence gaps >= [minSilenceMs],
+     * so offline voiceover captions wait naturally during pauses instead of racing ahead.
+     */
+    fun detectSpeechSegmentsMs(
+        wavBytes: ByteArray?,
+        totalMs: Long,
+        minSilenceMs: Long = 180L,
+        minSpeechMs: Long = 60L,
+    ): List<Pair<Long, Long>> {
+        if (totalMs <= 0L) return emptyList()
+        if (wavBytes == null) return listOf(0L to totalMs)
+        val layout = findWavPcmLayout(wavBytes) ?: return listOf(0L to totalMs)
+        val (sampleRate, blockAlign, dataOffset) = layout
+        val pcmBytes = (wavBytes.size - dataOffset).coerceAtLeast(0)
         val totalSamples = pcmBytes / blockAlign
+        val winMs = 20L
         val winSamples = max(1, (sampleRate * 0.02).roundToInt())
         val winCount = totalSamples / winSamples
-        if (winCount < 4) return 0L to totalMs
+        if (winCount < 4) return listOf(0L to totalMs)
 
         val rms = DoubleArray(winCount)
         var peak = 0.0
@@ -696,20 +781,121 @@ object RemotionAudioGenerator {
             for (s in 0 until winSamples) {
                 val sampleIdx = baseByte + s * blockAlign
                 if (sampleIdx + 1 >= pcmBytes) break
-                val v = pcmBuf.getShort(44 + sampleIdx).toDouble() / 32768.0
+                val v = pcmBuf.getShort(dataOffset + sampleIdx).toDouble() / 32768.0
                 sumSq += v * v
             }
             val r = kotlin.math.sqrt(sumSq / winSamples.toDouble())
             rms[w] = r
             if (r > peak) peak = r
         }
-        if (peak <= 0.001) return 0L to totalMs
-        val threshold = peak * 0.028
-        val firstActive = (0 until winCount).firstOrNull { rms[it] >= threshold } ?: 0
-        val lastActive = (winCount - 1 downTo firstActive).firstOrNull { rms[it] >= threshold } ?: (winCount - 1)
-        val startMs = ((firstActive * 20L) - 40L).coerceIn(0L, (totalMs * 0.35).toLong())
-        val endMs = ((lastActive + 1) * 20L + 60L).coerceIn(min(totalMs, startMs + 400L), totalMs)
-        return startMs to endMs
+        if (peak <= 0.001) return listOf(0L to totalMs)
+
+        val sortedRms = rms.sortedArray()
+        val noiseFloor = sortedRms[(winCount * 0.15).toInt().coerceIn(0, winCount - 1)]
+        val threshold = max(peak * 0.032, noiseFloor * 2.2).coerceAtMost(peak * 0.35)
+        val minSilenceWins = max(1, (minSilenceMs / winMs).toInt())
+        val minSpeechWins = max(1, (minSpeechMs / winMs).toInt())
+
+        val rawSegs = mutableListOf<Pair<Int, Int>>()
+        var inSpeech = false
+        var segStart = 0
+        var lastSpeechWin = 0
+        var silenceRun = 0
+        for (w in 0 until winCount) {
+            if (rms[w] >= threshold) {
+                if (!inSpeech) {
+                    inSpeech = true
+                    segStart = w
+                }
+                lastSpeechWin = w
+                silenceRun = 0
+            } else if (inSpeech) {
+                silenceRun += 1
+                if (silenceRun >= minSilenceWins) {
+                    if (lastSpeechWin - segStart + 1 >= minSpeechWins) {
+                        rawSegs.add(segStart to (lastSpeechWin + 1))
+                    }
+                    inSpeech = false
+                    silenceRun = 0
+                }
+            }
+        }
+        if (inSpeech && lastSpeechWin - segStart + 1 >= minSpeechWins) {
+            rawSegs.add(segStart to (lastSpeechWin + 1))
+        }
+        if (rawSegs.isEmpty()) return listOf(0L to totalMs)
+
+        val padded = ArrayList<Pair<Long, Long>>(rawSegs.size)
+        for ((idx, seg) in rawSegs.withIndex()) {
+            val rawS = (seg.first * winMs - 20L).coerceIn(0L, totalMs)
+            val rawE = (seg.second * winMs + 40L).coerceIn(min(totalMs, rawS + 40L), totalMs)
+            if (idx > 0) {
+                val prev = padded.last()
+                if (rawS <= prev.second) {
+                    padded[padded.lastIndex] = prev.first to max(prev.second, rawE)
+                    continue
+                }
+            }
+            padded.add(rawS to rawE)
+        }
+        return padded
+    }
+
+    private fun estimateSyllableWeight(rawWord: String): Double {
+        val cleanLower = rawWord.lowercase().replace(Regex("[^a-z0-9]"), "")
+        if (cleanLower.isEmpty()) return 1.0
+        val vowelGroups = Regex("[aeiouy]+").findAll(cleanLower).count()
+        val syllables = max(1, vowelGroups).toDouble()
+        val lengthFactor = (cleanLower.length.coerceIn(1, 14) * 0.22)
+        val shortConnectors = setOf("di", "ke", "dari", "dan", "yang", "atau", "in", "on", "at", "to", "of", "a", "an", "the")
+        val connectorAdj = if (cleanLower in shortConnectors) -0.35 else 0.0
+        val pauseBoost = when {
+            rawWord.endsWith(".") || rawWord.endsWith("!") || rawWord.endsWith("?") -> 1.65
+            rawWord.endsWith(",") || rawWord.endsWith(";") || rawWord.endsWith(":") -> 0.85
+            else -> 0.0
+        }
+        return (syllables * 1.35 + lengthFactor + connectorAdj + pauseBoost).coerceAtLeast(0.8)
+    }
+
+    private fun splitWordsIntoClauses(words: List<String>): List<List<String>> {
+        val clauses = mutableListOf<List<String>>()
+        val current = mutableListOf<String>()
+        for (w in words) {
+            current.add(w)
+            if (w.endsWith(".") || w.endsWith("!") || w.endsWith("?") ||
+                w.endsWith(",") || w.endsWith(";") || w.endsWith(":") || w.endsWith("—")
+            ) {
+                clauses.add(current.toList())
+                current.clear()
+            }
+        }
+        if (current.isNotEmpty()) clauses.add(current.toList())
+        return clauses
+    }
+
+    private fun distributeWordsAcrossWindow(
+        words: List<String>,
+        startMs: Long,
+        endMs: Long,
+    ): List<RemotionCaptionCue> {
+        if (words.isEmpty()) return emptyList()
+        val safeEnd = max(startMs + (words.size * 25L), endMs)
+        val activeMs = (safeEnd - startMs).coerceAtLeast(25L)
+        val weights = words.map(::estimateSyllableWeight)
+        val totalWeight = weights.sum().coerceAtLeast(1.0)
+        var cursorMs = startMs
+        val out = ArrayList<RemotionCaptionCue>(words.size)
+        words.forEachIndexed { idx, word ->
+            val sliceMs = if (idx == words.lastIndex) {
+                (safeEnd - cursorMs).coerceAtLeast(25L)
+            } else {
+                ((weights[idx] / totalWeight) * activeMs).roundToInt().toLong().coerceAtLeast(45L)
+            }
+            val nextEnd = min(safeEnd, cursorMs + sliceMs)
+            out.add(RemotionCaptionCue(text = word, startMs = cursorMs, endMs = max(cursorMs + 25L, nextEnd)))
+            cursorMs = nextEnd
+        }
+        return out
     }
 
     fun buildWordCaptionCues(
@@ -720,35 +906,167 @@ object RemotionAudioGenerator {
         val words = text.trim().split(Regex("""\s+""")).filter { it.isNotBlank() }
         if (words.isEmpty()) return emptyList()
         val totalMs = max(500L, (durationSec * 1000.0).roundToInt().toLong())
-        val (speechStartMs, speechEndMs) = detectSpeechWindowMs(wavBytes, totalMs)
-        val activeMs = max(400L, speechEndMs - speechStartMs)
+        val speechSegments = detectSpeechSegmentsMs(wavBytes, totalMs)
+            .ifEmpty { listOf(0L to totalMs) }
 
-        val shortConnectors = setOf("di", "ke", "dari", "dan", "yang", "atau", "in", "on", "at", "to", "of", "a", "an", "the")
-        val weights = words.map { raw ->
-            val cleanLower = raw.lowercase().replace(Regex("[^a-z0-9]"), "")
-            val base = cleanLower.length.coerceIn(2, 14).toDouble() + 1.8
-            val connectorAdj = if (cleanLower in shortConnectors) -0.55 else 0.0
-            val pauseBoost = when {
-                raw.endsWith(".") || raw.endsWith("!") || raw.endsWith("?") -> 3.4
-                raw.endsWith(",") || raw.endsWith(";") || raw.endsWith(":") -> 1.7
-                else -> 0.0
-            }
-            (base + connectorAdj + pauseBoost).coerceAtLeast(1.2)
-        }
-        val totalWeight = weights.sum().coerceAtLeast(1.0)
-        var cursorMs = speechStartMs
-        val cues = ArrayList<RemotionCaptionCue>(words.size)
-        words.forEachIndexed { idx, word ->
-            val sliceMs = if (idx == words.lastIndex) {
-                (speechEndMs - cursorMs).coerceAtLeast(120L)
+        val cues = if (speechSegments.size >= 2) {
+            val clauses = splitWordsIntoClauses(words)
+            if (clauses.size == speechSegments.size) {
+                // Exact 1:1 clause-to-speech-phrase lock!
+                clauses.zip(speechSegments).flatMap { (clauseWords, seg) ->
+                    distributeWordsAcrossWindow(clauseWords, seg.first, seg.second)
+                }
             } else {
-                ((weights[idx] / totalWeight) * activeMs).roundToInt().toLong().coerceAtLeast(85L)
+                // Proportional allocation across real active speech segments (skips real silences!).
+                val totalSpeechMs = speechSegments.sumOf { (it.second - it.first).coerceAtLeast(1L) }.toDouble()
+                val weights = words.map(::estimateSyllableWeight)
+                val totalWeight = weights.sum().coerceAtLeast(1.0)
+                val cumSpeech = DoubleArray(speechSegments.size + 1)
+                speechSegments.forEachIndexed { idx, seg ->
+                    cumSpeech[idx + 1] = cumSpeech[idx] + (seg.second - seg.first).coerceAtLeast(1L)
+                }
+                fun speechPosToMs(pos: Double): Long {
+                    val clamped = pos.coerceIn(0.0, totalSpeechMs)
+                    for (idx in speechSegments.indices) {
+                        val s0 = cumSpeech[idx]
+                        val s1 = cumSpeech[idx + 1]
+                        if (clamped <= s1 || idx == speechSegments.lastIndex) {
+                            val local = (clamped - s0).coerceAtLeast(0.0)
+                            return (speechSegments[idx].first + local.roundToInt()).coerceIn(0L, totalMs)
+                        }
+                    }
+                    return totalMs
+                }
+                var accWeight = 0.0
+                words.mapIndexed { idx, word ->
+                    val wStart = speechPosToMs((accWeight / totalWeight) * totalSpeechMs)
+                    accWeight += weights[idx]
+                    val wEnd = max(wStart + 25L, speechPosToMs((accWeight / totalWeight) * totalSpeechMs))
+                    RemotionCaptionCue(text = word, startMs = wStart, endMs = min(totalMs, wEnd))
+                }
             }
-            val endMs = min(totalMs, cursorMs + sliceMs)
-            cues.add(RemotionCaptionCue(text = word, startMs = cursorMs, endMs = max(cursorMs + 80L, endMs)))
-            cursorMs = endMs
+        } else {
+            val seg = speechSegments.first()
+            distributeWordsAcrossWindow(words, seg.first, seg.second)
         }
-        return cues
+        return normalizeMonotonicCues(cues, totalMs)
+    }
+
+    private fun normalizeAlignToken(raw: String): String =
+        raw.lowercase().replace(Regex("[^a-z0-9]"), "")
+
+    private fun alignTokensMatch(a: String, b: String): Boolean {
+        if (a.isEmpty() || b.isEmpty()) return false
+        if (a == b) return true
+        if (a.length >= 4 && b.length >= 4 && (a.startsWith(b.take(4)) || b.startsWith(a.take(4)))) return true
+        if (kotlin.math.abs(a.length - b.length) <= 1 && max(a.length, b.length) >= 4) {
+            var i = 0
+            var j = 0
+            var edits = 0
+            while (i < a.length && j < b.length) {
+                if (a[i] == b[j]) {
+                    i++; j++
+                } else {
+                    edits++
+                    if (edits > 1) return false
+                    when {
+                        a.length > b.length -> i++
+                        b.length > a.length -> j++
+                        else -> { i++; j++ }
+                    }
+                }
+            }
+            return edits + (a.length - i) + (b.length - j) <= 1
+        }
+        return false
+    }
+
+    /**
+     * Aligns the exact verified [scriptText] (preserving spelling, casing, and punctuation) onto
+     * real acoustic word timestamps returned by faster-whisper. Unmatched tokens interpolate smoothly
+     * between neighboring matched anchors so captions stay locked to the actual voiceover waveform.
+     */
+    fun alignScriptToWhisperWords(
+        scriptText: String,
+        whisperWords: List<RemotionCaptionCue>,
+        totalMs: Long,
+    ): List<RemotionCaptionCue> {
+        val scriptTokens = scriptText.trim().split(Regex("""\s+""")).filter { it.isNotBlank() }
+        if (scriptTokens.isEmpty()) return normalizeMonotonicCues(whisperWords, totalMs)
+        val cleanWhisper = normalizeMonotonicCues(whisperWords, totalMs)
+        if (cleanWhisper.isEmpty()) return buildWordCaptionCues(scriptText, totalMs / 1000.0)
+
+        val normS = scriptTokens.map(::normalizeAlignToken)
+        val normW = cleanWhisper.map { normalizeAlignToken(it.text) }
+        val m = scriptTokens.size
+        val n = cleanWhisper.size
+
+        // Guard DP table size for unusually long scripts.
+        val anchorMap = arrayOfNulls<RemotionCaptionCue>(m)
+        if (m * n <= 250_000) {
+            val dp = Array(m + 1) { IntArray(n + 1) }
+            for (i in m - 1 downTo 0) {
+                for (j in n - 1 downTo 0) {
+                    dp[i][j] = if (alignTokensMatch(normS[i], normW[j])) {
+                        dp[i + 1][j + 1] + 1
+                    } else {
+                        max(dp[i + 1][j], dp[i][j + 1])
+                    }
+                }
+            }
+            var i = 0
+            var j = 0
+            while (i < m && j < n) {
+                if (alignTokensMatch(normS[i], normW[j])) {
+                    anchorMap[i] = cleanWhisper[j]
+                    i++; j++
+                } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+                    i++
+                } else {
+                    j++
+                }
+            }
+        } else {
+            // Greedy monotonic fallback for very long transcripts.
+            var j = 0
+            for (i in 0 until m) {
+                val limit = min(n, j + 8)
+                for (k in j until limit) {
+                    if (alignTokensMatch(normS[i], normW[k])) {
+                        anchorMap[i] = cleanWhisper[k]
+                        j = k + 1
+                        break
+                    }
+                }
+            }
+        }
+
+        val matchedCount = anchorMap.count { it != null }
+        if (matchedCount == 0) {
+            return cleanWhisper
+        }
+
+        val safeTotal = max(totalMs, cleanWhisper.last().endMs)
+        val result = ArrayList<RemotionCaptionCue>(m)
+        var idx = 0
+        while (idx < m) {
+            val anchor = anchorMap[idx]
+            if (anchor != null) {
+                result.add(RemotionCaptionCue(text = scriptTokens[idx], startMs = anchor.startMs, endMs = anchor.endMs))
+                idx++
+                continue
+            }
+            val gapStartIdx = idx
+            while (idx < m && anchorMap[idx] == null) idx++
+            val gapEndIdx = idx
+            val prevAnchorEnd = if (gapStartIdx > 0) result.last().endMs else 0L
+            val nextAnchorStart = if (gapEndIdx < m) anchorMap[gapEndIdx]!!.startMs else safeTotal
+            val winStart = prevAnchorEnd.coerceIn(0L, safeTotal)
+            val winEnd = max(winStart + (gapEndIdx - gapStartIdx) * 25L, nextAnchorStart).coerceAtMost(safeTotal)
+            val gapWords = scriptTokens.subList(gapStartIdx, gapEndIdx)
+            result.addAll(distributeWordsAcrossWindow(gapWords, winStart, max(winStart + 25L, winEnd)))
+        }
+        return normalizeMonotonicCues(result, safeTotal)
     }
 
     fun captionsToJsonArray(cues: List<RemotionCaptionCue>, fps: Int = 30): JSONArray =

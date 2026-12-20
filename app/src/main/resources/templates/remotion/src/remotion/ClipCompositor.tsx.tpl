@@ -31,6 +31,7 @@ import {
   getEdlSegmentTimeline,
   getEdlTotalFrames,
   resolveColorGradeFilter,
+  resolveEdlCaptionTimeMs,
   resolveEdlReframeFocus,
   resolveEdlReframeObjectFit,
   resolveEdlVideoEffectsState,
@@ -252,8 +253,14 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
         : [],
     [hasCaptionCues, effectiveCaptions, effectiveGenre, clip?.directorOverride],
   );
+  const captionTimeMs = resolveEdlCaptionTimeMs(
+    timeline,
+    frame,
+    fps,
+    clip?.captionTimebase,
+  );
   const activePage = hasCaptionCues
-    ? getActiveCaptionPage(captionPages, frame, fps)
+    ? getActiveCaptionPage(captionPages, frame, fps, captionTimeMs)
     : null;
 
   const activeSegment = timeline.find(
@@ -759,7 +766,14 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
               }}
             >
               {activePage.tokens.map((tok, tIdx) => {
-                const isActive = currentMs >= tok.fromMs && currentMs <= tok.toMs;
+                const nextTok = activePage.tokens[tIdx + 1];
+                const tokEndMs =
+                  nextTok && nextTok.fromMs > tok.fromMs
+                    ? Math.min(tok.toMs, nextTok.fromMs)
+                    : tok.toMs;
+                const isActive = nextTok
+                  ? captionTimeMs >= tok.fromMs && captionTimeMs < tokEndMs
+                  : captionTimeMs >= tok.fromMs && captionTimeMs <= tokEndMs;
                 const rawText = tok.text.trim();
                 if (!rawText) return null;
                 const displayText =

@@ -271,7 +271,14 @@ const MotionMainVideo: React.FC<MainVideoProps> = (props) => {
               {activeCaptionPage.tokens.map((token, idx) => {
                 const label = token.text.trim();
                 if (!label) return null;
-                const isActive = currentMs >= token.fromMs && currentMs <= token.toMs;
+                const nextToken = activeCaptionPage.tokens[idx + 1];
+                const tokEndMs =
+                  nextToken && nextToken.fromMs > token.fromMs
+                    ? Math.min(token.toMs, nextToken.fromMs)
+                    : token.toMs;
+                const isActive = nextToken
+                  ? currentMs >= token.fromMs && currentMs < tokEndMs
+                  : currentMs >= token.fromMs && currentMs <= tokEndMs;
                 return (
                   <span
                     key={`${token.fromMs}-${idx}`}
