@@ -286,8 +286,8 @@ internal suspend fun DaytonaClient.renderRemotionVideoInSandbox(
             ""
         }
         val encodePerfFlags = when (cleanCodec) {
-            "h264" -> "--image-format=jpeg --jpeg-quality=95 --x264-preset=veryfast --crf=18 --pixel-format=yuv420p"
-            "vp8" -> "--image-format=jpeg --jpeg-quality=95"
+            "h264" -> "--image-format=jpeg --jpeg-quality=85 --x264-preset=veryfast --crf=18 --pixel-format=yuv420p"
+            "vp8" -> "--image-format=jpeg --jpeg-quality=85"
             else -> ""
         }
         val explicitRangeArg = cleanRange ?: ""
@@ -587,6 +587,12 @@ console.log(crypto.createHash('sha256').update(process.argv.slice(1).join('|')).
           exit 1
         fi
         printf '%s' "${'$'}EXPECTED_TAG" > "${'$'}DONE_MARKER.tmp" && mv -f "${'$'}DONE_MARKER.tmp" "${'$'}DONE_MARKER"
+        rm -rf /tmp/remotion-* /tmp/react-motion-render* 2>/dev/null || true
+        _CHUNK_FREE_MB="${'$'}(df -Pm . 2>/dev/null | awk 'NR==2{print ${'$'}4}' || echo 0)"
+        if [ "${'$'}_CHUNK_FREE_MB" -gt 0 ] 2>/dev/null && [ "${'$'}_CHUNK_FREE_MB" -lt 1024 ]; then
+          echo "WARNING: Disk rendah setelah chunk ${'$'}{CHUNK_IDX}/${'$'}{TOTAL_CHUNKS}: ${'$'}{_CHUNK_FREE_MB} MB"
+          rm -rf "${'$'}HOME/.cache/npm" 2>/dev/null || true
+        fi
       fi
       COMPLETED_CHUNKS="${'$'}((COMPLETED_CHUNKS + 1))"
       printf "file '%s/%s'\n" "${'$'}PWD" "${'$'}SEG_FILE" >> "${'$'}CONCAT_FILE"

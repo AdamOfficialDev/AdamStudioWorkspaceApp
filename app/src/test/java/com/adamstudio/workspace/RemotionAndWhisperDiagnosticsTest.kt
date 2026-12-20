@@ -57,7 +57,7 @@ class RemotionAndWhisperDiagnosticsTest {
         assertTrue(config.contains("Config.setOverwriteOutput(true)"))
         assertTrue(config.contains("Config.setChromeMode('chrome-for-testing')"))
         assertTrue(config.contains("Config.setChromiumOpenGlRenderer('swangle')"))
-        assertTrue(config.contains("Config.setOffthreadVideoCacheSizeInBytes(128 * 1024 * 1024)"))
+        assertTrue(config.contains("Config.setOffthreadVideoCacheSizeInBytes(512 * 1024 * 1024)"))
         assertTrue(config.contains("fs.existsSync(bin)"))
         assertTrue(config.contains("Config.setBrowserExecutable(systemChromium)"))
     }

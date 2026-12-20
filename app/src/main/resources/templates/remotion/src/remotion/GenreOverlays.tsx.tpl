@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { Lottie, type LottieAnimationData } from '@remotion/lottie';
 import { evolvePath } from '@remotion/paths';
 import {
@@ -27,13 +27,79 @@ import type {
   EdlStickerEvent,
 } from './edl';
 
+const PREVIEW_BLOB_CACHE_KEY = '__ADAM_PREVIEW_BLOB_CACHE__';
+let previewBlobVersion = 0;
+const previewBlobListeners = new Set<() => void>();
+
+const getPreviewBlobCache = (): Map<string, string> => {
+  const host = globalThis as Record<string, unknown>;
+  const existing = host[PREVIEW_BLOB_CACHE_KEY];
+  if (existing instanceof Map) {
+    return existing as Map<string, string>;
+  }
+  const created = new Map<string, string>();
+  host[PREVIEW_BLOB_CACHE_KEY] = created;
+  return created;
+};
+
+const notifyPreviewBlobListeners = (): void => {
+  previewBlobVersion += 1;
+  previewBlobListeners.forEach((listener) => listener());
+};
+
+const subscribePreviewBlobCache = (listener: () => void): (() => void) => {
+  previewBlobListeners.add(listener);
+  return () => {
+    previewBlobListeners.delete(listener);
+  };
+};
+
+const getPreviewBlobVersionSnapshot = (): number => previewBlobVersion;
+
+export const usePreviewBlobVersion = (): number =>
+  useSyncExternalStore(
+    subscribePreviewBlobCache,
+    getPreviewBlobVersionSnapshot,
+    () => 0,
+  );
+
+export const setPreviewBlobUrl = (key: string, blobUrl: string): void => {
+  const trimmedKey = key.trim();
+  const trimmedBlob = blobUrl.trim();
+  if (!trimmedKey || !trimmedBlob) return;
+  const cache = getPreviewBlobCache();
+  if (cache.get(trimmedKey) === trimmedBlob) return;
+  cache.set(trimmedKey, trimmedBlob);
+  notifyPreviewBlobListeners();
+};
+
+export const clearPreviewBlobUrl = (key: string): void => {
+  const trimmedKey = key.trim();
+  if (!trimmedKey) return;
+  const cache = getPreviewBlobCache();
+  if (cache.delete(trimmedKey)) {
+    notifyPreviewBlobListeners();
+  }
+};
+
+export const clearAllPreviewBlobUrls = (): void => {
+  const cache = getPreviewBlobCache();
+  if (cache.size === 0) return;
+  cache.clear();
+  notifyPreviewBlobListeners();
+};
+
 export const resolveEdlMediaSrc = (rawPath: string): string => {
   const trimmed = rawPath.trim();
-  if (/^(https?:|data:|\/)/i.test(trimmed)) {
-    return trimmed;
+  const cache = getPreviewBlobCache();
+  const directBlob = cache.get(trimmed);
+  if (directBlob) {
+    return directBlob;
   }
-  const withoutPublic = trimmed.replace(/^public\//i, '');
-  return staticFile(withoutPublic);
+  const resolved = /^(https?:|data:|blob:|\/)/i.test(trimmed)
+    ? trimmed
+    : staticFile(trimmed.replace(/^public\//i, ''));
+  return cache.get(resolved) || resolved;
 };
 
 const clamp01 = (v: number, fallback: number): number =>

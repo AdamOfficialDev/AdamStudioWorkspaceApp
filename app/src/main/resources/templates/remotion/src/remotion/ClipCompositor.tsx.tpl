@@ -44,6 +44,7 @@ import {
   LottieOrPresetStickerOverlay,
   RoughAnnotationOverlay,
   resolveEdlMediaSrc,
+  usePreviewBlobVersion,
 } from './GenreOverlays';
 import {
   BeatEffectOverlay,
@@ -233,6 +234,8 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
 }) => {
   const frame = useCurrentFrame();
   const { width, height, fps, durationInFrames } = useVideoConfig();
+  // Trigger reactive swap to browser RAM blob: URLs once cached (always 0 in server CLI renders)
+  usePreviewBlobVersion();
 
   const clip = useMemo(() => getActiveEdlClip(edl, clipId), [edl, clipId]);
   const timeline = useMemo(() => getEdlSegmentTimeline(clip, fps), [clip, fps]);

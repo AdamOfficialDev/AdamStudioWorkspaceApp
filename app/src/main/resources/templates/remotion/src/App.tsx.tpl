@@ -39,6 +39,10 @@ import {
   hasEdlClipProxy,
   sortEdlClipsByHook,
 } from './remotion/edl';
+import {
+  clearPreviewBlobUrl,
+  setPreviewBlobUrl,
+} from './remotion/GenreOverlays';
 import { MainVideo } from './remotion/MainVideo';
 import {
   ASPECT_DIMENSIONS,
@@ -440,6 +444,7 @@ export default function App() {
     summary: null,
   });
   const [audioReady, setAudioReady] = useState(false);
+  const [videoCacheStatus, setVideoCacheStatus] = useState<'idle' | 'caching' | 'ram' | 'stream'>('idle');
   const [renderJob, setRenderJob] = useState<RenderJobState>({ status: 'idle' });
 
   const activeClip = useMemo(
@@ -527,9 +532,14 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
+    const abortController = new AbortController();
+    const MAX_PREVIEW_BLOB_BYTES = 25 * 1024 * 1024;
+    const createdBlobUrls: string[] = [];
+    const registeredKeys: string[] = [];
+
     const toMediaUrl = (raw: string): string => {
       const trimmed = raw.trim();
-      if (/^(https?:|data:|\/)/i.test(trimmed)) return trimmed;
+      if (/^(https?:|data:|blob:|\/)/i.test(trimmed)) return trimmed;
       return staticFile(trimmed.replace(/^public\//i, ''));
     };
 
@@ -545,7 +555,7 @@ export default function App() {
       .filter(Boolean);
     const uniqueAudioUrls = Array.from(new Set(audioPaths)).map(toMediaUrl);
 
-    const videoPaths = (activeClip?.segments ?? [])
+    const rawVideoEntries = (activeClip?.segments ?? [])
       .map((seg) =>
         activeClipHasProxy && useProxy && seg?.proxyPath?.trim()
           ? seg.proxyPath
@@ -553,7 +563,8 @@ export default function App() {
       )
       .map((p) => (p || '').trim())
       .filter(Boolean);
-    const uniqueVideoUrls = Array.from(new Set(videoPaths)).map(toMediaUrl);
+    const uniqueVideoRawPaths = Array.from(new Set(rawVideoEntries));
+    const uniqueVideoUrls = uniqueVideoRawPaths.map(toMediaUrl);
 
     const cleanups = [
       ...uniqueAudioUrls.map((url) => preloadAudio(url)),
@@ -563,15 +574,97 @@ export default function App() {
     setAudioReady(false);
     Promise.all(
       [...uniqueAudioUrls, ...uniqueVideoUrls].map((url) =>
-        fetch(url, { headers: { Range: 'bytes=0-1' } }).catch(() => null),
+        fetch(url, { headers: { Range: 'bytes=0-1' }, signal: abortController.signal })
+          .then((res) => ({ url, res }))
+          .catch(() => null),
       ),
-    ).then(() => {
-      if (active) setAudioReady(true);
+    ).then(async (probeResults) => {
+      if (!active) return;
+      setAudioReady(true);
+      if (uniqueVideoRawPaths.length === 0) {
+        setVideoCacheStatus('idle');
+        return;
+      }
+
+      const probeMap = new Map<string, number | null>();
+      for (const item of probeResults) {
+        if (!item?.res) continue;
+        const contentRange = item.res.headers.get('content-range') || '';
+        const crMatch = /\/(\d+)\s*$/.exec(contentRange);
+        const totalBytes = crMatch
+          ? Number(crMatch[1])
+          : Number(item.res.headers.get('content-length') || '0');
+        probeMap.set(item.url, Number.isFinite(totalBytes) && totalBytes > 0 ? totalBytes : null);
+      }
+
+      setVideoCacheStatus('caching');
+      let cachedCount = 0;
+      let skippedLarge = false;
+
+      await Promise.all(
+        uniqueVideoRawPaths.map(async (rawPath) => {
+          const resolvedUrl = toMediaUrl(rawPath);
+          if (/^(data:|blob:)/i.test(resolvedUrl)) {
+            cachedCount += 1;
+            return;
+          }
+          const probedSize = probeMap.get(resolvedUrl);
+          if (probedSize !== undefined && probedSize !== null && probedSize > MAX_PREVIEW_BLOB_BYTES) {
+            skippedLarge = true;
+            return;
+          }
+          try {
+            const resp = await fetch(resolvedUrl, { signal: abortController.signal });
+            if (!resp.ok) {
+              skippedLarge = true;
+              return;
+            }
+            const lenHeader = Number(resp.headers.get('content-length') || '0');
+            if (Number.isFinite(lenHeader) && lenHeader > MAX_PREVIEW_BLOB_BYTES) {
+              skippedLarge = true;
+              return;
+            }
+            const blob = await resp.blob();
+            if (!active || blob.size === 0 || blob.size > MAX_PREVIEW_BLOB_BYTES) {
+              if (blob.size > MAX_PREVIEW_BLOB_BYTES) skippedLarge = true;
+              return;
+            }
+            const blobUrl = URL.createObjectURL(blob);
+            createdBlobUrls.push(blobUrl);
+            registeredKeys.push(rawPath, resolvedUrl);
+            setPreviewBlobUrl(rawPath, blobUrl);
+            setPreviewBlobUrl(resolvedUrl, blobUrl);
+            cachedCount += 1;
+          } catch {
+            if (!abortController.signal.aborted) {
+              skippedLarge = true;
+            }
+          }
+        }),
+      );
+
+      if (!active) return;
+      if (cachedCount === uniqueVideoRawPaths.length) {
+        setVideoCacheStatus('ram');
+      } else if (skippedLarge || cachedCount === 0) {
+        setVideoCacheStatus('stream');
+      } else {
+        setVideoCacheStatus('ram');
+      }
     });
 
     return () => {
       active = false;
+      abortController.abort();
       cleanups.forEach((fn) => fn());
+      registeredKeys.forEach((key) => clearPreviewBlobUrl(key));
+      createdBlobUrls.forEach((url) => {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          // Ignore revoke error
+        }
+      });
     };
   }, [editableProps.bgmPath, editableProps.voiceoverPath, activeClip, activeClipHasProxy, useProxy]);
 
@@ -1002,6 +1095,26 @@ export default function App() {
                 <CheckCircle2 className={`w-3 h-3 ${audioReady ? 'text-emerald-400' : 'text-amber-400'}`} />
                 <span>{audioReady ? 'Audio Siap' : 'Memuat Audio…'}</span>
               </span>
+              {videoCacheStatus !== 'idle' && (
+                <span className="hidden lg:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[var(--surface-elevated)] border border-[var(--border)] text-[10px] font-medium text-[var(--ink-muted)] shrink-0">
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${
+                      videoCacheStatus === 'ram'
+                        ? 'bg-emerald-400'
+                        : videoCacheStatus === 'caching'
+                          ? 'bg-amber-400'
+                          : 'bg-sky-400'
+                    }`}
+                  />
+                  <span>
+                    {videoCacheStatus === 'ram'
+                      ? 'Cache RAM'
+                      : videoCacheStatus === 'caching'
+                        ? 'Buffering RAM…'
+                        : 'Streaming'}
+                  </span>
+                </span>
+              )}
             </div>
             <div className="text-[11px] text-[var(--ink-muted)] font-mono tabular-nums truncate">
               {dims.width}×{dims.height} • {effectiveFps}fps • {(effectiveDurationFrames / effectiveFps).toFixed(1)}s

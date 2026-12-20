@@ -5,7 +5,7 @@ import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
 import os from 'os';
-import { spawn, type ChildProcess } from 'child_process';
+import { spawn, spawnSync, type ChildProcess } from 'child_process';
 import type { IncomingMessage, ServerResponse } from 'http';
 
 interface RenderJobState {
@@ -100,6 +100,67 @@ const computeSafeConcurrency = (rootDir: string): number | null => {
   }
 };
 
+const CHUNK_SIZE = 300;
+const SUB_CHUNK_SIZE = 150;
+
+const cleanTempRemotionDirs = (): void => {
+  try {
+    const tmpDir = os.tmpdir();
+    for (const entry of fs.readdirSync(tmpDir)) {
+      if (entry.startsWith('remotion-') || entry.startsWith('react-motion-render')) {
+        fs.rmSync(path.join(tmpDir, entry), { recursive: true, force: true });
+      }
+    }
+  } catch {
+    // Best-effort temp cleanup
+  }
+};
+
+const getDiskFreeMb = (targetDir: string): number => {
+  try {
+    const res = spawnSync('df', ['-Pm', targetDir], { encoding: 'utf8' });
+    if (res.status !== 0 || !res.stdout) return 0;
+    const lines = res.stdout.trim().split('\n');
+    if (lines.length < 2) return 0;
+    const parts = lines[1].trim().split(/\s+/);
+    const val = Number(parts[3] || '0');
+    return Number.isFinite(val) ? val : 0;
+  } catch {
+    return 0;
+  }
+};
+
+const hasFfmpegBin = (): boolean => {
+  try {
+    const res = spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' });
+    return res.status === 0;
+  } catch {
+    return false;
+  }
+};
+
+const isNonEmptyFile = (filePath: string): boolean => {
+  try {
+    return fs.existsSync(filePath) && fs.statSync(filePath).size > 0;
+  } catch {
+    return false;
+  }
+};
+
+const readTextTrimmed = (filePath: string): string => {
+  try {
+    return fs.existsSync(filePath) ? fs.readFileSync(filePath, 'utf8').trim() : '';
+  } catch {
+    return '';
+  }
+};
+
+const writeAtomicText = (filePath: string, content: string): void => {
+  const tmp = `${filePath}.tmp`;
+  fs.writeFileSync(tmp, content, 'utf8');
+  fs.renameSync(tmp, filePath);
+};
+
 function remotionRenderBridgePlugin(): Plugin {
   const rootDir = __dirname;
   let activeChild: ChildProcess | null = null;
@@ -148,6 +209,152 @@ function remotionRenderBridgePlugin(): Plugin {
       req.on('error', reject);
     });
 
+  const resetCancelledJob = () => {
+    job = {
+      status: 'idle',
+      progress: 0,
+      stage: 'Render dibatalkan',
+      error: null,
+      clipId: null,
+      latest: job.latest,
+      output: job.output,
+      rendersByClip: job.rendersByClip,
+      updatedAt: Date.now(),
+    };
+  };
+
+  const failJob = (stage: string, error: string, clipId: string | null) => {
+    job = {
+      status: 'error',
+      progress: 0,
+      stage,
+      error,
+      clipId,
+      latest: job.latest,
+      output: job.output,
+      rendersByClip: job.rendersByClip,
+      updatedAt: Date.now(),
+    };
+  };
+
+  const runCli = (
+    cmd: string,
+    args: string[],
+    onLog?: (txt: string) => void,
+  ): Promise<{ code: number; stdout: string; tailErr: string }> =>
+    new Promise((resolve) => {
+      if (cancelRequested) {
+        resolve({ code: -1, stdout: '', tailErr: 'cancelled' });
+        return;
+      }
+      const child = spawn(cmd, args, {
+        cwd: rootDir,
+        env: { ...process.env, CI: 'true' },
+        detached: process.platform !== 'win32',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      activeChild = child;
+      let stdout = '';
+      let tailErr = '';
+      child.stdout?.on('data', (buf: Buffer) => {
+        const txt = buf.toString('utf8');
+        stdout = (stdout + txt).slice(-8000);
+        onLog?.(txt);
+      });
+      child.stderr?.on('data', (buf: Buffer) => {
+        const txt = buf.toString('utf8');
+        tailErr = (tailErr + txt).slice(-2000);
+        onLog?.(txt);
+      });
+      child.on('error', (err) => {
+        if (activeChild === child) activeChild = null;
+        resolve({ code: -1, stdout, tailErr: err.message || 'Spawn error' });
+      });
+      child.on('close', (code) => {
+        if (activeChild === child) activeChild = null;
+        resolve({ code: code ?? 1, stdout, tailErr });
+      });
+    });
+
+  const finalizeRenderedOutput = (
+    outFile: string,
+    pubFile: string,
+    outName: string,
+    compId: string,
+    clipId: string | null,
+    codec: string,
+    mime: string,
+    inputProps: Record<string, unknown>,
+    pubRendersDir: string,
+    distDir: string,
+    distRendersDir: string,
+  ) => {
+    try {
+      if (fs.existsSync(pubFile)) fs.unlinkSync(pubFile);
+      fs.renameSync(outFile, pubFile);
+    } catch {
+      fs.copyFileSync(outFile, pubFile);
+      try {
+        fs.unlinkSync(outFile);
+      } catch {
+        // Ignore temp unlink failure
+      }
+    }
+    const st = fs.statSync(pubFile);
+    const kb = st.size / 1024;
+    const sizeLabel =
+      kb >= 1024 ? `${(kb / 1024).toFixed(2)} MB` : `${Math.max(1, Math.round(kb))} KB`;
+    const latest: Record<string, unknown> = {
+      fileName: outName,
+      publicUrl: `/renders/${outName}?v=${Date.now()}`,
+      sizeBytes: st.size,
+      sizeLabel,
+      compositionId: compId,
+      clipId,
+      codec,
+      renderType: 'video',
+      mimeType: mime,
+      renderedAt: Date.now(),
+      renderedProps: inputProps,
+    };
+    const mergedByClip: Record<string, Record<string, unknown>> = {
+      ...readExistingRendersByClip(pubRendersDir),
+      ...job.rendersByClip,
+    };
+    if (clipId) {
+      mergedByClip[clipId] = { ...latest };
+    }
+    const trimmedByClip = Object.fromEntries(Object.entries(mergedByClip).slice(-50));
+    const latestJson = JSON.stringify({ ...latest, rendersByClip: trimmedByClip }, null, 2);
+    fs.writeFileSync(path.join(pubRendersDir, 'latest.json'), latestJson, 'utf8');
+    if (fs.existsSync(distDir)) {
+      fs.mkdirSync(distRendersDir, { recursive: true });
+      const distOut = path.join(distRendersDir, outName);
+      try {
+        if (fs.existsSync(distOut)) fs.unlinkSync(distOut);
+      } catch {
+        // Ignore unlink failure
+      }
+      try {
+        fs.linkSync(pubFile, distOut);
+      } catch {
+        fs.copyFileSync(pubFile, distOut);
+      }
+      fs.writeFileSync(path.join(distRendersDir, 'latest.json'), latestJson, 'utf8');
+    }
+    job = {
+      status: 'done',
+      progress: 100,
+      stage: 'Selesai',
+      error: null,
+      clipId,
+      latest,
+      output: latest,
+      rendersByClip: trimmedByClip,
+      updatedAt: Date.now(),
+    };
+  };
+
   const startRender = (payload: Record<string, unknown>) => {
     if (job.status === 'rendering') {
       return { started: false, alreadyRunning: true, job };
@@ -173,8 +380,9 @@ function remotionRenderBridgePlugin(): Plugin {
     fs.mkdirSync(outDir, { recursive: true });
     fs.mkdirSync(pubRendersDir, { recursive: true });
 
+    const propsJsonStr = JSON.stringify(inputProps);
     const propsPath = `/tmp/adam_web_preview_props_${process.pid}_${Date.now()}.json`;
-    fs.writeFileSync(propsPath, JSON.stringify(inputProps), 'utf8');
+    fs.writeFileSync(propsPath, propsJsonStr, 'utf8');
     const cleanupProps = () => {
       try {
         if (fs.existsSync(propsPath)) fs.unlinkSync(propsPath);
@@ -183,47 +391,13 @@ function remotionRenderBridgePlugin(): Plugin {
       }
     };
 
-    const bundleDir = path.join(rootDir, '.remotion', 'bundle');
-    const hashFile = path.join(bundleDir, '.adam-hash');
-    const srcHash = computeRemotionSourceHash(rootDir);
-    const cachedHash = fs.existsSync(hashFile) ? fs.readFileSync(hashFile, 'utf8').trim() : '';
-    const bundleIsFresh =
-      Boolean(srcHash) &&
-      fs.existsSync(path.join(bundleDir, 'index.html')) &&
-      cachedHash === srcHash;
-    const entrySrc = bundleIsFresh ? bundleDir : 'src/remotion/index.ts';
     const outFile = path.join(outDir, outName);
     const pubFile = path.join(pubRendersDir, outName);
-
-    const safeConc = computeSafeConcurrency(rootDir);
-    const cliArgs = [
-      'remotion',
-      'render',
-      entrySrc,
-      compId,
-      outFile,
-      `--codec=${codec}`,
-      `--props=${propsPath}`,
-      '--gl=swangle',
-      '--enable-multi-process-on-linux',
-      '--image-format=jpeg',
-      '--jpeg-quality=95',
-      '--overwrite',
-    ];
-    if (safeConc !== null) {
-      cliArgs.push(`--concurrency=${safeConc}`);
-    }
-    if (codec === 'h264') {
-      cliArgs.push('--x264-preset=veryfast', '--crf=18', '--pixel-format=yuv420p');
-    }
-    if (Boolean(inputProps.muted)) {
-      cliArgs.push('--muted');
-    }
 
     cancelRequested = false;
     job = {
       status: 'rendering',
-      progress: 5,
+      progress: 4,
       stage: clipId ? `Menyiapkan render klip ${clipId}…` : 'Menyiapkan render sesuai setting Preview…',
       error: null,
       clipId,
@@ -233,171 +407,459 @@ function remotionRenderBridgePlugin(): Plugin {
       updatedAt: Date.now(),
     };
 
-    const child = spawn('npx', cliArgs, {
-      cwd: rootDir,
-      env: { ...process.env, CI: 'true' },
-      detached: process.platform !== 'win32',
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    activeChild = child;
+    const runPipeline = async () => {
+      try {
+        cleanTempRemotionDirs();
+        const freeMbStart = getDiskFreeMb(rootDir);
+        if (freeMbStart > 0 && freeMbStart < 1536) {
+          cleanTempRemotionDirs();
+          try {
+            fs.rmSync(path.join(os.homedir(), '.cache', 'npm'), { recursive: true, force: true });
+          } catch {
+            // Ignore npm cache cleanup failure
+          }
+        }
 
-    const handleLog = (buf: Buffer) => {
-      const txt = buf.toString('utf8');
-      const rMatch = /Rendered\s+(\d+)\s*\/\s*(\d+)/i.exec(txt);
-      const eMatch = /Encoded\s+(\d+)\s*\/\s*(\d+)/i.exec(txt);
-      if (rMatch) {
-        const done = Number(rMatch[1]) || 0;
-        const tot = Math.max(1, Number(rMatch[2]) || 1);
-        job.progress = Math.min(82, 10 + Math.round((done / tot) * 72));
-        job.stage = `Merender frame ${done}/${tot}…`;
-        job.updatedAt = Date.now();
-      } else if (eMatch) {
-        const done = Number(eMatch[1]) || 0;
-        const tot = Math.max(1, Number(eMatch[2]) || 1);
-        job.progress = Math.min(96, 82 + Math.round((done / tot) * 14));
-        job.stage = `Encoding audio & video ${done}/${tot}…`;
-        job.updatedAt = Date.now();
-      } else if (/Bundling/i.test(txt)) {
-        job.stage = 'Bundling komposisi Remotion…';
-        job.updatedAt = Date.now();
+        const bundleDir = path.join(rootDir, '.remotion', 'bundle');
+        const hashFile = path.join(bundleDir, '.adam-hash');
+        const srcHash = computeRemotionSourceHash(rootDir);
+        const cachedHash = readTextTrimmed(hashFile);
+        const bundleIsFresh =
+          Boolean(srcHash) &&
+          fs.existsSync(path.join(bundleDir, 'index.html')) &&
+          cachedHash === srcHash;
+
+        let entrySrc = 'src/remotion/index.ts';
+        if (bundleIsFresh) {
+          entrySrc = bundleDir;
+        } else {
+          job.stage = 'Bundling komposisi Remotion…';
+          job.progress = 7;
+          job.updatedAt = Date.now();
+          const bRes = await runCli('npx', [
+            'remotion',
+            'bundle',
+            'src/remotion/index.ts',
+            '--out-dir=.remotion/bundle',
+          ]);
+          if (cancelRequested) {
+            resetCancelledJob();
+            return;
+          }
+          if (bRes.code === 0 && fs.existsSync(path.join(bundleDir, 'index.html'))) {
+            entrySrc = bundleDir;
+            if (srcHash) {
+              try {
+                fs.writeFileSync(hashFile, srcHash, 'utf8');
+              } catch {
+                // Ignore cache hash write failure
+              }
+            }
+          }
+        }
+
+        const safeConc = computeSafeConcurrency(rootDir);
+        const concArgs = safeConc !== null ? [`--concurrency=${safeConc}`] : [];
+        const retryConcArgs = ['--concurrency=1'];
+        const commonEncodeArgs = [
+          '--gl=swangle',
+          '--enable-multi-process-on-linux',
+          '--image-format=jpeg',
+          '--jpeg-quality=85',
+          '--overwrite',
+        ];
+        if (codec === 'h264') {
+          commonEncodeArgs.push('--x264-preset=veryfast', '--crf=18', '--pixel-format=yuv420p');
+        }
+        const isMuted = Boolean(inputProps.muted);
+
+        let totalFrames = 0;
+        const hasFfmpeg = hasFfmpegBin();
+        if (codec === 'h264' && hasFfmpeg) {
+          job.stage = 'Membaca durasi komposisi…';
+          job.progress = 9;
+          job.updatedAt = Date.now();
+          const compRes = await runCli('npx', [
+            'remotion',
+            'compositions',
+            entrySrc,
+            `--props=${propsPath}`,
+            '--quiet',
+          ]);
+          if (cancelRequested) {
+            resetCancelledJob();
+            return;
+          }
+          const lineRx = new RegExp(`^\\s*${compId}\\b.*?(\\d+)\\s*frames`, 'im');
+          const match = lineRx.exec(`${compRes.stdout}\n${compRes.tailErr}`);
+          if (match) {
+            totalFrames = Number(match[1]) || 0;
+          }
+        }
+
+        const makeProgressHandler = (basePct: number, spanPct: number, labelPrefix: string) => (txt: string) => {
+          const rMatch = /Rendered\s+(\d+)\s*\/\s*(\d+)/i.exec(txt);
+          const eMatch = /Encoded\s+(\d+)\s*\/\s*(\d+)/i.exec(txt);
+          if (rMatch) {
+            const done = Number(rMatch[1]) || 0;
+            const tot = Math.max(1, Number(rMatch[2]) || 1);
+            job.progress = Math.min(95, Math.round(basePct + (done / tot) * spanPct));
+            job.stage = `${labelPrefix} • frame ${done}/${tot}`;
+            job.updatedAt = Date.now();
+          } else if (eMatch) {
+            const done = Number(eMatch[1]) || 0;
+            const tot = Math.max(1, Number(eMatch[2]) || 1);
+            job.stage = `${labelPrefix} • encode ${done}/${tot}`;
+            job.updatedAt = Date.now();
+          }
+        };
+
+        if (codec === 'h264' && hasFfmpeg && totalFrames > CHUNK_SIZE) {
+          const totalChunks = Math.ceil(totalFrames / CHUNK_SIZE);
+          const propsHash = crypto.createHash('sha256').update(propsJsonStr).digest('hex');
+          const ckptKey = crypto
+            .createHash('sha256')
+            .update([srcHash || 'nosrc', compId, outName, totalFrames, codec, isMuted, CHUNK_SIZE, propsHash].join('|'))
+            .digest('hex')
+            .slice(0, 16);
+          const ckptRoot = path.join(outDir, '.adam_ckpt');
+          const ckptDir = path.join(ckptRoot, ckptKey);
+          fs.mkdirSync(ckptRoot, { recursive: true });
+          for (const entry of fs.readdirSync(ckptRoot)) {
+            const full = path.join(ckptRoot, entry);
+            if (entry !== ckptKey && fs.existsSync(full)) {
+              try {
+                fs.rmSync(full, { recursive: true, force: true });
+              } catch {
+                // Ignore stale ckpt removal failure
+              }
+            }
+          }
+          fs.mkdirSync(ckptDir, { recursive: true });
+
+          const concatLines: string[] = [];
+          const chunkSpanPct = 76 / Math.max(1, totalChunks);
+
+          for (let idx = 0; idx < totalChunks; idx += 1) {
+            if (cancelRequested) {
+              resetCancelledJob();
+              return;
+            }
+            const chunkNum = idx + 1;
+            const curS = idx * CHUNK_SIZE;
+            const curE = Math.min(totalFrames - 1, curS + CHUNK_SIZE - 1);
+            const expectedTag = `${curS}-${curE}`;
+            const segFile = path.join(ckptDir, `seg_${chunkNum}.mp4`);
+            const doneMarker = path.join(ckptDir, `seg_${chunkNum}.done`);
+            const chunkBasePct = 10 + idx * chunkSpanPct;
+            const chunkLabel = `Chunk ${chunkNum}/${totalChunks} (${expectedTag})`;
+
+            if (isNonEmptyFile(segFile) && readTextTrimmed(doneMarker) === expectedTag) {
+              job.progress = Math.round(chunkBasePct + chunkSpanPct);
+              job.stage = `${chunkLabel} • resume checkpoint`;
+              job.updatedAt = Date.now();
+            } else {
+              if (fs.existsSync(doneMarker)) fs.unlinkSync(doneMarker);
+              job.progress = Math.round(chunkBasePct);
+              job.stage = `${chunkLabel}…`;
+              job.updatedAt = Date.now();
+
+              const buildSegArgs = (targetFile: string, rangeTag: string, extraConc: string[]) => [
+                'remotion',
+                'render',
+                entrySrc,
+                compId,
+                targetFile,
+                '--codec=h264',
+                `--frames=${rangeTag}`,
+                '--muted',
+                `--props=${propsPath}`,
+                ...extraConc,
+                ...commonEncodeArgs,
+              ];
+
+              const onLog = makeProgressHandler(chunkBasePct, chunkSpanPct * 0.96, chunkLabel);
+              let segRes = await runCli('npx', buildSegArgs(segFile, expectedTag, concArgs), onLog);
+              if (cancelRequested) {
+                resetCancelledJob();
+                return;
+              }
+              let segOk = segRes.code === 0 && isNonEmptyFile(segFile);
+
+              if (!segOk) {
+                job.stage = `${chunkLabel} • retry concurrency=1…`;
+                job.updatedAt = Date.now();
+                cleanTempRemotionDirs();
+                segRes = await runCli('npx', buildSegArgs(segFile, expectedTag, retryConcArgs), onLog);
+                if (cancelRequested) {
+                  resetCancelledJob();
+                  return;
+                }
+                segOk = segRes.code === 0 && isNonEmptyFile(segFile);
+              }
+
+              const chunkLen = curE - curS + 1;
+              if (!segOk && chunkLen > SUB_CHUNK_SIZE) {
+                const subLines: string[] = [];
+                const subFilesToClean: string[] = [];
+                let subAllOk = true;
+                let subIdx = 0;
+                for (let subS = curS; subS <= curE; subS += SUB_CHUNK_SIZE) {
+                  if (cancelRequested) {
+                    resetCancelledJob();
+                    return;
+                  }
+                  subIdx += 1;
+                  const subE = Math.min(curE, subS + SUB_CHUNK_SIZE - 1);
+                  const subTag = `${subS}-${subE}`;
+                  const subFile = path.join(ckptDir, `sub_${chunkNum}_${subIdx}.mp4`);
+                  const subDone = path.join(ckptDir, `sub_${chunkNum}_${subIdx}.done`);
+                  subFilesToClean.push(subFile, subDone);
+                  if (!(isNonEmptyFile(subFile) && readTextTrimmed(subDone) === subTag)) {
+                    if (fs.existsSync(subDone)) fs.unlinkSync(subDone);
+                    const subLabel = `Sub-chunk ${chunkNum}.${subIdx} (${subTag})`;
+                    job.stage = `${subLabel}…`;
+                    job.updatedAt = Date.now();
+                    const subRes = await runCli(
+                      'npx',
+                      buildSegArgs(subFile, subTag, retryConcArgs),
+                      makeProgressHandler(chunkBasePct, chunkSpanPct * 0.96, subLabel),
+                    );
+                    if (cancelRequested) {
+                      resetCancelledJob();
+                      return;
+                    }
+                    if (subRes.code !== 0 || !isNonEmptyFile(subFile)) {
+                      subAllOk = false;
+                      segRes = subRes;
+                      break;
+                    }
+                    writeAtomicText(subDone, subTag);
+                    cleanTempRemotionDirs();
+                  }
+                  subLines.push(`file '${subFile.replace(/'/g, "'\\''")}'`);
+                }
+                if (subAllOk) {
+                  const subListPath = path.join(ckptDir, `sub_${chunkNum}.txt`);
+                  fs.writeFileSync(subListPath, `${subLines.join('\n')}\n`, 'utf8');
+                  const subConcat = await runCli('ffmpeg', [
+                    '-y',
+                    '-f',
+                    'concat',
+                    '-safe',
+                    '0',
+                    '-i',
+                    subListPath,
+                    '-c:v',
+                    'copy',
+                    segFile,
+                  ]);
+                  if (subConcat.code === 0 && isNonEmptyFile(segFile)) {
+                    segOk = true;
+                    [...subFilesToClean, subListPath].forEach((p) => {
+                      try {
+                        if (fs.existsSync(p)) fs.unlinkSync(p);
+                      } catch {
+                        // Ignore cleanup error
+                      }
+                    });
+                  } else {
+                    segRes = subConcat;
+                  }
+                }
+              }
+
+              if (!segOk) {
+                failJob(
+                  `Chunk ${chunkNum}/${totalChunks} gagal (checkpoint tersimpan untuk resume)`,
+                  segRes.tailErr.trim() || `npx remotion keluar dengan kode ${segRes.code}`,
+                  clipId,
+                );
+                return;
+              }
+              writeAtomicText(doneMarker, expectedTag);
+              cleanTempRemotionDirs();
+              const freeMbLoop = getDiskFreeMb(rootDir);
+              if (freeMbLoop > 0 && freeMbLoop < 1024) {
+                job.stage = `${chunkLabel} selesai (disk tersisa ${freeMbLoop} MB)`;
+                job.updatedAt = Date.now();
+              }
+            }
+            concatLines.push(`file '${segFile.replace(/'/g, "'\\''")}'`);
+          }
+
+          const concatPath = path.join(ckptDir, 'concat.txt');
+          fs.writeFileSync(concatPath, `${concatLines.join('\n')}\n`, 'utf8');
+
+          let audioReady = false;
+          const audioFile = path.join(ckptDir, 'audio.m4a');
+          const audioDone = path.join(ckptDir, 'audio.done');
+          if (!isMuted) {
+            if (isNonEmptyFile(audioFile) && readTextTrimmed(audioDone) === 'ok') {
+              audioReady = true;
+            } else {
+              job.progress = 89;
+              job.stage = 'Merender trek audio…';
+              job.updatedAt = Date.now();
+              const audioRes = await runCli('npx', [
+                'remotion',
+                'render',
+                entrySrc,
+                compId,
+                audioFile,
+                '--codec=aac',
+                '--image-format=none',
+                `--frames=0-${totalFrames - 1}`,
+                `--props=${propsPath}`,
+                '--overwrite',
+              ]);
+              if (cancelRequested) {
+                resetCancelledJob();
+                return;
+              }
+              if (audioRes.code === 0 && isNonEmptyFile(audioFile)) {
+                writeAtomicText(audioDone, 'ok');
+                audioReady = true;
+              }
+            }
+          }
+
+          job.progress = 94;
+          job.stage = 'Menggabungkan chunk video & audio…';
+          job.updatedAt = Date.now();
+          const muxArgs = audioReady
+            ? [
+                '-y',
+                '-f',
+                'concat',
+                '-safe',
+                '0',
+                '-i',
+                concatPath,
+                '-i',
+                audioFile,
+                '-c:v',
+                'copy',
+                '-c:a',
+                'copy',
+                '-shortest',
+                '-movflags',
+                '+faststart',
+                outFile,
+              ]
+            : [
+                '-y',
+                '-f',
+                'concat',
+                '-safe',
+                '0',
+                '-i',
+                concatPath,
+                '-c:v',
+                'copy',
+                '-movflags',
+                '+faststart',
+                outFile,
+              ];
+          const muxRes = await runCli('ffmpeg', muxArgs);
+          if (cancelRequested) {
+            resetCancelledJob();
+            return;
+          }
+          if (muxRes.code !== 0 || !isNonEmptyFile(outFile)) {
+            failJob('Gagal menggabungkan chunk video', muxRes.tailErr.trim() || `ffmpeg keluar kode ${muxRes.code}`, clipId);
+            return;
+          }
+
+          finalizeRenderedOutput(
+            outFile,
+            pubFile,
+            outName,
+            compId,
+            clipId,
+            codec,
+            mime,
+            inputProps,
+            pubRendersDir,
+            distDir,
+            distRendersDir,
+          );
+          try {
+            fs.rmSync(ckptDir, { recursive: true, force: true });
+          } catch {
+            // Ignore cleanup failure after successful output
+          }
+          cleanTempRemotionDirs();
+          return;
+        }
+
+        // Single-pass fallback for short clips (<= 300 frames), vp8, or missing ffmpeg
+        const buildSingleArgs = (extraConc: string[]) => {
+          const args = [
+            'remotion',
+            'render',
+            entrySrc,
+            compId,
+            outFile,
+            `--codec=${codec}`,
+            `--props=${propsPath}`,
+            ...extraConc,
+            ...commonEncodeArgs,
+          ];
+          if (isMuted) args.push('--muted');
+          return args;
+        };
+
+        const singleLog = makeProgressHandler(10, 82, 'Merender');
+        let res = await runCli('npx', buildSingleArgs(concArgs), singleLog);
+        if (cancelRequested) {
+          resetCancelledJob();
+          return;
+        }
+        if (res.code !== 0 || !isNonEmptyFile(outFile)) {
+          job.stage = 'Retry render dengan concurrency=1…';
+          job.updatedAt = Date.now();
+          cleanTempRemotionDirs();
+          res = await runCli('npx', buildSingleArgs(retryConcArgs), singleLog);
+          if (cancelRequested) {
+            resetCancelledJob();
+            return;
+          }
+        }
+        if (res.code !== 0 || !isNonEmptyFile(outFile)) {
+          failJob('Render gagal', res.tailErr.trim() || `npx remotion keluar dengan kode ${res.code}`, clipId);
+          return;
+        }
+        finalizeRenderedOutput(
+          outFile,
+          pubFile,
+          outName,
+          compId,
+          clipId,
+          codec,
+          mime,
+          inputProps,
+          pubRendersDir,
+          distDir,
+          distRendersDir,
+        );
+        cleanTempRemotionDirs();
+      } catch (err) {
+        if (cancelRequested) {
+          resetCancelledJob();
+          return;
+        }
+        failJob(
+          'Render gagal',
+          err instanceof Error ? err.message : 'Unexpected render error',
+          clipId,
+        );
+      } finally {
+        cleanupProps();
       }
     };
 
-    let tailErr = '';
-    child.stdout?.on('data', handleLog);
-    child.stderr?.on('data', (buf: Buffer) => {
-      tailErr = (tailErr + buf.toString('utf8')).slice(-1500);
-      handleLog(buf);
-    });
-
-    child.on('error', (err) => {
-      cleanupProps();
-      if (activeChild === child) activeChild = null;
-      if (cancelRequested) {
-        job = {
-          status: 'idle',
-          progress: 0,
-          stage: 'Render dibatalkan',
-          error: null,
-          clipId: null,
-          latest: job.latest,
-          output: job.output,
-          rendersByClip: job.rendersByClip,
-          updatedAt: Date.now(),
-        };
-        return;
-      }
-      job = {
-        status: 'error',
-        progress: 0,
-        stage: 'Render gagal dijalankan',
-        error: err.message || 'Spawn error',
-        clipId,
-        latest: job.latest,
-        output: job.output,
-        rendersByClip: job.rendersByClip,
-        updatedAt: Date.now(),
-      };
-    });
-
-    child.on('close', (code) => {
-      cleanupProps();
-      if (activeChild === child) activeChild = null;
-      if (cancelRequested) {
-        job = {
-          status: 'idle',
-          progress: 0,
-          stage: 'Render dibatalkan',
-          error: null,
-          clipId: null,
-          latest: job.latest,
-          output: job.output,
-          rendersByClip: job.rendersByClip,
-          updatedAt: Date.now(),
-        };
-        return;
-      }
-      if (code !== 0 || !fs.existsSync(outFile)) {
-        job = {
-          status: 'error',
-          progress: 0,
-          stage: 'Render gagal',
-          error: tailErr.trim() || `npx remotion keluar dengan kode ${code}`,
-          clipId,
-          latest: job.latest,
-          output: job.output,
-          rendersByClip: job.rendersByClip,
-          updatedAt: Date.now(),
-        };
-        return;
-      }
-      try {
-        try {
-          if (fs.existsSync(pubFile)) fs.unlinkSync(pubFile);
-          fs.renameSync(outFile, pubFile);
-        } catch {
-          fs.copyFileSync(outFile, pubFile);
-          try { fs.unlinkSync(outFile); } catch { /* ignore */ }
-        }
-        const st = fs.statSync(pubFile);
-        const kb = st.size / 1024;
-        const sizeLabel = kb >= 1024 ? `${(kb / 1024).toFixed(2)} MB` : `${Math.max(1, Math.round(kb))} KB`;
-        const latest: Record<string, unknown> = {
-          fileName: outName,
-          publicUrl: `/renders/${outName}?v=${Date.now()}`,
-          sizeBytes: st.size,
-          sizeLabel,
-          compositionId: compId,
-          clipId,
-          codec,
-          renderType: 'video',
-          mimeType: mime,
-          renderedAt: Date.now(),
-          renderedProps: inputProps,
-        };
-        const mergedByClip: Record<string, Record<string, unknown>> = {
-          ...readExistingRendersByClip(pubRendersDir),
-          ...job.rendersByClip,
-        };
-        if (clipId) {
-          mergedByClip[clipId] = { ...latest };
-        }
-        const trimmedByClip = Object.fromEntries(Object.entries(mergedByClip).slice(-50));
-        const latestJson = JSON.stringify({ ...latest, rendersByClip: trimmedByClip }, null, 2);
-        fs.writeFileSync(path.join(pubRendersDir, 'latest.json'), latestJson, 'utf8');
-        if (fs.existsSync(distDir)) {
-          fs.mkdirSync(distRendersDir, { recursive: true });
-          const distOut = path.join(distRendersDir, outName);
-          try { if (fs.existsSync(distOut)) fs.unlinkSync(distOut); } catch { /* ignore */ }
-          try { fs.linkSync(pubFile, distOut); } catch { fs.copyFileSync(pubFile, distOut); }
-          fs.writeFileSync(path.join(distRendersDir, 'latest.json'), latestJson, 'utf8');
-        }
-        job = {
-          status: 'done',
-          progress: 100,
-          stage: 'Selesai',
-          error: null,
-          clipId,
-          latest,
-          output: latest,
-          rendersByClip: trimmedByClip,
-          updatedAt: Date.now(),
-        };
-      } catch (err) {
-        job = {
-          status: 'error',
-          progress: 0,
-          stage: 'Gagal menyimpan output render',
-          error: err instanceof Error ? err.message : 'Write error',
-          clipId,
-          latest: job.latest,
-          output: job.output,
-          rendersByClip: job.rendersByClip,
-          updatedAt: Date.now(),
-        };
-      }
-    });
-
+    void runPipeline();
     return { started: true, alreadyRunning: false, job };
   };
 

@@ -1737,3 +1737,345 @@ suspend fun DaytonaClient.cutAndNormalizeClipInSandbox(
         parseClipCutOutput(exec.output).getOrThrow()
     }
 }
+
+internal fun buildGridPrecompositeScript(
+    remotePathB64: String,
+    outputRelPathB64: String,
+    proxyRelPathB64: String?,
+    facesJsonB64: String,
+    layout: String = "grid-3",
+    targetWidth: Int = 1080,
+    targetHeight: Int = 1920,
+    startSec: Double? = null,
+    endSec: Double? = null,
+    fps: Int = 30,
+    makeProxy: Boolean = true,
+    dividerColor: String = "#05070d",
+    dividerPx: Int = 6,
+): String {
+    val cleanLayout = if (layout.trim().lowercase(Locale.US) == "grid-2") "grid-2" else "grid-3"
+    val safeW = (targetWidth.coerceIn(320, 3840) / 2) * 2
+    val safeH = (targetHeight.coerceIn(320, 3840) / 2) * 2
+    val safeFps = fps.coerceIn(15, 60)
+    val safeDivider = (dividerPx.coerceIn(0, 24) / 2) * 2
+    val cleanColor = dividerColor.trim().replace(Regex("[^#A-Fa-f0-9]"), "").ifBlank { "#05070d" }
+    val proxyFlagPy = if (makeProxy && !proxyRelPathB64.isNullOrBlank()) "True" else "False"
+    val proxyB64Val = proxyRelPathB64.orEmpty()
+    val startArgPy = startSec?.takeIf { it.isFinite() && it >= 0.0 }?.let { String.format(Locale.US, "%.3f", it) } ?: "None"
+    val endArgPy = endSec?.takeIf { it.isFinite() && it > 0.0 }?.let { String.format(Locale.US, "%.3f", it) } ?: "None"
+
+    return """
+set -e
+export PATH="/usr/local/bin:${'$'}HOME/.local/bin:${'$'}PATH"
+python3 - <<'PYEOF'
+import base64, json, os, subprocess, sys, tempfile
+
+src = base64.b64decode('$remotePathB64').decode('utf-8')
+out_rel = base64.b64decode('$outputRelPathB64').decode('utf-8')
+proxy_rel = base64.b64decode('$proxyB64Val').decode('utf-8') if '$proxyB64Val' else ''
+faces_raw = json.loads(base64.b64decode('$facesJsonB64').decode('utf-8') or '[]')
+layout = '$cleanLayout'
+target_w = $safeW
+target_h = $safeH
+start_sec = $startArgPy
+end_sec = $endArgPy
+fps = $safeFps
+make_proxy = $proxyFlagPy
+divider_color = '$cleanColor'
+divider_px = $safeDivider
+
+if not os.path.isfile(src):
+    print(f'ERROR: File video tidak ditemukan: {src}')
+    sys.exit(1)
+
+valid_faces = []
+for f in (faces_raw or []):
+    if not isinstance(f, dict):
+        continue
+    fx = float(f.get('x', 0.0))
+    fy = float(f.get('y', 0.0))
+    fw = float(f.get('w', 0.0))
+    fh = float(f.get('h', 0.0))
+    if fw > 0.01 and fh > 0.01:
+        valid_faces.append({'x': max(0.0, min(1.0, fx)), 'y': max(0.0, min(1.0, fy)), 'w': max(0.02, min(1.0, fw)), 'h': max(0.02, min(1.0, fh))})
+
+need_panels = 3 if (layout == 'grid-3' and len(valid_faces) >= 3) else 2
+if len(valid_faces) < 2:
+    print('ERROR: Minimal 2 face bounding boxes diperlukan untuk precomposite_grid.')
+    sys.exit(1)
+panels = valid_faces[:need_panels]
+actual_layout = 'grid-3' if need_panels == 3 else 'grid-2'
+
+app_dir = os.path.expanduser('~/adam-app')
+out_abs = os.path.join(app_dir, out_rel)
+proxy_abs = os.path.join(app_dir, proxy_rel) if (make_proxy and proxy_rel) else ''
+os.makedirs(os.path.dirname(out_abs), exist_ok=True)
+if proxy_abs:
+    os.makedirs(os.path.dirname(proxy_abs), exist_ok=True)
+
+pr = subprocess.run(
+    ['ffprobe', '-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', src],
+    capture_output=True, text=True,
+)
+if pr.returncode != 0:
+    print(f'ERROR: ffprobe gagal: {pr.stderr.strip()}')
+    sys.exit(1)
+pdata = json.loads(pr.stdout or '{}')
+streams = pdata.get('streams') or []
+vstream = next((s for s in streams if s.get('codec_type') == 'video'), None)
+astream = next((s for s in streams if s.get('codec_type') == 'audio'), None)
+if not vstream:
+    print('ERROR: Stream video tidak ditemukan.')
+    sys.exit(1)
+
+src_w = int(vstream.get('width') or 0)
+src_h = int(vstream.get('height') or 0)
+has_audio = astream is not None
+if src_w < 2 or src_h < 2:
+    print('ERROR: Dimensi video sumber tidak valid.')
+    sys.exit(1)
+
+def parse_rate(rate_str):
+    if not rate_str or '/' not in str(rate_str):
+        return 0.0
+    n, d = str(rate_str).split('/', 1)
+    try:
+        dn = float(d)
+        return float(n) / dn if dn > 0 else 0.0
+    except Exception:
+        return 0.0
+
+def even(val):
+    v = int(val)
+    return max(2, v - (v % 2))
+
+def face_crop_expr(face, tile_w, tile_h):
+    cx = (face['x'] + face['w'] * 0.5) * src_w
+    cy = (face['y'] + face['h'] * 0.48) * src_h
+    desired_ar = float(tile_w) / float(max(2, tile_h))
+    # Give generous upper-body/headroom framing around each speaker face
+    crop_h = max(face['h'] * src_h * 2.55, src_h * 0.52)
+    crop_w = crop_h * desired_ar
+    if crop_w > src_w:
+        crop_w = float(src_w)
+        crop_h = crop_w / desired_ar
+    if crop_h > src_h:
+        crop_h = float(src_h)
+        crop_w = crop_h * desired_ar
+    cw = min(src_w, even(crop_w))
+    ch = min(src_h, even(crop_h))
+    ox = int(round(cx - cw * 0.5))
+    oy = int(round(cy - ch * 0.44))
+    ox = max(0, min(src_w - cw, ox))
+    oy = max(0, min(src_h - ch, oy))
+    return f"crop={cw}:{ch}:{ox}:{oy},scale={tile_w}:{tile_h}:flags=lanczos,setsar=1"
+
+is_portrait = target_h >= target_w
+fc_lines = []
+split_labels = ''.join(f'[s{i}]' for i in range(need_panels))
+fc_lines.append(f"[0:v]fps={fps},split={need_panels}{split_labels}")
+
+d = even(divider_px) if divider_px > 0 else 0
+div_hex = divider_color if divider_color.startswith('#') else ('#' + divider_color)
+
+if actual_layout == 'grid-2':
+    if is_portrait:
+        tw = even(target_w)
+        th = even((target_h - d) // 2)
+        fc_lines.append(f"[s0]{face_crop_expr(panels[0], tw, th)}[p0]")
+        fc_lines.append(f"[s1]{face_crop_expr(panels[1], tw, th)}[p1]")
+        fc_lines.append(f"[p0]pad={tw}:{th + d}:0:0:{div_hex}[p0p]")
+        fc_lines.append(f"[p0p][p1]vstack=inputs=2,scale={target_w}:{target_h},format=yuv420p[vout]")
+    else:
+        tw = even((target_w - d) // 2)
+        th = even(target_h)
+        fc_lines.append(f"[s0]{face_crop_expr(panels[0], tw, th)}[p0]")
+        fc_lines.append(f"[s1]{face_crop_expr(panels[1], tw, th)}[p1]")
+        fc_lines.append(f"[p0]pad={tw + d}:{th}:0:0:{div_hex}[p0p]")
+        fc_lines.append(f"[p0p][p1]hstack=inputs=2,scale={target_w}:{target_h},format=yuv420p[vout]")
+else:
+    if is_portrait:
+        top_w = even((target_w - d) // 2)
+        top_h = even((target_h - d) // 2)
+        bot_w = even(target_w)
+        bot_h = even(target_h - top_h - d)
+        fc_lines.append(f"[s0]{face_crop_expr(panels[0], top_w, top_h)}[p0]")
+        fc_lines.append(f"[s1]{face_crop_expr(panels[1], top_w, top_h)}[p1]")
+        fc_lines.append(f"[s2]{face_crop_expr(panels[2], bot_w, bot_h)}[p2]")
+        fc_lines.append(f"[p0]pad={top_w + d}:{top_h}:0:0:{div_hex}[p0p]")
+        fc_lines.append(f"[p0p][p1]hstack=inputs=2,scale={target_w}:{top_h},pad={target_w}:{top_h + d}:0:0:{div_hex}[toprow]")
+        fc_lines.append(f"[toprow][p2]vstack=inputs=2,scale={target_w}:{target_h},format=yuv420p[vout]")
+    else:
+        col_w = even((target_w - d * 2) // 3)
+        col_h = even(target_h)
+        fc_lines.append(f"[s0]{face_crop_expr(panels[0], col_w, col_h)}[p0]")
+        fc_lines.append(f"[s1]{face_crop_expr(panels[1], col_w, col_h)}[p1]")
+        fc_lines.append(f"[s2]{face_crop_expr(panels[2], col_w, col_h)}[p2]")
+        fc_lines.append(f"[p0]pad={col_w + d}:{col_h}:0:0:{div_hex}[p0p]")
+        fc_lines.append(f"[p1]pad={col_w + d}:{col_h}:0:0:{div_hex}[p1p]")
+        fc_lines.append(f"[p0p][p1p][p2]hstack=inputs=3,scale={target_w}:{target_h},format=yuv420p[vout]")
+
+if has_audio:
+    fc_lines.append("[0:a]aresample=48000[aout]")
+
+fd, fc_path = tempfile.mkstemp(prefix='adam_grid_fc_', suffix='.txt')
+with os.fdopen(fd, 'w', encoding='utf-8') as f:
+    f.write(';\n'.join(fc_lines))
+
+try:
+    cmd = ['ffmpeg', '-y', '-v', 'error']
+    if start_sec is not None and start_sec > 0.0:
+        cmd += ['-ss', f'{start_sec:.3f}']
+    if end_sec is not None and (start_sec is None or end_sec > start_sec):
+        dur = end_sec - (start_sec or 0.0)
+        cmd += ['-t', f'{dur:.3f}']
+    cmd += ['-i', src, '-filter_complex_script', fc_path, '-map', '[vout]']
+    if has_audio:
+        cmd += ['-map', '[aout]']
+    cmd += [
+        '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18',
+        '-g', str(fps * 2), '-keyint_min', str(fps), '-sc_threshold', '0',
+        '-pix_fmt', 'yuv420p', '-movflags', '+faststart',
+    ]
+    if has_audio:
+        cmd += ['-c:a', 'aac', '-b:a', '128k']
+    else:
+        cmd += ['-an']
+    cmd.append(out_abs)
+    run = subprocess.run(cmd, capture_output=True, text=True)
+    if run.returncode != 0 or not os.path.isfile(out_abs):
+        print(f'ERROR: ffmpeg precomposite_grid gagal: {run.stderr.strip()}')
+        sys.exit(1)
+
+    proxy_size = None
+    if make_proxy and proxy_abs:
+        pcmd = [
+            'ffmpeg', '-y', '-v', 'error', '-i', out_abs,
+            '-vf', "scale='trunc(min(480,iw)/2)*2':-2,format=yuv420p",
+            '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '27',
+            '-g', str(fps), '-keyint_min', str(fps), '-sc_threshold', '0',
+            '-maxrate', '900k', '-bufsize', '1800k',
+            '-movflags', '+faststart',
+        ]
+        if has_audio:
+            pcmd += ['-c:a', 'aac', '-b:a', '64k']
+        else:
+            pcmd += ['-an']
+        pcmd.append(proxy_abs)
+        prun = subprocess.run(pcmd, capture_output=True, text=True)
+        if prun.returncode == 0 and os.path.isfile(proxy_abs):
+            proxy_size = os.path.getsize(proxy_abs)
+        else:
+            proxy_rel = ''
+            proxy_size = None
+
+    opr = subprocess.run(
+        ['ffprobe', '-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', out_abs],
+        capture_output=True, text=True,
+    )
+    odata = json.loads(opr.stdout or '{}') if opr.returncode == 0 else {}
+    ofmt = odata.get('format') or {}
+    ostreams = odata.get('streams') or []
+    ov = next((s for s in ostreams if s.get('codec_type') == 'video'), None) or {}
+    oa = next((s for s in ostreams if s.get('codec_type') == 'audio'), None)
+    out_dur = float(ofmt.get('duration') or ov.get('duration') or 0.0)
+    out_fps = round(parse_rate(ov.get('avg_frame_rate')) or float(fps), 3)
+
+    res = {
+        'outputRelPath': out_rel,
+        'outputSizeBytes': os.path.getsize(out_abs),
+        'durationSec': round(out_dur, 3),
+        'width': int(ov.get('width') or target_w),
+        'height': int(ov.get('height') or target_h),
+        'fps': out_fps,
+        'hasAudio': oa is not None,
+        'proxyRelPath': proxy_rel if proxy_size is not None else None,
+        'proxySizeBytes': proxy_size,
+        'colorGradeBaked': False,
+    }
+    print('$CLIP_START_MARKER')
+    print(json.dumps(res, ensure_ascii=False))
+    print('$CLIP_END_MARKER')
+finally:
+    if os.path.exists(fc_path):
+        try:
+            os.remove(fc_path)
+        except Exception:
+            pass
+PYEOF
+""".trimIndent()
+}
+
+suspend fun DaytonaClient.precompositeGridInSandbox(
+    sandboxId: String,
+    remotePath: String,
+    outputRelPath: String,
+    faces: List<FaceBox>,
+    layout: String = "grid-3",
+    targetWidth: Int = 1080,
+    targetHeight: Int = 1920,
+    startSec: Double? = null,
+    endSec: Double? = null,
+    fps: Int = 30,
+    makeProxy: Boolean = true,
+    proxyRelPath: String? = null,
+    apiKey: String,
+    apiUrl: String? = null,
+    toolboxBaseUrl: String? = null,
+    onProgressOutput: ((String) -> Unit)? = null,
+): Result<DaytonaClipCutResult> {
+    if (faces.size < 2) {
+        return Result.failure(IllegalArgumentException("Minimal 2 koordinat wajah (faces[]) diperlukan untuk precomposite_grid."))
+    }
+    val home = resolveSandboxHomeDir(sandboxId, toolboxBaseUrl, apiKey, apiUrl)
+        .getOrElse { return Result.failure(it) }
+    val validatedSrc = validateRemoteMediaPath(remotePath, home)
+        .getOrElse { return Result.failure(it) }
+    val cleanOutRel = outputRelPath.trim().replace('\\', '/').trimStart('/')
+    if (!cleanOutRel.startsWith("public/clips/") || cleanOutRel.contains("..") || cleanOutRel.contains('\u0000')) {
+        return Result.failure(IllegalArgumentException("outputRelPath harus berada di dalam public/clips/."))
+    }
+    val cleanProxyRel = proxyRelPath?.trim()?.replace('\\', '/')?.trimStart('/')
+        ?.takeIf { makeProxy && it.startsWith("public/clips/") && !it.contains("..") && !it.contains('\u0000') }
+    val facesJson = JSONArray().apply {
+        for (face in faces.take(3)) {
+            put(
+                JSONObject()
+                    .put("x", round3(face.x))
+                    .put("y", round3(face.y))
+                    .put("w", round3(face.w))
+                    .put("h", round3(face.h)),
+            )
+        }
+    }.toString()
+    val enc = Base64.getEncoder()
+    val script = buildGridPrecompositeScript(
+        remotePathB64 = enc.encodeToString(validatedSrc.toByteArray(StandardCharsets.UTF_8)),
+        outputRelPathB64 = enc.encodeToString(cleanOutRel.toByteArray(StandardCharsets.UTF_8)),
+        proxyRelPathB64 = cleanProxyRel?.let { enc.encodeToString(it.toByteArray(StandardCharsets.UTF_8)) },
+        facesJsonB64 = enc.encodeToString(facesJson.toByteArray(StandardCharsets.UTF_8)),
+        layout = layout,
+        targetWidth = targetWidth,
+        targetHeight = targetHeight,
+        startSec = startSec,
+        endSec = endSec,
+        fps = fps,
+        makeProxy = makeProxy && cleanProxyRel != null,
+    )
+    return suspendRunCatching {
+        val exec = execCommandResilient(
+            sandboxId = sandboxId,
+            toolboxBaseUrl = toolboxBaseUrl,
+            command = script,
+            timeoutSec = 360,
+            apiKey = apiKey,
+            apiUrl = apiUrl,
+            onProgressOutput = onProgressOutput,
+        )
+        if (exec.exitCode != 0) {
+            val summary = extractScriptErrorSummary(exec.output, maxChars = 1000)
+            error("Proses precomposite_grid keluar dengan exit ${exec.exitCode}: $summary")
+        }
+        parseClipCutOutput(exec.output).getOrThrow()
+    }
+}

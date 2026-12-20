@@ -10,6 +10,7 @@ import com.adamstudio.workspace.data.remote.FaceTrackSample
 import com.adamstudio.workspace.data.remote.RemotionCompositionInfo
 import com.adamstudio.workspace.data.remote.WideShotRange
 import com.adamstudio.workspace.data.remote.buildClipCutNormalizeScript
+import com.adamstudio.workspace.data.remote.buildGridPrecompositeScript
 import com.adamstudio.workspace.data.remote.buildWhisperTranscribeScript
 import com.adamstudio.workspace.data.remote.detectWideShotRanges
 import com.adamstudio.workspace.data.remote.parseFaceTrackOutput
@@ -17,7 +18,9 @@ import com.adamstudio.workspace.data.remote.resolveDominantObjectFit
 import com.adamstudio.workspace.data.remote.resolveEffectiveRemotionDimensions
 import com.adamstudio.workspace.data.remote.resolveRecommendedWideShotLayout
 import com.adamstudio.workspace.data.remote.smoothFaceTrackKeyframes
+import com.adamstudio.workspace.harness.core.HarnessCapabilities
 import com.adamstudio.workspace.harness.prompt.buildRawVideoAttachmentsHint
+import com.adamstudio.workspace.harness.tools.SandboxVideoClipperTool
 import com.adamstudio.workspace.harness.tools.resolveEffectiveVideoAspect
 import com.adamstudio.workspace.domain.RemotionAudioGenerator
 import com.adamstudio.workspace.domain.RemotionCaptionCue
@@ -25,6 +28,8 @@ import com.adamstudio.workspace.domain.WorkspaceEngine
 import com.adamstudio.workspace.domain.WorkspaceToolHelpers
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.charset.StandardCharsets
+import java.util.Base64
 import kotlin.math.PI
 import kotlin.math.sin
 import org.json.JSONObject
@@ -845,5 +850,114 @@ class ReanimateAdaptiveOverhaulTest {
             },
         )
         assertTrue("Expected clean multi-beat EDL to pass, got: ${tracker.inspectRemotionEdlQuality(goodWs)}", tracker.inspectRemotionEdlQuality(goodWs).isEmpty())
+    }
+
+    @Test
+    fun previewBlobCacheAndChunkedWebRenderAndPrecompositeGridAreWiredCleanly() {
+        val (ws, _) = WorkspaceEngine.initProjectTemplate(
+            ws = WorkspaceEngine.createEmptyWorkspace(),
+            template = "remotion",
+            projectTitle = "Speed Overhaul",
+            port = 5173,
+        )
+        val genreOverlays = ws.files.getValue("src/remotion/GenreOverlays.tsx").content
+        assertTrue(genreOverlays.contains("export const usePreviewBlobVersion"))
+        assertTrue(genreOverlays.contains("export const setPreviewBlobUrl"))
+        assertTrue(genreOverlays.contains("export const clearPreviewBlobUrl"))
+        assertTrue(genreOverlays.contains("useSyncExternalStore"))
+        assertTrue(genreOverlays.contains("directBlob"))
+
+        val compositor = ws.files.getValue("src/remotion/ClipCompositor.tsx").content
+        assertTrue(compositor.contains("usePreviewBlobVersion()"))
+
+        val appTsx = ws.files.getValue("src/App.tsx").content
+        assertTrue(appTsx.contains("preloadAudio(url)"))
+        assertTrue(appTsx.contains("preloadVideo(url)"))
+        assertTrue(appTsx.contains("MAX_PREVIEW_BLOB_BYTES"))
+        assertTrue(appTsx.contains("URL.createObjectURL(blob)"))
+        assertTrue(appTsx.contains("URL.revokeObjectURL(url)"))
+        assertTrue(appTsx.contains("setPreviewBlobUrl(rawPath, blobUrl)"))
+        assertTrue(appTsx.contains("abortController.abort()"))
+        assertTrue(appTsx.contains("Cache RAM"))
+
+        val viteCfg = ws.files.getValue("vite.config.ts").content
+        assertTrue(viteCfg.contains("const CHUNK_SIZE = 300;"))
+        assertTrue(viteCfg.contains("const SUB_CHUNK_SIZE = 150;"))
+        assertTrue(viteCfg.contains("--jpeg-quality=85"))
+        assertTrue(viteCfg.contains(".adam_ckpt"))
+        assertTrue(viteCfg.contains("--concurrency=1"))
+        assertTrue(viteCfg.contains("--image-format=none"))
+        assertTrue(viteCfg.contains("cleanTempRemotionDirs"))
+        assertTrue(viteCfg.contains("remotion-"))
+        assertTrue(viteCfg.contains("-movflags"))
+        assertTrue(viteCfg.contains("+faststart"))
+
+        val remotionCfg = ws.files.getValue("remotion.config.ts").content
+        assertTrue(remotionCfg.contains("Config.setOffthreadVideoCacheSizeInBytes(512 * 1024 * 1024)"))
+
+        // Validate FFmpeg grid pre-composite script for both grid-2 and grid-3
+        val enc = Base64.getEncoder()
+        val facesJson = """[{"x":0.1,"y":0.2,"w":0.18,"h":0.28},{"x":0.42,"y":0.22,"w":0.17,"h":0.26},{"x":0.72,"y":0.21,"w":0.18,"h":0.27}]"""
+        val grid3Script = buildGridPrecompositeScript(
+            remotePathB64 = enc.encodeToString("/home/user/.adam-media/raw.mp4".toByteArray(StandardCharsets.UTF_8)),
+            outputRelPathB64 = enc.encodeToString("public/clips/grid3.mp4".toByteArray(StandardCharsets.UTF_8)),
+            proxyRelPathB64 = enc.encodeToString("public/clips/grid3_proxy.mp4".toByteArray(StandardCharsets.UTF_8)),
+            facesJsonB64 = enc.encodeToString(facesJson.toByteArray(StandardCharsets.UTF_8)),
+            layout = "grid-3",
+            targetWidth = 1080,
+            targetHeight = 1920,
+            startSec = 10.0,
+            endSec = 25.0,
+            fps = 30,
+            makeProxy = true,
+        )
+        assertTrue(grid3Script.contains("layout = 'grid-3'"))
+        assertTrue(grid3Script.contains("vstack=inputs=2"))
+        assertTrue(grid3Script.contains("hstack=inputs=2"))
+        assertTrue(grid3Script.contains("'-maxrate', '900k'"))
+        assertTrue(grid3Script.contains("+faststart"))
+        assertTrue(grid3Script.contains("__ADAM_CLIP_START__"))
+
+        val grid2LandscapeScript = buildGridPrecompositeScript(
+            remotePathB64 = enc.encodeToString("/home/user/.adam-media/raw.mp4".toByteArray(StandardCharsets.UTF_8)),
+            outputRelPathB64 = enc.encodeToString("public/clips/grid2.mp4".toByteArray(StandardCharsets.UTF_8)),
+            proxyRelPathB64 = null,
+            facesJsonB64 = enc.encodeToString(facesJson.toByteArray(StandardCharsets.UTF_8)),
+            layout = "grid-2",
+            targetWidth = 1920,
+            targetHeight = 1080,
+            makeProxy = false,
+        )
+        assertTrue(grid2LandscapeScript.contains("layout = 'grid-2'"))
+        assertTrue(grid2LandscapeScript.contains("target_w = 1920"))
+        assertTrue(grid2LandscapeScript.contains("target_h = 1080"))
+        assertTrue(grid2LandscapeScript.contains("make_proxy = False"))
+
+        // Tool declaration exposes precomposite_grid
+        val decl = SandboxVideoClipperTool.declaration(
+            HarnessCapabilities(
+                workspace = ws,
+                isEmergent = true,
+                daytonaActive = true,
+                githubProject = null,
+                hasGitHubTools = false,
+                hasLargeAttachment = false,
+                isPureBackendTask = false,
+                latestUserPrompt = "precomposite grid 3 orang",
+                isReanimate = true,
+            ),
+        )
+        val declStr = decl.toString()
+        assertTrue(declStr.contains("precomposite_grid"))
+        assertTrue(SandboxVideoClipperTool.isMutating("sandbox_video_clipper", JSONObject().put("action", "precomposite_grid")))
+        assertEquals("grid foo.mp4", SandboxVideoClipperTool.summarizeArgs("sandbox_video_clipper", JSONObject().put("action", "precomposite_grid").put("outputName", "foo.mp4")))
+
+        val (ok, report) = WorkspaceToolHelpers.verifyWorkspaceProject(
+            files = ws.files,
+            strictSolidRemotion = true,
+        )
+        assertTrue("Remotion template must pass strict solid verify after speed overhaul: $report", ok)
+        val warnings = report["warnings"] as? List<*> ?: emptyList<Any>()
+        assertTrue("Expected zero warnings under strictSolidRemotion, got: $warnings", warnings.isEmpty())
     }
 }

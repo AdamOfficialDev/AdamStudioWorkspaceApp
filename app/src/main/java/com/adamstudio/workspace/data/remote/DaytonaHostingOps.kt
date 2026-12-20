@@ -720,7 +720,7 @@ function startRemotionRenderJob(payload) {
     '--gl=swangle',
     '--enable-multi-process-on-linux',
     '--image-format=jpeg',
-    '--jpeg-quality=95',
+    '--jpeg-quality=85',
     '--overwrite',
   ];
   if (codec === 'h264') {
