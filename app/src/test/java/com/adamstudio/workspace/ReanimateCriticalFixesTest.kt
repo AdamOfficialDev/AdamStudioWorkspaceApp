@@ -7,7 +7,10 @@ import com.adamstudio.workspace.data.remote.GEMINI_RELAY_PROXY_THRESHOLD_BYTES
 import com.adamstudio.workspace.data.remote.GitHubClient
 import com.adamstudio.workspace.data.remote.KeyPoolCooldownManager
 import com.adamstudio.workspace.data.remote.buildClipCutNormalizeScript
+import com.adamstudio.workspace.data.remote.buildRemotionPreviewDownloadRequest
 import com.adamstudio.workspace.data.remote.computeByteRanges
+import com.adamstudio.workspace.data.remote.computeParallelRangeWorkers
+import com.adamstudio.workspace.data.remote.downloadRemotionFileDirect
 import com.adamstudio.workspace.data.remote.parseClipCutOutput
 import com.adamstudio.workspace.data.remote.renderRemotionVideoInSandbox
 import com.adamstudio.workspace.domain.WorkspaceEngine
@@ -383,5 +386,169 @@ class ReanimateCriticalFixesTest {
                 "\n__ADAM_CLIP_END__",
         ).getOrThrow()
         assertTrue(parsed.colorGradeBaked)
+    }
+
+    @Test
+    fun previewDownloadRequestIncludesSkipWarningHeaderAndParallelRangeWorksByteForByte() {
+        val req = buildRemotionPreviewDownloadRequest(
+            previewUrl = "https://5173-sb-demo.proxy.daytona.works/",
+            previewToken = "tok_123",
+            finalFileName = "adam studio showcase.mp4",
+        )
+        assertEquals("true", req.header("x-daytona-skip-preview-warning"))
+        assertEquals("tok_123", req.header("x-daytona-preview-token"))
+        assertEquals("identity", req.header("Accept-Encoding"))
+        assertTrue(req.url.encodedPath.endsWith("/renders/adam%20studio%20showcase.mp4"))
+        assertEquals("tok_123", req.url.queryParameter("token"))
+
+        assertEquals(1, computeParallelRangeWorkers(1_500_000L))
+        assertEquals(4, computeParallelRangeWorkers(2_500_000L))
+        assertEquals(6, computeParallelRangeWorkers(6_000_000L))
+
+        val payload = ByteArray(4_200_000) { idx -> (idx * 31 % 251).toByte() }
+        val seenRangeHeaders = CopyOnWriteArrayList<String>()
+        val seenSkipHeaders = CopyOnWriteArrayList<String>()
+        val hitToolbox = java.util.concurrent.atomic.AtomicBoolean(false)
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val r = chain.request()
+                val path = r.url.encodedPath
+                if (path.contains("/files/download") || path.contains("/toolbox-proxy-url")) {
+                    hitToolbox.set(true)
+                }
+                if (path.endsWith("/renders/showcase.mp4")) {
+                    seenSkipHeaders.add(r.header("x-daytona-skip-preview-warning").orEmpty())
+                    val rangeHdr = r.header("Range")
+                    if (rangeHdr != null && rangeHdr.startsWith("bytes=")) {
+                        seenRangeHeaders.add(rangeHdr)
+                        val parts = rangeHdr.removePrefix("bytes=").split("-")
+                        val start = parts[0].toInt()
+                        val end = parts[1].toInt().coerceAtMost(payload.lastIndex)
+                        val slice = payload.copyOfRange(start, end + 1)
+                        return@addInterceptor Response.Builder()
+                            .request(r)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(206)
+                            .message("Partial Content")
+                            .header("Accept-Ranges", "bytes")
+                            .header("Content-Range", "bytes $start-$end/${payload.size}")
+                            .body(slice.toResponseBody("video/mp4".toMediaType()))
+                            .build()
+                    }
+                    return@addInterceptor Response.Builder()
+                        .request(r)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(payload.toResponseBody("video/mp4".toMediaType()))
+                        .build()
+                }
+                Response.Builder()
+                    .request(r)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body("{}".toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val outFile = kotlin.io.path.createTempFile("adam_dl_test_", ".mp4").toFile()
+        try {
+            val res = runBlocking {
+                DaytonaClient(mockHttp).downloadRemotionFileDirect(
+                    sandboxId = "sb-dl",
+                    toolboxBaseUrl = "https://toolbox.local",
+                    vmRelPath = "public/renders/showcase.mp4",
+                    totalBytes = payload.size.toLong(),
+                    targetFile = outFile,
+                    apiKey = "dt_mock",
+                    apiUrl = "https://api.daytona.local",
+                    previewUrl = "https://5173-sb-dl.proxy.daytona.works",
+                    previewToken = "tok_abc",
+                    finalFileName = "showcase.mp4",
+                    onProgress = { _, _, _ -> },
+                )
+            }
+            assertTrue("Expected parallel range download ok=true: $res", res.ok)
+            assertTrue("Expected usedParallelRange=true", res.usedParallelRange)
+            assertEquals("preview 6x", res.sourceLabel)
+            assertFalse("Must not fall back to toolbox when preview 206 succeeds", hitToolbox.get())
+            assertTrue("All preview requests must send x-daytona-skip-preview-warning=true", seenSkipHeaders.all { it == "true" })
+            assertEquals("Expected probe + 6 parallel range requests", 7, seenRangeHeaders.size)
+            assertTrue("Downloaded bytes must match payload exactly", payload.contentEquals(outFile.readBytes()))
+        } finally {
+            outFile.delete()
+        }
+    }
+
+    @Test
+    fun downloadFallbackPreservesPreviewFailureReasonAndViteDevServesRanges() {
+        val payload = ByteArray(2_200_000) { idx -> (idx % 127).toByte() }
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val r = chain.request()
+                val path = r.url.encodedPath
+                when {
+                    path.endsWith("/renders/vid.mp4") -> Response.Builder()
+                        .request(r)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body("<html>warning</html>".toResponseBody("text/html".toMediaType()))
+                        .build()
+                    path.contains("/files/download") -> Response.Builder()
+                        .request(r)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(payload.toResponseBody("application/octet-stream".toMediaType()))
+                        .build()
+                    else -> Response.Builder()
+                        .request(r)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body("""{"exitCode":0,"result":"__ADAM_HOME__/home/daytona__ADAM_HOME__"}""".toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+            }
+            .build()
+
+        val outFile = kotlin.io.path.createTempFile("adam_dl_fb_", ".mp4").toFile()
+        try {
+            val res = runBlocking {
+                DaytonaClient(mockHttp).downloadRemotionFileDirect(
+                    sandboxId = "sb-fb",
+                    toolboxBaseUrl = "https://toolbox.local",
+                    vmRelPath = "public/renders/vid.mp4",
+                    totalBytes = payload.size.toLong(),
+                    targetFile = outFile,
+                    apiKey = "dt_mock",
+                    apiUrl = "https://api.daytona.local",
+                    previewUrl = "https://5173-sb-fb.proxy.daytona.works",
+                    previewToken = "tok",
+                    finalFileName = "vid.mp4",
+                    onProgress = { _, _, _ -> },
+                )
+            }
+            assertTrue(res.ok)
+            assertFalse(res.usedParallelRange)
+            assertEquals("toolbox#0 1x", res.sourceLabel)
+            assertTrue("Must record preview range failure reason: ${res.errorSummary}", res.errorSummary.contains("preview(range Content-Type=text/html"))
+            assertTrue("Must record preview single failure reason: ${res.errorSummary}", res.errorSummary.contains("preview: Content-Type=text/html"))
+        } finally {
+            outFile.delete()
+        }
+
+        val (ws, _) = WorkspaceEngine.initProjectTemplate(
+            ws = WorkspaceEngine.createEmptyWorkspace(),
+            template = "remotion",
+            projectTitle = "Vite Range Dev",
+            port = 5173,
+        )
+        val viteConfig = ws.files["vite.config.ts"]?.content.orEmpty()
+        assertFalse("configureServer must serve /renders/ and /clips/ with Range support", viteConfig.contains("attachApi(server.middlewares, false)"))
+        assertTrue(viteConfig.contains("configureServer(server) {\n      attachApi(server.middlewares, true);"))
     }
 }

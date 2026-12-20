@@ -12,6 +12,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
@@ -771,9 +772,14 @@ if (fs.existsSync('out/_adam_thumb.jpg')) {
             val dlAttempt = runCatching {
                 if (!outputLocalDir.exists()) outputLocalDir.mkdirs()
                 val targetFile = File(outputLocalDir, "remotion_${System.currentTimeMillis()}_$finalFileName")
-                val progressFn: (Long, Long) -> Unit = { done, total ->
+                val downloadStartMs = System.currentTimeMillis()
+                val progressFn: (Long, Long, String) -> Unit = { done, total, source ->
                     val pct = ((done * 100L) / maxOf(1L, total)).toInt().coerceIn(0, 100)
-                    onStatus("Mengunduh $finalFileName ($pct% • ${StudioFormatUtils.formatBytes(done)}/${StudioFormatUtils.formatBytes(total)})…")
+                    val elapsedSec = maxOf(0.25, (System.currentTimeMillis() - downloadStartMs) / 1000.0)
+                    val bps = (done / elapsedSec).toLong().coerceAtLeast(0L)
+                    val speedLabel = "${StudioFormatUtils.formatBytes(bps)}/s"
+                    val srcTag = if (source.isNotBlank()) " • $source" else ""
+                    onStatus("Mengunduh $finalFileName ($pct% • ${StudioFormatUtils.formatBytes(done)}/${StudioFormatUtils.formatBytes(total)} • $speedLabel$srcTag)…")
                 }
                 val directResult = downloadRemotionFileDirect(
                     sandboxId = sbId,
@@ -789,6 +795,9 @@ if (fs.existsSync('out/_adam_thumb.jpg')) {
                     onProgress = progressFn,
                 )
                 val downloadedOk = if (directResult.ok) {
+                    if (directResult.errorSummary.isNotBlank()) {
+                        downloadWarning = "Diunduh via ${directResult.sourceLabel} (${directResult.errorSummary.take(180)})."
+                    }
                     true
                 } else {
                     if (directResult.errorSummary.isNotBlank()) {
@@ -803,7 +812,7 @@ if (fs.existsSync('out/_adam_thumb.jpg')) {
                         targetFile = targetFile,
                         apiKey = apiKey,
                         apiUrl = apiUrl,
-                        onProgress = progressFn,
+                        onProgress = { done, total -> progressFn(done, total, "chunked") },
                     )
                 }
                 if (downloadedOk && targetFile.exists() && targetFile.length() == sizeBytes) {
@@ -944,13 +953,47 @@ internal fun buildRemotionToolboxDownloadUrls(
 
 private const val DIRECT_DOWNLOAD_BUFFER_BYTES: Int = 256 * 1024
 private const val PARALLEL_RANGE_MIN_BYTES: Long = 2L * 1024L * 1024L
-private const val PARALLEL_RANGE_WORKERS: Int = 4
+private const val PARALLEL_RANGE_HIGH_MIN_BYTES: Long = 4L * 1024L * 1024L
+
+internal fun computeParallelRangeWorkers(totalBytes: Long): Int = when {
+    totalBytes >= PARALLEL_RANGE_HIGH_MIN_BYTES -> 6
+    totalBytes >= PARALLEL_RANGE_MIN_BYTES -> 4
+    else -> 1
+}
 
 internal data class DirectDownloadResult(
     val ok: Boolean,
     val usedParallelRange: Boolean = false,
+    val sourceLabel: String = "",
     val errorSummary: String = "",
 )
+
+internal fun buildRemotionPreviewDownloadRequest(
+    previewUrl: String,
+    previewToken: String?,
+    finalFileName: String,
+): Request {
+    val cleanPreview = previewUrl.trim().trimEnd('/')
+    val encodedName = URLEncoder.encode(finalFileName, "UTF-8").replace("+", "%20")
+    val tok = previewToken?.trim()?.takeIf { it.isNotBlank() }
+    val baseUrl = "$cleanPreview/renders/$encodedName"
+    val url = if (tok != null) {
+        val sep = if (baseUrl.contains("?")) "&" else "?"
+        "$baseUrl${sep}token=${URLEncoder.encode(tok, "UTF-8")}"
+    } else {
+        baseUrl
+    }
+    val rb = Request.Builder()
+        .url(url)
+        .addHeader("Accept", "application/octet-stream, video/*, */*")
+        .addHeader("Accept-Encoding", "identity")
+        // Required so Daytona preview proxy bypasses its HTML warning interstitial.
+        .addHeader("x-daytona-skip-preview-warning", "true")
+    if (tok != null) {
+        rb.addHeader("x-daytona-preview-token", tok)
+    }
+    return rb.get().build()
+}
 
 internal fun computeByteRanges(totalBytes: Long, parts: Int): List<LongRange> {
     if (totalBytes <= 0L) return emptyList()
@@ -969,31 +1012,44 @@ internal fun computeByteRanges(totalBytes: Long, parts: Int): List<LongRange> {
 private suspend fun DaytonaClient.tryParallelRangeDownload(
     client: OkHttpClient,
     templateRequest: Request,
+    sourceLabel: String,
+    workers: Int,
     totalBytes: Long,
     targetFile: File,
-    onProgress: (Long, Long) -> Unit,
+    onProgress: (Long, Long, String) -> Unit,
 ): DirectDownloadResult {
     val probeReq = templateRequest.newBuilder()
         .header("Range", "bytes=0-0")
+        .header("Accept-Encoding", "identity")
         .build()
+    var probeFail = ""
     val supportsRange = runCatching {
         withContext(Dispatchers.IO) {
             client.newCall(probeReq).executeCancellable(activeCalls) { resp ->
-                val ctype = resp.header("Content-Type").orEmpty().lowercase(Locale.US)
+                val ctype = (resp.header("Content-Type") ?: resp.body?.contentType()?.toString()).orEmpty().lowercase(Locale.US)
                 if (ctype.startsWith("text/html") || ctype.startsWith("application/json")) {
+                    probeFail = "range Content-Type=$ctype"
                     return@executeCancellable false
                 }
                 val acceptRanges = resp.header("Accept-Ranges").orEmpty().equals("bytes", ignoreCase = true)
                 val contentRange = resp.header("Content-Range").orEmpty()
-                resp.code == 206 && (acceptRanges || contentRange.startsWith("bytes 0-0/", ignoreCase = true))
+                val ok = resp.code == 206 && (acceptRanges || contentRange.startsWith("bytes 0-0/", ignoreCase = true))
+                if (!ok) {
+                    probeFail = "range HTTP ${resp.code}"
+                }
+                ok
             }
         }
-    }.getOrDefault(false)
+    }.getOrElse { err ->
+        probeFail = "range probe err: ${err.message ?: err.javaClass.simpleName}"
+        false
+    }
     if (!supportsRange) {
-        return DirectDownloadResult(ok = false, errorSummary = "range tidak didukung")
+        return DirectDownloadResult(ok = false, errorSummary = probeFail.ifBlank { "range tidak didukung" })
     }
 
-    val ranges = computeByteRanges(totalBytes, PARALLEL_RANGE_WORKERS)
+    val ranges = computeByteRanges(totalBytes, workers)
+    val channelTag = "$sourceLabel ${ranges.size}x"
     val downloaded = AtomicLong(0L)
     val lastReportMs = AtomicLong(0L)
     return runCatching {
@@ -1007,12 +1063,13 @@ private suspend fun DaytonaClient.tryParallelRangeDownload(
                         val expectedLen = (range.last - range.first) + 1L
                         val partReq = templateRequest.newBuilder()
                             .header("Range", "bytes=${range.first}-${range.last}")
+                            .header("Accept-Encoding", "identity")
                             .build()
                         client.newCall(partReq).executeCancellable(activeCalls) { resp ->
                             if (resp.code != 206) {
                                 return@executeCancellable false
                             }
-                            val ctype = resp.header("Content-Type").orEmpty().lowercase(Locale.US)
+                            val ctype = (resp.header("Content-Type") ?: resp.body?.contentType()?.toString()).orEmpty().lowercase(Locale.US)
                             if (ctype.startsWith("text/html") || ctype.startsWith("application/json")) {
                                 return@executeCancellable false
                             }
@@ -1031,7 +1088,7 @@ private suspend fun DaytonaClient.tryParallelRangeDownload(
                                         val now = System.currentTimeMillis()
                                         val prev = lastReportMs.get()
                                         if ((now - prev >= 250L && lastReportMs.compareAndSet(prev, now)) || totalNow >= totalBytes) {
-                                            onProgress(totalNow.coerceAtMost(totalBytes), totalBytes)
+                                            onProgress(totalNow.coerceAtMost(totalBytes), totalBytes, channelTag)
                                         }
                                     }
                                 }
@@ -1042,8 +1099,8 @@ private suspend fun DaytonaClient.tryParallelRangeDownload(
                 }.awaitAll()
             }
             if (allOk.all { it } && targetFile.length() == totalBytes) {
-                onProgress(totalBytes, totalBytes)
-                DirectDownloadResult(ok = true, usedParallelRange = true)
+                onProgress(totalBytes, totalBytes, channelTag)
+                DirectDownloadResult(ok = true, usedParallelRange = true, sourceLabel = channelTag)
             } else {
                 runCatching { targetFile.delete() }
                 DirectDownloadResult(ok = false, errorSummary = "range download tidak lengkap")
@@ -1055,7 +1112,7 @@ private suspend fun DaytonaClient.tryParallelRangeDownload(
     }
 }
 
-private suspend fun DaytonaClient.downloadRemotionFileDirect(
+internal suspend fun DaytonaClient.downloadRemotionFileDirect(
     sandboxId: String,
     toolboxBaseUrl: String,
     vmRelPath: String,
@@ -1066,26 +1123,20 @@ private suspend fun DaytonaClient.downloadRemotionFileDirect(
     previewUrl: String?,
     previewToken: String?,
     finalFileName: String,
-    onProgress: (Long, Long) -> Unit,
+    onProgress: (Long, Long, String) -> Unit,
 ): DirectDownloadResult {
-    val client = uploadHttpClient()
+    // Force HTTP/1.1 for parallel range workers so each range opens its own TCP socket instead of multiplexing over 1 HTTP/2 stream.
+    val parallelClient = uploadHttpClient().newBuilder()
+        .protocols(listOf(Protocol.HTTP_1_1))
+        .build()
+    val singleClient = uploadHttpClient()
     val homeDir = runCatching { resolveSandboxHomeDir(sandboxId, toolboxBaseUrl, apiKey, apiUrl).getOrNull() }.getOrNull()
     val candidateRequests = mutableListOf<Pair<String, Request>>()
 
-    // Prioritize preview /renders/ (supports HTTP 206 byte-range streaming) ahead of toolbox proxy endpoints.
+    // Prioritize preview /renders/ (bypasses Daytona warning interstitial and supports HTTP 206 byte-range streaming).
     val cleanPreview = previewUrl?.trim()?.trimEnd('/').orEmpty()
     if (cleanPreview.isNotBlank()) {
-        val tok = previewToken?.trim()?.takeIf { it.isNotBlank() }
-        val url = if (tok != null) {
-            "$cleanPreview/renders/${URLEncoder.encode(finalFileName, "UTF-8")}?token=${URLEncoder.encode(tok, "UTF-8")}"
-        } else {
-            "$cleanPreview/renders/${URLEncoder.encode(finalFileName, "UTF-8")}"
-        }
-        val rb = Request.Builder()
-            .url(url)
-            .addHeader("Accept", "application/octet-stream, video/*, */*")
-        if (tok != null) rb.addHeader("x-daytona-preview-token", tok)
-        candidateRequests.add("preview" to rb.get().build())
+        candidateRequests.add("preview" to buildRemotionPreviewDownloadRequest(cleanPreview, previewToken, finalFileName))
     }
     if (!homeDir.isNullOrBlank()) {
         val absVmPath = "${homeDir.trimEnd('/')}/adam-app/${vmRelPath.trimStart('/')}"
@@ -1095,35 +1146,45 @@ private suspend fun DaytonaClient.downloadRemotionFileDirect(
                     .url(url)
                     .addHeader("Authorization", "Bearer ${apiKey.trim()}")
                     .addHeader("Accept", "application/octet-stream, */*")
+                    .addHeader("Accept-Encoding", "identity")
                     .get()
                     .build(),
             )
         }
     }
 
+    val workers = computeParallelRangeWorkers(totalBytes)
     val failures = mutableListOf<String>()
     for ((label, req) in candidateRequests) {
         currentCoroutineContext().ensureActive()
-        if (totalBytes >= PARALLEL_RANGE_MIN_BYTES) {
+        if (workers > 1) {
             val rangeRes = tryParallelRangeDownload(
-                client = client,
+                client = parallelClient,
                 templateRequest = req,
+                sourceLabel = label,
+                workers = workers,
                 totalBytes = totalBytes,
                 targetFile = targetFile,
                 onProgress = onProgress,
             )
-            if (rangeRes.ok) return rangeRes
+            if (rangeRes.ok) {
+                return rangeRes.copy(errorSummary = failures.joinToString("; "))
+            }
+            if (rangeRes.errorSummary.isNotBlank()) {
+                failures.add("$label(${rangeRes.errorSummary})")
+            }
         }
 
+        val singleTag = "$label 1x"
         var singleFailReason = ""
         val ok = runCatching {
             withContext(Dispatchers.IO) {
-                client.newCall(req).executeCancellable(activeCalls) { resp ->
+                singleClient.newCall(req).executeCancellable(activeCalls) { resp ->
                     if (!resp.isSuccessful) {
                         singleFailReason = "HTTP ${resp.code}"
                         return@executeCancellable false
                     }
-                    val ctype = resp.header("Content-Type").orEmpty().lowercase(Locale.US)
+                    val ctype = (resp.header("Content-Type") ?: resp.body?.contentType()?.toString()).orEmpty().lowercase(Locale.US)
                     if (ctype.startsWith("text/html") || ctype.startsWith("application/json")) {
                         singleFailReason = "Content-Type=$ctype"
                         return@executeCancellable false
@@ -1145,7 +1206,7 @@ private suspend fun DaytonaClient.downloadRemotionFileDirect(
                                 val now = System.currentTimeMillis()
                                 if (now - lastReport >= 250L || written >= totalBytes) {
                                     lastReport = now
-                                    onProgress(written.coerceAtMost(totalBytes), totalBytes)
+                                    onProgress(written.coerceAtMost(totalBytes), totalBytes, singleTag)
                                 }
                             }
                         }
@@ -1162,7 +1223,14 @@ private suspend fun DaytonaClient.downloadRemotionFileDirect(
             singleFailReason = err.message ?: err.javaClass.simpleName
             false
         }
-        if (ok) return DirectDownloadResult(ok = true, usedParallelRange = false)
+        if (ok) {
+            return DirectDownloadResult(
+                ok = true,
+                usedParallelRange = false,
+                sourceLabel = singleTag,
+                errorSummary = failures.joinToString("; "),
+            )
+        }
         failures.add("$label: ${singleFailReason.ifBlank { "gagal" }}")
         runCatching { targetFile.delete() }
     }

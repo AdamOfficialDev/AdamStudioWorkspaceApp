@@ -502,7 +502,7 @@ function remotionRenderBridgePlugin(): Plugin {
   return {
     name: 'adam-remotion-render-bridge',
     configureServer(server) {
-      attachApi(server.middlewares, false);
+      attachApi(server.middlewares, true);
     },
     configurePreviewServer(server) {
       attachApi(server.middlewares, true);
