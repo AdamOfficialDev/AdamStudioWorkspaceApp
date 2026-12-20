@@ -111,10 +111,12 @@ jobs:
 
       - name: Upload Unit Test Report on Failure
         if: failure()
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: unit-test-report
           path: app/build/reports/tests/testDebugUnitTest/
+          retention-days: 3
           if-no-files-found: ignore
 
       - name: Build Signed Release APK
@@ -130,13 +132,6 @@ jobs:
           mkdir -p release-assets
           cp "$APK_PATH" release-assets/adam-studio-android-release.apk
           ls -lh release-assets/adam-studio-android-release.apk
-
-      - name: Upload Release APK Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: adam-studio-android-release-apk
-          path: release-assets/adam-studio-android-release.apk
-          if-no-files-found: error
 
       - name: Publish to GitHub Release (android-release-latest)
         uses: softprops/action-gh-release@v2
