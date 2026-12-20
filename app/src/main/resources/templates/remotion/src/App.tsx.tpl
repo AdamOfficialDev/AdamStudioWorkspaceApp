@@ -99,13 +99,21 @@ function getMarkerIndexForFrame(frame: number, markers: readonly SceneMarker[]):
   return idx;
 }
 
-function serializeComparableProps(p: Partial<MainVideoProps> | null | undefined): string {
+function serializeComparableProps(
+  p: Partial<MainVideoProps> | null | undefined,
+  edlClipMode = false,
+): string {
   const merged = { ...DEFAULT_VIDEO_PROPS, ...(p ?? {}) };
   return JSON.stringify({
-    title: merged.title,
-    subtitle: merged.subtitle,
-    badgeText: merged.badgeText,
-    ctaLabel: merged.ctaLabel,
+    ...(edlClipMode
+      ? {}
+      : {
+          title: merged.title,
+          subtitle: merged.subtitle,
+          badgeText: merged.badgeText,
+          ctaLabel: merged.ctaLabel,
+          showWaveform: merged.showWaveform !== false,
+        }),
     accentHex: (merged.accentHex || '').toLowerCase(),
     secondaryHex: (merged.secondaryHex || '').toLowerCase(),
     aspect: merged.aspect,
@@ -119,7 +127,6 @@ function serializeComparableProps(p: Partial<MainVideoProps> | null | undefined)
     voiceoverVolume: Number(merged.voiceoverVolume ?? 0.96).toFixed(2),
     showCaptions: merged.showCaptions !== false,
     muted: Boolean(merged.muted),
-    showWaveform: merged.showWaveform !== false,
   });
 }
 
@@ -490,10 +497,10 @@ export default function App() {
   const isPreviewDirty = useMemo(() => {
     if (activeClip) {
       if (!activeRenderMeta?.publicUrl) return true;
-      return serializeComparableProps(inputProps) !== serializeComparableProps(activeRenderMeta.renderedProps);
+      return serializeComparableProps(inputProps, true) !== serializeComparableProps(activeRenderMeta.renderedProps, true);
     }
     const baseline = latestRender?.renderedProps ?? DEFAULT_VIDEO_PROPS;
-    return serializeComparableProps(inputProps) !== serializeComparableProps(baseline);
+    return serializeComparableProps(inputProps, false) !== serializeComparableProps(baseline, false);
   }, [activeClip, activeRenderMeta, inputProps, latestRender]);
 
   const paletteOptions = useMemo(() => {
@@ -1168,7 +1175,7 @@ export default function App() {
                       : renderJob.status === 'error'
                         ? (renderJob.error || 'Render gagal, coba lagi.')
                         : isPreviewDirty || !activeRenderMeta
-                          ? `Warna ${accentHex}, rasio ${aspect}${activeClip && activeClipHasProxy ? ', export Full HD' : ''}, waveform ${inputProps.showWaveform ? 'on' : 'off'}, caption ${inputProps.showCaptions ? 'on' : 'off'}`
+                          ? `Warna ${accentHex}, rasio ${aspect}${activeClip && activeClipHasProxy ? ', export Full HD' : ''}${!hasEdlClips ? `, waveform ${inputProps.showWaveform ? 'on' : 'off'}` : ''}, caption ${inputProps.showCaptions ? 'on' : 'off'}`
                           : `${activeRenderMeta.sizeLabel ? `${activeRenderMeta.sizeLabel} • ` : ''}Komposisi ${activeRenderMeta.compositionId || 'MainVideo'} • H.264 + Audio`}
                   </div>
                 </div>
@@ -1347,11 +1354,11 @@ export default function App() {
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs font-bold text-[var(--ink)]">
                 <SlidersHorizontal className="w-4 h-4 text-[var(--ink-muted)]" />
-                <span>Kontrol Audio, Caption & Teks</span>
+                <span>{hasEdlClips ? 'Kontrol Audio & Subtitle' : 'Kontrol Audio, Caption & Teks'}</span>
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
+            <div className={hasEdlClips ? 'grid grid-cols-1 gap-2' : 'grid grid-cols-2 gap-2'}>
               <button
                 type="button"
                 onClick={() => setEditableProps((p) => ({ ...p, showCaptions: !(p.showCaptions ?? true) }))}
@@ -1366,19 +1373,21 @@ export default function App() {
                 <span>{editableProps.showCaptions !== false ? 'Subtitle Aktif' : 'Subtitle Mati'}</span>
               </button>
 
-              <button
-                type="button"
-                onClick={() => setEditableProps((p) => ({ ...p, showWaveform: !(p.showWaveform ?? true) }))}
-                style={editableProps.showWaveform !== false ? { borderColor: secondaryHex } : undefined}
-                className={`min-h-[44px] px-3 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 active:scale-[0.98] ${
-                  editableProps.showWaveform !== false
-                    ? 'bg-[var(--surface-elevated)] text-[var(--ink)]'
-                    : 'bg-[var(--surface)] border-[var(--border)] text-[var(--ink-muted)]'
-                }`}
-              >
-                <Activity className="w-3.5 h-3.5" />
-                <span>{editableProps.showWaveform !== false ? 'Waveform On' : 'Waveform Off'}</span>
-              </button>
+              {!hasEdlClips && (
+                <button
+                  type="button"
+                  onClick={() => setEditableProps((p) => ({ ...p, showWaveform: !(p.showWaveform ?? true) }))}
+                  style={editableProps.showWaveform !== false ? { borderColor: secondaryHex } : undefined}
+                  className={`min-h-[44px] px-3 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 active:scale-[0.98] ${
+                    editableProps.showWaveform !== false
+                      ? 'bg-[var(--surface-elevated)] text-[var(--ink)]'
+                      : 'bg-[var(--surface)] border-[var(--border)] text-[var(--ink-muted)]'
+                  }`}
+                >
+                  <Activity className="w-3.5 h-3.5" />
+                  <span>{editableProps.showWaveform !== false ? 'Waveform On' : 'Waveform Off'}</span>
+                </button>
+              )}
             </div>
 
             <div className="space-y-3">
@@ -1421,44 +1430,46 @@ export default function App() {
               </label>
             </div>
 
-            <div className="grid grid-cols-1 gap-2.5 pt-1 border-t border-[var(--border)]">
-              <label className="flex flex-col gap-1 text-[11px] font-medium text-[var(--ink-muted)]">
-                <span>Badge Hook</span>
-                <input
-                  type="text"
-                  value={editableProps.badgeText ?? ''}
-                  onChange={(e) => setEditableProps((p) => ({ ...p, badgeText: e.target.value }))}
-                  className="min-h-[42px] px-3 py-1.5 text-xs text-[var(--ink)]"
-                />
-              </label>
-              <label className="flex flex-col gap-1 text-[11px] font-medium text-[var(--ink-muted)]">
-                <span>Judul Utama</span>
-                <input
-                  type="text"
-                  value={editableProps.title ?? ''}
-                  onChange={(e) => setEditableProps((p) => ({ ...p, title: e.target.value }))}
-                  className="min-h-[42px] px-3 py-1.5 text-xs text-[var(--ink)]"
-                />
-              </label>
-              <label className="flex flex-col gap-1 text-[11px] font-medium text-[var(--ink-muted)]">
-                <span>Subjudul</span>
-                <input
-                  type="text"
-                  value={editableProps.subtitle ?? ''}
-                  onChange={(e) => setEditableProps((p) => ({ ...p, subtitle: e.target.value }))}
-                  className="min-h-[42px] px-3 py-1.5 text-xs text-[var(--ink)]"
-                />
-              </label>
-              <label className="flex flex-col gap-1 text-[11px] font-medium text-[var(--ink-muted)]">
-                <span>Label CTA</span>
-                <input
-                  type="text"
-                  value={editableProps.ctaLabel ?? ''}
-                  onChange={(e) => setEditableProps((p) => ({ ...p, ctaLabel: e.target.value }))}
-                  className="min-h-[42px] px-3 py-1.5 text-xs text-[var(--ink)]"
-                />
-              </label>
-            </div>
+            {!hasEdlClips && (
+              <div className="grid grid-cols-1 gap-2.5 pt-1 border-t border-[var(--border)]">
+                <label className="flex flex-col gap-1 text-[11px] font-medium text-[var(--ink-muted)]">
+                  <span>Badge Hook</span>
+                  <input
+                    type="text"
+                    value={editableProps.badgeText ?? ''}
+                    onChange={(e) => setEditableProps((p) => ({ ...p, badgeText: e.target.value }))}
+                    className="min-h-[42px] px-3 py-1.5 text-xs text-[var(--ink)]"
+                  />
+                </label>
+                <label className="flex flex-col gap-1 text-[11px] font-medium text-[var(--ink-muted)]">
+                  <span>Judul Utama</span>
+                  <input
+                    type="text"
+                    value={editableProps.title ?? ''}
+                    onChange={(e) => setEditableProps((p) => ({ ...p, title: e.target.value }))}
+                    className="min-h-[42px] px-3 py-1.5 text-xs text-[var(--ink)]"
+                  />
+                </label>
+                <label className="flex flex-col gap-1 text-[11px] font-medium text-[var(--ink-muted)]">
+                  <span>Subjudul</span>
+                  <input
+                    type="text"
+                    value={editableProps.subtitle ?? ''}
+                    onChange={(e) => setEditableProps((p) => ({ ...p, subtitle: e.target.value }))}
+                    className="min-h-[42px] px-3 py-1.5 text-xs text-[var(--ink)]"
+                  />
+                </label>
+                <label className="flex flex-col gap-1 text-[11px] font-medium text-[var(--ink-muted)]">
+                  <span>Label CTA</span>
+                  <input
+                    type="text"
+                    value={editableProps.ctaLabel ?? ''}
+                    onChange={(e) => setEditableProps((p) => ({ ...p, ctaLabel: e.target.value }))}
+                    className="min-h-[42px] px-3 py-1.5 text-xs text-[var(--ink)]"
+                  />
+                </label>
+              </div>
+            )}
           </section>
 
           <section

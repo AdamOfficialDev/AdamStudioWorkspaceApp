@@ -364,6 +364,7 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
     onToolEvent: (ToolTraceItem) -> Unit = {},
     isParallelWorker: Boolean = false,
     builderMode: BuilderMode = BuilderMode.EMERGENT,
+    allowReanimateShellOverride: Boolean = false,
 ): AgentToolResult = runIsolatedSubAgentImpl(
     runtime = runtime,
     role = role,
@@ -382,6 +383,7 @@ internal suspend fun GeminiEngine.runIsolatedSubAgent(
     onToolEvent = onToolEvent,
     isParallelWorker = isParallelWorker,
     builderMode = builderMode,
+    allowReanimateShellOverride = allowReanimateShellOverride,
 )
 
 internal suspend fun GeminiEngine.runSandboxStartPreview(

@@ -7,6 +7,8 @@ import com.adamstudio.workspace.data.remote.GEMINI_RELAY_PROXY_THRESHOLD_BYTES
 import com.adamstudio.workspace.data.remote.GitHubClient
 import com.adamstudio.workspace.data.remote.KeyPoolCooldownManager
 import com.adamstudio.workspace.data.remote.buildClipCutNormalizeScript
+import com.adamstudio.workspace.data.remote.buildRemotionDownloadServerScript
+import com.adamstudio.workspace.data.remote.buildRemotionParallelRangeClient
 import com.adamstudio.workspace.data.remote.buildRemotionPreviewDownloadRequest
 import com.adamstudio.workspace.data.remote.computeByteRanges
 import com.adamstudio.workspace.data.remote.computeParallelRangeWorkers
@@ -409,12 +411,16 @@ class ReanimateCriticalFixesTest {
         val seenRangeHeaders = CopyOnWriteArrayList<String>()
         val seenSkipHeaders = CopyOnWriteArrayList<String>()
         val hitToolbox = java.util.concurrent.atomic.AtomicBoolean(false)
+        val hitExec = java.util.concurrent.atomic.AtomicBoolean(false)
         val mockHttp = OkHttpClient.Builder()
             .addInterceptor { chain ->
                 val r = chain.request()
                 val path = r.url.encodedPath
                 if (path.contains("/files/download") || path.contains("/toolbox-proxy-url")) {
                     hitToolbox.set(true)
+                }
+                if (path.contains("/process/execute")) {
+                    hitExec.set(true)
                 }
                 if (path.endsWith("/renders/showcase.mp4")) {
                     seenSkipHeaders.add(r.header("x-daytona-skip-preview-warning").orEmpty())
@@ -474,6 +480,7 @@ class ReanimateCriticalFixesTest {
             assertTrue("Expected usedParallelRange=true", res.usedParallelRange)
             assertEquals("preview 6x", res.sourceLabel)
             assertFalse("Must not fall back to toolbox when preview 206 succeeds", hitToolbox.get())
+            assertFalse("Must not waste exec roundtrip for homeDir when preview 206 succeeds", hitExec.get())
             assertTrue("All preview requests must send x-daytona-skip-preview-warning=true", seenSkipHeaders.all { it == "true" })
             assertEquals("Expected probe + 6 parallel range requests", 7, seenRangeHeaders.size)
             assertTrue("Downloaded bytes must match payload exactly", payload.contentEquals(outFile.readBytes()))
@@ -550,5 +557,188 @@ class ReanimateCriticalFixesTest {
         val viteConfig = ws.files["vite.config.ts"]?.content.orEmpty()
         assertFalse("configureServer must serve /renders/ and /clips/ with Range support", viteConfig.contains("attachApi(server.middlewares, false)"))
         assertTrue(viteConfig.contains("configureServer(server) {\n      attachApi(server.middlewares, true);"))
+    }
+
+    @Test
+    fun parallelRangeClientRaisesHostLimitAndDownloadServerScriptPassesSyntaxChecks() {
+        val base = OkHttpClient.Builder().build()
+        val parallel = buildRemotionParallelRangeClient(base)
+        assertEquals(listOf(Protocol.HTTP_1_1), parallel.protocols)
+        assertTrue("Expected dedicated dispatcher maxRequestsPerHost >= 8", parallel.dispatcher.maxRequestsPerHost >= 8)
+        assertTrue("Expected dedicated dispatcher maxRequests >= 16", parallel.dispatcher.maxRequests >= 16)
+        assertEquals("Base OkHttpClient dispatcher must not be mutated", 5, base.dispatcher.maxRequestsPerHost)
+
+        val script = buildRemotionDownloadServerScript(
+            preferredPort = 5173,
+            finalFileName = "showcase.mp4",
+            requireRangeSupport = true,
+        )
+        assertTrue(script.contains("__ADAM_DL_PORT__="))
+        assertTrue(script.contains("__ADAM_DL_PID__="))
+
+        val bashCheck = ProcessBuilder("bash", "-n")
+            .redirectErrorStream(true)
+            .start()
+        bashCheck.outputStream.use { it.write(script.toByteArray()) }
+        val bashOut = bashCheck.inputStream.bufferedReader().readText()
+        assertEquals("bash -n failed for download server script:\n$bashOut", 0, bashCheck.waitFor())
+
+        val b64Match = Regex("""printf '%s' '([A-Za-z0-9+/=]+)' \| base64 -d""").find(script)
+        assertTrue("Expected base64-encoded Node download server", b64Match != null)
+        val nodeJs = String(java.util.Base64.getDecoder().decode(b64Match!!.groupValues[1]), Charsets.UTF_8)
+        assertTrue(nodeJs.contains("Accept-Ranges"))
+        assertTrue(nodeJs.contains("writeHead(206"))
+
+        val nodeCheckBin = listOf("node", "/usr/local/bin/node", "/usr/bin/node")
+            .firstOrNull { cand ->
+                runCatching { ProcessBuilder(cand, "--version").start().waitFor() == 0 }.getOrDefault(false)
+            }
+        if (nodeCheckBin != null) {
+            val tmpJs = kotlin.io.path.createTempFile("adam_dl_srv_", ".cjs").toFile()
+            try {
+                tmpJs.writeText(nodeJs)
+                val nodeProc = ProcessBuilder(nodeCheckBin, "--check", tmpJs.absolutePath)
+                    .redirectErrorStream(true)
+                    .start()
+                val nodeOut = nodeProc.inputStream.bufferedReader().readText()
+                assertEquals("node --check failed:\n$nodeOut", 0, nodeProc.waitFor())
+            } finally {
+                tmpJs.delete()
+            }
+        }
+    }
+
+    @Test
+    fun edlClipModeHidesMotionOnlyControlsAndExcludesThemFromDirtyPropsCheck() {
+        val (ws, _) = WorkspaceEngine.initProjectTemplate(
+            ws = WorkspaceEngine.createEmptyWorkspace(),
+            template = "remotion",
+            projectTitle = "EDL UI Contract Test",
+            port = 5173,
+        )
+        val appTsx = ws.files["src/App.tsx"]?.content.orEmpty()
+        assertTrue(
+            "serializeComparableProps must support edlClipMode filtering",
+            appTsx.contains("edlClipMode = false"),
+        )
+        assertTrue(
+            "Active EDL clip dirty check must pass edlClipMode = true",
+            appTsx.contains("serializeComparableProps(inputProps, true) !== serializeComparableProps(activeRenderMeta.renderedProps, true)"),
+        )
+        assertTrue(
+            "Motion-only Waveform toggle and text inputs must be gated behind !hasEdlClips",
+            appTsx.contains("{!hasEdlClips && (") && appTsx.contains("Kontrol Audio & Subtitle"),
+        )
+    }
+
+    @Test
+    fun delegateSubAgentPropagatesAllowReanimateShellOverrideToWorker() {
+        val subOrchestratorSrc = File("src/main/java/com/adamstudio/workspace/harness/subagent/SubAgentOrchestrator.kt").readText()
+        assertTrue(
+            "DelegateSubAgentTool must forward allowReanimateShellOverride to runIsolatedSubAgent",
+            subOrchestratorSrc.contains("allowReanimateShellOverride = ctx.allowReanimateShellOverride"),
+        )
+
+        val (ws, _) = WorkspaceEngine.initProjectTemplate(
+            ws = WorkspaceEngine.createEmptyWorkspace(),
+            template = "remotion",
+            projectTitle = "SubAgent Override Test",
+            port = 5173,
+        )
+        val round = java.util.concurrent.atomic.AtomicInteger(0)
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val idx = round.incrementAndGet()
+                val sse = if (idx == 1) {
+                    val fnPayload = JSONObject().put(
+                        "candidates",
+                        org.json.JSONArray().put(
+                            JSONObject().put(
+                                "content",
+                                JSONObject().put(
+                                    "parts",
+                                    org.json.JSONArray().put(
+                                        JSONObject().put(
+                                            "functionCall",
+                                            JSONObject()
+                                                .put("name", "workspace_write_file")
+                                                .put(
+                                                    "args",
+                                                    JSONObject()
+                                                        .put("path", "src/App.tsx")
+                                                        .put("content", "export default function App() { return <div>Edited</div>; }"),
+                                                ),
+                                        ),
+                                    ),
+                                ),
+                            ).put("finishReason", "STOP"),
+                        ),
+                    )
+                    "data: $fnPayload\n\n"
+                } else {
+                    val textPayload = JSONObject().put(
+                        "candidates",
+                        org.json.JSONArray().put(
+                            JSONObject().put(
+                                "content",
+                                JSONObject().put(
+                                    "parts",
+                                    org.json.JSONArray().put(JSONObject().put("text", "Selesai memperbarui src/App.tsx.")),
+                                ),
+                            ).put("finishReason", "STOP"),
+                        ),
+                    )
+                    "data: $textPayload\n\n"
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(sse.toResponseBody("text/event-stream".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val runtime = HarnessRuntime(
+            keyPoolManager = KeyPoolCooldownManager(loadCooldownJson = { null }, saveCooldownJson = {}),
+            gitHubClient = GitHubClient(mockHttp),
+            daytonaClient = DaytonaClient(mockHttp),
+            streamClient = mockHttp,
+            quickClient = mockHttp,
+            activeCalls = ConcurrentHashMap.newKeySet<Call>(),
+        )
+        var updatedWs = ws
+        val res = runBlocking {
+            com.adamstudio.workspace.harness.subagent.DelegateSubAgentTool.execute(
+                toolName = "delegate_subagent",
+                args = JSONObject()
+                    .put("role", "worker_implementer")
+                    .put("goal", "Ubah tampilan web player di src/App.tsx")
+                    .put("scopePaths", org.json.JSONArray().put("src/App.tsx"))
+                    .put("maxRounds", 3),
+                ctx = HarnessToolContext(
+                    runtime = runtime,
+                    workspace = ws,
+                    githubProject = null,
+                    attachmentFiles = emptyMap(),
+                    settings = AppSettings(apiKey = "AIzaMockTestKey12345"),
+                    latestUserPrompt = "Edit src/App.tsx untuk menambah tombol custom",
+                    isResumeTurn = false,
+                    explicitResetRequested = false,
+                    qaComparisonGroupOverride = null,
+                    preferredModel = "gemini-2.5-pro",
+                    builderMode = BuilderMode.REANIMATE,
+                    allowReanimateShellOverride = true,
+                    onWorkspaceUpdate = { updatedWs = it },
+                ),
+            )
+        }
+        assertTrue("Expected sub-agent with allowReanimateShellOverride=true to succeed: ${res.json}", res.ok)
+        assertTrue(
+            "Worker must be allowed to update src/App.tsx when shell override is requested",
+            updatedWs.files["src/App.tsx"]?.content.orEmpty().contains("Edited"),
+        )
     }
 }

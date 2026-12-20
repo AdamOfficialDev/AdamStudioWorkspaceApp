@@ -302,6 +302,7 @@ internal object DelegateSubAgentTool : HarnessTool {
             onToolEvent = { ev -> ctx.onToolEvent?.invoke(ev) },
             isParallelWorker = ctx.isParallelWorker,
             builderMode = ctx.builderMode,
+            allowReanimateShellOverride = ctx.allowReanimateShellOverride,
         )
     }
 }
@@ -324,6 +325,7 @@ internal suspend fun runIsolatedSubAgent(
     onToolEvent: (ToolTraceItem) -> Unit = {},
     isParallelWorker: Boolean = false,
     builderMode: BuilderMode = BuilderMode.EMERGENT,
+    allowReanimateShellOverride: Boolean = false,
 ): AgentToolResult {
     val normRole = role.trim().lowercase()
     if (normRole !in GeminiSubAgentRunner.VALID_ROLES) {
@@ -670,6 +672,7 @@ internal suspend fun runIsolatedSubAgent(
                     settings = settings,
                     latestUserPrompt = latestUserPrompt,
                     builderMode = builderMode,
+                    allowReanimateShellOverride = allowReanimateShellOverride,
                     onUsage = onUsage,
                     onStatus = onStatus,
                 )
@@ -694,6 +697,7 @@ internal suspend fun runIsolatedSubAgent(
                             settings = settings,
                             latestUserPrompt = latestUserPrompt,
                             builderMode = builderMode,
+                            allowReanimateShellOverride = allowReanimateShellOverride,
                             onUsage = onUsage,
                             onStatus = onStatus,
                         )
@@ -864,6 +868,7 @@ private suspend fun executeSubAgentCall(
     settings: AppSettings,
     latestUserPrompt: String,
     builderMode: BuilderMode = BuilderMode.EMERGENT,
+    allowReanimateShellOverride: Boolean = false,
     onUsage: (TokenUsage) -> Unit,
     onStatus: (String) -> Unit,
 ): AgentToolResult {
@@ -912,6 +917,7 @@ private suspend fun executeSubAgentCall(
                     checkpointStore = null,
                     deferVmSync = shouldDeferWorkerVmSync,
                     builderMode = builderMode,
+                    allowReanimateShellOverride = allowReanimateShellOverride,
                     onUsage = onUsage,
                     onWorkspaceUpdate = { nextWs ->
                         if (isWorkerRole) {

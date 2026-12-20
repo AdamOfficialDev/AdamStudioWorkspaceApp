@@ -11,6 +11,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
@@ -23,6 +24,7 @@ import java.nio.charset.StandardCharsets
 import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -772,39 +774,38 @@ if (fs.existsSync('out/_adam_thumb.jpg')) {
             val dlAttempt = runCatching {
                 if (!outputLocalDir.exists()) outputLocalDir.mkdirs()
                 val targetFile = File(outputLocalDir, "remotion_${System.currentTimeMillis()}_$finalFileName")
-                val downloadStartMs = System.currentTimeMillis()
-                val progressFn: (Long, Long, String) -> Unit = { done, total, source ->
-                    val pct = ((done * 100L) / maxOf(1L, total)).toInt().coerceIn(0, 100)
-                    val elapsedSec = maxOf(0.25, (System.currentTimeMillis() - downloadStartMs) / 1000.0)
-                    val bps = (done / elapsedSec).toLong().coerceAtLeast(0L)
-                    val speedLabel = "${StudioFormatUtils.formatBytes(bps)}/s"
-                    val srcTag = if (source.isNotBlank()) " • $source" else ""
-                    onStatus("Mengunduh $finalFileName ($pct% • ${StudioFormatUtils.formatBytes(done)}/${StudioFormatUtils.formatBytes(total)} • $speedLabel$srcTag)…")
-                }
-                val directResult = downloadRemotionFileDirect(
-                    sandboxId = sbId,
-                    toolboxBaseUrl = tb,
-                    vmRelPath = publicRelPath,
-                    totalBytes = sizeBytes,
-                    targetFile = targetFile,
-                    apiKey = apiKey,
-                    apiUrl = apiUrl,
-                    previewUrl = previewPair?.first ?: workspace.daytonaPreviewUrl,
-                    previewToken = previewPair?.second ?: workspace.daytonaPreviewToken,
-                    finalFileName = finalFileName,
-                    onProgress = progressFn,
-                )
-                val downloadedOk = if (directResult.ok) {
-                    if (directResult.errorSummary.isNotBlank()) {
-                        downloadWarning = "Diunduh via ${directResult.sourceLabel} (${directResult.errorSummary.take(180)})."
-                    }
-                    true
+                // Ensure an HTTP Range-capable server is actually reachable (critical when render runs from chat without Preview/Vite started).
+                val dlServer = if (sizeBytes >= 262_144L) {
+                    runCatching {
+                        ensureRemotionDownloadPreviewServer(
+                            sandboxId = sbId,
+                            toolboxBaseUrl = tb,
+                            preferredPort = safePort,
+                            finalFileName = finalFileName,
+                            requireRangeSupport = sizeBytes >= PARALLEL_RANGE_MIN_BYTES,
+                            apiKey = apiKey,
+                            apiUrl = apiUrl,
+                        )
+                    }.getOrNull()
                 } else {
-                    if (directResult.errorSummary.isNotBlank()) {
-                        onStatus("Download langsung gagal (${directResult.errorSummary.take(120)}) — mencoba fallback chunked…")
-                        downloadWarning = "Download langsung gagal (${directResult.errorSummary.take(180)}), memakai fallback lambat."
+                    null
+                }
+                val activeDlPreviewPair = if (dlServer != null && dlServer.port != safePort) {
+                    runCatching { getPreviewUrl(sbId, dlServer.port, apiKey, apiUrl) }.getOrNull() ?: previewPair
+                } else {
+                    previewPair
+                }
+                try {
+                    val downloadStartMs = System.currentTimeMillis()
+                    val progressFn: (Long, Long, String) -> Unit = { done, total, source ->
+                        val pct = ((done * 100L) / maxOf(1L, total)).toInt().coerceIn(0, 100)
+                        val elapsedSec = maxOf(0.25, (System.currentTimeMillis() - downloadStartMs) / 1000.0)
+                        val bps = (done / elapsedSec).toLong().coerceAtLeast(0L)
+                        val speedLabel = "${StudioFormatUtils.formatBytes(bps)}/s"
+                        val srcTag = if (source.isNotBlank()) " • $source" else ""
+                        onStatus("Mengunduh $finalFileName ($pct% • ${StudioFormatUtils.formatBytes(done)}/${StudioFormatUtils.formatBytes(total)} • $speedLabel$srcTag)…")
                     }
-                    downloadRemotionFileInChunks(
+                    val directResult = downloadRemotionFileDirect(
                         sandboxId = sbId,
                         toolboxBaseUrl = tb,
                         vmRelPath = publicRelPath,
@@ -812,15 +813,53 @@ if (fs.existsSync('out/_adam_thumb.jpg')) {
                         targetFile = targetFile,
                         apiKey = apiKey,
                         apiUrl = apiUrl,
-                        onProgress = { done, total -> progressFn(done, total, "chunked") },
+                        previewUrl = activeDlPreviewPair?.first ?: workspace.daytonaPreviewUrl,
+                        previewToken = activeDlPreviewPair?.second ?: workspace.daytonaPreviewToken,
+                        finalFileName = finalFileName,
+                        onProgress = progressFn,
                     )
-                }
-                if (downloadedOk && targetFile.exists() && targetFile.length() == sizeBytes) {
-                    targetFile.absolutePath
-                } else {
-                    val actualLen = if (targetFile.exists()) targetFile.length() else 0L
-                    runCatching { targetFile.delete() }
-                    error("Unduhan tidak lengkap ($actualLen/$sizeBytes byte)")
+                    val downloadedOk = if (directResult.ok) {
+                        if (directResult.errorSummary.isNotBlank()) {
+                            downloadWarning = "Diunduh via ${directResult.sourceLabel} (${directResult.errorSummary.take(180)})."
+                        }
+                        true
+                    } else {
+                        if (directResult.errorSummary.isNotBlank()) {
+                            onStatus("Download langsung gagal (${directResult.errorSummary.take(120)}) — mencoba fallback chunked…")
+                            downloadWarning = "Download langsung gagal (${directResult.errorSummary.take(180)}), memakai fallback lambat."
+                        }
+                        downloadRemotionFileInChunks(
+                            sandboxId = sbId,
+                            toolboxBaseUrl = tb,
+                            vmRelPath = publicRelPath,
+                            totalBytes = sizeBytes,
+                            targetFile = targetFile,
+                            apiKey = apiKey,
+                            apiUrl = apiUrl,
+                            onProgress = { done, total -> progressFn(done, total, "chunked") },
+                        )
+                    }
+                    if (downloadedOk && targetFile.exists() && targetFile.length() == sizeBytes) {
+                        targetFile.absolutePath
+                    } else {
+                        val actualLen = if (targetFile.exists()) targetFile.length() else 0L
+                        runCatching { targetFile.delete() }
+                        error("Unduhan tidak lengkap ($actualLen/$sizeBytes byte)")
+                    }
+                } finally {
+                    val spawnedPid = dlServer?.spawnedPid
+                    if (spawnedPid != null && spawnedPid > 0) {
+                        runCatching {
+                            execCommand(
+                                sandboxId = sbId,
+                                toolboxBaseUrl = tb,
+                                command = "kill -TERM $spawnedPid >/dev/null 2>&1 || true; rm -f /tmp/adam_dl_${spawnedPid}.port /tmp/adam_dl_${spawnedPid}.log /tmp/adam_dl_srv_${spawnedPid}.cjs",
+                                timeoutSec = 10,
+                                apiKey = apiKey,
+                                apiUrl = apiUrl,
+                            )
+                        }
+                    }
                 }
             }
             dlAttempt.onSuccess { localFilePath = it }
@@ -961,6 +1000,155 @@ internal fun computeParallelRangeWorkers(totalBytes: Long): Int = when {
     else -> 1
 }
 
+internal fun buildRemotionParallelRangeClient(baseClient: OkHttpClient): OkHttpClient {
+    val rangeDispatcher = Dispatcher().apply {
+        maxRequests = 16
+        maxRequestsPerHost = 8
+    }
+    return baseClient.newBuilder()
+        .dispatcher(rangeDispatcher)
+        .protocols(listOf(Protocol.HTTP_1_1))
+        .build()
+}
+
+internal data class EphemeralDownloadServerHandle(
+    val port: Int,
+    val spawnedPid: Int? = null,
+)
+
+internal fun buildRemotionDownloadServerScript(
+    preferredPort: Int,
+    finalFileName: String,
+    requireRangeSupport: Boolean,
+): String {
+    val encodedName = URLEncoder.encode(finalFileName, "UTF-8").replace("+", "%20")
+    val nodeProbeScript = """
+const http=require('http');
+const req=http.get({host:'127.0.0.1',port:$preferredPort,path:'/renders/$encodedName',headers:{Range:'bytes=0-0'},timeout:2500},(res)=>{
+  const ct=String(res.headers['content-type']||'').toLowerCase();
+  const okCode=${if (requireRangeSupport) "res.statusCode===206" else "(res.statusCode===206||res.statusCode===200)"};
+  res.resume();
+  process.exit(okCode&&!ct.startsWith('text/html')&&!ct.startsWith('application/json')?0:1);
+});
+req.on('error',()=>process.exit(1));
+req.on('timeout',()=>{req.destroy();process.exit(1);});
+""".trim().replace("\n", " ")
+
+    val nodeServerJs = """
+const http=require('http');
+const fs=require('fs');
+const path=require('path');
+const root=path.resolve(process.cwd(),'public','renders');
+const MIME={'.mp4':'video/mp4','.webm':'video/webm','.mov':'video/quicktime','.gif':'image/gif','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.json':'application/json; charset=utf-8'};
+const srv=http.createServer((req,res)=>{
+  const u=(req.url||'/').split('?')[0];
+  if(!u.startsWith('/renders/')){res.writeHead(404);res.end();return;}
+  let dec=u.slice('/renders/'.length);
+  try{dec=decodeURIComponent(dec);}catch{res.writeHead(400);res.end();return;}
+  const f=path.resolve(root,dec.replace(/^\/+/,''));
+  if(!f.startsWith(root+path.sep)||!fs.existsSync(f)||!fs.statSync(f).isFile()){res.writeHead(404);res.end();return;}
+  const st=fs.statSync(f),tot=st.size,ext=path.extname(f).toLowerCase();
+  const hdr={'Content-Type':MIME[ext]||'application/octet-stream','Accept-Ranges':'bytes','Cache-Control':'no-store'};
+  const rg=req.headers.range;
+  if(rg&&rg.startsWith('bytes=')){
+    const m=/^bytes=(\d*)-(\d*)$/.exec(rg.trim());
+    if(!m){res.writeHead(416,{'Content-Range':'bytes */'+tot});res.end();return;}
+    let s=m[1]?parseInt(m[1],10):0;
+    let e=m[2]?parseInt(m[2],10):tot-1;
+    if(!m[1]&&m[2]){s=Math.max(0,tot-parseInt(m[2],10));e=tot-1;}
+    e=Math.min(e,tot-1);
+    if(Number.isNaN(s)||Number.isNaN(e)||s>e||s>=tot){res.writeHead(416,{'Content-Range':'bytes */'+tot});res.end();return;}
+    res.writeHead(206,{...hdr,'Content-Range':'bytes '+s+'-'+e+'/'+tot,'Content-Length':String(e-s+1)});
+    if(req.method==='HEAD'){res.end();return;}
+    const rs=fs.createReadStream(f,{start:s,end:e});
+    rs.on('error',()=>{if(!res.destroyed)res.destroy();});
+    res.on('close',()=>{if(!rs.destroyed)rs.destroy();});
+    rs.pipe(res);
+    return;
+  }
+  res.writeHead(200,{...hdr,'Content-Length':String(tot)});
+  if(req.method==='HEAD'){res.end();return;}
+  const rs=fs.createReadStream(f);
+  rs.on('error',()=>{if(!res.destroyed)res.destroy();});
+  res.on('close',()=>{if(!rs.destroyed)rs.destroy();});
+  rs.pipe(res);
+});
+srv.listen(0,'0.0.0.0',()=>{
+  const p=srv.address().port;
+  fs.writeFileSync('/tmp/adam_dl_'+process.pid+'.port',String(p));
+});
+setTimeout(()=>process.exit(0),600000).unref();
+""".trimIndent()
+    val srvB64 = Base64.getEncoder().encodeToString(nodeServerJs.toByteArray(StandardCharsets.UTF_8))
+
+    val quotedProbe = "'" + nodeProbeScript.replace("'", "'\\''") + "'"
+    return """
+$VM_PATH_BOOTSTRAP
+cd "${'$'}HOME/adam-app" || exit 1
+if node -e $quotedProbe >/dev/null 2>&1; then
+  echo "__ADAM_DL_PORT__=$preferredPort"
+  exit 0
+fi
+SRV_JS="/tmp/adam_dl_srv_${'$'}${'$'}.cjs"
+printf '%s' '$srvB64' | base64 -d > "${'$'}SRV_JS"
+nohup node "${'$'}SRV_JS" >/tmp/adam_dl_${'$'}${'$'}.log 2>&1 < /dev/null &
+DL_PID=${'$'}!
+mv -f "${'$'}SRV_JS" "/tmp/adam_dl_srv_${'$'}{DL_PID}.cjs" 2>/dev/null || true
+PORT_FILE="/tmp/adam_dl_${'$'}{DL_PID}.port"
+DL_PORT=""
+for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25; do
+  if [ -s "${'$'}PORT_FILE" ]; then
+    DL_PORT="${'$'}(cat "${'$'}PORT_FILE" 2>/dev/null | tr -dc '0-9')"
+    if [ -n "${'$'}DL_PORT" ]; then
+      break
+    fi
+  fi
+  sleep 0.1
+done
+if [ -n "${'$'}DL_PORT" ]; then
+  echo "__ADAM_DL_PORT__=${'$'}DL_PORT"
+  echo "__ADAM_DL_PID__=${'$'}DL_PID"
+else
+  kill -TERM "${'$'}DL_PID" >/dev/null 2>&1 || true
+  rm -f "/tmp/adam_dl_srv_${'$'}{DL_PID}.cjs" "${'$'}PORT_FILE" 2>/dev/null || true
+fi
+""".trimIndent()
+}
+
+private suspend fun DaytonaClient.ensureRemotionDownloadPreviewServer(
+    sandboxId: String,
+    toolboxBaseUrl: String,
+    preferredPort: Int,
+    finalFileName: String,
+    requireRangeSupport: Boolean,
+    apiKey: String,
+    apiUrl: String?,
+): EphemeralDownloadServerHandle? {
+    val script = buildRemotionDownloadServerScript(preferredPort, finalFileName, requireRangeSupport)
+    val exec = execCommand(
+        sandboxId = sandboxId,
+        toolboxBaseUrl = toolboxBaseUrl,
+        command = script,
+        timeoutSec = 15,
+        apiKey = apiKey,
+        apiUrl = apiUrl,
+    )
+    val portVal = exec.output.lineSequence()
+        .firstOrNull { it.startsWith("__ADAM_DL_PORT__=") }
+        ?.removePrefix("__ADAM_DL_PORT__=")
+        ?.trim()
+        ?.toIntOrNull()
+        ?.takeIf { it in 1024..65535 }
+        ?: return null
+    val pidVal = exec.output.lineSequence()
+        .firstOrNull { it.startsWith("__ADAM_DL_PID__=") }
+        ?.removePrefix("__ADAM_DL_PID__=")
+        ?.trim()
+        ?.toIntOrNull()
+        ?.takeIf { it > 0 }
+    return EphemeralDownloadServerHandle(port = portVal, spawnedPid = pidVal)
+}
+
 internal data class DirectDownloadResult(
     val ok: Boolean,
     val usedParallelRange: Boolean = false,
@@ -1052,6 +1240,7 @@ private suspend fun DaytonaClient.tryParallelRangeDownload(
     val channelTag = "$sourceLabel ${ranges.size}x"
     val downloaded = AtomicLong(0L)
     val lastReportMs = AtomicLong(0L)
+    val firstPartFail = AtomicReference("")
     return runCatching {
         withContext(Dispatchers.IO) {
             RandomAccessFile(targetFile, "rw").use { raf ->
@@ -1065,35 +1254,49 @@ private suspend fun DaytonaClient.tryParallelRangeDownload(
                             .header("Range", "bytes=${range.first}-${range.last}")
                             .header("Accept-Encoding", "identity")
                             .build()
-                        client.newCall(partReq).executeCancellable(activeCalls) { resp ->
-                            if (resp.code != 206) {
-                                return@executeCancellable false
-                            }
-                            val ctype = (resp.header("Content-Type") ?: resp.body?.contentType()?.toString()).orEmpty().lowercase(Locale.US)
-                            if (ctype.startsWith("text/html") || ctype.startsWith("application/json")) {
-                                return@executeCancellable false
-                            }
-                            val body = resp.body ?: return@executeCancellable false
-                            val buf = ByteArray(DIRECT_DOWNLOAD_BUFFER_BYTES)
-                            var writtenPart = 0L
-                            RandomAccessFile(targetFile, "rw").use { raf ->
-                                raf.seek(range.first)
-                                body.byteStream().use { ins ->
-                                    while (true) {
-                                        val n = ins.read(buf)
-                                        if (n <= 0) break
-                                        raf.write(buf, 0, n)
-                                        writtenPart += n
-                                        val totalNow = downloaded.addAndGet(n.toLong())
-                                        val now = System.currentTimeMillis()
-                                        val prev = lastReportMs.get()
-                                        if ((now - prev >= 250L && lastReportMs.compareAndSet(prev, now)) || totalNow >= totalBytes) {
-                                            onProgress(totalNow.coerceAtMost(totalBytes), totalBytes, channelTag)
+                        runCatching {
+                            client.newCall(partReq).executeCancellable(activeCalls) { resp ->
+                                if (resp.code != 206) {
+                                    firstPartFail.compareAndSet("", "range part HTTP ${resp.code}")
+                                    return@executeCancellable false
+                                }
+                                val ctype = (resp.header("Content-Type") ?: resp.body?.contentType()?.toString()).orEmpty().lowercase(Locale.US)
+                                if (ctype.startsWith("text/html") || ctype.startsWith("application/json")) {
+                                    firstPartFail.compareAndSet("", "range part Content-Type=$ctype")
+                                    return@executeCancellable false
+                                }
+                                val body = resp.body ?: run {
+                                    firstPartFail.compareAndSet("", "range part body kosong")
+                                    return@executeCancellable false
+                                }
+                                val buf = ByteArray(DIRECT_DOWNLOAD_BUFFER_BYTES)
+                                var writtenPart = 0L
+                                RandomAccessFile(targetFile, "rw").use { raf ->
+                                    raf.seek(range.first)
+                                    body.byteStream().use { ins ->
+                                        while (true) {
+                                            val n = ins.read(buf)
+                                            if (n <= 0) break
+                                            raf.write(buf, 0, n)
+                                            writtenPart += n
+                                            val totalNow = downloaded.addAndGet(n.toLong())
+                                            val now = System.currentTimeMillis()
+                                            val prev = lastReportMs.get()
+                                            if ((now - prev >= 250L && lastReportMs.compareAndSet(prev, now)) || totalNow >= totalBytes) {
+                                                onProgress(totalNow.coerceAtMost(totalBytes), totalBytes, channelTag)
+                                            }
                                         }
                                     }
                                 }
+                                val okPart = writtenPart == expectedLen
+                                if (!okPart) {
+                                    firstPartFail.compareAndSet("", "range part truncated ($writtenPart/$expectedLen)")
+                                }
+                                okPart
                             }
-                            writtenPart == expectedLen
+                        }.getOrElse { err ->
+                            firstPartFail.compareAndSet("", "range part err: ${err.message ?: err.javaClass.simpleName}")
+                            false
                         }
                     }
                 }.awaitAll()
@@ -1103,7 +1306,7 @@ private suspend fun DaytonaClient.tryParallelRangeDownload(
                 DirectDownloadResult(ok = true, usedParallelRange = true, sourceLabel = channelTag)
             } else {
                 runCatching { targetFile.delete() }
-                DirectDownloadResult(ok = false, errorSummary = "range download tidak lengkap")
+                DirectDownloadResult(ok = false, errorSummary = firstPartFail.get().ifBlank { "range download tidak lengkap" })
             }
         }
     }.getOrElse { err ->
@@ -1125,37 +1328,13 @@ internal suspend fun DaytonaClient.downloadRemotionFileDirect(
     finalFileName: String,
     onProgress: (Long, Long, String) -> Unit,
 ): DirectDownloadResult {
-    // Force HTTP/1.1 for parallel range workers so each range opens its own TCP socket instead of multiplexing over 1 HTTP/2 stream.
-    val parallelClient = uploadHttpClient().newBuilder()
-        .protocols(listOf(Protocol.HTTP_1_1))
-        .build()
+    // Force HTTP/1.1 + dedicated Dispatcher (>=8 per host) so all 6 range workers open simultaneous TCP sockets.
+    val parallelClient = buildRemotionParallelRangeClient(uploadHttpClient())
     val singleClient = uploadHttpClient()
-    val homeDir = runCatching { resolveSandboxHomeDir(sandboxId, toolboxBaseUrl, apiKey, apiUrl).getOrNull() }.getOrNull()
-    val candidateRequests = mutableListOf<Pair<String, Request>>()
-
-    // Prioritize preview /renders/ (bypasses Daytona warning interstitial and supports HTTP 206 byte-range streaming).
-    val cleanPreview = previewUrl?.trim()?.trimEnd('/').orEmpty()
-    if (cleanPreview.isNotBlank()) {
-        candidateRequests.add("preview" to buildRemotionPreviewDownloadRequest(cleanPreview, previewToken, finalFileName))
-    }
-    if (!homeDir.isNullOrBlank()) {
-        val absVmPath = "${homeDir.trimEnd('/')}/adam-app/${vmRelPath.trimStart('/')}"
-        buildRemotionToolboxDownloadUrls(toolboxBaseUrl, apiUrl, sandboxId, absVmPath).forEachIndexed { idx, url ->
-            candidateRequests.add(
-                "toolbox#$idx" to Request.Builder()
-                    .url(url)
-                    .addHeader("Authorization", "Bearer ${apiKey.trim()}")
-                    .addHeader("Accept", "application/octet-stream, */*")
-                    .addHeader("Accept-Encoding", "identity")
-                    .get()
-                    .build(),
-            )
-        }
-    }
-
     val workers = computeParallelRangeWorkers(totalBytes)
     val failures = mutableListOf<String>()
-    for ((label, req) in candidateRequests) {
+
+    suspend fun tryCandidate(label: String, req: Request): DirectDownloadResult? {
         currentCoroutineContext().ensureActive()
         if (workers > 1) {
             val rangeRes = tryParallelRangeDownload(
@@ -1233,6 +1412,30 @@ internal suspend fun DaytonaClient.downloadRemotionFileDirect(
         }
         failures.add("$label: ${singleFailReason.ifBlank { "gagal" }}")
         runCatching { targetFile.delete() }
+        return null
+    }
+
+    // 1. Prioritize preview /renders/ (bypasses Daytona warning interstitial and supports 6x HTTP/1.1 byte-range streaming) WITHOUT paying an upfront homeDir exec roundtrip.
+    val cleanPreview = previewUrl?.trim()?.trimEnd('/').orEmpty()
+    if (cleanPreview.isNotBlank()) {
+        val previewReq = buildRemotionPreviewDownloadRequest(cleanPreview, previewToken, finalFileName)
+        tryCandidate("preview", previewReq)?.let { return it }
+    }
+
+    // 2. Lazy fallback: resolve $HOME only when preview isn't available or fails, then try toolbox endpoints.
+    val homeDir = runCatching { resolveSandboxHomeDir(sandboxId, toolboxBaseUrl, apiKey, apiUrl).getOrNull() }.getOrNull()
+    if (!homeDir.isNullOrBlank()) {
+        val absVmPath = "${homeDir.trimEnd('/')}/adam-app/${vmRelPath.trimStart('/')}"
+        buildRemotionToolboxDownloadUrls(toolboxBaseUrl, apiUrl, sandboxId, absVmPath).forEachIndexed { idx, url ->
+            val tbReq = Request.Builder()
+                .url(url)
+                .addHeader("Authorization", "Bearer ${apiKey.trim()}")
+                .addHeader("Accept", "application/octet-stream, */*")
+                .addHeader("Accept-Encoding", "identity")
+                .get()
+                .build()
+            tryCandidate("toolbox#$idx", tbReq)?.let { return it }
+        }
     }
     return DirectDownloadResult(ok = false, errorSummary = failures.joinToString("; "))
 }
