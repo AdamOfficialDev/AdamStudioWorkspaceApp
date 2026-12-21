@@ -767,6 +767,13 @@ function hasFfmpegBin() {
   try { return spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' }).status === 0; } catch { return false; }
 }
 
+function fileHasAudioStream(filePath) {
+  try {
+    const r = spawnSync('ffprobe', ['-v', 'error', '-select_streams', 'a', '-show_entries', 'stream=codec_type', '-of', 'csv=p=0', filePath], { encoding: 'utf8' });
+    return r.status === 0 && /audio/i.test(r.stdout || '');
+  } catch { return false; }
+}
+
 function readStaticCompositionFrames(rootDir, compId) {
   try {
     for (const rel of ['src/remotion/Root.tsx', 'src/remotion/Root.jsx']) {
@@ -998,9 +1005,12 @@ function startRemotionRenderJob(payload) {
 
         const concatLines = [];
         const spanPct = 76 / Math.max(1, totalChunks);
-        const buildSegArgs = (target, tag, extraConc) => [
-          'remotion', 'render', entrySrc, compId, target, '--codec=h264', `--frames=${'$'}{tag}`, '--muted', `--props=${'$'}{propsPath}`, ...extraConc, ...commonArgs,
-        ];
+        const segFiles = [];
+        const buildSegArgs = (target, tag, extraConc) => {
+          const args = ['remotion', 'render', entrySrc, compId, target, '--codec=h264', `--frames=${'$'}{tag}`, `--props=${'$'}{propsPath}`, ...extraConc, ...commonArgs];
+          if (mutedFlag) args.push('--muted');
+          return args;
+        };
 
         for (let idx = 0; idx < totalChunks; idx += 1) {
           if (renderCancelRequested) { resetCancelledRenderJob(); return; }
@@ -1058,7 +1068,12 @@ function startRemotionRenderJob(payload) {
               if (subOkAll) {
                 const subList = path.join(ckptDir, `sub_${'$'}{chunkNum}.txt`);
                 fs.writeFileSync(subList, subLines.join('\n') + '\n', 'utf8');
-                const subConcat = await runRenderCli('ffmpeg', ['-y', '-f', 'concat', '-safe', '0', '-i', subList, '-c:v', 'copy', segFile]);
+                const subMp4s = subClean.filter((f) => f.endsWith('.mp4'));
+                const subHaveAudio = !mutedFlag && subMp4s.length > 0 && subMp4s.every(fileHasAudioStream);
+                const subConcatArgs = subHaveAudio
+                  ? ['-y', '-f', 'concat', '-safe', '0', '-i', subList, '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', segFile]
+                  : ['-y', '-f', 'concat', '-safe', '0', '-i', subList, '-c:v', 'copy', segFile];
+                const subConcat = await runRenderCli('ffmpeg', subConcatArgs);
                 if (subConcat.code === 0 && isNonEmptyFile(segFile)) {
                   segOk = true;
                   [...subClean, subList].forEach((f) => { try { if (fs.existsSync(f)) fs.unlinkSync(f); } catch {} });
@@ -1072,15 +1087,17 @@ function startRemotionRenderJob(payload) {
             writeAtomic(doneMarker, tag);
             cleanTempRemotionDirs();
           }
+          segFiles.push(segFile);
           concatLines.push(`file '${'$'}{segFile.replace(/'/g, "'\\''")}'`);
         }
 
         const concatPath = path.join(ckptDir, 'concat.txt');
         fs.writeFileSync(concatPath, concatLines.join('\n') + '\n', 'utf8');
+        const allHaveAudio = !mutedFlag && segFiles.length > 0 && segFiles.every(fileHasAudioStream);
         let audioReady = false;
         const audioFile = path.join(ckptDir, 'audio.m4a');
         const audioDone = path.join(ckptDir, 'audio.done');
-        if (!mutedFlag) {
+        if (!mutedFlag && !allHaveAudio) {
           if (isNonEmptyFile(audioFile) && readTrimmed(audioDone) === 'ok') { audioReady = true; }
           else {
             renderJob.progress = 89;
@@ -1094,9 +1111,11 @@ function startRemotionRenderJob(payload) {
         renderJob.progress = 94;
         renderJob.stage = 'Menggabungkan chunk video & audio…';
         renderJob.updatedAt = Date.now();
-        const muxArgs = audioReady
-          ? ['-y', '-f', 'concat', '-safe', '0', '-i', concatPath, '-i', audioFile, '-c:v', 'copy', '-c:a', 'copy', '-shortest', '-movflags', '+faststart', outFile]
-          : ['-y', '-f', 'concat', '-safe', '0', '-i', concatPath, '-c:v', 'copy', '-movflags', '+faststart', outFile];
+        const muxArgs = allHaveAudio
+          ? ['-y', '-f', 'concat', '-safe', '0', '-i', concatPath, '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', outFile]
+          : audioReady
+            ? ['-y', '-f', 'concat', '-safe', '0', '-i', concatPath, '-i', audioFile, '-c:v', 'copy', '-c:a', 'copy', '-shortest', '-movflags', '+faststart', outFile]
+            : ['-y', '-f', 'concat', '-safe', '0', '-i', concatPath, '-c:v', 'copy', '-movflags', '+faststart', outFile];
         const muxRes = await runRenderCli('ffmpeg', muxArgs);
         if (renderCancelRequested) { resetCancelledRenderJob(); return; }
         if (muxRes.code !== 0 || !isNonEmptyFile(outFile)) {

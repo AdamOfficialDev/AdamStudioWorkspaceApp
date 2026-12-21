@@ -120,6 +120,18 @@ class RemotionChunkCheckpointStabilityTest {
         assertTrue("selectComposition must surface errors via DETECT_ERR", normalizedCmd.contains("DETECT_ERR="))
         assertTrue("selectComposition must hoist fs before catch handler", normalizedCmd.indexOf("const fs = require('fs');") < normalizedCmd.indexOf("(async () => {"))
         assertFalse("remotion compositions fallback must not pass --quiet", normalizedCmd.contains("remotion compositions \"\$RENDER_SRC\" \$PROPS_ARG \$_COMMON_FLAGS --quiet"))
+        assertTrue("Chunk render must check ALL_CHUNKS_HAVE_AUDIO via ffprobe", normalizedCmd.contains("ALL_CHUNKS_HAVE_AUDIO=") && normalizedCmd.contains("ffprobe"))
+        assertTrue("Chunk render must skip full audio pass when chunks have embedded audio", normalizedCmd.contains("skipping full audio pass"))
+        assertTrue("Chunk mux must re-encode audio track cleanly with AAC 192k", normalizedCmd.contains("-c:v copy -c:a aac -b:a 192k"))
+        val chunkRenderLine = normalizedCmd.lineSequence().firstOrNull { it.contains("npx remotion render") && it.contains("SEG_FILE") }.orEmpty()
+        assertTrue("Expected chunk render command line in script", chunkRenderLine.isNotEmpty())
+        assertFalse("Chunk render must not hardcode --muted when muted=false", chunkRenderLine.contains("--muted"))
+        assertTrue("Legacy audio.done fallback must remain for old muted checkpoints", normalizedCmd.contains("audio.done"))
+        val remotionOpsSrc = File("src/main/java/com/adamstudio/workspace/data/remote/DaytonaRemotionOps.kt")
+            .takeIf { it.exists() }
+            ?: File("app/src/main/java/com/adamstudio/workspace/data/remote/DaytonaRemotionOps.kt")
+        val remotionOpsText = remotionOpsSrc.readText(StandardCharsets.UTF_8)
+        assertTrue("Notification badge must switch to Audio/Mux during mux phase", remotionOpsText.contains("Audio/Mux"))
     }
 
     @Test
@@ -292,6 +304,10 @@ class RemotionChunkCheckpointStabilityTest {
         assertTrue(viteCfg.contains("'--gl=swangle'"))
         assertTrue(viteCfg.contains("if (memMb > 0 && memMb < 9216) return 1;"))
         assertFalse(viteCfg.contains("[srcHash || 'nosrc', compId, outName, totalFrames"))
+        assertTrue(viteCfg.contains("fileHasAudioStream"))
+        assertTrue(viteCfg.contains("if (!isMuted && !allHaveAudio)"))
+        assertTrue(viteCfg.contains("...(isMuted ? ['--muted'] : [])"))
+        assertTrue(viteCfg.contains("'-c:a',\n                'aac'"))
 
         // Also validate DaytonaHostingOps proxy server script contains chunking/checkpointing
         val hostingSrc = File("src/main/java/com/adamstudio/workspace/data/remote/DaytonaHostingOps.kt")
@@ -306,5 +322,8 @@ class RemotionChunkCheckpointStabilityTest {
         assertTrue(text.contains(".adam_ckpt"))
         assertTrue(text.contains("audio.done"))
         assertTrue(text.contains("canonicalizeJson(inputProps)"))
+        assertTrue(text.contains("fileHasAudioStream"))
+        assertTrue(text.contains("allHaveAudio"))
+        assertTrue(text.contains("mutedFlag"))
     }
 }

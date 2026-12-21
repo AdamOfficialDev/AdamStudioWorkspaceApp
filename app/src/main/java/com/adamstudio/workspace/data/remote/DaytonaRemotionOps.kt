@@ -73,7 +73,7 @@ private val PROP_HEIGHT_RX = Regex("""\bheight\s*=\s*\{(\d+)\}""")
 private val PROP_DURATION_RX = Regex("""\bdurationInFrames\s*=\s*\{(\d+)\}""")
 private val AUDIO_EXT_RX = Regex("""\.(?:wav|mp3|ogg|m4a|aac|flac|webm)$""", RegexOption.IGNORE_CASE)
 private val PROGRESS_LINE_RX = Regex("""(?:Chunking\s+(?:ACTIVE|SKIPPED)[^\r\n]{0,80}|Chunk\s+\d+/\d+[^\r\n]{0,60}|(?:Rendered|Encoded|Muxing|Stitching|Bundling)[^\r\n]{0,80})""", RegexOption.IGNORE_CASE)
-private val CHUNK_BADGE_RX = Regex("""(?:Chunk\s+\d+/\d+|Chunking\s+(?:ACTIVE|SKIPPED))""", RegexOption.IGNORE_CASE)
+private val CHUNK_BADGE_RX = Regex("""(?:Chunk\s+\d+/\d+|Chunking\s+(?:ACTIVE|SKIPPED)|Muxing\s+chunks[^\r\n]{0,20})""", RegexOption.IGNORE_CASE)
 
 internal fun parseExplicitCompositionFrames(
     files: Map<String, WorkspaceFile>,
@@ -633,11 +633,11 @@ console.log(crypto.createHash('sha256').update(process.argv.slice(1).join('|')).
         rm -f "${'$'}DONE_MARKER"
         echo "Chunk ${'$'}{CHUNK_IDX}/${'$'}{TOTAL_CHUNKS} (frames ${'$'}{EXPECTED_TAG})..."
         SEG_OK=0
-        if npx remotion render "${'$'}RENDER_SRC" "${'$'}COMP_ID" "${'$'}SEG_FILE" --codec=h264 --frames="${'$'}EXPECTED_TAG" --muted ${'$'}_CONC_ARG ${'$'}_COMMON_FLAGS $encodePerfFlags $scaleFlag --overwrite ${'$'}PROPS_ARG 2>&1 && [ -s "${'$'}SEG_FILE" ]; then
+        if npx remotion render "${'$'}RENDER_SRC" "${'$'}COMP_ID" "${'$'}SEG_FILE" --codec=h264 --frames="${'$'}EXPECTED_TAG" $mutedFlag ${'$'}_CONC_ARG ${'$'}_COMMON_FLAGS $encodePerfFlags $scaleFlag --overwrite ${'$'}PROPS_ARG 2>&1 && [ -s "${'$'}SEG_FILE" ]; then
           SEG_OK=1
         else
           echo "Chunk ${'$'}{CHUNK_IDX}/${'$'}{TOTAL_CHUNKS} retrying with concurrency=1..."
-          if npx remotion render "${'$'}RENDER_SRC" "${'$'}COMP_ID" "${'$'}SEG_FILE" --codec=h264 --frames="${'$'}EXPECTED_TAG" --muted ${'$'}_RETRY_CONC_ARG ${'$'}_COMMON_FLAGS $encodePerfFlags $scaleFlag --overwrite ${'$'}PROPS_ARG 2>&1 && [ -s "${'$'}SEG_FILE" ]; then
+          if npx remotion render "${'$'}RENDER_SRC" "${'$'}COMP_ID" "${'$'}SEG_FILE" --codec=h264 --frames="${'$'}EXPECTED_TAG" $mutedFlag ${'$'}_RETRY_CONC_ARG ${'$'}_COMMON_FLAGS $encodePerfFlags $scaleFlag --overwrite ${'$'}PROPS_ARG 2>&1 && [ -s "${'$'}SEG_FILE" ]; then
             SEG_OK=1
           fi
         fi
@@ -661,7 +661,7 @@ console.log(crypto.createHash('sha256').update(process.argv.slice(1).join('|')).
             else
               rm -f "${'$'}SUB_DONE"
               echo "Sub-chunk ${'$'}{CHUNK_IDX}.${'$'}{SUB_IDX} (frames ${'$'}{SUB_TAG})..."
-              if npx remotion render "${'$'}RENDER_SRC" "${'$'}COMP_ID" "${'$'}SUB_FILE" --codec=h264 --frames="${'$'}SUB_TAG" --muted ${'$'}_RETRY_CONC_ARG ${'$'}_COMMON_FLAGS $encodePerfFlags $scaleFlag --overwrite ${'$'}PROPS_ARG 2>&1 && [ -s "${'$'}SUB_FILE" ]; then
+              if npx remotion render "${'$'}RENDER_SRC" "${'$'}COMP_ID" "${'$'}SUB_FILE" --codec=h264 --frames="${'$'}SUB_TAG" $mutedFlag ${'$'}_RETRY_CONC_ARG ${'$'}_COMMON_FLAGS $encodePerfFlags $scaleFlag --overwrite ${'$'}PROPS_ARG 2>&1 && [ -s "${'$'}SUB_FILE" ]; then
                 printf '%s' "${'$'}SUB_TAG" > "${'$'}SUB_DONE.tmp" && mv -f "${'$'}SUB_DONE.tmp" "${'$'}SUB_DONE"
               else
                 SUB_ALL_OK=0
@@ -672,7 +672,20 @@ console.log(crypto.createHash('sha256').update(process.argv.slice(1).join('|')).
             SUB_S="${'$'}((SUB_E + 1))"
           done
           if [ "${'$'}SUB_ALL_OK" = "1" ]; then
-            if ffmpeg -y -f concat -safe 0 -i "${'$'}SUB_LIST" -c:v copy "${'$'}SEG_FILE" 2>&1 && [ -s "${'$'}SEG_FILE" ]; then
+            _SUB_AUDIO_ARGS="-c:v copy"
+            if [ -z "$mutedFlag" ] && command -v ffprobe >/dev/null 2>&1; then
+              _SUB_ALL_AUD=1
+              for _sf in "${'$'}{CKPT_DIR}/sub_${'$'}{CHUNK_IDX}_"*.mp4; do
+                if [ -s "${'$'}_sf" ] && ! ffprobe -v error -select_streams a -show_entries stream=codec_type -of csv=p=0 "${'$'}_sf" 2>/dev/null | grep -q "audio"; then
+                  _SUB_ALL_AUD=0
+                  break
+                fi
+              done
+              if [ "${'$'}_SUB_ALL_AUD" = "1" ]; then
+                _SUB_AUDIO_ARGS="-c:v copy -c:a aac -b:a 192k"
+              fi
+            fi
+            if ffmpeg -y -f concat -safe 0 -i "${'$'}SUB_LIST" ${'$'}_SUB_AUDIO_ARGS "${'$'}SEG_FILE" 2>&1 && [ -s "${'$'}SEG_FILE" ]; then
               SEG_OK=1
               rm -f "${'$'}{CKPT_DIR}/sub_${'$'}{CHUNK_IDX}_"*.mp4 "${'$'}{CKPT_DIR}/sub_${'$'}{CHUNK_IDX}_"*.done "${'$'}SUB_LIST"
             fi
@@ -695,23 +708,42 @@ console.log(crypto.createHash('sha256').update(process.argv.slice(1).join('|')).
       CUR_S="${'$'}((CUR_E + 1))"
     done
 
-    echo "Muxing chunks & audio..."
-    AUDIO_READY=0
-    AUDIO_FILE="${'$'}{CKPT_DIR}/audio.m4a"
-    AUDIO_DONE="${'$'}{CKPT_DIR}/audio.done"
-    if [ -z "$mutedFlag" ]; then
-      if [ -f "${'$'}AUDIO_DONE" ] && [ -s "${'$'}AUDIO_FILE" ]; then
-        AUDIO_READY=1
-        echo "Audio track resumed from checkpoint."
-      elif npx remotion render "${'$'}RENDER_SRC" "${'$'}COMP_ID" "${'$'}AUDIO_FILE" --codec=aac --image-format=none --frames="${'$'}{START_F}-${'$'}{END_F}" --overwrite ${'$'}PROPS_ARG 2>&1 && [ -s "${'$'}AUDIO_FILE" ]; then
-        printf 'ok' > "${'$'}AUDIO_DONE.tmp" && mv -f "${'$'}AUDIO_DONE.tmp" "${'$'}AUDIO_DONE"
-        AUDIO_READY=1
-      fi
+    ALL_CHUNKS_HAVE_AUDIO=0
+    if [ -z "$mutedFlag" ] && [ "${'$'}COMPLETED_CHUNKS" -gt 0 ] && command -v ffprobe >/dev/null 2>&1; then
+      ALL_CHUNKS_HAVE_AUDIO=1
+      _AUD_IDX=1
+      while [ "${'$'}_AUD_IDX" -le "${'$'}COMPLETED_CHUNKS" ]; do
+        _AUD_SEG="${'$'}{CKPT_DIR}/seg_${'$'}{_AUD_IDX}.mp4"
+        if [ ! -s "${'$'}_AUD_SEG" ] || ! ffprobe -v error -select_streams a -show_entries stream=codec_type -of csv=p=0 "${'$'}_AUD_SEG" 2>/dev/null | grep -q "audio"; then
+          ALL_CHUNKS_HAVE_AUDIO=0
+          break
+        fi
+        _AUD_IDX="${'$'}((_AUD_IDX + 1))"
+      done
     fi
-    if [ "${'$'}AUDIO_READY" = "1" ]; then
-      ffmpeg -y -f concat -safe 0 -i "${'$'}CONCAT_FILE" -i "${'$'}AUDIO_FILE" -c:v copy -c:a copy -shortest -movflags +faststart "out/${'$'}OUT_FILE" 2>&1
+
+    if [ "${'$'}ALL_CHUNKS_HAVE_AUDIO" = "1" ]; then
+      echo "Muxing chunks with embedded audio (skipping full audio pass)..."
+      ffmpeg -y -f concat -safe 0 -i "${'$'}CONCAT_FILE" -c:v copy -c:a aac -b:a 192k -movflags +faststart "out/${'$'}OUT_FILE" 2>&1
     else
-      ffmpeg -y -f concat -safe 0 -i "${'$'}CONCAT_FILE" -c:v copy -movflags +faststart "out/${'$'}OUT_FILE" 2>&1
+      echo "Muxing chunks & audio..."
+      AUDIO_READY=0
+      AUDIO_FILE="${'$'}{CKPT_DIR}/audio.m4a"
+      AUDIO_DONE="${'$'}{CKPT_DIR}/audio.done"
+      if [ -z "$mutedFlag" ]; then
+        if [ -f "${'$'}AUDIO_DONE" ] && [ -s "${'$'}AUDIO_FILE" ]; then
+          AUDIO_READY=1
+          echo "Audio track resumed from checkpoint."
+        elif npx remotion render "${'$'}RENDER_SRC" "${'$'}COMP_ID" "${'$'}AUDIO_FILE" --codec=aac --image-format=none --frames="${'$'}{START_F}-${'$'}{END_F}" --overwrite ${'$'}PROPS_ARG 2>&1 && [ -s "${'$'}AUDIO_FILE" ]; then
+          printf 'ok' > "${'$'}AUDIO_DONE.tmp" && mv -f "${'$'}AUDIO_DONE.tmp" "${'$'}AUDIO_DONE"
+          AUDIO_READY=1
+        fi
+      fi
+      if [ "${'$'}AUDIO_READY" = "1" ]; then
+        ffmpeg -y -f concat -safe 0 -i "${'$'}CONCAT_FILE" -i "${'$'}AUDIO_FILE" -c:v copy -c:a copy -shortest -movflags +faststart "out/${'$'}OUT_FILE" 2>&1
+      else
+        ffmpeg -y -f concat -safe 0 -i "${'$'}CONCAT_FILE" -c:v copy -movflags +faststart "out/${'$'}OUT_FILE" 2>&1
+      fi
     fi
   else
     echo "WARNING: Chunking SKIPPED (codec=$cleanCodec, totalFrames=${'$'}TOTAL_RANGE_FRAMES, ffmpeg=$(command -v ffmpeg >/dev/null 2>&1 && echo ok || echo missing))."
@@ -832,6 +864,7 @@ if (fs.existsSync('out/_adam_thumb.jpg')) {
                         activeChunkBadge = when {
                             badgeMatch.contains("SKIPPED", ignoreCase = true) -> "SKIPPED"
                             badgeMatch.contains("ACTIVE", ignoreCase = true) -> "Chunking"
+                            badgeMatch.contains("Muxing", ignoreCase = true) -> "Audio/Mux"
                             else -> badgeMatch
                         }
                     }
