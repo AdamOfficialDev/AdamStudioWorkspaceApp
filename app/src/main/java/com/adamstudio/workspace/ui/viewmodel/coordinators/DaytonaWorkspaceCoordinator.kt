@@ -2,6 +2,7 @@ package com.adamstudio.workspace.ui.viewmodel.coordinators
 
 import com.adamstudio.workspace.audio.StudioTtsController
 import com.adamstudio.workspace.data.model.ChatMessage
+import com.adamstudio.workspace.data.model.ModelCatalog
 import com.adamstudio.workspace.data.model.RemotionRenderArtifact
 import com.adamstudio.workspace.data.remote.DaytonaClient
 import com.adamstudio.workspace.data.remote.GeminiEngine
@@ -851,6 +852,7 @@ Adam Studio Cloud Shell — Perintah Lokal & VM:
                                     voiceName = voiceName,
                                     rawApiKeys = cfg.apiKey,
                                     geminiBaseUrl = cfg.geminiBaseUrl,
+                                    preferredTtsModel = cfg.ttsModelId.ifBlank { ModelCatalog.DEFAULT_TTS_MODEL_ID },
                                 ).getOrNull()?.first
                             } else {
                                 null

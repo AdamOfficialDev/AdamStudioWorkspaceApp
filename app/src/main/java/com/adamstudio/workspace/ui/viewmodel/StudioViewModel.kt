@@ -675,6 +675,60 @@ class StudioViewModel(
         }
     }
 
+    fun selectImageModel(modelId: String) {
+        val clean = ModelCatalog.normalizeModelIdInput(modelId).ifBlank { ModelCatalog.DEFAULT_IMAGE_MODEL_ID }
+        viewModelScope.launch {
+            val currentCfg = settingsFlow.value
+            val isPreset = ModelCatalog.PRESET_IMAGE_MODELS.any { it.id.equals(clean, ignoreCase = true) }
+            val updatedCustom = if (!isPreset) {
+                (listOf(clean) + currentCfg.customSavedImageModels.filterNot { it.equals(clean, ignoreCase = true) }).take(12)
+            } else {
+                currentCfg.customSavedImageModels
+            }
+            if (clean != currentCfg.imageModelId || updatedCustom != currentCfg.customSavedImageModels) {
+                settingsStore.saveSettings(currentCfg.copy(imageModelId = clean, customSavedImageModels = updatedCustom))
+            }
+        }
+        showToast("Model gambar diatur ke $clean")
+    }
+
+    fun removeCustomImageModel(modelId: String) {
+        val clean = ModelCatalog.normalizeModelIdInput(modelId)
+        if (clean.isBlank()) return
+        viewModelScope.launch {
+            val currentCfg = settingsFlow.value
+            val next = currentCfg.customSavedImageModels.filterNot { it.equals(clean, ignoreCase = true) }
+            if (next != currentCfg.customSavedImageModels) settingsStore.saveSettings(currentCfg.copy(customSavedImageModels = next))
+        }
+    }
+
+    fun selectTtsModel(modelId: String) {
+        val clean = ModelCatalog.normalizeModelIdInput(modelId).ifBlank { ModelCatalog.DEFAULT_TTS_MODEL_ID }
+        viewModelScope.launch {
+            val currentCfg = settingsFlow.value
+            val isPreset = ModelCatalog.PRESET_TTS_MODELS.any { it.id.equals(clean, ignoreCase = true) }
+            val updatedCustom = if (!isPreset) {
+                (listOf(clean) + currentCfg.customSavedTtsModels.filterNot { it.equals(clean, ignoreCase = true) }).take(12)
+            } else {
+                currentCfg.customSavedTtsModels
+            }
+            if (clean != currentCfg.ttsModelId || updatedCustom != currentCfg.customSavedTtsModels) {
+                settingsStore.saveSettings(currentCfg.copy(ttsModelId = clean, customSavedTtsModels = updatedCustom))
+            }
+        }
+        showToast("Model TTS diatur ke $clean")
+    }
+
+    fun removeCustomTtsModel(modelId: String) {
+        val clean = ModelCatalog.normalizeModelIdInput(modelId)
+        if (clean.isBlank()) return
+        viewModelScope.launch {
+            val currentCfg = settingsFlow.value
+            val next = currentCfg.customSavedTtsModels.filterNot { it.equals(clean, ignoreCase = true) }
+            if (next != currentCfg.customSavedTtsModels) settingsStore.saveSettings(currentCfg.copy(customSavedTtsModels = next))
+        }
+    }
+
     fun selectPersona(personaId: String) {
         val preset = PersonaCatalog.PRESETS.find { it.id == personaId } ?: return
         viewModelScope.launch {

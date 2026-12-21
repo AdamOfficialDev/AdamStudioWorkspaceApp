@@ -35,13 +35,38 @@ data class ModelInfo(
     val thinking: ThinkingCapabilities? = null,
 )
 
+data class MediaModelPreset(
+    val id: String,
+    val name: String,
+    val description: String,
+    val badge: String = "DEFAULT",
+)
+
 object ModelCatalog {
     const val DEFAULT_MODEL_ID = "gemini-4-hydrogen"
     const val DEFAULT_FAST_MODEL_ID = "gemini-3.8-flash"
-    const val DEFAULT_IMAGE_MODEL_ID = "gemini-2.5-flash-image"
+    const val DEFAULT_IMAGE_MODEL_ID = "gemini-3.1-flash-lite-image"
+    const val DEFAULT_TTS_MODEL_ID = "gemini-3.8-flash-tts"
     val IMAGE_CAPABLE_FALLBACK_MODELS = listOf(
-        "gemini-2.5-flash-image",
-        "gemini-2.0-flash-exp-image-generation",
+        "gemini-3.1-flash-lite-image",
+    )
+
+    val PRESET_IMAGE_MODELS: List<MediaModelPreset> = listOf(
+        MediaModelPreset(
+            id = DEFAULT_IMAGE_MODEL_ID,
+            name = "Nano Banana 2 Lite",
+            description = "Gemini 3.1 Flash Lite Image — model generate & edit gambar default yang paling hemat dan tersedia di Google AI Studio.",
+            badge = "DEFAULT",
+        ),
+    )
+
+    val PRESET_TTS_MODELS: List<MediaModelPreset> = listOf(
+        MediaModelPreset(
+            id = DEFAULT_TTS_MODEL_ID,
+            name = "Gemini 3.8 Flash TTS",
+            description = "Model Text-to-Speech terbaru untuk narasi voiceover Remotion & audio WAV.",
+            badge = "DEFAULT",
+        ),
     )
 
     fun normalizeModelIdInput(raw: String): String {

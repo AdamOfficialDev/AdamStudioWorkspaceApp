@@ -432,6 +432,7 @@ $indexedJson
         voiceName: String = "Kore",
         rawApiKeys: String,
         geminiBaseUrl: String = AppSettings.DEFAULT_GEMINI_BASE_URL,
+        preferredTtsModel: String = "",
     ): Result<Pair<ByteArray, String>> = withContext(Dispatchers.IO) {
         val cleanScript = scriptText.trim()
         if (cleanScript.isBlank()) {
@@ -443,10 +444,9 @@ $indexedJson
         }
         val baseUrl = StudioFormatUtils.normalizeGeminiBaseUrl(geminiBaseUrl)
         val safeVoice = voiceName.trim().ifBlank { "Kore" }
-        val ttsModels = listOf(
-            "gemini-2.5-flash-preview-tts",
-            "gemini-2.5-pro-preview-tts",
-        )
+        val targetModel = ModelCatalog.normalizeModelIdInput(preferredTtsModel)
+            .ifBlank { ModelCatalog.DEFAULT_TTS_MODEL_ID }
+        val ttsModels = listOf(targetModel)
         val payload = JSONObject()
             .put(
                 "contents",
@@ -488,7 +488,7 @@ $indexedJson
                     runtime.quickClient.newCall(req).executeCancellable(runtime.activeCalls) { resp ->
                         val raw = resp.body?.string().orEmpty()
                         if (!resp.isSuccessful) {
-                            lastErr = extractGeminiErrorMessage(raw, resp.code)
+                            lastErr = "[$m] ${extractGeminiErrorMessage(raw, resp.code)}"
                             return@executeCancellable null
                         }
                         val parts = JSONObject(raw).optJSONArray("candidates")?.optJSONObject(0)
@@ -521,7 +521,7 @@ $indexedJson
                         }
                         null
                     }
-                }.onFailure { lastErr = it.message ?: lastErr }.getOrNull()
+                }.onFailure { lastErr = "[$m] ${it.message ?: lastErr}" }.getOrNull()
                 if (out != null) return@withContext Result.success(out)
             }
         }
@@ -584,13 +584,10 @@ ${chunks[i]}
         val keys = StudioFormatUtils.parseUniqueApiKeys(rawApiKeys)
         if (keys.isEmpty()) return@withContext Result.failure(IllegalStateException("API Key belum diisi."))
         val baseUrl = StudioFormatUtils.normalizeGeminiBaseUrl(geminiBaseUrl)
-        val normalizedPreferred = ModelCatalog.normalizeModelIdInput(preferredImageModel)
-        val isExplicitImageModel = normalizedPreferred.contains("image", ignoreCase = true) ||
-            normalizedPreferred.contains("imagen", ignoreCase = true)
-        val imageModels = buildList {
-            if (isExplicitImageModel) add(normalizedPreferred)
-            addAll(ModelCatalog.IMAGE_CAPABLE_FALLBACK_MODELS)
-        }.distinct()
+        val targetModel = ModelCatalog.normalizeModelIdInput(preferredImageModel)
+            .ifBlank { ModelCatalog.DEFAULT_IMAGE_MODEL_ID }
+        val imageModels = listOf(targetModel)
+        val errors = mutableListOf<String>()
         var lastErr = "Model generator gambar tidak tersedia."
         for (m in imageModels) {
             val candidates = runtime.keyPoolManager.buildOrderedCandidates(keys, targetModel = m)
@@ -640,16 +637,25 @@ ${chunks[i]}
                                     }
                                 }
                             }
+                            if (found == null) {
+                                lastErr = "[$m] respons berhasil tetapi tidak berisi gambar"
+                                errors.add(lastErr)
+                            }
                             found
                         } else {
-                            lastErr = extractGeminiErrorMessage(raw, resp.code)
+                            lastErr = "[$m] ${extractGeminiErrorMessage(raw, resp.code)}"
+                            errors.add(lastErr)
                             null
                         }
                     }
-                }.onFailure { lastErr = it.message ?: lastErr }.getOrNull()
+                }.onFailure {
+                    lastErr = "[$m] ${it.message ?: "kesalahan jaringan"}"
+                    errors.add(lastErr)
+                }.getOrNull()
                 if (imgPair != null) return@withContext Result.success(imgPair)
             }
         }
-        Result.failure(IllegalStateException(lastErr))
+        val combinedErr = errors.distinct().joinToString(" | ").ifBlank { lastErr }
+        Result.failure(IllegalStateException(combinedErr))
     }
 }

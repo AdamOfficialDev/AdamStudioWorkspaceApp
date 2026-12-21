@@ -1183,10 +1183,20 @@ class UiCraftsmanshipHarnessTest {
         )
         assertNotNull(imgToolRes)
         assertTrue(imgToolRes!!.ok)
+        assertEquals("gemini-3.1-flash-lite-image", ModelCatalog.DEFAULT_IMAGE_MODEL_ID)
+        assertEquals(
+            listOf("gemini-3.1-flash-lite-image"),
+            ModelCatalog.IMAGE_CAPABLE_FALLBACK_MODELS,
+        )
         assertTrue(
-            "Raster image tool must route to image-capable Gemini model (${imageEndpointHits.firstOrNull()})",
-            imageEndpointHits.any { it.contains(ModelCatalog.DEFAULT_IMAGE_MODEL_ID) } &&
-                imageEndpointHits.none { it.contains("gemini-4-hydrogen") || it.contains("gemini-3.8-flash") },
+            "Raster image tool must route only to gemini-3.1-flash-lite-image (${imageEndpointHits.joinToString()})",
+            imageEndpointHits.any { it.contains("gemini-3.1-flash-lite-image") } &&
+                imageEndpointHits.none {
+                    it.contains("gemini-2.5-flash-image") ||
+                        it.contains("gemini-2.0-flash-exp-image-generation") ||
+                        it.contains("gemini-4-hydrogen") ||
+                        it.contains("gemini-3.8-flash")
+                },
         )
     }
 }

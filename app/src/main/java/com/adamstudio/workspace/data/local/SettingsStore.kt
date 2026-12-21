@@ -49,6 +49,10 @@ class SettingsStore(
                 daytonaApiKey = vault.decrypt(decoded.daytonaApiKey),
                 cloudflareTunnelToken = vault.decrypt(decoded.cloudflareTunnelToken),
                 autoFallbackOnOverload = false,
+                imageModelId = ModelCatalog.normalizeModelIdInput(decoded.imageModelId)
+                    .ifBlank { ModelCatalog.DEFAULT_IMAGE_MODEL_ID },
+                ttsModelId = ModelCatalog.normalizeModelIdInput(decoded.ttsModelId)
+                    .ifBlank { ModelCatalog.DEFAULT_TTS_MODEL_ID },
             )
             if (!unlockedMigrated) {
                 decrypted.copy(
@@ -133,12 +137,28 @@ class SettingsStore(
             .filter { it.isNotBlank() }
             .distinct()
             .take(12)
+        val cleanCustomImageModels = settings.customSavedImageModels
+            .map { ModelCatalog.normalizeModelIdInput(it) }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(12)
+        val cleanCustomTtsModels = settings.customSavedTtsModels
+            .map { ModelCatalog.normalizeModelIdInput(it) }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(12)
         val sanitized = settings.copy(
             autoFallbackOnOverload = false,
             fallbackModel = "",
             tieredFastModel = ModelCatalog.normalizeModelIdInput(settings.tieredFastModel),
             tieredWorkerModel = ModelCatalog.normalizeModelIdInput(settings.tieredWorkerModel),
             customSavedModels = cleanCustomModels,
+            imageModelId = ModelCatalog.normalizeModelIdInput(settings.imageModelId)
+                .ifBlank { ModelCatalog.DEFAULT_IMAGE_MODEL_ID },
+            ttsModelId = ModelCatalog.normalizeModelIdInput(settings.ttsModelId)
+                .ifBlank { ModelCatalog.DEFAULT_TTS_MODEL_ID },
+            customSavedImageModels = cleanCustomImageModels,
+            customSavedTtsModels = cleanCustomTtsModels,
             contextRecentMessages = settings.contextRecentMessages.coerceIn(1, 500),
             contextCompactBatchSize = settings.contextCompactBatchSize.coerceIn(2, 100),
             contextKeepCodeBlocks = settings.contextKeepCodeBlocks.coerceIn(0, 20),

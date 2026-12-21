@@ -41,6 +41,14 @@ internal fun StudioDialogHost(
             customSavedModels = settings.customSavedModels,
             onSelectModel = viewModel::selectModel,
             onRemoveCustomModel = viewModel::removeCustomModel,
+            activeImageModelId = settings.imageModelId,
+            customSavedImageModels = settings.customSavedImageModels,
+            onSelectImageModel = viewModel::selectImageModel,
+            onRemoveCustomImageModel = viewModel::removeCustomImageModel,
+            activeTtsModelId = settings.ttsModelId,
+            customSavedTtsModels = settings.customSavedTtsModels,
+            onSelectTtsModel = viewModel::selectTtsModel,
+            onRemoveCustomTtsModel = viewModel::removeCustomTtsModel,
             onDismiss = { viewModel.openDialog(null) },
         )
 

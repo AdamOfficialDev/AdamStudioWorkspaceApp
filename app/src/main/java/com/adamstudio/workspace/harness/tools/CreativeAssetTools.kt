@@ -81,7 +81,7 @@ internal object GenerateWebAssetTool : HarnessTool {
                 aspectRatio = aspectRatio,
                 rawApiKeys = settings.apiKey,
                 geminiBaseUrl = settings.geminiBaseUrl,
-                preferredImageModel = ModelCatalog.DEFAULT_IMAGE_MODEL_ID,
+                preferredImageModel = settings.imageModelId.ifBlank { ModelCatalog.DEFAULT_IMAGE_MODEL_ID },
             )
             if (rasterRes.isSuccess) {
                 val (rawMime, rawB64) = rasterRes.getOrThrow()
@@ -103,7 +103,7 @@ internal object GenerateWebAssetTool : HarnessTool {
                 finalContent = "data:$finalMime;base64,$finalB64"
             } else {
                 fallbackUsed = true
-                rasterFallbackNote = "Fallback ke SVG berlapis (${rasterRes.exceptionOrNull()?.message?.take(70) ?: "model gambar tidak tersedia"})"
+                rasterFallbackNote = "Fallback ke SVG berlapis (${rasterRes.exceptionOrNull()?.message?.take(220) ?: "model gambar tidak tersedia"})"
                 finalContent = WebAssetGenerator.buildBespokeSvg(
                     kind = kind,
                     prompt = prompt,
@@ -253,6 +253,7 @@ internal object GenerateRemotionAudioTool : HarnessTool {
                         voiceName = voiceName,
                         rawApiKeys = settings.apiKey,
                         geminiBaseUrl = settings.geminiBaseUrl,
+                        preferredTtsModel = settings.ttsModelId.ifBlank { ModelCatalog.DEFAULT_TTS_MODEL_ID },
                     )
                 } else {
                     Result.failure(IllegalStateException("Gemini API key kosong atau mode demo."))

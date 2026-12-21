@@ -278,12 +278,14 @@ class GeminiEngine(
         voiceName: String = "Kore",
         rawApiKeys: String,
         geminiBaseUrl: String = AppSettings.DEFAULT_GEMINI_BASE_URL,
+        preferredTtsModel: String = "",
     ): Result<Pair<ByteArray, String>> = SingleTurnAiService.generateVoiceoverWav(
         runtime = runtime,
         scriptText = scriptText,
         voiceName = voiceName,
         rawApiKeys = rawApiKeys,
         geminiBaseUrl = geminiBaseUrl,
+        preferredTtsModel = preferredTtsModel,
     )
 
     suspend fun compactContextIncremental(
