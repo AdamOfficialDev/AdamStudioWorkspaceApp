@@ -261,8 +261,16 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
     if (fontFamily && fontFamily !== DEFAULT_VIDEO_FONT_FAMILY) {
       return fontFamily;
     }
+    const wantsComicFont =
+      effectiveGenre === 'meme' && /bangers/i.test(profile.fontFamily || '');
     const fontRole =
-      profile.captionStyle === 'news-bar' ? 'news' : effectiveGenre;
+      profile.captionStyle === 'news-bar'
+        ? 'news'
+        : wantsComicFont
+          ? 'meme'
+          : effectiveGenre === 'meme'
+            ? 'education'
+            : effectiveGenre;
     return getGenreFontFamily(fontRole) || profile.fontFamily || DEFAULT_VIDEO_FONT_FAMILY;
   }, [fontFamily, effectiveGenre, profile.captionStyle, profile.fontFamily]);
 
@@ -300,6 +308,30 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
     (item) => frame >= item.fromFrame && frame < item.fromFrame + item.durationInFrames,
   );
   const activeSegZoom = activeSegment?.segment.reframe?.zoom ?? 1;
+  const activeLocalTimeSec = activeSegment
+    ? Math.max(0, (frame - activeSegment.fromFrame) / Math.max(1, fps)) *
+        activeSegment.playbackRate +
+      Math.max(0, activeSegment.segment.trimBeforeSec || 0)
+    : 0;
+  const activeSegObjectFit = activeSegment
+    ? resolveEdlReframeObjectFit(activeSegment.segment.reframe, activeLocalTimeSec)
+    : 'cover';
+  const activeSegWideLayout = activeSegment
+    ? resolveEdlWideShotLayout(activeSegment.segment.reframe, activeLocalTimeSec)
+    : 'cover';
+  const activeSegWideFaces = activeSegment
+    ? resolveEdlWideShotFaces(activeSegment.segment.reframe, activeLocalTimeSec)
+    : [];
+  const activeUseGrid3 =
+    activeSegWideLayout === 'grid-3' && activeSegWideFaces.length >= 3;
+  const activeUseGrid2 =
+    !activeUseGrid3 &&
+    (activeSegWideLayout === 'grid-2' || activeSegWideLayout === 'grid-3') &&
+    activeSegWideFaces.length >= 2;
+  const activeUseBrandedContain =
+    !activeUseGrid3 &&
+    !activeUseGrid2 &&
+    (activeSegWideLayout === 'contain' || activeSegObjectFit === 'contain');
 
   const rawCamera = computeEdlCameraState(
     clip,
@@ -736,7 +768,7 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
               layout={layout}
               accentHex={accentHex}
               secondaryHex={secondaryHex}
-              fontFamily={fontFamily}
+              fontFamily={resolvedFontFamily}
             />
           </Sequence>
         );
@@ -791,7 +823,7 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
               layout={layout}
               accentHex={accentHex}
               secondaryHex={secondaryHex}
-              fontFamily={fontFamily}
+              fontFamily={resolvedFontFamily}
               damping={profile.springConfig.damping}
               stiffness={profile.springConfig.stiffness}
               mass={profile.springConfig.mass}
@@ -903,75 +935,117 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
         />
       ) : null}
 
-      {/* Layer 4 — Adaptive Per-Genre Caption Styles & Synced SFX */}
+      {/* Layer 4 — Adaptive Per-Genre Caption Styles & Multi-Camera Seam Placement */}
       {activePage ? (() => {
         const capStyle = profile.captionStyle ?? 'edu-pill';
         const activeColor = profile.captionHighlightHex || secondaryHex;
+        const isGridSeamMode =
+          layout.isPortrait && (activeUseGrid2 || activeUseGrid3);
+        const gridSeamTopPct = activeUseGrid3 ? '51.2%' : '50%';
+        const showBottomScrim =
+          !isGridSeamMode &&
+          !activeUseBrandedContain &&
+          (capStyle === 'meme-pop' || capStyle === 'podcast-highlight');
+        const effectiveCaptionBottom =
+          layout.isPortrait && activeUseBrandedContain
+            ? Math.max(layout.captionBottom, Math.round(height * 0.145))
+            : layout.captionBottom;
         const containerStyle: React.CSSProperties =
-          capStyle === 'meme-pop'
+          isGridSeamMode
             ? {
-                maxWidth: layout.contentMaxWidth,
-                backgroundColor: 'transparent',
-                border: 'none',
-                borderRadius: 0,
-                padding: `${Math.round(layout.captionPaddingY * 0.4)}px ${Math.round(layout.captionPaddingX * 0.4)}px`,
+                maxWidth: Math.min(layout.contentMaxWidth, Math.round(width * 0.9)),
+                backgroundColor: 'rgba(9, 13, 24, 0.94)',
+                border: '1.5px solid rgba(255, 255, 255, 0.2)',
+                borderRadius: Math.max(12, Math.round(layout.captionRadius * 0.9)),
+                padding: `${Math.max(8, Math.round(layout.captionPaddingY * 0.8))}px ${Math.round(layout.captionPaddingX * 1.05)}px`,
+                boxShadow: '0 8px 24px rgba(0, 0, 0, 0.5)',
               }
-            : capStyle === 'news-bar'
+            : capStyle === 'meme-pop'
               ? {
-                  width: '100%',
                   maxWidth: layout.contentMaxWidth,
-                  backgroundColor: '#090d16',
-                  borderTop: '1px solid rgba(255,255,255,0.18)',
-                  borderRight: '1px solid rgba(255,255,255,0.18)',
-                  borderBottom: '1px solid rgba(255,255,255,0.18)',
-                  borderLeft: `6px solid ${accentHex}`,
-                  borderRadius: 6,
-                  padding: `${layout.captionPaddingY}px ${Math.round(layout.captionPaddingX * 1.15)}px`,
+                  backgroundColor: 'rgba(9, 13, 24, 0.52)',
+                  border: '1px solid rgba(255, 255, 255, 0.08)',
+                  borderRadius: Math.max(12, Math.round(layout.captionRadius * 0.85)),
+                  padding: `${Math.round(layout.captionPaddingY * 0.65)}px ${Math.round(layout.captionPaddingX * 0.9)}px`,
                 }
-              : capStyle === 'cinematic-minimal'
+              : capStyle === 'news-bar'
                 ? {
+                    width: '100%',
                     maxWidth: layout.contentMaxWidth,
-                    backgroundColor: 'rgba(6, 8, 14, 0.68)',
-                    border: 'none',
-                    borderBottom: `1.5px solid ${activeColor}66`,
-                    borderRadius: 4,
-                    padding: `${Math.round(layout.captionPaddingY * 0.85)}px ${Math.round(layout.captionPaddingX * 1.25)}px`,
+                    backgroundColor: '#090d16',
+                    borderTop: '1px solid rgba(255,255,255,0.18)',
+                    borderRight: '1px solid rgba(255,255,255,0.18)',
+                    borderBottom: '1px solid rgba(255,255,255,0.18)',
+                    borderLeft: `6px solid ${accentHex}`,
+                    borderRadius: 6,
+                    padding: `${layout.captionPaddingY}px ${Math.round(layout.captionPaddingX * 1.15)}px`,
                   }
-                : {
-                    maxWidth: layout.contentMaxWidth,
-                    backgroundColor: profile.captionBg,
-                    borderRadius: layout.captionRadius,
-                    padding: `${layout.captionPaddingY}px ${layout.captionPaddingX}px`,
-                    border:
-                      capStyle === 'edu-pill'
-                        ? `2px solid ${accentHex}aa`
-                        : '1.5px solid rgba(255, 255, 255, 0.16)',
-                  };
+                : capStyle === 'cinematic-minimal'
+                  ? {
+                      maxWidth: layout.contentMaxWidth,
+                      backgroundColor: 'rgba(6, 8, 14, 0.68)',
+                      border: 'none',
+                      borderBottom: `1.5px solid ${activeColor}66`,
+                      borderRadius: 4,
+                      padding: `${Math.round(layout.captionPaddingY * 0.85)}px ${Math.round(layout.captionPaddingX * 1.25)}px`,
+                    }
+                  : {
+                      maxWidth: layout.contentMaxWidth,
+                      backgroundColor: profile.captionBg,
+                      borderRadius: layout.captionRadius,
+                      padding: `${layout.captionPaddingY}px ${layout.captionPaddingX}px`,
+                      border:
+                        capStyle === 'edu-pill'
+                          ? `2px solid ${accentHex}aa`
+                          : '1.5px solid rgba(255, 255, 255, 0.16)',
+                    };
 
         return (
-          <div
-            style={{
-              position: 'absolute',
-              left: layout.paddingLeft,
-              right: layout.paddingRight,
-              bottom: layout.captionBottom,
-              display: 'flex',
-              justifyContent: 'center',
-              pointerEvents: 'none',
-              fontFamily: resolvedFontFamily,
-            }}
-          >
+          <>
+            {showBottomScrim ? (
+              <div
+                style={{
+                  position: 'absolute',
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  height: layout.isPortrait ? '34%' : '26%',
+                  background:
+                    'linear-gradient(to top, rgba(5, 7, 13, 0.72) 0%, rgba(5, 7, 13, 0) 100%)',
+                  pointerEvents: 'none',
+                }}
+              />
+            ) : null}
             <div
               style={{
-                ...containerStyle,
+                position: 'absolute',
+                left: layout.paddingLeft,
+                right: layout.paddingRight,
+                ...(isGridSeamMode
+                  ? {
+                      top: gridSeamTopPct,
+                      transform: 'translateY(-50%)',
+                    }
+                  : {
+                      bottom: effectiveCaptionBottom,
+                    }),
                 display: 'flex',
-                flexWrap: 'wrap',
-                justifyContent: capStyle === 'news-bar' ? 'flex-start' : 'center',
-                alignItems: 'center',
-                gap: layout.captionGap,
-                textAlign: capStyle === 'news-bar' ? 'left' : 'center',
+                justifyContent: 'center',
+                pointerEvents: 'none',
+                fontFamily: resolvedFontFamily,
               }}
             >
+              <div
+                style={{
+                  ...containerStyle,
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  justifyContent: capStyle === 'news-bar' && !isGridSeamMode ? 'flex-start' : 'center',
+                  alignItems: 'center',
+                  gap: layout.captionGap,
+                  textAlign: capStyle === 'news-bar' && !isGridSeamMode ? 'left' : 'center',
+                }}
+              >
               {activePage.tokens.map((tok, tIdx) => {
                 const nextTok = activePage.tokens[tIdx + 1];
                 const tokEndMs =
@@ -1029,6 +1103,7 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
               })}
             </div>
           </div>
+          </>
         );
       })() : null}
 

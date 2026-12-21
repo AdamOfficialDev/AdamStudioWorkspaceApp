@@ -275,4 +275,61 @@ class ReanimateAdaptiveRichEffectsTest {
         assertTrue(routed.contains("introHook"))
         assertTrue(routed.contains("outroCta"))
     }
+
+    @Test
+    fun podcastPolishOverhaul_enforcesContrastTypographyGlitchFixOutroAndAdaptiveCaptions() {
+        val (ws, _) = WorkspaceEngine.initProjectTemplate(
+            ws = WorkspaceEngine.createEmptyWorkspace(),
+            template = "remotion",
+            projectTitle = "Podcast Polish Test",
+            port = 5173,
+        )
+        val files = ws.files.mapValues { (_, f) -> f.content }
+        val directorTs = files["src/remotion/director.ts"].orEmpty()
+        val layoutTs = files["src/remotion/layout.ts"].orEmpty()
+        val motionTsx = files["src/remotion/MotionCutaways.tsx"].orEmpty()
+        val compTsx = files["src/remotion/ClipCompositor.tsx"].orEmpty()
+
+        // WCAG auto-contrast helper & modern comedy-podcast defaults (no Bangers, no default glitch-snap)
+        assertTrue(directorTs.contains("export function getReadableTextColor("))
+        assertTrue(directorTs.contains("id: 'comedy-podcast'"))
+        val comedyBlock = directorTs.substringAfter("id: 'comedy-podcast'").substringBefore("id: 'politics-news'")
+        assertTrue("comedy-podcast should use podcast baseGenre", comedyBlock.contains("baseGenre: 'podcast'"))
+        assertFalse("comedy-podcast should not default to Impact/Bangers", comedyBlock.contains("Impact"))
+        assertFalse("comedy-podcast should not recommend glitch-snap by default", comedyBlock.contains("glitch-snap"))
+
+        // glitch-snap must no longer render persistent horizontal bars at 22%/52%/78% across faces
+        assertFalse(motionTsx.contains("const slices = [0.22, 0.52, 0.78];"))
+        assertTrue(motionTsx.contains("const snapFrames = Math.min(4, Math.max(2, durationInFrames));"))
+
+        // IntroHookOverlay & OutroCtaOverlay overhaul with auto-contrast text (no white-on-yellow subscribe-pill)
+        assertTrue(motionTsx.contains("getReadableTextColor(accent)"))
+        assertTrue(motionTsx.contains("FOLLOW SEKARANG"))
+        assertTrue(motionTsx.contains("PART 2 & KLIP LAINNYA"))
+        assertFalse(
+            "OutroCta subscribe-pill must not hardcode white text on accent fill",
+            motionTsx.contains("border: '3px solid #ffffff',\n                color: '#ffffff',"),
+        )
+
+        // Adaptive caption placement: raised on standard 9:16 solo, seam-centered on grid-2/grid-3, bottom scrim
+        assertTrue(layoutTs.contains("!isSocialSafeZone && isPortrait && !showHud"))
+        assertTrue(layoutTs.contains("isTallPortrait ? 0.118 : 0.088"))
+        assertTrue(compTsx.contains("const isGridSeamMode ="))
+        assertTrue(compTsx.contains("activeUseGrid3 ? '51.2%' : '50%'"))
+        assertTrue(compTsx.contains("showBottomScrim"))
+        assertTrue(compTsx.contains("linear-gradient(to top, rgba(5, 7, 13, 0.72) 0%, rgba(5, 7, 13, 0) 100%)"))
+
+        // Verify strict solid Remotion rules & zero garish gradients remain clean
+        val (ok, report) = WorkspaceToolHelpers.verifyWorkspaceProject(
+            files = ws.files,
+            strictSolidRemotion = true,
+        )
+        assertTrue("Remotion template must pass strict solid verify after polish overhaul: $report", ok)
+
+        // Prompt catalog updates enforce less-is-more and forbid white-on-yellow / glitch lines / recap stats in comedy
+        val skill = GeminiSystemPrompts.buildReanimateSkill()
+        assertTrue(skill.contains("getReadableTextColor"))
+        assertTrue(skill.contains("less is more"))
+        assertTrue(skill.contains("caption adaptif 1/2/3 kamera"))
+    }
 }

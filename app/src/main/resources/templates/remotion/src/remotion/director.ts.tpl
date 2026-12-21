@@ -7,6 +7,33 @@ import type { VideoGenreProfile } from './types';
 export const DEFAULT_VIDEO_FONT_FAMILY =
   'Inter, -apple-system, BlinkMacSystemFont, sans-serif';
 
+/**
+ * Computes WCAG-safe foreground text color (dark ink on bright fills, crisp light ink on dark fills).
+ */
+export function getReadableTextColor(
+  bgHex: string | undefined,
+  darkFallback = '#090d16',
+  lightFallback = '#f8fafc',
+): string {
+  const raw = (bgHex ?? '').trim().replace(/^#/, '');
+  const full =
+    raw.length === 3
+      ? `${raw[0]}${raw[0]}${raw[1]}${raw[1]}${raw[2]}${raw[2]}`
+      : raw.length >= 6
+        ? raw.slice(0, 6)
+        : '';
+  if (!/^[0-9a-fA-F]{6}$/.test(full)) {
+    return lightFallback;
+  }
+  const r = parseInt(full.slice(0, 2), 16) / 255;
+  const g = parseInt(full.slice(2, 4), 16) / 255;
+  const b = parseInt(full.slice(4, 6), 16) / 255;
+  const toLinear = (c: number) =>
+    c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  const lum = 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+  return lum > 0.21 ? darkFallback : lightFallback;
+}
+
 export type CaptionStyleVariant =
   | 'edu-pill'
   | 'meme-pop'
@@ -102,8 +129,8 @@ export const DIRECTOR_PROFILES: Record<VideoGenreProfile, DirectorProfile> = {
     captionHighlightHex: '#facc15',
     cardBg: '#111116',
     cardBorderHex: '#facc15',
-    backdropStyle: 'comic-hatch',
-    fontFamily: 'Impact, Arial Black, Inter, sans-serif',
+    backdropStyle: 'dotted-grid',
+    fontFamily: 'Plus Jakarta Sans, Inter, -apple-system, BlinkMacSystemFont, sans-serif',
     cameraPushStart: 1.0,
     cameraPushEnd: 1.12,
     punchInScale: 1.28,
@@ -250,17 +277,17 @@ export interface CreativeStyleArchetype {
 export const STYLE_ARCHETYPES: readonly CreativeStyleArchetype[] = [
   {
     id: 'comedy-podcast',
-    baseGenre: 'meme',
+    baseGenre: 'podcast',
     captionStyle: 'meme-pop',
-    backdropStyle: 'comic-hatch',
-    accentHex: '#facc15',
+    backdropStyle: 'dotted-grid',
+    accentHex: '#fbbf24',
     secondaryHex: '#f97316',
-    fontFamily: 'Impact, Arial Black, Inter, sans-serif',
+    fontFamily: 'Plus Jakarta Sans, Inter, -apple-system, BlinkMacSystemFont, sans-serif',
     recommendedBgmPath: 'audio/bgm-comedy-quirky.wav',
     recommendedLocalSfx: ['audio/sfx-vine-boom.wav', 'audio/sfx-record-scratch.wav', 'audio/sfx-rimshot.wav', 'audio/sfx-sad-deflate.wav'],
-    visualLanguage: 'Snappy punch-in zooms, expressive stroke captions, freeze-reaction beats, zero stiff boxes.',
-    recommendedMotion: 'kinetic slam titles on punchlines, short beat flashes, sticker pops, vine-boom/rimshot/record-scratch SFX.',
-    recommendedVideoEffects: ['bw-dramatic', 'freeze-reaction', 'glitch-snap'],
+    visualLanguage: 'Snappy punch-in zooms, bold modern high-contrast captions, dark studio cards with amber accents, freeze-reaction beats, zero cluttered boxes.',
+    recommendedMotion: 'short kinetic slam titles on punchlines, subtle flash beats, vine-boom/rimshot/record-scratch SFX (avoid distracting glitch lines or recap stat cards).',
+    recommendedVideoEffects: ['bw-dramatic', 'freeze-reaction'],
     defaultIntroStyle: 'headline-slam',
     defaultOutroStyle: 'subscribe-pill',
     officialAiCtaHandle: '@adamofficialai',

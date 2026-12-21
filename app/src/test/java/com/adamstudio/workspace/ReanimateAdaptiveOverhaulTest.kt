@@ -990,4 +990,29 @@ class ReanimateAdaptiveOverhaulTest {
         assertEquals("adam_studio_999.webp", fallbackName)
         assertEquals("image/webp", fallbackMime)
     }
+
+    @Test
+    fun distantSingleFaceWideTableShot_isDetectedRelativeToCloseUps() {
+        // Close-ups [0..6] and [14..18] have large faces (~0.22); wide table shot [6..14] only catches 1 small face (~0.09)
+        val samples = listOf(
+            FaceTrackSample(0.5, 0.48, 0.35, 0.22, 0.92, faceCount = 1, detected = true),
+            FaceTrackSample(2.0, 0.50, 0.35, 0.23, 0.90, faceCount = 1, detected = true),
+            FaceTrackSample(4.0, 0.49, 0.36, 0.21, 0.91, faceCount = 1, detected = true),
+            FaceTrackSample(6.5, 0.46, 0.38, 0.09, 0.85, faceCount = 1, detected = true),
+            FaceTrackSample(8.5, 0.47, 0.38, 0.095, 0.86, faceCount = 1, detected = true),
+            FaceTrackSample(10.5, 0.46, 0.37, 0.09, 0.84, faceCount = 1, detected = true),
+            FaceTrackSample(12.5, 0.48, 0.38, 0.10, 0.88, faceCount = 1, detected = true),
+            FaceTrackSample(14.5, 0.52, 0.35, 0.22, 0.92, faceCount = 1, detected = true),
+            FaceTrackSample(16.5, 0.51, 0.36, 0.23, 0.91, faceCount = 1, detected = true),
+        )
+        val ranges = detectWideShotRanges(
+            samples = samples,
+            durationSec = 18.0,
+            sceneCutTimesSec = listOf(6.0, 14.0),
+        )
+        assertEquals(1, ranges.size)
+        assertEquals(6.0, ranges[0].startSec, 1e-6)
+        assertEquals(14.0, ranges[0].endSec, 1e-6)
+        assertEquals(1, ranges[0].maxFaceCount)
+    }
 }

@@ -11,6 +11,7 @@ import {
 import {
   DEFAULT_VIDEO_FONT_FAMILY,
   fitTextToWidth,
+  getReadableTextColor,
   type BackdropStyleVariant,
 } from './director';
 import {
@@ -1353,28 +1354,49 @@ export const VideoEffectOverlay: React.FC<VideoEffectOverlayProps> = ({
   }
 
   if (effect.kind === 'glitch-snap') {
-    const slices = [0.22, 0.52, 0.78];
+    // Brief editorial snap flash (first 4 frames only) — never persistent bars across the speaker's face
+    const snapFrames = Math.min(4, Math.max(2, durationInFrames));
+    if (localFrame >= snapFrames) {
+      return null;
+    }
+    const snapOpacity = interpolate(
+      localFrame,
+      [0, snapFrames],
+      [0.42 * strength, 0],
+      { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' },
+    );
+    const frameInset = Math.max(8, Math.round(baseUnit * 0.016));
+    const barShift = noise2D('glitch-snap-edge', localFrame * 1.6, 0.5) * 14 * strength;
     return (
-      <AbsoluteFill style={{ pointerEvents: 'none', opacity: fade }}>
-        {slices.map((yPct, idx) => {
-          const shift = noise2D('glitch-slice', localFrame * 1.4, idx * 2.1) * 42 * strength;
-          const barColor = idx === 0 ? accentHex : idx === 1 ? secondaryHex : '#f8fafc';
-          return (
-            <div
-              key={`glitch-${idx}`}
-              style={{
-                position: 'absolute',
-                top: `${Math.round(yPct * 100)}%`,
-                left: 0,
-                right: 0,
-                height: Math.max(4, Math.round(baseUnit * 0.008)),
-                backgroundColor: barColor,
-                opacity: 0.38 * strength,
-                transform: `translateX(${shift.toFixed(1)}px)`,
-              }}
-            />
-          );
-        })}
+      <AbsoluteFill style={{ pointerEvents: 'none', opacity: snapOpacity }}>
+        <AbsoluteFill
+          style={{
+            boxShadow: `inset 0 0 0 ${Math.max(4, Math.round(baseUnit * 0.008))}px ${accentHex}`,
+            transform: `translateX(${barShift.toFixed(1)}px)`,
+          }}
+        />
+        <div
+          style={{
+            position: 'absolute',
+            top: frameInset,
+            left: frameInset,
+            right: frameInset,
+            height: 2,
+            backgroundColor: secondaryHex,
+            opacity: 0.75,
+          }}
+        />
+        <div
+          style={{
+            position: 'absolute',
+            bottom: frameInset,
+            left: frameInset,
+            right: frameInset,
+            height: 2,
+            backgroundColor: '#f8fafc',
+            opacity: 0.75,
+          }}
+        />
       </AbsoluteFill>
     );
   }
@@ -1462,13 +1484,14 @@ export const IntroHookOverlay: React.FC<IntroHookOverlayProps> = ({
 
   const titleFontSize = fitTextToWidth({
     text: titleText,
-    withinWidth: Math.max(200, layout.contentMaxWidth * 0.92),
+    withinWidth: Math.max(200, layout.contentMaxWidth * 0.88),
     fontFamily,
     fontWeight: 900,
-    minFontSize: Math.max(28, Math.round(baseUnit * 0.042)),
-    maxFontSize: Math.max(52, Math.round(baseUnit * 0.076)),
-    fallbackFontSize: Math.max(36, Math.round(baseUnit * 0.056)),
+    minFontSize: Math.max(24, Math.round(baseUnit * 0.036)),
+    maxFontSize: Math.max(44, Math.round(baseUnit * 0.064)),
+    fallbackFontSize: Math.max(32, Math.round(baseUnit * 0.048)),
   });
+  const onAccentText = getReadableTextColor(accent);
 
   if (styleKind === 'breaking-ticker') {
     return (
@@ -1490,21 +1513,22 @@ export const IntroHookOverlay: React.FC<IntroHookOverlayProps> = ({
           style={{
             width: '100%',
             maxWidth: layout.contentMaxWidth,
-            backgroundColor: '#090d18',
-            border: `2px solid ${accent}`,
+            backgroundColor: '#0b1020',
+            border: '1.5px solid rgba(255, 255, 255, 0.14)',
+            borderTop: `4px solid ${accent}`,
             borderRadius: Math.round(baseUnit * 0.016),
             overflow: 'hidden',
-            transform: `translateY(${interpolate(enter, [0, 1], [-24, 0]).toFixed(1)}px)`,
+            transform: `translateY(${interpolate(enter, [0, 1], [-20, 0]).toFixed(1)}px)`,
           }}
         >
           <div
             style={{
               backgroundColor: accent,
-              color: '#05070d',
-              padding: `${Math.round(baseUnit * 0.011)}px ${Math.round(baseUnit * 0.024)}px`,
-              fontSize: Math.max(17, Math.round(baseUnit * 0.024)),
+              color: onAccentText,
+              padding: `${Math.round(baseUnit * 0.008)}px ${Math.round(baseUnit * 0.02)}px`,
+              fontSize: Math.max(15, Math.round(baseUnit * 0.02)),
               fontWeight: 900,
-              letterSpacing: '0.12em',
+              letterSpacing: '0.1em',
               textTransform: 'uppercase',
             }}
           >
@@ -1512,17 +1536,17 @@ export const IntroHookOverlay: React.FC<IntroHookOverlayProps> = ({
           </div>
           <div
             style={{
-              padding: `${Math.round(baseUnit * 0.022)}px ${Math.round(baseUnit * 0.026)}px`,
+              padding: `${Math.round(baseUnit * 0.016)}px ${Math.round(baseUnit * 0.022)}px`,
               display: 'flex',
               flexDirection: 'column',
-              gap: 6,
+              gap: 4,
             }}
           >
-            <div style={{ fontSize: titleFontSize * 0.9, fontWeight: 900, color: '#f8fafc', lineHeight: 1.12 }}>
+            <div style={{ fontSize: Math.round(titleFontSize * 0.88), fontWeight: 900, color: '#f8fafc', lineHeight: 1.12 }}>
               {titleText}
             </div>
             {hook.subtitle?.trim() ? (
-              <div style={{ fontSize: Math.max(18, Math.round(baseUnit * 0.028)), color: secondaryHex, fontWeight: 800 }}>
+              <div style={{ fontSize: Math.max(16, Math.round(baseUnit * 0.024)), color: '#cbd5e1', fontWeight: 700 }}>
                 {hook.subtitle.trim()}
               </div>
             ) : null}
@@ -1550,20 +1574,20 @@ export const IntroHookOverlay: React.FC<IntroHookOverlayProps> = ({
       >
         <div
           style={{
-            padding: `${Math.round(baseUnit * 0.012)}px ${Math.round(baseUnit * 0.026)}px`,
+            padding: `${Math.round(baseUnit * 0.01)}px ${Math.round(baseUnit * 0.024)}px`,
             borderRadius: 9999,
-            backgroundColor: 'rgba(9, 13, 24, 0.92)',
+            backgroundColor: 'rgba(11, 16, 32, 0.94)',
             border: `2px solid ${accent}`,
-            transform: `scale(${interpolate(enter, [0, 1], [0.88, 1]).toFixed(3)})`,
+            transform: `scale(${interpolate(enter, [0, 1], [0.9, 1]).toFixed(3)})`,
             textAlign: 'center',
           }}
         >
           <span
             style={{
-              fontSize: Math.max(20, Math.round(baseUnit * 0.032)),
-              fontWeight: 900,
+              fontSize: Math.max(18, Math.round(baseUnit * 0.028)),
+              fontWeight: 800,
               color: '#f8fafc',
-              letterSpacing: '0.02em',
+              letterSpacing: '0.01em',
             }}
           >
             {titleText}
@@ -1573,13 +1597,13 @@ export const IntroHookOverlay: React.FC<IntroHookOverlayProps> = ({
     );
   }
 
-  // 'headline-slam' or 'question-card'
+  // 'headline-slam' or 'question-card' — compact, high-contrast dark studio card (never blinding yellow slab)
   const isQuestion = styleKind === 'question-card';
   return (
     <AbsoluteFill
       style={{
         pointerEvents: 'none',
-        paddingTop: layout.safeTop,
+        paddingTop: Math.max(16, Math.round(layout.safeTop * 0.72)),
         paddingLeft: layout.paddingLeft,
         paddingRight: layout.paddingRight,
         display: 'flex',
@@ -1593,26 +1617,33 @@ export const IntroHookOverlay: React.FC<IntroHookOverlayProps> = ({
       <div
         style={{
           width: '100%',
-          maxWidth: layout.contentMaxWidth,
-          backgroundColor: isQuestion ? 'rgba(9, 13, 24, 0.95)' : accent,
-          border: isQuestion ? `2px solid ${accent}` : '2px solid #05070d',
-          borderRadius: Math.round(baseUnit * 0.022),
-          padding: `${Math.round(baseUnit * 0.02)}px ${Math.round(baseUnit * 0.028)}px`,
+          maxWidth: Math.min(layout.contentMaxWidth, Math.round(baseUnit * 0.88)),
+          backgroundColor: 'rgba(11, 16, 32, 0.95)',
+          border: '1.5px solid rgba(255, 255, 255, 0.16)',
+          borderTop: `4px solid ${accent}`,
+          borderRadius: Math.round(baseUnit * 0.02),
+          padding: `${Math.round(baseUnit * 0.014)}px ${Math.round(baseUnit * 0.024)}px ${Math.round(baseUnit * 0.016)}px`,
           textAlign: 'center',
-          transform: `scale(${interpolate(enter, [0, 1], [isQuestion ? 0.9 : 1.18, 1]).toFixed(3)})`,
+          boxShadow: '0 10px 28px rgba(0, 0, 0, 0.42)',
+          transform: `translateY(${interpolate(enter, [0, 1], [-18, 0]).toFixed(1)}px) scale(${interpolate(enter, [0, 1], [isQuestion ? 0.94 : 1.06, 1]).toFixed(3)})`,
           display: 'flex',
           flexDirection: 'column',
-          gap: Math.round(baseUnit * 0.008),
+          alignItems: 'center',
+          gap: Math.round(baseUnit * 0.006),
         }}
       >
         {hook.eyebrow?.trim() ? (
           <span
             style={{
-              fontSize: Math.max(17, Math.round(baseUnit * 0.024)),
+              display: 'inline-block',
+              padding: `${Math.round(baseUnit * 0.004)}px ${Math.round(baseUnit * 0.016)}px`,
+              borderRadius: 9999,
+              backgroundColor: accent,
+              fontSize: Math.max(16, Math.round(baseUnit * 0.021)),
               fontWeight: 900,
-              letterSpacing: '0.12em',
+              letterSpacing: '0.1em',
               textTransform: 'uppercase',
-              color: isQuestion ? accent : '#05070d',
+              color: onAccentText,
             }}
           >
             {hook.eyebrow.trim()}
@@ -1622,8 +1653,9 @@ export const IntroHookOverlay: React.FC<IntroHookOverlayProps> = ({
           style={{
             fontSize: titleFontSize,
             fontWeight: 900,
-            lineHeight: 1.06,
-            color: isQuestion ? '#f8fafc' : '#05070d',
+            letterSpacing: '-0.02em',
+            lineHeight: 1.08,
+            color: '#f8fafc',
           }}
         >
           {titleText}
@@ -1631,9 +1663,10 @@ export const IntroHookOverlay: React.FC<IntroHookOverlayProps> = ({
         {hook.subtitle?.trim() ? (
           <span
             style={{
-              fontSize: Math.max(18, Math.round(baseUnit * 0.028)),
-              fontWeight: 800,
-              color: isQuestion ? 'rgba(226, 232, 240, 0.92)' : '#0f172a',
+              fontSize: Math.max(16, Math.round(baseUnit * 0.023)),
+              fontWeight: 600,
+              lineHeight: 1.25,
+              color: '#cbd5e1',
             }}
           >
             {hook.subtitle.trim()}
@@ -1671,40 +1704,62 @@ export const OutroCtaOverlay: React.FC<OutroCtaOverlayProps> = ({
 }) => {
   const localFrame = useCurrentFrame();
   const { fps } = useVideoConfig();
-  const enter = spring({
+  const cardEnter = spring({
     frame: localFrame,
     fps,
-    config: { damping, stiffness, mass },
+    config: { damping: Math.max(12, damping), stiffness, mass },
+  });
+  const headlineEnter = spring({
+    frame: Math.max(0, localFrame - 4),
+    fps,
+    config: { damping: Math.max(14, damping), stiffness: Math.round(stiffness * 0.95), mass },
+  });
+  const ctaEnter = spring({
+    frame: Math.max(0, localFrame - 8),
+    fps,
+    config: { damping: Math.max(11, damping - 1), stiffness: Math.round(stiffness * 1.05), mass },
   });
   const fadeOut = interpolate(
     localFrame,
     [Math.max(2, durationInFrames - 6), Math.max(3, durationInFrames)],
-    [1, 0.92],
+    [1, 0.94],
     { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' },
   );
   const baseUnit = layout.baseUnit;
   const accent = outro.accentHex?.trim() || accentHex;
   const secondary = outro.secondaryHex?.trim() || secondaryHex;
+  const onAccentText = getReadableTextColor(accent);
   const handle = outro.handle?.trim() || DEFAULT_OFFICIAL_AI_CTA_HANDLE;
-  const badge = outro.badge?.trim() || 'OFFICIAL AI';
+  const badge = outro.badge?.trim() || 'LANJUT PART BERIKUTNYA';
   const headline = outro.headline?.trim() || DEFAULT_OFFICIAL_AI_CTA_TAGLINE;
-  const subtext = outro.subtext?.trim() || '';
+  const subtext = outro.subtext?.trim() || 'Klip pilihan terbaru setiap hari';
   const styleKind = outro.style ?? 'official-ai-card';
+  const isSubscribePill = styleKind === 'subscribe-pill';
+  const pulse = 1 + Math.sin(localFrame * 0.2) * 0.018;
 
   const handleSize = fitTextToWidth({
     text: handle,
-    withinWidth: Math.max(180, layout.contentMaxWidth * 0.82),
+    withinWidth: Math.max(180, layout.contentMaxWidth * 0.72),
     fontFamily,
     fontWeight: 900,
     minFontSize: Math.max(24, Math.round(baseUnit * 0.036)),
-    maxFontSize: Math.max(48, Math.round(baseUnit * 0.072)),
-    fallbackFontSize: Math.max(32, Math.round(baseUnit * 0.052)),
+    maxFontSize: Math.max(46, Math.round(baseUnit * 0.066)),
+    fallbackFontSize: Math.max(32, Math.round(baseUnit * 0.048)),
+  });
+  const headlineSize = fitTextToWidth({
+    text: headline,
+    withinWidth: Math.max(200, layout.contentMaxWidth * 0.84),
+    fontFamily,
+    fontWeight: 900,
+    minFontSize: Math.max(24, Math.round(baseUnit * 0.034)),
+    maxFontSize: Math.max(44, Math.round(baseUnit * 0.056)),
+    fallbackFontSize: Math.max(30, Math.round(baseUnit * 0.044)),
   });
 
   const stageStyle: React.CSSProperties = {
     position: 'absolute',
     top: layout.safeTop,
-    bottom: layout.safeBottom,
+    bottom: Math.round(layout.safeBottom * 0.65),
     left: layout.paddingLeft,
     right: layout.paddingRight,
     display: 'flex',
@@ -1714,128 +1769,170 @@ export const OutroCtaOverlay: React.FC<OutroCtaOverlayProps> = ({
     fontFamily,
   };
 
-  if (styleKind === 'subscribe-pill') {
-    const pulse = 1 + Math.sin(localFrame * 0.22) * 0.025;
-    return (
-      <AbsoluteFill style={{ opacity: Math.min(1, enter) * fadeOut }}>
-        <DottedCanvasBackdrop bgHex="#060913" accentHex={accent} backdropStyle={backdropStyle}>
-          <div style={{ ...stageStyle, gap: Math.round(baseUnit * 0.024) }}>
-            <div
-              style={{
-                fontSize: Math.max(22, Math.round(baseUnit * 0.038)),
-                fontWeight: 900,
-                color: '#f8fafc',
-                textAlign: 'center',
-                maxWidth: layout.contentMaxWidth,
-                transform: `translateY(${interpolate(enter, [0, 1], [18, 0]).toFixed(1)}px)`,
-              }}
-            >
-              {headline}
-            </div>
-            <div
-              style={{
-                padding: `${Math.round(baseUnit * 0.022)}px ${Math.round(baseUnit * 0.046)}px`,
-                borderRadius: 9999,
-                backgroundColor: accent,
-                border: '3px solid #ffffff',
-                color: '#ffffff',
-                fontSize: handleSize,
-                fontWeight: 900,
-                letterSpacing: '-0.02em',
-                transform: `scale(${(interpolate(enter, [0, 1], [0.82, 1]) * pulse).toFixed(3)})`,
-              }}
-            >
-              {handle}
-            </div>
-            {subtext ? (
-              <div
-                style={{
-                  fontSize: Math.max(18, Math.round(baseUnit * 0.026)),
-                  fontWeight: 800,
-                  color: secondary,
-                  textAlign: 'center',
-                }}
-              >
-                {subtext}
-              </div>
-            ) : null}
-          </div>
-        </DottedCanvasBackdrop>
-      </AbsoluteFill>
-    );
-  }
-
-  // 'official-ai-card' or 'minimal-banner'
   return (
-    <AbsoluteFill style={{ opacity: Math.min(1, enter) * fadeOut }}>
-      <DottedCanvasBackdrop bgHex="#060913" accentHex={accent} backdropStyle={backdropStyle}>
+    <AbsoluteFill style={{ opacity: Math.min(1, cardEnter) * fadeOut }}>
+      <DottedCanvasBackdrop bgHex="#070b14" accentHex={accent} backdropStyle={backdropStyle}>
         <div style={stageStyle}>
           <div
             style={{
               width: '100%',
-              maxWidth: Math.min(layout.contentMaxWidth, 840),
-              backgroundColor: 'rgba(11, 15, 28, 0.96)',
-              border: `2.5px solid ${accent}`,
-              borderRadius: Math.round(baseUnit * 0.028),
-              padding: `${Math.round(baseUnit * 0.04)}px ${Math.round(baseUnit * 0.036)}px`,
+              maxWidth: Math.min(layout.contentMaxWidth, 860),
+              backgroundColor: '#0e1424',
+              border: '1.5px solid rgba(255, 255, 255, 0.14)',
+              borderTop: `6px solid ${accent}`,
+              borderRadius: Math.round(baseUnit * 0.032),
+              padding: `${Math.round(baseUnit * 0.044)}px ${Math.round(baseUnit * 0.04)}px`,
               display: 'flex',
               flexDirection: 'column',
               alignItems: 'center',
               textAlign: 'center',
-              gap: Math.round(baseUnit * 0.02),
-              transform: `scale(${interpolate(enter, [0, 1], [0.9, 1]).toFixed(3)})`,
+              gap: Math.round(baseUnit * 0.022),
+              boxShadow: '0 22px 54px rgba(0, 0, 0, 0.55)',
+              transform: `translateY(${interpolate(cardEnter, [0, 1], [28, 0]).toFixed(1)}px) scale(${interpolate(cardEnter, [0, 1], [0.94, 1]).toFixed(3)})`,
             }}
           >
+            {/* Eyebrow pill */}
             <div
               style={{
-                padding: `${Math.round(baseUnit * 0.01)}px ${Math.round(baseUnit * 0.028)}px`,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 8,
+                padding: `${Math.round(baseUnit * 0.008)}px ${Math.round(baseUnit * 0.022)}px`,
                 borderRadius: 9999,
-                backgroundColor: accent,
-                color: '#05070d',
-                fontSize: Math.max(17, Math.round(baseUnit * 0.024)),
-                fontWeight: 900,
-                letterSpacing: '0.12em',
+                backgroundColor: 'rgba(255, 255, 255, 0.08)',
+                border: '1px solid rgba(255, 255, 255, 0.16)',
+                color: '#e2e8f0',
+                fontSize: Math.max(14, Math.round(baseUnit * 0.02)),
+                fontWeight: 800,
+                letterSpacing: '0.1em',
                 textTransform: 'uppercase',
               }}
             >
-              {badge}
+              <span
+                style={{
+                  width: 8,
+                  height: 8,
+                  borderRadius: 9999,
+                  backgroundColor: accent,
+                }}
+              />
+              {isSubscribePill ? 'PART 2 & KLIP LAINNYA' : badge}
             </div>
+
+            {/* Bold readable headline */}
             <div
               style={{
-                fontSize: Math.max(22, Math.round(baseUnit * 0.036)),
-                fontWeight: 800,
+                fontSize: headlineSize,
+                fontWeight: 900,
+                letterSpacing: '-0.025em',
                 color: '#f8fafc',
-                lineHeight: 1.2,
+                lineHeight: 1.12,
+                opacity: Math.min(1, headlineEnter),
+                transform: `translateY(${interpolate(headlineEnter, [0, 1], [16, 0]).toFixed(1)}px)`,
               }}
             >
               {headline}
             </div>
+
+            {/* Handle badge with verified mark */}
             <div
               style={{
-                padding: `${Math.round(baseUnit * 0.016)}px ${Math.round(baseUnit * 0.036)}px`,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: Math.round(baseUnit * 0.012),
+                padding: `${Math.round(baseUnit * 0.012)}px ${Math.round(baseUnit * 0.028)}px`,
                 borderRadius: Math.round(baseUnit * 0.018),
-                backgroundColor: '#05070d',
-                border: `2px solid ${secondary}`,
-                color: secondary,
-                fontSize: handleSize,
-                fontWeight: 900,
-                letterSpacing: '-0.02em',
+                backgroundColor: '#070b14',
+                border: '1.5px solid rgba(255, 255, 255, 0.14)',
+                opacity: Math.min(1, headlineEnter),
               }}
             >
-              {handle}
-            </div>
-            {subtext ? (
-              <div
+              <svg
+                width={Math.max(20, Math.round(handleSize * 0.56))}
+                height={Math.max(20, Math.round(handleSize * 0.56))}
+                viewBox="0 0 24 24"
+                fill="none"
+                aria-hidden="true"
+              >
+                <circle cx="12" cy="12" r="10" fill={accent} />
+                <path
+                  d="M7.5 12.2L10.6 15.3L16.8 9"
+                  stroke={onAccentText}
+                  strokeWidth="2.6"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+              <span
                 style={{
-                  fontSize: Math.max(18, Math.round(baseUnit * 0.026)),
-                  fontWeight: 700,
-                  color: 'rgba(226, 232, 240, 0.92)',
-                  lineHeight: 1.35,
+                  fontSize: handleSize,
+                  fontWeight: 900,
+                  letterSpacing: '-0.02em',
+                  color: '#f8fafc',
                 }}
               >
-                {subtext}
-              </div>
-            ) : null}
+                {handle}
+              </span>
+            </div>
+
+            {/* High-contrast action button (auto WCAG text color, fixes white-on-yellow) */}
+            <div
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: Math.round(baseUnit * 0.012),
+                padding: `${Math.round(baseUnit * 0.016)}px ${Math.round(baseUnit * 0.044)}px`,
+                borderRadius: 9999,
+                backgroundColor: accent,
+                color: onAccentText,
+                fontSize: Math.max(20, Math.round(baseUnit * 0.03)),
+                fontWeight: 900,
+                letterSpacing: '0.06em',
+                textTransform: 'uppercase',
+                boxShadow: '0 8px 20px rgba(0, 0, 0, 0.35)',
+                opacity: Math.min(1, ctaEnter),
+                transform: `scale(${(interpolate(ctaEnter, [0, 1], [0.88, 1]) * pulse).toFixed(3)})`,
+              }}
+            >
+              <span>{isSubscribePill ? 'FOLLOW SEKARANG' : 'IKUTI SEKARANG'}</span>
+              <svg
+                width={Math.max(18, Math.round(baseUnit * 0.026))}
+                height={Math.max(18, Math.round(baseUnit * 0.026))}
+                viewBox="0 0 24 24"
+                fill="none"
+                aria-hidden="true"
+              >
+                <path
+                  d="M5 12H19M13 6L19 12L13 18"
+                  stroke={onAccentText}
+                  strokeWidth="2.8"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </div>
+
+            {/* Subtle divider & subtext */}
+            <div
+              style={{
+                width: '42%',
+                height: 2,
+                backgroundColor: secondary,
+                opacity: 0.4,
+                borderRadius: 9999,
+              }}
+            />
+            <div
+              style={{
+                fontSize: Math.max(17, Math.round(baseUnit * 0.024)),
+                fontWeight: 600,
+                color: '#cbd5e1',
+                lineHeight: 1.35,
+              }}
+            >
+              {subtext}
+            </div>
           </div>
         </div>
       </DottedCanvasBackdrop>

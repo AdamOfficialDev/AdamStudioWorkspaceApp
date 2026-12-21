@@ -86,7 +86,10 @@ export function getVideoLayoutMetrics(
 
   const hudTopEdge = showHud ? hudBottom + hudHeight : hudBottom;
   const hudCaptionGap = Math.round(baseUnit * 0.024);
-  const captionBottom = hudTopEdge + hudCaptionGap;
+  const captionBottom =
+    !isSocialSafeZone && isPortrait && !showHud
+      ? Math.round(safeHeight * (isTallPortrait ? 0.118 : 0.088))
+      : hudTopEdge + hudCaptionGap;
   const captionFontSize = Math.max(26, Math.round(baseUnit * (isLandscape ? 0.044 : 0.056)));
   const captionGap = Math.max(10, Math.round(baseUnit * 0.016));
   const captionPaddingX = Math.max(20, Math.round(baseUnit * 0.032));

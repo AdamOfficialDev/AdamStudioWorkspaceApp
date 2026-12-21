@@ -283,6 +283,16 @@ fun detectWideShotRanges(
     val tailEnd = max(bStart, inferredEnd)
     shotBounds.add(bStart to tailEnd)
 
+    val soloWidths = sorted
+        .filter { it.detected && it.confidence >= minConfidence && it.faceCount == 1 && it.faceWidthNorm > 0.01 }
+        .map { it.faceWidthNorm }
+        .sorted()
+    val soloBaselineWidth = if (soloWidths.size >= 4) {
+        soloWidths[soloWidths.size * 3 / 4]
+    } else {
+        0.0
+    }
+
     val out = mutableListOf<WideShotRange>()
     for ((idx, bound) in shotBounds.withIndex()) {
         val (shotStart, shotEnd) = bound
@@ -293,7 +303,31 @@ fun detectWideShotRanges(
         val valid = shotSamples.filter { it.detected && it.confidence >= minConfidence }
         if (valid.isEmpty()) continue
         val multiValid = valid.filter { it.faceCount >= safeMinFaces }
-        if (multiValid.isEmpty()) continue
+        if (multiValid.isEmpty()) {
+            // Distant wide-table shot fallback: only 1 speaker faces camera, yet face size is far smaller than close-ups
+            val shotWidths = valid.map { it.faceWidthNorm }.filter { it > 0.01 }.sorted()
+            val shotMedianWidth = if (shotWidths.isNotEmpty()) shotWidths[shotWidths.size / 2] else 1.0
+            val shotMaxWidth = shotWidths.maxOrNull() ?: 1.0
+            val isDistantWideShot =
+                cuts.isNotEmpty() &&
+                    soloBaselineWidth >= 0.16 &&
+                    valid.size >= 2 &&
+                    (shotEnd - shotStart) >= max(safeMinDur, 1.0) &&
+                    shotMaxWidth <= 0.145 &&
+                    shotMedianWidth <= soloBaselineWidth * 0.65
+            if (isDistantWideShot && shotEnd > shotStart) {
+                val avg = valid.map { it.faceCount }.average()
+                out.add(
+                    WideShotRange(
+                        startSec = round3v(shotStart),
+                        endSec = round3v(shotEnd),
+                        maxFaceCount = valid.maxOf { it.faceCount },
+                        avgFaceCount = round3v(avg),
+                    ),
+                )
+            }
+            continue
+        }
 
         val hasCutBoundaries = cuts.isNotEmpty()
         val majorityMulti = multiValid.size * 2 >= valid.size && (multiValid.size >= 2 || valid.size == 1)
