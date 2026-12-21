@@ -45,3 +45,9 @@ Do **NOT** modify, weaken, or overwrite unless explicitly requested by the user:
 - **Re-verify after every fix:** If any test or build step fails and you edit code or tests to fix it, re-run the affected suite and then re-run full `./gradlew :app:testDebugUnitTest` once before finishing so the user never has to commit or push twice.
 - **Honest reporting:** Report the actual result (total passed/failed) of the full suite. If the full suite could not be run, explicitly state that verification is incomplete — do **NOT** present a commit message as ready to push.
 - Add unit tests under `app/src/test/java/com/adamstudio/workspace/` for any new tool, guard invariant, coordinator flow, or template placeholder contract.
+
+## 5. Strict Change Isolation & Mandatory Pre-Edit Audit
+- **Zero unrelated edits (strictly enforced):** When the user asks to fix a specific feature, workflow, or error, **NEVER** modify, refactor, clean up, or delete files, functions, or logic that are unrelated to that exact request. Do not touch working features "while you're in there."
+- **Audit dependencies BEFORE editing:** Before making any code change, always trace and list the exact files, callers, templates, and tests directly connected to the requested feature or bug (e.g., via `grep` and reading the owning files). Only edit the minimal set of files proven necessary by that audit.
+- **Stop & confirm on cross-feature impact:** If fixing the requested issue genuinely requires changing an unrelated module, shared contract, or previously working flow, stop and explain the exact dependency and impact to the user before editing that unrelated area.
+
