@@ -955,11 +955,26 @@ function startRemotionRenderJob(payload) {
         renderJob.stage = 'Membaca durasi komposisi…';
         renderJob.progress = 9;
         renderJob.updatedAt = Date.now();
-        const cRes = await runRenderCli('npx', ['remotion', 'compositions', entrySrc, `--props=${'$'}{propsPath}`, '--gl=swangle', '--enable-multi-process-on-linux', '--quiet']);
+        const cRes = await runRenderCli('npx', ['remotion', 'compositions', entrySrc, `--props=${'$'}{propsPath}`, '--gl=swangle', '--enable-multi-process-on-linux']);
         if (renderCancelRequested) { resetCancelledRenderJob(); return; }
-        const rx = new RegExp(`^\\s*${'$'}{compId}\\b.*?(\\d+)\\s*frames`, 'im');
-        const m = rx.exec(`${'$'}{cRes.stdout}\n${'$'}{cRes.tailErr}`);
-        if (m) totalFrames = Number(m[1]) || 0;
+        const rawOut = `${'$'}{cRes.stdout}\n${'$'}{cRes.tailErr}`.replace(new RegExp(String.fromCharCode(27) + '\\[[0-9;]*[A-Za-z]', 'g'), '');
+        const escId = compId.replace(/[.*+?^${'$'}{}()|[\]\\]/g, '\\${'$'}&');
+        const idRx = new RegExp(`(?:^|[^a-z0-9_-])${'$'}{escId}(?:[^a-z0-9_-]|${'$'})`, 'i');
+        for (const line of rawOut.split(/\r?\n/)) {
+          if (!idRx.test(line)) continue;
+          const f1 = /(\d+)\s*frames?\b/i.exec(line);
+          const f2 = /(\d+)\s*\(\s*\d+(?:\.\d+)?\s*(?:sec|s)\b/i.exec(line);
+          const f3 = /\b\d+\s*x\s*\d+\s+(\d+)(?![\d.]|\s*(?:sec|s|fps|ms)\b)/i.exec(line);
+          const fpsM = /\b(\d+(?:\.\d+)?)\s*fps\b/i.exec(line);
+          const secM = /\b(\d+(?:\.\d+)?)\s*(?:sec|s)\b/i.exec(line);
+          if (f1 && Number(f1[1]) > 0) { totalFrames = Number(f1[1]); break; }
+          if (f2 && Number(f2[1]) > 0) { totalFrames = Number(f2[1]); break; }
+          if (f3 && Number(f3[1]) > 0) { totalFrames = Number(f3[1]); break; }
+          if (fpsM && secM) {
+            const est = Math.round(Number(fpsM[1]) * Number(secM[1]));
+            if (est > 0) { totalFrames = est; break; }
+          }
+        }
         if (totalFrames <= 0) totalFrames = readStaticCompositionFrames(appDir, compId);
       }
 

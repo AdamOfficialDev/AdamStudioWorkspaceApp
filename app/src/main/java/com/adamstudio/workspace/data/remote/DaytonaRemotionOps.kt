@@ -4,6 +4,7 @@ import com.adamstudio.workspace.data.model.VirtualWorkspace
 import com.adamstudio.workspace.data.model.WorkspaceFile
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.domain.WorkspaceEngine
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -71,7 +72,28 @@ private val PROP_WIDTH_RX = Regex("""\bwidth\s*=\s*\{(\d+)\}""")
 private val PROP_HEIGHT_RX = Regex("""\bheight\s*=\s*\{(\d+)\}""")
 private val PROP_DURATION_RX = Regex("""\bdurationInFrames\s*=\s*\{(\d+)\}""")
 private val AUDIO_EXT_RX = Regex("""\.(?:wav|mp3|ogg|m4a|aac|flac|webm)$""", RegexOption.IGNORE_CASE)
-private val PROGRESS_LINE_RX = Regex("""(?:Chunk\s+\d+/\d+[^\r\n]{0,60}|(?:Rendered|Encoded|Muxing|Stitching|Bundling)[^\r\n]{0,80})""", RegexOption.IGNORE_CASE)
+private val PROGRESS_LINE_RX = Regex("""(?:Chunking\s+(?:ACTIVE|SKIPPED)[^\r\n]{0,80}|Chunk\s+\d+/\d+[^\r\n]{0,60}|(?:Rendered|Encoded|Muxing|Stitching|Bundling)[^\r\n]{0,80})""", RegexOption.IGNORE_CASE)
+private val CHUNK_BADGE_RX = Regex("""(?:Chunk\s+\d+/\d+|Chunking\s+(?:ACTIVE|SKIPPED))""", RegexOption.IGNORE_CASE)
+
+internal fun parseExplicitCompositionFrames(
+    files: Map<String, WorkspaceFile>,
+    compositionId: String,
+): Int {
+    val candidates = files.entries
+        .filter { it.key.endsWith(".tsx", ignoreCase = true) || it.key.endsWith(".jsx", ignoreCase = true) }
+        .sortedByDescending { it.key.endsWith("Root.tsx", ignoreCase = true) }
+    for ((_, wf) in candidates) {
+        for (match in COMPOSITION_TAG_RX.findAll(wf.content)) {
+            val attrs = match.groupValues[1]
+            val id = PROP_ID_RX.find(attrs)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+            if (id.equals(compositionId, ignoreCase = true)) {
+                val parsed = PROP_DURATION_RX.find(attrs)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                if (parsed != null && parsed > 0) return parsed
+            }
+        }
+    }
+    return 0
+}
 
 internal fun hasRemotionProjectManifest(
     files: Map<String, WorkspaceFile>,
@@ -282,7 +304,7 @@ internal suspend fun DaytonaClient.renderRemotionVideoInSandbox(
         } else {
             "noprops"
         }
-        val fallbackCompFrames = compInfo.durationInFrames.coerceAtLeast(0)
+        val fallbackCompFrames = parseExplicitCompositionFrames(workspace.files, cleanComp)
         val compB64 = Base64.getEncoder().encodeToString(cleanComp.toByteArray(StandardCharsets.UTF_8))
         val entryB64 = Base64.getEncoder().encodeToString(cleanEntry.toByteArray(StandardCharsets.UTF_8))
         val outNameB64 = Base64.getEncoder().encodeToString(finalFileName.toByteArray(StandardCharsets.UTF_8))
@@ -374,7 +396,8 @@ OUT_FILE="${'$'}(printf '%s' '$outNameB64' | base64 -d)"
 PROPS_FILE=""
 PROPS_ARG=""
 BUNDLE_LOG="/tmp/adam_remotion_bundle_${'$'}${'$'}.log"
-trap 'rm -f "${'$'}BUNDLE_LOG" ${'$'}{PROPS_FILE:+"${'$'}PROPS_FILE"}' EXIT
+DETECT_ERR="/tmp/adam_remotion_detect_${'$'}${'$'}.err"
+trap 'rm -f "${'$'}BUNDLE_LOG" "${'$'}DETECT_ERR" ${'$'}{PROPS_FILE:+"${'$'}PROPS_FILE"}' EXIT
 if [ -n "$propsB64" ]; then
   PROPS_FILE="/tmp/adam_remotion_props_${'$'}${'$'}.json"
   printf '%s' '$propsB64' | base64 -d > "${'$'}PROPS_FILE"
@@ -494,22 +517,58 @@ else
     esac
   else
     FALLBACK_COMP_FRAMES="$fallbackCompFrames"
-    COMP_FRAMES="${'$'}(_PROPS_FILE="${'$'}PROPS_FILE" node --input-type=commonjs -e "
+    rm -f "${'$'}DETECT_ERR"
+    COMP_FRAMES="${'$'}(_PROPS_FILE="${'$'}PROPS_FILE" _DETECT_ERR="${'$'}DETECT_ERR" node --input-type=commonjs -e "
+const fs = require('fs');
+const path = require('path');
 (async () => {
   const { selectComposition } = require('@remotion/renderer');
-  const fs = require('fs');
   const p = process.env._PROPS_FILE && fs.existsSync(process.env._PROPS_FILE) ? JSON.parse(fs.readFileSync(process.env._PROPS_FILE, 'utf8')) : {};
+  const serveTarget = fs.existsSync(process.argv[1]) ? path.resolve(process.argv[1]) : process.argv[1];
   const c = await selectComposition({
-    serveUrl: process.argv[1],
+    serveUrl: serveTarget,
     id: process.argv[2],
     inputProps: p,
+    logLevel: 'error',
     chromiumOptions: { gl: 'swangle', enableMultiProcessOnLinux: true },
   });
   if (c && Number.isFinite(c.durationInFrames) && c.durationInFrames > 0) console.log(Math.trunc(c.durationInFrames));
-})().catch((e) => { process.stderr.write('selectComposition err: ' + (e && e.message ? e.message : e) + '\n'); });
-" "${'$'}RENDER_SRC" "${'$'}COMP_ID" 2>&1 | grep -oE '^[0-9]+$' | tail -n 1 || true)"
+})().catch((e) => {
+  const msg = 'selectComposition err: ' + (e && e.message ? e.message : e) + '\n';
+  if (process.env._DETECT_ERR) try { fs.appendFileSync(process.env._DETECT_ERR, msg); } catch {}
+  process.stderr.write(msg);
+});
+" "${'$'}RENDER_SRC" "${'$'}COMP_ID" 2>>"${'$'}DETECT_ERR" | grep -oE '^[0-9]+$' | tail -n 1 || true)"
     if [ -z "${'$'}COMP_FRAMES" ]; then
-      COMP_FRAMES="${'$'}(npx remotion compositions "${'$'}RENDER_SRC" ${'$'}PROPS_ARG ${'$'}_COMMON_FLAGS --quiet 2>&1 | grep -iE "^[[:space:]]*${'$'}COMP_ID([[:space:]]|\$)" | grep -oiE "[0-9]+[[:space:]]*frames" | head -n 1 | grep -oE "[0-9]+" || true)"
+      if [ -s "${'$'}DETECT_ERR" ]; then
+        echo "WARNING: $(tail -n 3 "${'$'}DETECT_ERR" | tr '\n' ' ')"
+      fi
+      _COMP_RAW="${'$'}(npx remotion compositions "${'$'}RENDER_SRC" ${'$'}PROPS_ARG ${'$'}_COMMON_FLAGS 2>&1 || true)"
+      COMP_FRAMES="${'$'}(_COMP_RAW="${'$'}_COMP_RAW" node --input-type=commonjs -e "
+const raw = String(process.env._COMP_RAW || '').replace(new RegExp(String.fromCharCode(27) + '\\[[0-9;]*[A-Za-z]', 'g'), '');
+const compId = String(process.argv[1] || '').toLowerCase();
+const lines = raw.split(/\r?\n/);
+let found = 0;
+for (const line of lines) {
+  if (!line.toLowerCase().split(/[^a-z0-9_-]+/).includes(compId)) continue;
+  const f1 = /(\d+)\s*frames?\b/i.exec(line);
+  if (f1 && Number(f1[1]) > 0) { found = Number(f1[1]); break; }
+  const f2 = /(\d+)\s*\(\s*\d+(?:\.\d+)?\s*(?:sec|s)\b/i.exec(line);
+  if (f2 && Number(f2[1]) > 0) { found = Number(f2[1]); break; }
+  const f3 = /\b\d+\s*x\s*\d+\s+(\d+)(?![\d.]|\s*(?:sec|s|fps|ms)\b)/i.exec(line);
+  if (f3 && Number(f3[1]) > 0) { found = Number(f3[1]); break; }
+  const fpsM = /\b(\d+(?:\.\d+)?)\s*fps\b/i.exec(line);
+  const secM = /\b(\d+(?:\.\d+)?)\s*(?:sec|s)\b/i.exec(line);
+  if (fpsM && secM) {
+    const est = Math.round(Number(fpsM[1]) * Number(secM[1]));
+    if (est > 0) { found = est; break; }
+  }
+}
+if (found > 0) console.log(found);
+" "${'$'}COMP_ID" 2>/dev/null | grep -oE '^[0-9]+$' | tail -n 1 || true)"
+      if [ -z "${'$'}COMP_FRAMES" ] && [ -n "${'$'}_COMP_RAW" ]; then
+        echo "WARNING: compositions CLI output tidak dikenali: $(printf '%s' "${'$'}_COMP_RAW" | tail -n 5 | tr '\n' ' ' | cut -c1-240)"
+      fi
     fi
     if [ -z "${'$'}COMP_FRAMES" ] && [ "${'$'}FALLBACK_COMP_FRAMES" -gt 0 ] 2>/dev/null; then
       echo "WARNING: Deteksi durasi CLI gagal; memakai fallback durasi komposisi (${'$'}FALLBACK_COMP_FRAMES frame) agar chunking tetap aktif."
@@ -755,6 +814,7 @@ if (fs.existsSync('out/_adam_thumb.jpg')) {
         val maxAutoResumeAttempts = if (cleanRenderType == "video" && cleanCodec == "h264") 3 else 1
         var exec = DaytonaExecResult(exitCode = 1, output = "", toolboxBaseUrl = tb)
         var prevCompletedCount = 0
+        var activeChunkBadge = ""
         for (attempt in 1..maxAutoResumeAttempts) {
             if (attempt > 1) {
                 onStatus("Timeout sesi — melanjutkan render $cleanComp dari checkpoint ($attempt/$maxAutoResumeAttempts)…")
@@ -767,9 +827,22 @@ if (fs.existsSync('out/_adam_thumb.jpg')) {
                 apiKey = apiKey,
                 apiUrl = apiUrl,
                 onProgressOutput = { chunk ->
+                    val badgeMatch = CHUNK_BADGE_RX.findAll(chunk).lastOrNull()?.value?.trim()
+                    if (!badgeMatch.isNullOrBlank()) {
+                        activeChunkBadge = when {
+                            badgeMatch.contains("SKIPPED", ignoreCase = true) -> "SKIPPED"
+                            badgeMatch.contains("ACTIVE", ignoreCase = true) -> "Chunking"
+                            else -> badgeMatch
+                        }
+                    }
                     val progressMatch = PROGRESS_LINE_RX.findAll(chunk).lastOrNull()?.value?.trim()
                     if (!progressMatch.isNullOrBlank()) {
-                        onStatus("Render $cleanComp: $progressMatch")
+                        val statusText = if (activeChunkBadge.isNotBlank() && !progressMatch.contains(activeChunkBadge, ignoreCase = true)) {
+                            "Render $cleanComp [$activeChunkBadge]: $progressMatch"
+                        } else {
+                            "Render $cleanComp: $progressMatch"
+                        }
+                        onStatus(statusText)
                     }
                 },
             )
@@ -1333,35 +1406,46 @@ private suspend fun DaytonaClient.tryParallelRangeDownload(
     totalBytes: Long,
     targetFile: File,
     onProgress: (Long, Long, String) -> Unit,
-): DirectDownloadResult {
+): Pair<DirectDownloadResult, Boolean> {
     val probeReq = templateRequest.newBuilder()
         .header("Range", "bytes=0-0")
         .header("Accept-Encoding", "identity")
         .build()
     var probeFail = ""
-    val supportsRange = runCatching {
-        withContext(Dispatchers.IO) {
-            client.newCall(probeReq).executeCancellable(activeCalls) { resp ->
-                val ctype = (resp.header("Content-Type") ?: resp.body?.contentType()?.toString()).orEmpty().lowercase(Locale.US)
-                if (ctype.startsWith("text/html") || ctype.startsWith("application/json")) {
-                    probeFail = "range Content-Type=$ctype"
-                    return@executeCancellable false
+    var supportsRange = false
+    for (attempt in 1..3) {
+        currentCoroutineContext().ensureActive()
+        var retryableProbe = false
+        supportsRange = try {
+            withContext(Dispatchers.IO) {
+                client.newCall(probeReq).executeCancellable(activeCalls) { resp ->
+                    val ctype = (resp.header("Content-Type") ?: resp.body?.contentType()?.toString()).orEmpty().lowercase(Locale.US)
+                    if (ctype.startsWith("text/html") || ctype.startsWith("application/json")) {
+                        probeFail = "range Content-Type=$ctype"
+                        return@executeCancellable false
+                    }
+                    val acceptRanges = resp.header("Accept-Ranges").orEmpty().equals("bytes", ignoreCase = true)
+                    val contentRange = resp.header("Content-Range").orEmpty()
+                    val ok = resp.code == 206 && (acceptRanges || contentRange.startsWith("bytes 0-0/", ignoreCase = true))
+                    if (!ok) {
+                        probeFail = "range HTTP ${resp.code}"
+                        retryableProbe = resp.code == 429 || resp.code == 502 || resp.code == 503 || resp.code == 504
+                    }
+                    ok
                 }
-                val acceptRanges = resp.header("Accept-Ranges").orEmpty().equals("bytes", ignoreCase = true)
-                val contentRange = resp.header("Content-Range").orEmpty()
-                val ok = resp.code == 206 && (acceptRanges || contentRange.startsWith("bytes 0-0/", ignoreCase = true))
-                if (!ok) {
-                    probeFail = "range HTTP ${resp.code}"
-                }
-                ok
             }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Exception) {
+            probeFail = "range probe err: ${err.message ?: err.javaClass.simpleName}"
+            retryableProbe = err is java.io.IOException
+            false
         }
-    }.getOrElse { err ->
-        probeFail = "range probe err: ${err.message ?: err.javaClass.simpleName}"
-        false
+        if (supportsRange || !retryableProbe || attempt >= 3) break
+        kotlinx.coroutines.delay(500L * attempt)
     }
     if (!supportsRange) {
-        return DirectDownloadResult(ok = false, errorSummary = probeFail.ifBlank { "range tidak didukung" })
+        return DirectDownloadResult(ok = false, errorSummary = probeFail.ifBlank { "range tidak didukung" }) to false
     }
 
     val ranges = computeByteRanges(totalBytes, workers)
@@ -1369,7 +1453,7 @@ private suspend fun DaytonaClient.tryParallelRangeDownload(
     val downloaded = AtomicLong(0L)
     val lastReportMs = AtomicLong(0L)
     val firstPartFail = AtomicReference("")
-    return runCatching {
+    val res = runCatching {
         withContext(Dispatchers.IO) {
             RandomAccessFile(targetFile, "rw").use { raf ->
                 raf.setLength(totalBytes)
@@ -1382,50 +1466,67 @@ private suspend fun DaytonaClient.tryParallelRangeDownload(
                             .header("Range", "bytes=${range.first}-${range.last}")
                             .header("Accept-Encoding", "identity")
                             .build()
-                        runCatching {
-                            client.newCall(partReq).executeCancellable(activeCalls) { resp ->
-                                if (resp.code != 206) {
-                                    firstPartFail.compareAndSet("", "range part HTTP ${resp.code}")
-                                    return@executeCancellable false
-                                }
-                                val ctype = (resp.header("Content-Type") ?: resp.body?.contentType()?.toString()).orEmpty().lowercase(Locale.US)
-                                if (ctype.startsWith("text/html") || ctype.startsWith("application/json")) {
-                                    firstPartFail.compareAndSet("", "range part Content-Type=$ctype")
-                                    return@executeCancellable false
-                                }
-                                val body = resp.body ?: run {
-                                    firstPartFail.compareAndSet("", "range part body kosong")
-                                    return@executeCancellable false
-                                }
-                                val buf = ByteArray(DIRECT_DOWNLOAD_BUFFER_BYTES)
-                                var writtenPart = 0L
-                                RandomAccessFile(targetFile, "rw").use { raf ->
-                                    raf.seek(range.first)
-                                    body.byteStream().use { ins ->
-                                        while (true) {
-                                            val n = ins.read(buf)
-                                            if (n <= 0) break
-                                            raf.write(buf, 0, n)
-                                            writtenPart += n
-                                            val totalNow = downloaded.addAndGet(n.toLong())
-                                            val now = System.currentTimeMillis()
-                                            val prev = lastReportMs.get()
-                                            if ((now - prev >= 250L && lastReportMs.compareAndSet(prev, now)) || totalNow >= totalBytes) {
-                                                onProgress(totalNow.coerceAtMost(totalBytes), totalBytes, channelTag)
+                        var partOk = false
+                        for (partAttempt in 1..3) {
+                            currentCoroutineContext().ensureActive()
+                            var writtenPart = 0L
+                            var retryablePart = false
+                            partOk = try {
+                                client.newCall(partReq).executeCancellable(activeCalls) { resp ->
+                                    if (resp.code != 206) {
+                                        firstPartFail.compareAndSet("", "range part HTTP ${resp.code}")
+                                        retryablePart = resp.code == 429 || resp.code == 502 || resp.code == 503 || resp.code == 504
+                                        return@executeCancellable false
+                                    }
+                                    val ctype = (resp.header("Content-Type") ?: resp.body?.contentType()?.toString()).orEmpty().lowercase(Locale.US)
+                                    if (ctype.startsWith("text/html") || ctype.startsWith("application/json")) {
+                                        firstPartFail.compareAndSet("", "range part Content-Type=$ctype")
+                                        return@executeCancellable false
+                                    }
+                                    val body = resp.body ?: run {
+                                        firstPartFail.compareAndSet("", "range part body kosong")
+                                        return@executeCancellable false
+                                    }
+                                    val buf = ByteArray(DIRECT_DOWNLOAD_BUFFER_BYTES)
+                                    RandomAccessFile(targetFile, "rw").use { raf ->
+                                        raf.seek(range.first)
+                                        body.byteStream().use { ins ->
+                                            while (true) {
+                                                val n = ins.read(buf)
+                                                if (n <= 0) break
+                                                raf.write(buf, 0, n)
+                                                writtenPart += n
+                                                val totalNow = downloaded.addAndGet(n.toLong())
+                                                val now = System.currentTimeMillis()
+                                                val prev = lastReportMs.get()
+                                                if ((now - prev >= 250L && lastReportMs.compareAndSet(prev, now)) || totalNow >= totalBytes) {
+                                                    onProgress(totalNow.coerceAtMost(totalBytes), totalBytes, channelTag)
+                                                }
                                             }
                                         }
                                     }
+                                    val okPart = writtenPart == expectedLen
+                                    if (!okPart) {
+                                        firstPartFail.compareAndSet("", "range part truncated ($writtenPart/$expectedLen)")
+                                        retryablePart = true
+                                    }
+                                    okPart
                                 }
-                                val okPart = writtenPart == expectedLen
-                                if (!okPart) {
-                                    firstPartFail.compareAndSet("", "range part truncated ($writtenPart/$expectedLen)")
-                                }
-                                okPart
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (err: Exception) {
+                                firstPartFail.compareAndSet("", "range part err: ${err.message ?: err.javaClass.simpleName}")
+                                retryablePart = err is java.io.IOException
+                                false
                             }
-                        }.getOrElse { err ->
-                            firstPartFail.compareAndSet("", "range part err: ${err.message ?: err.javaClass.simpleName}")
-                            false
+                            if (partOk) break
+                            if (writtenPart > 0L) {
+                                downloaded.addAndGet(-writtenPart)
+                            }
+                            if (!retryablePart || partAttempt >= 3) break
+                            kotlinx.coroutines.delay(400L * partAttempt)
                         }
+                        partOk
                     }
                 }.awaitAll()
             }
@@ -1438,9 +1539,11 @@ private suspend fun DaytonaClient.tryParallelRangeDownload(
             }
         }
     }.getOrElse { err ->
+        if (err is CancellationException) throw err
         runCatching { targetFile.delete() }
         DirectDownloadResult(ok = false, errorSummary = "range err: ${err.message ?: err.javaClass.simpleName}")
     }
+    return res to true
 }
 
 internal suspend fun DaytonaClient.downloadRemotionFileDirect(
@@ -1464,21 +1567,48 @@ internal suspend fun DaytonaClient.downloadRemotionFileDirect(
 
     suspend fun tryCandidate(label: String, req: Request): DirectDownloadResult? {
         currentCoroutineContext().ensureActive()
+        val displayFallbackNote = if (label.startsWith("toolbox") && failures.isNotEmpty()) {
+            val shortCause = failures.first().take(48)
+            " • fallback: $shortCause"
+        } else {
+            ""
+        }
+        val labeledProgress: (Long, Long, String) -> Unit = { done, total, src ->
+            onProgress(done, total, "$src$displayFallbackNote")
+        }
         if (workers > 1) {
-            val rangeRes = tryParallelRangeDownload(
+            val (rangeRes, probeSupported) = tryParallelRangeDownload(
                 client = parallelClient,
                 templateRequest = req,
                 sourceLabel = label,
                 workers = workers,
                 totalBytes = totalBytes,
                 targetFile = targetFile,
-                onProgress = onProgress,
+                onProgress = labeledProgress,
             )
             if (rangeRes.ok) {
                 return rangeRes.copy(errorSummary = failures.joinToString("; "))
             }
             if (rangeRes.errorSummary.isNotBlank()) {
                 failures.add("$label(${rangeRes.errorSummary})")
+            }
+            // If probe worked (206 supported) but high concurrency failed transiently, step down to 3x before falling back to 1x/toolbox.
+            if (probeSupported && workers > 3 && label == "preview") {
+                val (gentlerRes, _) = tryParallelRangeDownload(
+                    client = parallelClient,
+                    templateRequest = req,
+                    sourceLabel = label,
+                    workers = 3,
+                    totalBytes = totalBytes,
+                    targetFile = targetFile,
+                    onProgress = labeledProgress,
+                )
+                if (gentlerRes.ok) {
+                    return gentlerRes.copy(errorSummary = failures.joinToString("; "))
+                }
+                if (gentlerRes.errorSummary.isNotBlank()) {
+                    failures.add("$label-3x(${gentlerRes.errorSummary})")
+                }
             }
         }
 
@@ -1513,7 +1643,7 @@ internal suspend fun DaytonaClient.downloadRemotionFileDirect(
                                 val now = System.currentTimeMillis()
                                 if (now - lastReport >= 250L || written >= totalBytes) {
                                     lastReport = now
-                                    onProgress(written.coerceAtMost(totalBytes), totalBytes, singleTag)
+                                    labeledProgress(written.coerceAtMost(totalBytes), totalBytes, singleTag)
                                 }
                             }
                         }
@@ -1527,6 +1657,7 @@ internal suspend fun DaytonaClient.downloadRemotionFileDirect(
                 }
             }
         }.getOrElse { err ->
+            if (err is CancellationException) throw err
             singleFailReason = err.message ?: err.javaClass.simpleName
             false
         }
