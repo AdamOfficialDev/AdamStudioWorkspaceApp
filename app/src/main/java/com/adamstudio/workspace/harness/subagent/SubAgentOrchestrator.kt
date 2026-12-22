@@ -86,6 +86,7 @@ internal object GeminiSubAgentRunner {
         "workspace_patch_file",
         "workspace_patch_files",
         "workspace_delete_file",
+        "generate_web_asset",
         "workspace_verify_project",
     )
 
@@ -220,7 +221,7 @@ internal object GeminiSubAgentRunner {
                 if (isReanimate) {
                     add("- Khusus mode Reanimate/Remotion: fokus pada komposisi/scene di `src/remotion/*`. **DILARANG** merombak `src/App.tsx`, `src/components/ClipSelectorPanel.tsx`, `src/index.css`, `src/main.tsx`, `vite.config.ts`, atau `index.html` (kecuali user meminta modifikasi web player). Pertahankan kontrak ekspor `src/remotion/types.ts`, ikuti gaya default solid-first (tanpa gradasi berwarna kecuali diminta user, maks. 2 warna sekeluarga bila diminta), animasikan hanya `transform` & `opacity` tanpa `backdropFilter`/CSS `filter: blur`/`<feGaussianBlur>`/`mixBlendMode`, ikuti `layoutMode` (`'standard'` vs `'social'`) via `src/remotion/layout.ts` dan `genreProfile` via `src/remotion/director.ts`, dan pastikan referensi `staticFile(...)` audio valid.")
                 } else {
-                    add("- Khusus modul UI/frontend: patuhi Design Contract, ciptakan UI/UX modern kekinian yang unik (anti-template, tidak kaku meniru proyek lain), gunakan warna harmonis Light/Dark Mode (gradien 2-warna halus yang elegan diperbolehkan; DILARANG gradien ramai 3+ warna/norak kecuali diminta user), DILARANG memakai HTML mentah browser untuk kontrol UI apa pun—pilih antara bespoke custom component ter-styling penuh (pakai Portal untuk dropdown agar tidak terpotong `overflow-hidden`) atau UI library yang memang tepat guna (bebas pasang paket npm modern apa saja via `sandbox_install_packages` tanpa memaksakan paket yang tidak perlu), tambahkan custom thin scrollbar + micro-interaction GPU-friendly variatif (`transform`/`opacity`/`clip-path`), responsif 360px–1440px tanpa overflow horizontal, serta 4 state UI (Loading, Empty, Error, Success).")
+                    add("- Khusus modul UI/frontend: patuhi Design Contract (termasuk `visualAssetStyle` `raster` vs `svg` — jika `raster`, WAJIB panggil `generate_web_asset(format=\"raster\", targetPath=\"public/assets/<nama>.webp\", ...)` untuk foto menu/produk/kendaraan/hero dan render lewat `<img src=\"/assets/...\" />`, DILARANG menggambar makanan/produk nyata dengan `<svg>` kartun!), ciptakan UI/UX modern kekinian yang unik (anti-template, tidak kaku meniru proyek lain), gunakan warna harmonis Light/Dark Mode (gradien 2-warna halus yang elegan diperbolehkan; DILARANG gradien ramai 3+ warna/norak kecuali diminta user), DILARANG memakai HTML mentah browser untuk kontrol UI apa pun—pilih antara bespoke custom component ter-styling penuh (pakai Portal untuk dropdown agar tidak terpotong `overflow-hidden`) atau UI library yang memang tepat guna (bebas pasang paket npm modern apa saja via `sandbox_install_packages` tanpa memaksakan paket yang tidak perlu), tambahkan custom thin scrollbar + micro-interaction GPU-friendly variatif (`transform`/`opacity`/`clip-path`), responsif 360px–1440px tanpa overflow horizontal, serta 4 state UI (Loading, Empty, Error, Success).")
                 }
                 add("- Selesaikan perubahan seefisien mungkin, verifikasi, lalu rangkum file yang diubah beserta hasil verifikasi.")
             }
@@ -635,6 +636,23 @@ internal suspend fun runIsolatedSubAgent(
                 } else {
                     null
                 }
+            } else if (!blockedByRole && isWorkerRole && fc.name == "generate_web_asset") {
+                val rawTarget = fc.args.optString("targetPath", "").trim()
+                val normTarget = WorkspaceEngine.normalizeWorkspacePath(rawTarget)
+                val targetAllowed = rawTarget.isBlank() || (
+                    normTarget.isNotBlank() &&
+                        !normTarget.split('/').contains("..") &&
+                        (
+                            GeminiSubAgentRunner.isPathWithinScope(normTarget, cleanScope) ||
+                                normTarget.startsWith("public/") ||
+                                normTarget.startsWith("assets/")
+                            )
+                    )
+                if (!targetAllowed) {
+                    "Sub-agent worker_implementer diblokir: path aset '$normTarget' harus berada di dalam scopePaths atau folder `public/` / `assets/`."
+                } else {
+                    null
+                }
             } else {
                 null
             }
@@ -900,6 +918,7 @@ private suspend fun executeSubAgentCall(
                 "workspace_patch_file",
                 "workspace_patch_files",
                 "workspace_delete_file",
+                "generate_web_asset",
             )
             val res = HarnessToolRegistry.executeTool(
                 name = fc.name,
@@ -964,6 +983,13 @@ private suspend fun executeSubAgentCall(
                         val paths = GeminiSubAgentRunner.collectWriteTargetPaths(fc.name, fc.args)
                         if (paths.isNotEmpty()) {
                             stagedFiles.addAll(paths)
+                            readCache.clear()
+                        }
+                    }
+                    "generate_web_asset" -> {
+                        val assetPath = WorkspaceEngine.normalizeWorkspacePath(res.json.optString("path"))
+                        if (assetPath.isNotBlank()) {
+                            stagedFiles.add(assetPath)
                             readCache.clear()
                         }
                     }

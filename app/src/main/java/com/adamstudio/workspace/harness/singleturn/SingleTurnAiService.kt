@@ -8,6 +8,7 @@ import com.adamstudio.workspace.data.model.Attachment
 import com.adamstudio.workspace.data.model.ChatMessage
 import com.adamstudio.workspace.data.model.ModelCatalog
 import com.adamstudio.workspace.data.remote.WhisperWord
+import com.adamstudio.workspace.data.remote.classifyGeminiKeyFailure
 import com.adamstudio.workspace.data.remote.executeCancellable
 import com.adamstudio.workspace.data.remote.suspendRunCatching
 import com.adamstudio.workspace.domain.ContextManagerEngine
@@ -591,49 +592,77 @@ ${chunks[i]}
         var lastErr = "Model generator gambar tidak tersedia."
         for (m in imageModels) {
             val candidates = runtime.keyPoolManager.buildOrderedCandidates(keys, targetModel = m)
-            val endpoint = "$baseUrl/v1beta/models/${URLEncoder.encode(m, "UTF-8")}:generateContent"
+            val isImagenModel = m.startsWith("imagen-", ignoreCase = true)
+            val endpoint = if (isImagenModel) {
+                "$baseUrl/v1beta/models/${URLEncoder.encode(m, "UTF-8")}:predict"
+            } else {
+                "$baseUrl/v1beta/models/${URLEncoder.encode(m, "UTF-8")}:generateContent"
+            }
             val isLegacy20Image = m.contains("2.0-flash", ignoreCase = true)
-            for (cand in candidates.take(2)) {
-                val genCfg = JSONObject()
-                if (isLegacy20Image) {
-                    genCfg.put("responseModalities", JSONArray().put("TEXT").put("IMAGE"))
-                } else {
-                    genCfg
-                        .put("responseModalities", JSONArray().put("IMAGE"))
-                        .put("imageConfig", JSONObject().put("aspectRatio", aspectRatio.ifBlank { "16:9" }))
-                }
-                val payload = JSONObject()
-                    .put(
-                        "contents",
-                        JSONArray().put(
+            val safeAspect = aspectRatio.ifBlank { "16:9" }
+            for (cand in candidates) {
+                val payload = if (isImagenModel) {
+                    JSONObject()
+                        .put("instances", JSONArray().put(JSONObject().put("prompt", prompt)))
+                        .put(
+                            "parameters",
                             JSONObject()
-                                .put("role", "user")
-                                .put("parts", JSONArray().put(JSONObject().put("text", prompt))),
-                        ),
-                    )
-                    .put("generationConfig", genCfg)
-                    .toString()
+                                .put("sampleCount", 1)
+                                .put("aspectRatio", safeAspect),
+                        )
+                        .toString()
+                } else {
+                    val genCfg = JSONObject()
+                    if (isLegacy20Image) {
+                        genCfg.put("responseModalities", JSONArray().put("TEXT").put("IMAGE"))
+                    } else {
+                        genCfg
+                            .put("responseModalities", JSONArray().put("IMAGE"))
+                            .put("imageConfig", JSONObject().put("aspectRatio", safeAspect))
+                    }
+                    JSONObject()
+                        .put(
+                            "contents",
+                            JSONArray().put(
+                                JSONObject()
+                                    .put("role", "user")
+                                    .put("parts", JSONArray().put(JSONObject().put("text", prompt))),
+                            ),
+                        )
+                        .put("generationConfig", genCfg)
+                        .toString()
+                }
                 val req = Request.Builder()
                     .url(endpoint)
                     .addHeader("Content-Type", "application/json")
                     .addHeader("x-goog-api-key", cand.key)
                     .post(payload.toRequestBody(runtime.mediaJson))
                     .build()
+                var cooldownToRecord: Pair<com.adamstudio.workspace.data.remote.GeminiKeyFailurePolicy, String>? = null
                 val imgPair = suspendRunCatching {
                     runtime.quickClient.newCall(req).executeCancellable(runtime.activeCalls) { resp ->
                         val raw = resp.body?.string().orEmpty()
                         if (resp.isSuccessful) {
-                            val parts = JSONObject(raw).optJSONArray("candidates")?.optJSONObject(0)
-                                ?.optJSONObject("content")?.optJSONArray("parts")
                             var found: Pair<String, String>? = null
-                            if (parts != null) {
-                                for (i in 0 until parts.length()) {
-                                    val inline = parts.optJSONObject(i)?.optJSONObject("inlineData") ?: continue
-                                    val mime = inline.optString("mimeType", "image/png")
-                                    val data = inline.optString("data", "")
-                                    if (data.isNotBlank() && mime.startsWith("image/", ignoreCase = true)) {
-                                        found = mime to data
-                                        break
+                            if (isImagenModel) {
+                                val pred = JSONObject(raw).optJSONArray("predictions")?.optJSONObject(0)
+                                val data = pred?.optString("bytesBase64Encoded", "").orEmpty()
+                                val mime = pred?.optString("mimeType", "image/png").orEmpty().ifBlank { "image/png" }
+                                if (data.isNotBlank()) {
+                                    found = mime to data
+                                }
+                            } else {
+                                val parts = JSONObject(raw).optJSONArray("candidates")?.optJSONObject(0)
+                                    ?.optJSONObject("content")?.optJSONArray("parts")
+                                if (parts != null) {
+                                    for (i in 0 until parts.length()) {
+                                        val inline = parts.optJSONObject(i)?.optJSONObject("inlineData") ?: continue
+                                        val mime = inline.optString("mimeType", "image/png")
+                                        val data = inline.optString("data", "")
+                                        if (data.isNotBlank() && mime.startsWith("image/", ignoreCase = true)) {
+                                            found = mime to data
+                                            break
+                                        }
                                     }
                                 }
                             }
@@ -643,8 +672,18 @@ ${chunks[i]}
                             }
                             found
                         } else {
-                            lastErr = "[$m] ${extractGeminiErrorMessage(raw, resp.code)}"
+                            val errDetail = extractGeminiErrorMessage(raw, resp.code)
+                            lastErr = "[$m] $errDetail"
                             errors.add(lastErr)
+                            val retryAfterSec = resp.header("Retry-After")?.trim()?.toLongOrNull()
+                            classifyGeminiKeyFailure(
+                                statusCode = resp.code,
+                                message = errDetail,
+                                rawBody = raw,
+                                retryAfterHeaderSec = retryAfterSec,
+                            )?.let { policy ->
+                                cooldownToRecord = policy to errDetail
+                            }
                             null
                         }
                     }
@@ -652,6 +691,17 @@ ${chunks[i]}
                     lastErr = "[$m] ${it.message ?: "kesalahan jaringan"}"
                     errors.add(lastErr)
                 }.getOrNull()
+                cooldownToRecord?.let { (policy, msg) ->
+                    runtime.keyPoolManager.recordCooldown(
+                        apiKey = cand.key,
+                        durationMs = policy.durationMs,
+                        reason = policy.reason,
+                        statusCode = policy.statusCode,
+                        model = m,
+                        message = msg,
+                        scope = policy.scope,
+                    )
+                }
                 if (imgPair != null) return@withContext Result.success(imgPair)
             }
         }

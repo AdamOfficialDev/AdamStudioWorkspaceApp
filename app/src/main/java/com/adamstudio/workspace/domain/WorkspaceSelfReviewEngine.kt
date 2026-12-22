@@ -461,6 +461,37 @@ object WorkspaceSelfReviewEngine {
                 suggestions.add("Terdeteksi $unstyledImgCount `<img>` berukuran tetap tanpa `object-cover`/`object-contain` — tambahkan `object-cover` agar gambar tidak gepeng/terdistorsi.")
                 score -= 2
             }
+            val contractRequiresRaster = Regex(
+                """visualAssetStyle\s*[:=]\s*["']?raster\b""",
+                RegexOption.IGNORE_CASE,
+            ).containsMatchIn(ws.plan?.designContract.orEmpty())
+            val isRemotionProj = com.adamstudio.workspace.data.remote.hasRemotionProjectManifest(
+                files = files,
+                vmFileTree = ws.vmFileTree,
+            )
+            if (contractRequiresRaster && !isRemotionProj) {
+                val hasRasterFiles = allKnownPaths.any { p ->
+                    val ext = p.substringAfterLast('.', "").lowercase()
+                    ext in setOf("webp", "png", "jpg", "jpeg") && !p.contains("favicon", ignoreCase = true)
+                }
+                val largeInlineSvgCount = Regex("""<svg\b[^>]*>.*?</svg>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+                    .findAll(allUiText)
+                    .count { svgMatch ->
+                        val svgBlock = svgMatch.value
+                        val shapeCount = Regex("""<(?:path|circle|ellipse|rect|polygon)\b""", RegexOption.IGNORE_CASE)
+                            .findAll(svgBlock)
+                            .count()
+                        shapeCount >= 5
+                    }
+                if (!hasRasterFiles || largeInlineSvgCount > 0) {
+                    warnings.add(
+                        "Kontrak desain memilih `visualAssetStyle: raster` (Gambar Asli / Foto AI), namun terdeteksi " +
+                            (if (!hasRasterFiles) "belum ada file gambar raster (.webp/.png/.jpg)" else "$largeInlineSvgCount ilustrasi `<svg>` multi-bentuk besar") +
+                            " — panggil `generate_web_asset(format=\"raster\")` dan tampilkan via `<img src=\"/assets/...\" />`.",
+                    )
+                    score -= 4
+                }
+            }
         }
 
         val cssFiles = files.entries.filter { (p, _) -> p.endsWith(".css", true) || p.endsWith(".scss", true) }

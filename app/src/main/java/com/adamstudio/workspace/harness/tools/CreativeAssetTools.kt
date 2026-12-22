@@ -34,8 +34,8 @@ internal object GenerateWebAssetTool : HarnessTool {
 
     override fun declaration(caps: HarnessCapabilities): JSONObject = toolDecl(
         "generate_web_asset",
-        "Buat aset visual web bersih & siap pakai (ilustrasi hero, logo/monogram, favicon, avatar, ikon, atau pattern SVG berlapis; atau gambar raster AI jika format='raster') dan simpan langsung ke workspace & Daytona VM.",
-        """{"type":"OBJECT","properties":{"targetPath":{"type":"STRING","description":"Path file aset tujuan, mis. 'public/assets/hero.webp', 'public/assets/product.png', atau 'public/favicon.svg'."},"kind":{"type":"STRING","enum":["illustration","hero","logo","icon","avatar","favicon","pattern"],"description":"Jenis aset visual yang dibuat."},"prompt":{"type":"STRING","description":"Deskripsi konsep visual/domain untuk aset tersebut."},"format":{"type":"STRING","enum":["svg","raster"],"description":"Gunakan 'raster' untuk foto hero/editorial/produk fotorealistik (otomatis terkompresi WebP dengan fallback SVG bila model gagal). Gunakan 'svg' untuk logo, favicon, ikon, pattern, dan diagram. Jika dikosongkan, otomatis 'raster' untuk ekstensi .png/.webp/.jpg."},"title":{"type":"STRING","description":"Nama brand/label aksesibel SVG."},"primaryColor":{"type":"STRING","description":"Warna aksen utama hex (mis. '#0EA5E9')."},"secondaryColor":{"type":"STRING","description":"Warna aksen sekunder hex."},"bgColor":{"type":"STRING","description":"Warna latar hex (wajib sesuaikan dengan tema terang/gelap aktif saat memakai format='svg' agar kontras kartu SVG adaptif)."},"aspectRatio":{"type":"STRING","enum":["1:1","16:9","4:3","3:2"]}},"required":["kind","prompt"]}""",
+        "Buat aset visual web (`format='raster'` untuk foto/gambar asli realistis via model gambar AI pengaturan user, mis. foto makanan, mobil, produk, interior, hero; atau `format='svg'` untuk logo, favicon, ikon, diagram, dan ilustrasi vektor) lalu simpan ke workspace & Daytona VM.",
+        """{"type":"OBJECT","properties":{"targetPath":{"type":"STRING","description":"Path file aset tujuan, mis. 'public/assets/bakso-mercon.webp' untuk raster atau 'public/favicon.svg' untuk SVG."},"kind":{"type":"STRING","enum":["illustration","hero","logo","icon","avatar","favicon","pattern"],"description":"Jenis aset visual yang dibuat."},"prompt":{"type":"STRING","description":"Deskripsi konsep visual. Untuk format='raster', tulis prompt fotografi/realistis detail (subjek, komposisi, pencahayaan, latar) agar hasil menyerupai foto asli."},"format":{"type":"STRING","enum":["svg","raster"],"description":"Wajib 'raster' bila user memilih Gambar Asli / Foto AI (atau untuk foto makanan, mobil, produk katalog, hero foto); gunakan 'svg' bila user memilih Ilustrasi Vektor atau untuk logo/favicon/ikon/diagram. Jika dikosongkan, otomatis 'raster' untuk ekstensi .png/.webp/.jpg atau saat designContract menetapkan visualAssetStyle=raster."},"title":{"type":"STRING","description":"Nama brand/label aksesibel SVG."},"primaryColor":{"type":"STRING","description":"Warna aksen utama hex (mis. '#0EA5E9')."},"secondaryColor":{"type":"STRING","description":"Warna aksen sekunder hex."},"bgColor":{"type":"STRING","description":"Warna latar hex (wajib sesuaikan dengan tema terang/gelap aktif saat memakai format='svg' agar kontras kartu SVG adaptif)."},"aspectRatio":{"type":"STRING","enum":["1:1","16:9","4:3","3:2"]}},"required":["kind","prompt"]}""",
     )
 
     override fun isMutating(toolName: String, args: JSONObject): Boolean = true
@@ -58,9 +58,14 @@ internal object GenerateWebAssetTool : HarnessTool {
         val rawTarget = args.optString("targetPath", "").trim()
         val rawFormat = args.optString("format", "").trim().lowercase()
         val targetExt = rawTarget.substringAfterLast('.', "").lowercase()
+        val contractPrefersRaster = ws.plan?.designContract.orEmpty().let { dc ->
+            Regex("""visualAssetStyle\s*[:=]\s*["']?raster\b""", RegexOption.IGNORE_CASE).containsMatchIn(dc)
+        }
         val format = when {
+            rawFormat in setOf("raster", "webp", "png", "jpg", "jpeg", "photo", "foto", "image") -> "raster"
             rawFormat.isNotBlank() -> rawFormat
             targetExt in setOf("png", "webp", "jpg", "jpeg") -> "raster"
+            contractPrefersRaster && targetExt != "svg" && kind in setOf("hero", "illustration", "avatar") -> "raster"
             else -> "svg"
         }
         val primaryColor = args.optString("primaryColor", "").trim().takeIf { it.isNotBlank() }
@@ -69,11 +74,27 @@ internal object GenerateWebAssetTool : HarnessTool {
         val aspectRatio = args.optString("aspectRatio", if (kind in setOf("logo", "icon", "favicon", "avatar")) "1:1" else "16:9")
 
         var resolvedFormat = "svg"
-        var finalContent: String
-        var rasterFallbackNote: String? = null
-        var fallbackUsed = false
+        val finalContent: String
 
-        if (format == "raster" && !settings.demoMode && settings.apiKey.isNotBlank()) {
+        if (format == "raster") {
+            val activeModelId = ModelCatalog.normalizeModelIdInput(settings.imageModelId)
+                .ifBlank { ModelCatalog.DEFAULT_IMAGE_MODEL_ID }
+            if (settings.demoMode || settings.apiKey.isBlank()) {
+                val errMsg = if (settings.demoMode) {
+                    "[$activeModelId] Generasi gambar raster AI tidak tersedia pada Demo Mode."
+                } else {
+                    "[$activeModelId] Gemini API Key belum diisi untuk menghasilkan gambar raster."
+                }
+                val errOut = JSONObject()
+                    .put("ok", false)
+                    .put("kind", kind)
+                    .put("format", "raster")
+                    .put("fallbackUsed", false)
+                    .put("error", errMsg)
+                    .put("note", errMsg)
+                    .put("summary", errMsg.take(120))
+                return AgentToolResult(false, errOut)
+            }
             ctx.onStatus("Menghasilkan aset gambar raster ($kind)…")
             val rasterRes = SingleTurnAiService.generateRasterImage(
                 runtime = ctx.runtime,
@@ -81,45 +102,40 @@ internal object GenerateWebAssetTool : HarnessTool {
                 aspectRatio = aspectRatio,
                 rawApiKeys = settings.apiKey,
                 geminiBaseUrl = settings.geminiBaseUrl,
-                preferredImageModel = settings.imageModelId.ifBlank { ModelCatalog.DEFAULT_IMAGE_MODEL_ID },
+                preferredImageModel = activeModelId,
             )
-            if (rasterRes.isSuccess) {
-                val (rawMime, rawB64) = rasterRes.getOrThrow()
-                val compressed = runCatching {
-                    StudioImageCompressor.compressBase64ImageToWebp(
-                        base64Data = rawB64,
-                        sourceMime = rawMime,
-                        maxLongestSidePx = 1600,
-                        maxTargetBytes = 420_000,
-                    )
-                }.getOrNull()
-                val finalMime = compressed?.mimeType ?: rawMime
-                val finalB64 = compressed?.base64 ?: rawB64
-                resolvedFormat = when {
-                    finalMime.contains("webp", ignoreCase = true) -> "webp"
-                    finalMime.contains("jpeg", ignoreCase = true) || finalMime.contains("jpg", ignoreCase = true) -> "jpg"
-                    else -> "png"
-                }
-                finalContent = "data:$finalMime;base64,$finalB64"
-            } else {
-                fallbackUsed = true
-                rasterFallbackNote = "Fallback ke SVG berlapis (${rasterRes.exceptionOrNull()?.message?.take(220) ?: "model gambar tidak tersedia"})"
-                finalContent = WebAssetGenerator.buildBespokeSvg(
-                    kind = kind,
-                    prompt = prompt,
-                    title = title,
-                    primaryColor = primaryColor,
-                    secondaryColor = secondaryColor,
-                    bgColor = bgColor,
-                    aspectRatio = aspectRatio,
-                    allowGradients = allowGradients,
+            if (rasterRes.isFailure) {
+                val errMsg = rasterRes.exceptionOrNull()?.message?.take(260)
+                    ?: "[$activeModelId] Model gambar tidak mengembalikan gambar."
+                val errOut = JSONObject()
+                    .put("ok", false)
+                    .put("kind", kind)
+                    .put("format", "raster")
+                    .put("modelId", activeModelId)
+                    .put("fallbackUsed", false)
+                    .put("error", errMsg)
+                    .put("note", errMsg)
+                    .put("summary", "Generate gambar raster gagal (${errMsg.take(90)})")
+                return AgentToolResult(false, errOut)
+            }
+            val (rawMime, rawB64) = rasterRes.getOrThrow()
+            val compressed = runCatching {
+                StudioImageCompressor.compressBase64ImageToWebp(
+                    base64Data = rawB64,
+                    sourceMime = rawMime,
+                    maxLongestSidePx = 1600,
+                    maxTargetBytes = 420_000,
                 )
+            }.getOrNull()
+            val finalMime = compressed?.mimeType ?: rawMime
+            val finalB64 = compressed?.base64 ?: rawB64
+            resolvedFormat = when {
+                finalMime.contains("webp", ignoreCase = true) -> "webp"
+                finalMime.contains("jpeg", ignoreCase = true) || finalMime.contains("jpg", ignoreCase = true) -> "jpg"
+                else -> "png"
             }
+            finalContent = "data:$finalMime;base64,$finalB64"
         } else {
-            if (format == "raster") {
-                fallbackUsed = true
-                rasterFallbackNote = "Fallback ke SVG (API key kosong atau mode demo)"
-            }
             ctx.onStatus("Merancang aset vektor SVG ($kind)…")
             finalContent = WebAssetGenerator.buildBespokeSvg(
                 kind = kind,
@@ -136,7 +152,7 @@ internal object GenerateWebAssetTool : HarnessTool {
         val requestedExt = if (format == "raster" && targetExt in setOf("png", "webp", "jpg", "jpeg")) {
             if (targetExt == "jpeg") "jpg" else targetExt
         } else if (format == "raster") {
-            "png"
+            "webp"
         } else {
             "svg"
         }
@@ -167,17 +183,18 @@ internal object GenerateWebAssetTool : HarnessTool {
             .put("kind", kind)
             .put("format", resolvedFormat)
             .put("bytes", finalContent.length)
-            .put("fallbackUsed", fallbackUsed)
+            .put("fallbackUsed", false)
             .put("pathChanged", pathChanged)
             .put("vmSynced", if (ctx.deferVmSync) false else syncedWs.vmBacked)
             .put("summary", "Generated $resolvedFormat asset at $actualPath")
         if (requestedNormalized.isNotBlank()) out.put("requestedPath", requestedNormalized)
         if (pathChanged) {
-            val reason = if (fallbackUsed) "generasi raster gagal (fallback SVG)" else "kompresi/format output berubah ke .$resolvedFormat"
-            out.put("warning", "Path aset berubah dari '$requestedNormalized' menjadi '$actualPath' karena $reason. Wajib gunakan '$publicUrl' di semua referensi <img src>!")
+            out.put(
+                "warning",
+                "Path aset berubah dari '$requestedNormalized' menjadi '$actualPath' karena kompresi/format output menjadi .$resolvedFormat. Wajib gunakan '$publicUrl' di semua referensi <img src>!",
+            )
         }
         if (ctx.deferVmSync) out.put("vmSyncDeferred", true)
-        if (rasterFallbackNote != null) out.put("note", rasterFallbackNote)
         if (vmWarn != null) out.put("vmSyncWarning", vmWarn)
         return AgentToolResult(true, out)
     }

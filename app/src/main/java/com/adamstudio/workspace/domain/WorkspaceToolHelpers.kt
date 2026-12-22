@@ -1786,6 +1786,7 @@ object WorkspaceToolHelpers {
 
     private val imgTagRegex = Regex("""<img\b([^>]*?)>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
     private val imgAltAttrRegex = Regex("""\balt\s*=""", RegexOption.IGNORE_CASE)
+    private val imgSrcAttrRegex = Regex("""\bsrc\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
     private val imgSizeHintRegex = Regex("""\b(?:width|height)\s*=|\baspect-|\b[wh]-\d|\b[wh]-\[""", RegexOption.IGNORE_CASE)
     private val userGradientNegationRegex = Regex(
         """\b(?:tanpa|no|not|avoid|hindari|jangan(?:\s+(?:pakai|gunakan|buat|ada))?|hilangkan|hapus|anti|zero|bukan|dilarang)\s+(?:warna\s+)?(?:gradien|gradasi|gradients?)\b|\bsolid[- ]only\b""",
@@ -2122,6 +2123,7 @@ object WorkspaceToolHelpers {
                 var missingAltCount = 0
                 var unsizedImgCount = 0
                 var uncroppedImgCount = 0
+                val missingAssetRefs = linkedSetOf<String>()
                 imgTagRegex.findAll(file.content).forEach { m ->
                     val attrs = m.groupValues[1]
                     if (!imgAltAttrRegex.containsMatchIn(attrs)) missingAltCount += 1
@@ -2130,6 +2132,30 @@ object WorkspaceToolHelpers {
                         unsizedImgCount += 1
                     } else if (!Regex("""\b(?:object-cover|object-contain|object-scale-down|object-fit)\b""", RegexOption.IGNORE_CASE).containsMatchIn(attrs)) {
                         uncroppedImgCount += 1
+                    }
+                    val rawSrc = imgSrcAttrRegex.find(attrs)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                    if (rawSrc.isNotBlank() &&
+                        !rawSrc.startsWith("http://", ignoreCase = true) &&
+                        !rawSrc.startsWith("https://", ignoreCase = true) &&
+                        !rawSrc.startsWith("data:", ignoreCase = true) &&
+                        !rawSrc.startsWith("blob:", ignoreCase = true) &&
+                        !rawSrc.contains("\${") &&
+                        !rawSrc.startsWith("{")
+                    ) {
+                        val cleanRef = rawSrc.substringBefore('?').substringBefore('#').trim().trimStart('/')
+                        if (cleanRef.startsWith("assets/", ignoreCase = true) ||
+                            cleanRef.startsWith("images/", ignoreCase = true) ||
+                            cleanRef.startsWith("media/", ignoreCase = true) ||
+                            cleanRef.startsWith("public/assets/", ignoreCase = true)
+                        ) {
+                            val normDirect = WorkspaceEngine.normalizeWorkspacePath(cleanRef)
+                            val normPublic = WorkspaceEngine.normalizeWorkspacePath(
+                                if (cleanRef.startsWith("public/", ignoreCase = true)) cleanRef else "public/$cleanRef",
+                            )
+                            if (normDirect !in fileKeys && normPublic !in fileKeys) {
+                                missingAssetRefs.add("$rawSrc -> $normPublic")
+                            }
+                        }
                     }
                 }
                 if (missingAltCount > 0) {
@@ -2140,6 +2166,11 @@ object WorkspaceToolHelpers {
                 }
                 if (uncroppedImgCount > 0) {
                     warnings.add("$path memiliki $uncroppedImgCount `<img>` berukuran tetap tanpa `object-cover`/`object-contain` — berisiko distorsi rasio aspek.")
+                }
+                if (missingAssetRefs.isNotEmpty()) {
+                    warnings.add(
+                        "$path merujuk `<img src>` ke aset lokal yang belum ada di workspace (${missingAssetRefs.joinToString(", ")}) — pastikan path sesuai output `generate_web_asset` (mis. `.webp`).",
+                    )
                 }
             }
             if (codeExtRegex.containsMatchIn(path)) {
