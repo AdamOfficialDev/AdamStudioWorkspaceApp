@@ -45,6 +45,7 @@ internal data class RoundToolExecutionState(
     var clarificationEmitted: Boolean = false,
     var hitDoomLoopAbort: String? = null,
     var lastVerifyFailureHint: String? = null,
+    var lastVerifyFailureSource: String? = null,
     var qaPairSeq: Int = 0,
     var qaCheckSeq: Int = 0,
 )
@@ -323,7 +324,7 @@ internal suspend fun executeSegmentedToolCalls(
                 scratchpad.recordToolOutcome(fc.name, fc.args, execOutput, state.currentWorkspace)
                 verificationTracker.recordToolOutcome(fc.name, fc.args, execOutput, DEFAULT_MUTATING_TOOLS)
                 if (fc.name == "workspace_self_review" || fc.name == "workspace_verify_project") {
-                    updateVerifyFailureHintAfterTool(state, fc.name, fc.args, execOutput)
+                    updateVerifyFailureHintAfterTool(state, fc.name, fc.args, execOutput, verificationTracker)
                 }
                 emitRunJournal(round)
 
@@ -742,7 +743,7 @@ internal suspend fun executeSegmentedToolCalls(
 
             scratchpad.recordToolOutcome(fc.name, fc.args, execOutput, state.currentWorkspace)
             verificationTracker.recordToolOutcome(fc.name, fc.args, execOutput, DEFAULT_MUTATING_TOOLS)
-            updateVerifyFailureHintAfterTool(state, fc.name, fc.args, execOutput)
+            updateVerifyFailureHintAfterTool(state, fc.name, fc.args, execOutput, verificationTracker)
             emitRunJournal(round)
 
             if (isCacheableRead && execOutput.ok) {
@@ -859,12 +860,15 @@ private fun updateVerifyFailureHintAfterTool(
     toolName: String,
     args: JSONObject,
     execOutput: AgentToolResult,
+    verificationTracker: BehavioralVerificationTracker,
 ) {
     if (toolName !in setOf("workspace_self_review", "workspace_verify_project", "sandbox_check_project", "sandbox_e2e_verify")) {
         return
     }
     val ct = args.optString("checkType", "all").trim().lowercase()
     val isStaticOnly = toolName == "workspace_self_review" || (toolName == "workspace_verify_project" && ct == "static")
+    val isFullScope = args.optString("command").isBlank() &&
+        args.optString("subdir").trim().replace('\\', '/').trimEnd('/').let { it.isEmpty() || it == "." }
     val verifyBlockers = if (toolName == "workspace_self_review" || toolName == "workspace_verify_project") {
         val arr = if (isStaticOnly) {
             execOutput.json.optJSONArray("blockers")
@@ -884,17 +888,65 @@ private fun updateVerifyFailureHintAfterTool(
     } else {
         emptyList()
     }
+    val currentSource = state.lastVerifyFailureSource ?: when {
+        state.lastVerifyFailureHint?.startsWith("Self-review blocker:") == true -> "self_review"
+        else -> null
+    }
     if ((execOutput.ok || isStaticOnly) && verifyBlockers.isNotEmpty()) {
         state.lastVerifyFailureHint = "Self-review blocker: ${verifyBlockers.joinToString("; ")}".take(200)
-    } else if (!isStaticOnly) {
-        state.lastVerifyFailureHint = if (execOutput.ok) {
-            null
-        } else {
-            execOutput.json.optString("summary")
+        state.lastVerifyFailureSource = "self_review"
+        return
+    }
+    if (!execOutput.ok) {
+        if (!isStaticOnly) {
+            state.lastVerifyFailureHint = execOutput.json.optString("summary")
                 .ifBlank { execOutput.json.optString("error") }
                 .take(200)
                 .takeIf { it.isNotBlank() }
+            state.lastVerifyFailureSource = when {
+                toolName == "sandbox_e2e_verify" -> "e2e"
+                ct == "test" || ct == "typecheck" || ct == "lint" -> ct
+                else -> "build"
+            }
         }
+        return
+    }
+    // execOutput.ok == true && verifyBlockers.isEmpty()
+    if (toolName == "sandbox_e2e_verify") {
+        val e2eClean = verificationTracker.e2ePassedInRun &&
+            (!execOutput.json.optBoolean("browserRan", true) || verificationTracker.browserQaPassedInRun)
+        if (!e2eClean) {
+            val issueSummary = verificationTracker.lastE2eDomIssuesInRun.takeIf { it.isNotEmpty() }
+                ?.let { "E2E issues: ${it.joinToString(", ")}".take(200) }
+            if (currentSource == null || currentSource == "e2e") {
+                if (issueSummary != null) {
+                    state.lastVerifyFailureHint = issueSummary
+                    state.lastVerifyFailureSource = "e2e"
+                }
+            }
+            return
+        }
+    }
+    val resolvedSelfReview = (toolName == "workspace_self_review") ||
+        (toolName == "workspace_verify_project" && (ct == "static" || ct == "all" || ct.isEmpty()))
+    val resolvedBuild = toolName in setOf("workspace_verify_project", "sandbox_check_project") &&
+        ct in setOf("all", "build", "") &&
+        isFullScope &&
+        verificationTracker.staticOrBuildVerified
+    val resolvedTypecheckOrLint = toolName in setOf("workspace_verify_project", "sandbox_check_project") &&
+        (ct == currentSource || (ct in setOf("all", "") && isFullScope))
+    val shouldClearHint = when (currentSource) {
+        null -> false
+        "self_review" -> resolvedSelfReview
+        "build" -> resolvedBuild
+        "typecheck", "lint" -> resolvedTypecheckOrLint
+        "test" -> toolName in setOf("workspace_verify_project", "sandbox_check_project") && ct == "test" && isFullScope
+        "e2e" -> toolName == "sandbox_e2e_verify"
+        else -> resolvedBuild
+    }
+    if (shouldClearHint) {
+        state.lastVerifyFailureHint = null
+        state.lastVerifyFailureSource = null
     }
 }
 

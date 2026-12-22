@@ -382,6 +382,7 @@ internal suspend fun runIsolatedSubAgent(
 
     var subWorkingWs = workspace.copy()
     val stagedFiles = linkedSetOf<String>()
+    val generatedWebAssets = linkedSetOf<String>()
     val isWorkerRole = normRole == "worker_implementer"
     val effectiveParallelWorker = isWorkerRole && isParallelWorker
     val daytonaActive = settings.daytonaApiKey.isNotBlank()
@@ -681,6 +682,7 @@ internal suspend fun runIsolatedSubAgent(
                     isWorkerRole = true,
                     cleanScope = cleanScope,
                     stagedFiles = stagedFiles,
+                    generatedWebAssets = generatedWebAssets,
                     readCache = readCache,
                     activeModel = activeModel,
                     currentSubWsProvider = { subWorkingWs },
@@ -706,6 +708,7 @@ internal suspend fun runIsolatedSubAgent(
                             isWorkerRole = false,
                             cleanScope = cleanScope,
                             stagedFiles = stagedFiles,
+                            generatedWebAssets = generatedWebAssets,
                             readCache = readCache,
                             activeModel = activeModel,
                             currentSubWsProvider = { wsSnapshotForTurn },
@@ -793,8 +796,14 @@ internal suspend fun runIsolatedSubAgent(
         if (abortedByDoomLoop) break
     }
 
-    val wsUpdated = isWorkerRole && (stagedFiles.isNotEmpty() || revertedOutOfScopeOnVm || subWorkingWs != workspace)
-    if (wsUpdated) {
+    val hasFileMutation = isWorkerRole && (
+        stagedFiles.isNotEmpty() ||
+            revertedOutOfScopeOnVm ||
+            subWorkingWs.files != workspace.files ||
+            subWorkingWs.deletedPaths != workspace.deletedPaths
+        )
+    val wsMetadataOrFileUpdated = isWorkerRole && (hasFileMutation || subWorkingWs != workspace)
+    if (wsMetadataOrFileUpdated) {
         if (revertedOutOfScopeOnVm) {
             subWorkingWs.daytonaSandboxId?.takeIf { it.isNotBlank() }?.let { runtime.daytonaClient.syncedFileHashes.remove(it) }
             subWorkingWs = subWorkingWs.copy(vmBacked = false)
@@ -838,9 +847,10 @@ internal suspend fun runIsolatedSubAgent(
         .put("citedFiles", JSONArray(citedList))
         .put("stagedFiles", JSONArray(stagedList))
         .put("stagedFileCount", stagedList.size)
-        .put("workspaceUpdated", wsUpdated)
+        .put("workspaceUpdated", hasFileMutation)
         .put("report", reportText)
         .apply {
+            if (generatedWebAssets.isNotEmpty()) put("generatedWebAssets", JSONArray(generatedWebAssets.toList()))
             if (isWorkerRole && (hasDeferredVmSync || revertedOutOfScopeOnVm)) put("vmSyncDeferred", true)
             if (revertedOutOfScopeOnVm) put("revertedOutOfScopeOnVm", true)
             if (!lastError.isNullOrBlank()) put("error", lastError)
@@ -877,6 +887,7 @@ private suspend fun executeSubAgentCall(
     isWorkerRole: Boolean,
     cleanScope: List<String> = emptyList(),
     stagedFiles: MutableSet<String>,
+    generatedWebAssets: MutableSet<String>,
     readCache: HashMap<String, JSONObject>,
     activeModel: String,
     currentSubWsProvider: () -> VirtualWorkspace,
@@ -990,7 +1001,10 @@ private suspend fun executeSubAgentCall(
                         val assetPath = WorkspaceEngine.normalizeWorkspacePath(res.json.optString("path"))
                         if (assetPath.isNotBlank()) {
                             stagedFiles.add(assetPath)
+                            generatedWebAssets.add(assetPath)
                             readCache.clear()
+                        } else {
+                            generatedWebAssets.add("public/web-asset")
                         }
                     }
                     "sandbox_install_packages" -> {

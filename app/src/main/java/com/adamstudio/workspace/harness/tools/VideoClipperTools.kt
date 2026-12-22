@@ -959,7 +959,7 @@ internal object SandboxVideoClipperTool : HarnessTool {
             null
         }
 
-        val (_, sandboxId) = ensureSandbox(ctx).getOrElse { return err("Gagal menyiapkan Daytona VM: ${it.message}") }
+        val (ws, sandboxId) = ensureSandbox(ctx).getOrElse { return err("Gagal menyiapkan Daytona VM: ${it.message}") }
         ctx.onStatus("Membakar $layout ke 1 MP4 via FFmpeg ($safeOutName)…")
         val res = ctx.runtime.daytonaClient.precompositeGridInSandbox(
             sandboxId = sandboxId,
@@ -978,6 +978,9 @@ internal object SandboxVideoClipperTool : HarnessTool {
             apiUrl = ctx.settings.daytonaApiUrl,
             onProgressOutput = { ctx.onStatus("FFmpeg precomposite_grid…") },
         ).getOrElse { return err("precomposite_grid gagal: ${it.message}") }
+
+        val nextTree = (ws.vmFileTree + listOfNotNull(res.outputRelPath, res.proxyRelPath)).distinct().sorted()
+        ctx.onWorkspaceUpdate(ws.copy(daytonaSandboxId = sandboxId, vmBacked = true, vmFileTree = nextTree))
 
         return AgentToolResult(
             true,

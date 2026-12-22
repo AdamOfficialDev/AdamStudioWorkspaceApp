@@ -36,11 +36,17 @@ internal fun isActionAwareMutatingToolCall(
         "sandbox_git" -> args.optString("action", "status").trim().lowercase() == "checkout"
         "sandbox_video_clipper" -> {
             val act = args.optString("action", "").trim().lowercase()
-            act in setOf("upload_attachment", "cut_clip") ||
+            act in setOf("upload_attachment", "cut_clip", "precomposite_grid") ||
                 (act == "transcribe" && args.optBoolean("writeCaptionsTs", false))
         }
         else -> false
     }
+}
+
+private fun isFullProjectScopeVerify(args: JSONObject): Boolean {
+    val cmd = args.optString("command").trim()
+    val subdir = args.optString("subdir").trim().replace('\\', '/').trimEnd('/')
+    return cmd.isEmpty() && (subdir.isEmpty() || subdir == ".")
 }
 
 internal fun isEffectiveMutatingToolOutcome(
@@ -69,12 +75,14 @@ internal fun updateVerifiedStateAfterTool(
     if (ok && isActionAwareMutatingToolCall(toolName, args, mutatingTools)) {
         return false
     }
+    val fullScope = isFullProjectScopeVerify(args)
     return when (toolName) {
         "workspace_verify_project" -> {
             val checkType = args.optString("checkType", "all").trim().lowercase()
             when {
                 checkType == "static" -> currentVerified
                 !ok -> false
+                !fullScope -> currentVerified
                 checkType in setOf("all", "build", "") -> true
                 else -> currentVerified
             }
@@ -84,6 +92,7 @@ internal fun updateVerifiedStateAfterTool(
             val checkType = args.optString("checkType", "all").trim().lowercase()
             when {
                 !ok -> false
+                !fullScope -> currentVerified
                 checkType in setOf("all", "build", "") -> true
                 else -> currentVerified
             }
@@ -304,12 +313,26 @@ internal class BehavioralVerificationTracker(
     }
 
     private val uiFileRegex = Regex("""\.(tsx|jsx|html|css|scss|vue|svelte)$""", RegexOption.IGNORE_CASE)
+    private val webAssetImageRegex = Regex("""\.(png|jpe?g|webp|gif|avif|svg)$""", RegexOption.IGNORE_CASE)
 
     private fun isRemotionScopedPath(rawPath: String): Boolean {
         val norm = WorkspaceEngine.normalizeWorkspacePath(rawPath)
         return norm.startsWith("src/remotion/", ignoreCase = true) ||
             norm.equals("remotion.config.ts", ignoreCase = true) ||
             norm.startsWith("public/audio/", ignoreCase = true)
+    }
+
+    private fun isWebAssetPath(rawPath: String): Boolean {
+        if (isReanimateMode) return false
+        val norm = WorkspaceEngine.normalizeWorkspacePath(rawPath)
+        if (!webAssetImageRegex.containsMatchIn(norm)) return false
+        if (norm.startsWith("public/audio/", ignoreCase = true) ||
+            norm.startsWith("public/renders/", ignoreCase = true) ||
+            norm.startsWith("public/clips/", ignoreCase = true)
+        ) {
+            return false
+        }
+        return norm.startsWith("public/", ignoreCase = true) || norm.startsWith("assets/", ignoreCase = true)
     }
 
     private fun isWebUiPath(rawPath: String): Boolean {
@@ -660,15 +683,23 @@ internal class BehavioralVerificationTracker(
         val ok = result.ok
         val stagedArr = result.json.optJSONArray("stagedFiles")
         val subAgentWroteFiles = ok && toolName == "delegate_subagent" && (
-            (stagedArr?.length() ?: 0) > 0 || result.json.optBoolean("workspaceUpdated", false)
+            (stagedArr?.length() ?: 0) > 0 ||
+                result.json.optBoolean("workspaceUpdated", false) ||
+                result.json.optBoolean("revertedOutOfScopeOnVm", false)
             )
         val isSnapshotRollback = toolName == "workspace_snapshot" && isWorkspaceSnapshotRollback(args)
         val clipperAct = args.optString("action", "").trim().lowercase()
         val isClipperWorkspaceWrite = toolName == "sandbox_video_clipper" && (
-            clipperAct == "cut_clip" ||
+            clipperAct in setOf("cut_clip", "precomposite_grid") ||
                 (clipperAct == "transcribe" && args.optBoolean("writeCaptionsTs", false))
             )
-        if (ok && (
+        val syncedFromVmCount = result.json.optInt("syncedFromVm", 0)
+        val isRunCmdMutatedVm = toolName == "sandbox_run_command" && syncedFromVmCount > 0
+        val isGitCheckoutMutated = ok &&
+            toolName == "sandbox_git" &&
+            args.optString("action", "status").trim().lowercase() == "checkout" &&
+            (!result.json.has("syncedFromVm") || syncedFromVmCount > 0)
+        if ((ok && (
                 toolName in setOf(
                     "workspace_init_project",
                     "workspace_write_file",
@@ -683,8 +714,9 @@ internal class BehavioralVerificationTracker(
                     isClipperWorkspaceWrite ||
                     ((toolName == "workspace_rollback" || isSnapshotRollback) && result.json.optBoolean("changed", false)) ||
                     (toolName == "sandbox_sync_vm" && args.optString("direction", "pull").trim().lowercase() == "pull" && result.json.optInt("pulledCount", 0) > 0) ||
+                    isGitCheckoutMutated ||
                     subAgentWroteFiles
-                )
+                )) || isRunCmdMutatedVm
         ) {
             wroteFilesInRun = true
         }
@@ -706,16 +738,36 @@ internal class BehavioralVerificationTracker(
             if (isClipperWorkspaceWrite) {
                 remotionRenderedInRun = false
                 remotionRenderedVideoInRun = false
-                if (clipperAct == "cut_clip") {
+                if (clipperAct in setOf("cut_clip", "precomposite_grid")) {
                     clipperCutInRun = true
                 }
             }
         }
         val directUiPaths = if (ok) extractTouchedUiPaths(toolName, args, result) else emptyList()
-        val subAgentUiPaths = if (subAgentWroteFiles && stagedArr != null) {
-            (0 until stagedArr.length())
-                .map { stagedArr.optString(it).trim() }
-                .filter { isWebUiPath(it) }
+        val subAgentGeneratedAssets = if (subAgentWroteFiles && !isReanimateMode) {
+            val explicitAssets = result.json.optJSONArray("generatedWebAssets")?.let { arr ->
+                (0 until arr.length()).map { arr.optString(it).trim() }.filter { it.isNotBlank() }
+            }.orEmpty()
+            val stagedAssets = if (stagedArr != null) {
+                (0 until stagedArr.length())
+                    .map { stagedArr.optString(it).trim() }
+                    .filter { isWebAssetPath(it) }
+            } else {
+                emptyList()
+            }
+            (explicitAssets + stagedAssets).distinct()
+        } else {
+            emptyList()
+        }
+        val subAgentUiPaths = if (subAgentWroteFiles) {
+            val stagedUi = if (stagedArr != null) {
+                (0 until stagedArr.length())
+                    .map { stagedArr.optString(it).trim() }
+                    .filter { isWebUiPath(it) }
+            } else {
+                emptyList()
+            }
+            (stagedUi + subAgentGeneratedAssets).distinct()
         } else {
             emptyList()
         }
@@ -749,9 +801,10 @@ internal class BehavioralVerificationTracker(
                     path.endsWith(".scss", ignoreCase = true) ||
                     path.endsWith(".html", ignoreCase = true)
             }
+            val touchedWebAsset = toolName == "generate_web_asset" || subAgentGeneratedAssets.isNotEmpty()
             if (!nextMinorOnly && (
                     toolName == "workspace_init_project" ||
-                        toolName == "generate_web_asset" ||
+                        touchedWebAsset ||
                         touchedStyleOrHtml ||
                         touchedUiPathsInRun.size >= 2
                     )
@@ -766,7 +819,9 @@ internal class BehavioralVerificationTracker(
             wroteInteractiveCodeInRun = true
         }
         val prevStaticOrBuildVerified = staticOrBuildVerified
-        val isEffectiveMutation = isEffectiveMutatingToolOutcome(toolName, args, result, mutatingTools) || subAgentWroteFiles
+        val isEffectiveMutation = isEffectiveMutatingToolOutcome(toolName, args, result, mutatingTools) ||
+            subAgentWroteFiles ||
+            isRunCmdMutatedVm
         val isNoOpPull = ok &&
             toolName == "sandbox_sync_vm" &&
             args.optString("direction", "pull").trim().lowercase() == "pull" &&
@@ -774,8 +829,9 @@ internal class BehavioralVerificationTracker(
         val isNoOpRollback = ok &&
             (toolName == "workspace_rollback" || isSnapshotRollback) &&
             !isEffectiveMutation
+        val fullScope = isFullProjectScopeVerify(args)
         staticOrBuildVerified = when {
-            subAgentWroteFiles -> false
+            subAgentWroteFiles || isRunCmdMutatedVm -> false
             isNoOpPull || isNoOpRollback -> staticOrBuildVerified
             else -> updateVerifiedStateAfterTool(
                 currentVerified = staticOrBuildVerified,
@@ -811,16 +867,24 @@ internal class BehavioralVerificationTracker(
             _selfReviewBlockersInRun.clear()
             _lastE2eDomIssuesInRun.clear()
             buildVerifiedBeforeSubcheckFailure = false
-            _failedSubchecksInRun.clear()
+            _failedSubchecksInRun.remove("e2e")
         } else if (isBuildCheck) {
-            buildVerifiedBeforeSubcheckFailure = false
-            if (ok &&
-                (checkTypeLower == "all" || checkTypeLower.isEmpty()) &&
-                args.optString("command").isBlank() &&
-                args.optString("subdir").isBlank()
-            ) {
-                _failedSubchecksInRun.remove("typecheck")
-                _failedSubchecksInRun.remove("lint")
+            if (!ok) {
+                buildVerifiedBeforeSubcheckFailure = false
+                staticOrBuildVerified = false
+            } else {
+                if ((checkTypeLower == "all" || checkTypeLower.isEmpty()) && fullScope) {
+                    _failedSubchecksInRun.remove("typecheck")
+                    _failedSubchecksInRun.remove("lint")
+                }
+                if (_failedSubchecksInRun.isNotEmpty()) {
+                    if (fullScope) {
+                        buildVerifiedBeforeSubcheckFailure = true
+                    }
+                    staticOrBuildVerified = false
+                } else if (fullScope) {
+                    buildVerifiedBeforeSubcheckFailure = false
+                }
             }
         } else if (subcheckKey != null) {
             if (!ok) {
@@ -883,6 +947,12 @@ internal class BehavioralVerificationTracker(
             }
             "sandbox_e2e_verify" -> {
                 val browserRan = result.json.optBoolean("browserRan", true)
+                val consoleErrCount = if (browserRan) result.json.optJSONArray("consoleErrors")?.length() ?: 0 else 0
+                val pageErrCount = if (browserRan) result.json.optJSONArray("pageErrors")?.length() ?: 0 else 0
+                val httpErrCount = if (browserRan) result.json.optJSONArray("httpErrors")?.length() ?: 0 else 0
+                val actionErrCount = if (browserRan) result.json.optJSONArray("actionErrors")?.length() ?: 0 else 0
+                val hasBrowserRuntimeErrors = browserRan &&
+                    (consoleErrCount > 0 || pageErrCount > 0 || httpErrCount > 0 || actionErrCount > 0)
                 val domIssues = if (browserRan) {
                     val brokenImg = result.json.optInt("brokenImageCount", 0)
                     val overflowPx = result.json.optInt("horizontalOverflowPx", 0)
@@ -891,6 +961,10 @@ internal class BehavioralVerificationTracker(
                     val wcag = result.json.optInt("wcagContrastIssueCount", 0)
                     val placeholder = result.json.optInt("placeholderTextCount", 0)
                     buildList {
+                        if (consoleErrCount > 0) add("consoleErrors=$consoleErrCount")
+                        if (pageErrCount > 0) add("pageErrors=$pageErrCount")
+                        if (httpErrCount > 0) add("httpErrors=$httpErrCount")
+                        if (actionErrCount > 0) add("actionErrors=$actionErrCount")
                         if (brokenImg > 0) add("brokenImg=$brokenImg")
                         if (overflowPx > 0) add("overflow=${overflowPx}px")
                         if (clipped > 0) add("clipped=$clipped")
@@ -901,7 +975,7 @@ internal class BehavioralVerificationTracker(
                 } else {
                     emptyList()
                 }
-                if (ok) {
+                if (ok && !hasBrowserRuntimeErrors) {
                     e2ePassedInRun = true
                     e2eFailedInRun = false
                     if (browserRan) {
@@ -1060,7 +1134,17 @@ internal class BehavioralVerificationTracker(
         if (!wroteFilesInRun) return emptyList()
         val missing = mutableListOf<String>()
         if (!staticOrBuildVerified) {
-            missing.add("Jalankan `workspace_verify_project` hingga `ok=true` setelah perubahan kode terakhir")
+            if (_failedSubchecksInRun.isNotEmpty()) {
+                missing.add(
+                    "Perbaiki dan jalankan ulang subcheck yang gagal (${_failedSubchecksInRun.joinToString(", ")}) serta verifikasi build (`workspace_verify_project`) hingga lolos",
+                )
+            } else {
+                missing.add("Jalankan `workspace_verify_project` hingga `ok=true` setelah perubahan kode terakhir")
+            }
+        } else if (_failedSubchecksInRun.isNotEmpty()) {
+            missing.add(
+                "Perbaiki dan jalankan ulang subcheck yang gagal (${_failedSubchecksInRun.joinToString(", ")}) hingga lolos",
+            )
         }
         if (selfReviewRunInRun && hasSelfReviewBlockers) {
             val blockerDetail = if (_selfReviewBlockersInRun.isNotEmpty()) {
@@ -1076,7 +1160,12 @@ internal class BehavioralVerificationTracker(
             missing.add("Jalankan `workspace_verify_project(checkType=\"test\")` karena proyek memiliki script `test` di `package.json`")
         }
         if (e2eFailedInRun && !e2ePassedInRun) {
-            missing.add("Perbaiki kegagalan E2E/API dan jalankan ulang `sandbox_e2e_verify` hingga lolos")
+            val runtimeHint = if (_lastE2eDomIssuesInRun.isNotEmpty()) {
+                " (${_lastE2eDomIssuesInRun.joinToString(", ")})"
+            } else {
+                ""
+            }
+            missing.add("Perbaiki kegagalan E2E/API$runtimeHint dan jalankan ulang `sandbox_e2e_verify` hingga lolos")
         }
         if (daytonaActive && wroteInteractiveCodeInRun && !e2ePassedInRun && !e2eFailedInRun) {
             missing.add("Jalankan `sandbox_e2e_verify` untuk memverifikasi form/alur interaktif atau endpoint API yang baru ditulis")
