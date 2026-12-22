@@ -43,6 +43,19 @@ internal fun isActionAwareMutatingToolCall(
     }
 }
 
+internal fun isEffectiveMutatingToolOutcome(
+    toolName: String,
+    args: JSONObject,
+    result: AgentToolResult,
+    mutatingTools: Set<String> = DEFAULT_MUTATING_TOOLS,
+): Boolean {
+    if (!result.ok) return false
+    if (toolName == "sandbox_sync_vm" && args.optString("direction", "pull").trim().lowercase() == "pull") {
+        return result.json.optInt("pulledCount", 0) > 0
+    }
+    return isActionAwareMutatingToolCall(toolName, args, mutatingTools)
+}
+
 internal fun updateVerifiedStateAfterTool(
     currentVerified: Boolean,
     toolName: String,
@@ -117,6 +130,8 @@ internal class BehavioralVerificationTracker(
         private set
     var hasSelfReviewBlockers: Boolean = false
         private set
+    var needsSelfReviewReverifyInRun: Boolean = false
+        private set
     var testPassedInRun: Boolean = false
         private set
     var e2eFailedInRun: Boolean = false
@@ -144,6 +159,8 @@ internal class BehavioralVerificationTracker(
 
     private var beforeVisualBaseline: VisualCaptureIssueSnapshot? = null
     private var requiresMandatoryVisualScreenshot: Boolean = false
+    private var buildVerifiedBeforeSubcheckFailure: Boolean = false
+    private val _failedSubchecksInRun = LinkedHashSet<String>()
     private val touchedUiPathsInRun = LinkedHashSet<String>()
     private val _selfReviewBlockersInRun = mutableListOf<String>()
     val selfReviewBlockersInRun: List<String> get() = _selfReviewBlockersInRun.toList()
@@ -164,6 +181,10 @@ internal class BehavioralVerificationTracker(
         vmBuildPassedInRun = journal.vmBuildPassedInRun
         selfReviewRunInRun = journal.selfReviewRunInRun
         hasSelfReviewBlockers = journal.hasSelfReviewBlockers
+        needsSelfReviewReverifyInRun = journal.needsSelfReviewReverifyInRun
+        buildVerifiedBeforeSubcheckFailure = journal.buildVerifiedBeforeSubcheckFailure
+        _failedSubchecksInRun.clear()
+        _failedSubchecksInRun.addAll(journal.failedSubchecksInRun.take(8))
         testPassedInRun = journal.testPassedInRun
         e2eFailedInRun = journal.e2eFailedInRun
         e2ePassedInRun = journal.e2ePassedInRun
@@ -235,7 +256,10 @@ internal class BehavioralVerificationTracker(
             vmBuildPassedInRun = vmBuildPassedInRun,
             selfReviewRunInRun = selfReviewRunInRun,
             hasSelfReviewBlockers = hasSelfReviewBlockers,
+            needsSelfReviewReverifyInRun = needsSelfReviewReverifyInRun,
             selfReviewBlockersInRun = _selfReviewBlockersInRun.toList().take(8),
+            buildVerifiedBeforeSubcheckFailure = buildVerifiedBeforeSubcheckFailure,
+            failedSubchecksInRun = _failedSubchecksInRun.toList().take(8),
             testPassedInRun = testPassedInRun,
             e2eFailedInRun = e2eFailedInRun,
             e2ePassedInRun = e2ePassedInRun,
@@ -540,7 +564,7 @@ internal class BehavioralVerificationTracker(
                 }
             }
             "generate_web_asset" -> if (isReanimateMode) emptyList() else listOf("public/web-asset")
-            "workspace_write_file", "workspace_patch_file" -> {
+            "workspace_write_file", "workspace_patch_file", "workspace_delete_file" -> {
                 val p = args.optString("path").trim()
                 if (isWebUiPath(p)) listOf(p) else emptyList()
             }
@@ -639,6 +663,7 @@ internal class BehavioralVerificationTracker(
                     "workspace_write_files",
                     "workspace_patch_file",
                     "workspace_patch_files",
+                    "workspace_delete_file",
                     "generate_web_asset",
                     "generate_remotion_audio",
                     "sandbox_install_packages",
@@ -728,10 +753,16 @@ internal class BehavioralVerificationTracker(
         if (ok && !remotionOnlyMutation && touchesInteractiveFlow(toolName, args)) {
             wroteInteractiveCodeInRun = true
         }
-        staticOrBuildVerified = if (subAgentWroteFiles) {
-            false
-        } else {
-            updateVerifiedStateAfterTool(
+        val prevStaticOrBuildVerified = staticOrBuildVerified
+        val isEffectiveMutation = isEffectiveMutatingToolOutcome(toolName, args, result, mutatingTools) || subAgentWroteFiles
+        val isNoOpPull = ok &&
+            toolName == "sandbox_sync_vm" &&
+            args.optString("direction", "pull").trim().lowercase() == "pull" &&
+            !isEffectiveMutation
+        staticOrBuildVerified = when {
+            subAgentWroteFiles -> false
+            isNoOpPull -> staticOrBuildVerified
+            else -> updateVerifiedStateAfterTool(
                 currentVerified = staticOrBuildVerified,
                 toolName = toolName,
                 args = args,
@@ -739,7 +770,22 @@ internal class BehavioralVerificationTracker(
                 mutatingTools = mutatingTools,
             )
         }
-        if (ok && (isActionAwareMutatingToolCall(toolName, args, mutatingTools) || subAgentWroteFiles)) {
+        val subcheckKey = when (toolName) {
+            "sandbox_e2e_verify" -> "e2e"
+            "workspace_verify_project", "sandbox_check_project" -> {
+                when (val ct = args.optString("checkType", "all").trim().lowercase()) {
+                    "test", "typecheck", "lint" -> ct
+                    else -> null
+                }
+            }
+            else -> null
+        }
+        val isBuildCheck = toolName in setOf("workspace_verify_project", "sandbox_check_project") &&
+            args.optString("checkType", "all").trim().lowercase() in setOf("all", "build", "")
+        if (isEffectiveMutation) {
+            if (hasSelfReviewBlockers) {
+                needsSelfReviewReverifyInRun = true
+            }
             vmBuildPassedInRun = false
             testPassedInRun = false
             e2ePassedInRun = false
@@ -748,10 +794,28 @@ internal class BehavioralVerificationTracker(
             hasSelfReviewBlockers = false
             _selfReviewBlockersInRun.clear()
             _lastE2eDomIssuesInRun.clear()
+            buildVerifiedBeforeSubcheckFailure = false
+            _failedSubchecksInRun.clear()
+        } else if (isBuildCheck) {
+            buildVerifiedBeforeSubcheckFailure = false
+        } else if (subcheckKey != null) {
+            if (!ok) {
+                if (prevStaticOrBuildVerified) {
+                    buildVerifiedBeforeSubcheckFailure = true
+                }
+                _failedSubchecksInRun.add(subcheckKey)
+            } else {
+                _failedSubchecksInRun.remove(subcheckKey)
+                if (_failedSubchecksInRun.isEmpty() && buildVerifiedBeforeSubcheckFailure) {
+                    staticOrBuildVerified = true
+                    buildVerifiedBeforeSubcheckFailure = false
+                }
+            }
         }
         when (toolName) {
             "workspace_self_review" -> {
                 selfReviewRunInRun = true
+                needsSelfReviewReverifyInRun = false
                 val blockers = extractBlockers(result.json.optJSONArray("blockers"))
                 _selfReviewBlockersInRun.clear()
                 _selfReviewBlockersInRun.addAll(blockers)
@@ -762,6 +826,7 @@ internal class BehavioralVerificationTracker(
                 when (ct) {
                     "static" -> {
                         selfReviewRunInRun = true
+                        needsSelfReviewReverifyInRun = false
                         val blockers = extractBlockers(result.json.optJSONArray("blockers"))
                         _selfReviewBlockersInRun.clear()
                         _selfReviewBlockersInRun.addAll(blockers)
@@ -775,6 +840,7 @@ internal class BehavioralVerificationTracker(
                         val srObj = result.json.optJSONObject("selfReview")
                         if (srObj != null) {
                             selfReviewRunInRun = true
+                            needsSelfReviewReverifyInRun = false
                             val blockers = extractBlockers(srObj.optJSONArray("blockers"))
                             _selfReviewBlockersInRun.clear()
                             _selfReviewBlockersInRun.addAll(blockers)
@@ -797,12 +863,14 @@ internal class BehavioralVerificationTracker(
                     val brokenImg = result.json.optInt("brokenImageCount", 0)
                     val overflowPx = result.json.optInt("horizontalOverflowPx", 0)
                     val clipped = result.json.optInt("clippedElementCount", 0)
+                    val clsScore = result.json.optDouble("clsScore", 0.0)
                     val wcag = result.json.optInt("wcagContrastIssueCount", 0)
                     val placeholder = result.json.optInt("placeholderTextCount", 0)
                     buildList {
                         if (brokenImg > 0) add("brokenImg=$brokenImg")
                         if (overflowPx > 0) add("overflow=${overflowPx}px")
                         if (clipped > 0) add("clipped=$clipped")
+                        if (!clsScore.isNaN() && clsScore > 0.25) add("CLS=$clsScore")
                         if (wcag > 0) add("wcag=$wcag")
                         if (placeholder > 0) add("placeholder=$placeholder")
                     }
@@ -976,6 +1044,8 @@ internal class BehavioralVerificationTracker(
                 " (kontrak file/API/dependensi)"
             }
             missing.add("Perbaiki temuan blocker dari `workspace_verify_project`$blockerDetail lalu verifikasi ulang")
+        } else if (needsSelfReviewReverifyInRun) {
+            missing.add("Jalankan ulang `workspace_verify_project(checkType=\"all\")` atau `workspace_verify_project(checkType=\"static\")` untuk memastikan blocker self-review sebelumnya sudah benar-benar bersih")
         }
         if (daytonaActive && hasRealTestScript(workspace) && !testPassedInRun) {
             missing.add("Jalankan `workspace_verify_project(checkType=\"test\")` karena proyek memiliki script `test` di `package.json`")

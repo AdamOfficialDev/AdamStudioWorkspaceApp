@@ -742,9 +742,8 @@ internal suspend fun executeSegmentedToolCalls(
 
             scratchpad.recordToolOutcome(fc.name, fc.args, execOutput, state.currentWorkspace)
             verificationTracker.recordToolOutcome(fc.name, fc.args, execOutput, DEFAULT_MUTATING_TOOLS)
-            emitRunJournal(round)
-
             updateVerifyFailureHintAfterTool(state, fc.name, fc.args, execOutput)
+            emitRunJournal(round)
 
             if (isCacheableRead && execOutput.ok) {
                 readCache[cacheKey] = execOutput.json

@@ -560,9 +560,10 @@ internal object HarnessOrchestrator {
                             .put("role", "model")
                             .put("parts", modelTurnParts),
                     )
-                    val lastErrHint = execState.currentWorkspace?.lastBuildError?.takeIf { it.isNotBlank() }
-                        ?.let { " Error build terakhir: $it." }
-                        ?: execState.lastVerifyFailureHint?.let { " Kegagalan verifikasi terakhir: $it." }
+                    val lastErrHint = execState.lastVerifyFailureHint?.takeIf { it.isNotBlank() }
+                        ?.let { " Kegagalan verifikasi terakhir: $it." }
+                        ?: execState.currentWorkspace?.lastBuildError?.takeIf { it.isNotBlank() }
+                            ?.let { " Error build terakhir: $it." }
                         ?: ""
                     val gateInstruction = buildString {
                         append("[HARNESS VERIFICATION GATE — PERCOBAAN $verifyGateRetries/$maxVerifyGateRetries] ")
