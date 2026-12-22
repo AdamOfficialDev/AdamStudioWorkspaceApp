@@ -474,9 +474,21 @@ object WorkspaceSelfReviewEngine {
                     val ext = p.substringAfterLast('.', "").lowercase()
                     ext in setOf("webp", "png", "jpg", "jpeg") && !p.contains("favicon", ignoreCase = true)
                 }
-                val largeInlineSvgCount = Regex("""<svg\b[^>]*>.*?</svg>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+                val largeInlineSvgCount = Regex("""<svg\b([^>]*)>.*?</svg>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
                     .findAll(allUiText)
                     .count { svgMatch ->
+                        val openAttrs = svgMatch.groupValues[1]
+                        val viewBoxDims = Regex("""viewBox\s*=\s*["']\s*[-0-9.]+\s+[-0-9.]+\s+([0-9.]+)\s+([0-9.]+)\s*["']""", RegexOption.IGNORE_CASE)
+                            .find(openAttrs)
+                            ?.let { maxOf(it.groupValues[1].toFloatOrNull() ?: 0f, it.groupValues[2].toFloatOrNull() ?: 0f) }
+                        val explicitSize = Regex("""\b(?:width|height)\s*=\s*["'{]?\s*([0-9]+)""", RegexOption.IGNORE_CASE)
+                            .findAll(openAttrs)
+                            .mapNotNull { it.groupValues[1].toFloatOrNull() }
+                            .maxOrNull()
+                        val isTinyIcon = (explicitSize != null && explicitSize <= 48f) ||
+                            (viewBoxDims != null && viewBoxDims < 80f && explicitSize == null) ||
+                            Regex("""\b(?:w|h|size)-(?:[1-9]|1[0-2])\b""").containsMatchIn(openAttrs)
+                        if (isTinyIcon) return@count false
                         val svgBlock = svgMatch.value
                         val shapeCount = Regex("""<(?:path|circle|ellipse|rect|polygon)\b""", RegexOption.IGNORE_CASE)
                             .findAll(svgBlock)

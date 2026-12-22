@@ -122,6 +122,28 @@ class VisualAssetChoiceAndRasterPipelineTest {
         assertFalse(res.json.optBoolean("fallbackUsed", true))
         assertTrue(res.json.optString("error").contains("Image generation failed upstream"))
         assertTrue("No geometric SVG stub may be saved on raster failure", ws.files.isEmpty())
+
+        // Passing format='photo' alias must also enter the raster branch (never fall through to SVG)
+        val aliasRes = engine.executeWave2HarnessTool(
+            name = "generate_web_asset",
+            args = JSONObject()
+                .put("kind", "illustration")
+                .put("format", "photo")
+                .put("prompt", "Indonesian beef meatball soup photo"),
+            ws = WorkspaceEngine.createEmptyWorkspace(),
+            githubProject = null,
+            attachmentFiles = emptyMap(),
+            settings = AppSettings(apiKey = "AIzaTestKey1", demoMode = false),
+            latestUserPrompt = "Tambahkan foto bakso",
+            preferredModel = ModelCatalog.DEFAULT_MODEL_ID,
+            checkpointStore = null,
+            onWorkspaceUpdate = {},
+            onUsage = {},
+            onStatus = {},
+        )
+        assertNotNull(aliasRes)
+        assertFalse("format='photo' alias must route to raster branch", aliasRes!!.ok)
+        assertEquals("raster", aliasRes.json.optString("format"))
     }
 
     @Test
@@ -243,7 +265,7 @@ class VisualAssetChoiceAndRasterPipelineTest {
             args = JSONObject()
                 .put("kind", "hero")
                 .put("format", "raster")
-                .put("aspectRatio", "16:9")
+                .put("aspectRatio", "3:2")
                 .put("targetPath", "public/assets/car.webp")
                 .put("prompt", "Sports car photo"),
             ws = ws,
@@ -266,7 +288,7 @@ class VisualAssetChoiceAndRasterPipelineTest {
         assertTrue(requestedUrls.last().endsWith("/models/imagen-3.0-generate-002:predict"))
         val bodyJson = JSONObject(requestedBodies.last())
         assertEquals("Sports car photo", bodyJson.getJSONArray("instances").getJSONObject(0).getString("prompt"))
-        assertEquals("16:9", bodyJson.getJSONObject("parameters").getString("aspectRatio"))
+        assertEquals("4:3", bodyJson.getJSONObject("parameters").getString("aspectRatio"))
     }
 
     @Test
@@ -338,6 +360,36 @@ class VisualAssetChoiceAndRasterPipelineTest {
         assertTrue(
             "Self review must flag large multi-shape inline SVG when visualAssetStyle: raster is active",
             review.warnings.any { it.contains("visualAssetStyle: raster") && it.contains("<svg>") },
+        )
+
+        // Small 24x24 UI icon SVGs with 5 paths must NOT trigger false-positive illustration warning
+        val tinyIconWs = mismatchWs.copy(
+            files = mismatchWs.files.toMutableMap().apply {
+                put(
+                    "src/App.tsx",
+                    WorkspaceFile(
+                        "src/App.tsx",
+                        """
+                            export default function App() {
+                              return (
+                                <main>
+                                  <img src="/assets/bakso-mercon.webp" alt="Bakso Mercon" className="w-64 aspect-video object-cover" />
+                                  <svg width="24" height="24" viewBox="0 0 24 24">
+                                    <path d="M1 1L2 2" /><path d="M3 3L4 4" /><path d="M5 5L6 6" /><path d="M7 7L8 8" /><circle cx="12" cy="12" r="2" />
+                                  </svg>
+                                </main>
+                              );
+                            }
+                        """.trimIndent(),
+                        "tsx",
+                    ),
+                )
+            },
+        )
+        val tinyIconReview = WorkspaceSelfReviewEngine.analyze(tinyIconWs)
+        assertFalse(
+            "Tiny 24x24 inline icon SVG must not trigger raster illustration warning",
+            tinyIconReview.warnings.any { it.contains("visualAssetStyle: raster") },
         )
     }
 }

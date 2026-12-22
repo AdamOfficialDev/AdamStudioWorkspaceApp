@@ -600,6 +600,12 @@ ${chunks[i]}
             }
             val isLegacy20Image = m.contains("2.0-flash", ignoreCase = true)
             val safeAspect = aspectRatio.ifBlank { "16:9" }
+            val imagenAspect = when (safeAspect) {
+                "1:1", "3:4", "4:3", "9:16", "16:9" -> safeAspect
+                "3:2" -> "4:3"
+                "2:3" -> "3:4"
+                else -> "16:9"
+            }
             for (cand in candidates) {
                 val payload = if (isImagenModel) {
                     JSONObject()
@@ -608,7 +614,7 @@ ${chunks[i]}
                             "parameters",
                             JSONObject()
                                 .put("sampleCount", 1)
-                                .put("aspectRatio", safeAspect),
+                                .put("aspectRatio", imagenAspect),
                         )
                         .toString()
                 } else {
