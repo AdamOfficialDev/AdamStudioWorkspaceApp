@@ -40,11 +40,18 @@ Do **NOT** modify, weaken, or overwrite unless explicitly requested by the user:
 - `debug.keystore*` and `signingConfigs` / `buildTypes` signing assignments in `app/build.gradle.kts`
 - Existing `compileSdk`, `targetSdk`, `minSdk`, AGP, or Kotlin plugin versions
 
-## 4. Verification Before Finishing (Mandatory — Full Suite)
+## 4. Verification Before Finishing (Mandatory — Docs-First, Real Tests, Full Suite)
+- **Check official docs BEFORE coding external APIs/contracts:** Whenever a feature or fix touches an external API, model ID, endpoint (e.g., `:generateContent` vs `:predict`), REST/SDK payload schema, enum/parameter limit, or library version, **always verify against official documentation first** (do NOT guess from memory or assume two model families share the same contract). Match tool schemas strictly to what the target API actually accepts.
+- **No template or happy-path-only unit tests:** For every new feature, bug fix, tool, guard invariant, coordinator flow, or template change, write real behavioral unit/Robolectric tests under `app/src/test/java/com/adamstudio/workspace/` that verify:
+  1. **Happy path & exact contract:** real URL/endpoint, HTTP headers, request JSON payload, and parsed response/output.
+  2. **Failure & error paths:** HTTP errors (400/429/500), empty/invalid input, demo/missing-key states — prove errors are surfaced honestly with zero silent fallback masking.
+  3. **Edge cases & input normalization:** aliases, missing optional fields, fallback/mapping rules, boundary sizes, and path normalization.
+  4. **False-positive / regression guards:** cases that must **not** trigger a warning, block, or side effect (e.g., tiny UI icons vs large inline SVG illustrations, VM-only files vs missing refs).
+  5. **Cross-layer wiring:** prompt/schema exposure, sub-agent tool permissions/scope isolation, staging/merge flow, and static/self-review checks.
+- **One-shot pre-handoff audit (never wait for a user "final test" prompt):** Before reporting any task complete, trace every caller/consumer of the code you touched (schema → handler → HTTP/storage layer → sub-agent → static checks → tests) and fix any mismatch, silent fallback, or false positive **in the same pass**.
 - **Full test suite before handoff:** Targeted tests (`--tests ...`) may only be used while iterating. Before declaring any code/test/template change done, claiming "ready to push", or giving a commit message, you **MUST** run the **full** `./gradlew :app:testDebugUnitTest` (never partial/targeted tests only) and verify Kotlin/Compose compilation succeeds.
 - **Re-verify after every fix:** If any test or build step fails and you edit code or tests to fix it, re-run the affected suite and then re-run full `./gradlew :app:testDebugUnitTest` once before finishing so the user never has to commit or push twice.
-- **Honest reporting:** Report the actual result (total passed/failed) of the full suite. If the full suite could not be run, explicitly state that verification is incomplete — do **NOT** present a commit message as ready to push.
-- Add unit tests under `app/src/test/java/com/adamstudio/workspace/` for any new tool, guard invariant, coordinator flow, or template placeholder contract.
+- **Honest reporting:** Report the actual result (total passed/failed/skipped) of the full suite. If the full suite could not be run, explicitly state that verification is incomplete — do **NOT** present a commit message as ready to push.
 
 ## 5. Strict Change Isolation & Mandatory Pre-Edit Audit
 - **Zero unrelated edits (strictly enforced):** When the user asks to fix a specific feature, workflow, or error, **NEVER** modify, refactor, clean up, or delete files, functions, or logic that are unrelated to that exact request. Do not touch working features "while you're in there."
