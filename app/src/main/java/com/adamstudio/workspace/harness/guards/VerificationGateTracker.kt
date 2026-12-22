@@ -53,6 +53,9 @@ internal fun isEffectiveMutatingToolOutcome(
     if (toolName == "sandbox_sync_vm" && args.optString("direction", "pull").trim().lowercase() == "pull") {
         return result.json.optInt("pulledCount", 0) > 0
     }
+    if (toolName == "workspace_rollback" || (toolName == "workspace_snapshot" && isWorkspaceSnapshotRollback(args))) {
+        return if (result.json.has("changed")) result.json.optBoolean("changed", false) else true
+    }
     return isActionAwareMutatingToolCall(toolName, args, mutatingTools)
 }
 
@@ -350,10 +353,12 @@ internal class BehavioralVerificationTracker(
             if (arr != null && arr.length() > 0) {
                 for (i in 0 until arr.length()) {
                     val p = arr.optJSONObject(i) ?: continue
-                    hunks.add(p.optString("search") to p.optString("replace"))
+                    val searchVal = if (p.has("search") && !p.isNull("search")) p.optString("search") else ""
+                    hunks.add(searchVal to p.optString("replace"))
                 }
-            } else if (obj.has("search") || obj.has("replace")) {
-                hunks.add(obj.optString("search") to obj.optString("replace"))
+            } else if (obj.has("search") || obj.has("replace") || obj.has("startLine") || obj.has("endLine")) {
+                val searchVal = if (obj.has("search") && !obj.isNull("search")) obj.optString("search") else ""
+                hunks.add(searchVal to obj.optString("replace"))
             }
         }
 
@@ -371,7 +376,8 @@ internal class BehavioralVerificationTracker(
 
         if (hunks.isEmpty() || hunks.size > 2) return false
         return hunks.all { (search, replace) ->
-            search.length <= 280 &&
+            search.isNotBlank() &&
+                search.length <= 280 &&
                 replace.length <= 280 &&
                 search.lineSequence().count() <= 4 &&
                 replace.lineSequence().count() <= 4 &&
@@ -610,7 +616,13 @@ internal class BehavioralVerificationTracker(
     private fun touchesInteractiveFlow(toolName: String, args: JSONObject): Boolean {
         return when (toolName) {
             "workspace_write_file" -> interactiveContentRegex.containsMatchIn(args.optString("content"))
-            "workspace_patch_file" -> interactiveContentRegex.containsMatchIn(args.optString("replace"))
+            "workspace_patch_file" -> {
+                val topPatches = args.optJSONArray("patches")
+                val nested = topPatches != null && (0 until topPatches.length()).any { j ->
+                    interactiveContentRegex.containsMatchIn(topPatches.optJSONObject(j)?.optString("replace").orEmpty())
+                }
+                nested || interactiveContentRegex.containsMatchIn(args.optString("replace"))
+            }
             "workspace_write_files" -> {
                 val arr = args.optJSONArray("files")
                 val arrMatch = arr != null && (0 until arr.length()).any { i ->
@@ -759,9 +771,12 @@ internal class BehavioralVerificationTracker(
             toolName == "sandbox_sync_vm" &&
             args.optString("direction", "pull").trim().lowercase() == "pull" &&
             !isEffectiveMutation
+        val isNoOpRollback = ok &&
+            (toolName == "workspace_rollback" || isSnapshotRollback) &&
+            !isEffectiveMutation
         staticOrBuildVerified = when {
             subAgentWroteFiles -> false
-            isNoOpPull -> staticOrBuildVerified
+            isNoOpPull || isNoOpRollback -> staticOrBuildVerified
             else -> updateVerifiedStateAfterTool(
                 currentVerified = staticOrBuildVerified,
                 toolName = toolName,
@@ -780,8 +795,9 @@ internal class BehavioralVerificationTracker(
             }
             else -> null
         }
+        val checkTypeLower = args.optString("checkType", "all").trim().lowercase()
         val isBuildCheck = toolName in setOf("workspace_verify_project", "sandbox_check_project") &&
-            args.optString("checkType", "all").trim().lowercase() in setOf("all", "build", "")
+            checkTypeLower in setOf("all", "build", "")
         if (isEffectiveMutation) {
             if (hasSelfReviewBlockers) {
                 needsSelfReviewReverifyInRun = true
@@ -798,6 +814,14 @@ internal class BehavioralVerificationTracker(
             _failedSubchecksInRun.clear()
         } else if (isBuildCheck) {
             buildVerifiedBeforeSubcheckFailure = false
+            if (ok &&
+                (checkTypeLower == "all" || checkTypeLower.isEmpty()) &&
+                args.optString("command").isBlank() &&
+                args.optString("subdir").isBlank()
+            ) {
+                _failedSubchecksInRun.remove("typecheck")
+                _failedSubchecksInRun.remove("lint")
+            }
         } else if (subcheckKey != null) {
             if (!ok) {
                 if (prevStaticOrBuildVerified) {
@@ -935,12 +959,13 @@ internal class BehavioralVerificationTracker(
                                 snapN: Int = snapPrimaryN,
                             ): Boolean {
                                 if (prev == null) return cur >= minAbsolute
+                                val curMax = snap.maxMetricCounts[metricKey] ?: cur
+                                val prevMax = base?.maxMetricCounts?.get(metricKey)
                                 return if (snapN < baseN) {
-                                    val curMax = snap.maxMetricCounts[metricKey] ?: cur
-                                    val prevMax = base?.maxMetricCounts?.get(metricKey)
                                     cur > prev || (prevMax != null && curMax > prevMax)
                                 } else {
-                                    cur.toLong() * baseN > prev.toLong() * snapN
+                                    cur.toLong() * baseN > prev.toLong() * snapN ||
+                                        (prevMax != null && curMax > prevMax)
                                 }
                             }
 

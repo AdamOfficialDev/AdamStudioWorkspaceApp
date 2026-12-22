@@ -570,4 +570,302 @@ class EmergentGateAuditFixesTest {
             gateBody!!.contains("Kegagalan verifikasi terakhir:") && !gateBody.contains("TS2322: stale old build error"),
         )
     }
+
+    @Test
+    fun a7_workspacePatchFileWithPatchesArrayTriggersInteractiveE2eGate() {
+        val ws = baseWorkspace()
+        val tracker = BehavioralVerificationTracker()
+
+        tracker.recordToolOutcome(
+            "workspace_patch_file",
+            JSONObject()
+                .put("path", "src/App.tsx")
+                .put(
+                    "patches",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("search", "const label = 'Save';")
+                            .put("replace", "await fetch('/api/orders', { method: 'POST' });"),
+                    ),
+                ),
+            AgentToolResult(true, JSONObject().put("ok", true)),
+            DEFAULT_MUTATING_TOOLS,
+        )
+
+        assertTrue(tracker.wroteFilesInRun)
+        assertTrue(tracker.wroteUiFilesInRun)
+        assertTrue(tracker.wroteInteractiveCodeInRun)
+        assertFalse(tracker.minorNonLayoutUiOnlyInRun)
+
+        tracker.recordToolOutcome(
+            "workspace_verify_project",
+            JSONObject().put("checkType", "all"),
+            AgentToolResult(true, JSONObject().put("ok", true).put("vmBuildRan", true)),
+            DEFAULT_MUTATING_TOOLS,
+        )
+
+        val missing = tracker.missingGateRequirements(daytonaActive = true, workspace = ws)
+        assertTrue(
+            "Interactive code added via workspace_patch_file(patches[]) must require sandbox_e2e_verify, got: $missing",
+            missing.any { it.contains("sandbox_e2e_verify") },
+        )
+    }
+
+    @Test
+    fun a8_lineRangePatchWithoutSearchIsNotTreatedAsMinorUiPatch() {
+        val ws = baseWorkspace()
+
+        // 1) workspace_patch_file with startLine/endLine and no search must require browser QA.
+        val t1 = BehavioralVerificationTracker()
+        t1.recordToolOutcome(
+            "workspace_patch_file",
+            JSONObject()
+                .put("path", "src/App.tsx")
+                .put("startLine", 10)
+                .put("endLine", 45)
+                .put("replace", ""),
+            AgentToolResult(true, JSONObject().put("ok", true)),
+            DEFAULT_MUTATING_TOOLS,
+        )
+        assertFalse(t1.minorNonLayoutUiOnlyInRun)
+        t1.recordToolOutcome(
+            "workspace_verify_project",
+            JSONObject().put("checkType", "all"),
+            AgentToolResult(true, JSONObject().put("ok", true).put("vmBuildRan", true)),
+            DEFAULT_MUTATING_TOOLS,
+        )
+        val missing1 = t1.missingGateRequirements(daytonaActive = true, workspace = ws)
+        assertTrue(
+            "Line-range patch without search must require browser QA, got: $missing1",
+            missing1.any { it.contains("real-browser", ignoreCase = true) || it.contains("sandbox_capture_screenshot") },
+        )
+
+        // 2) workspace_patch_files with nested patches[] lacking search must also NOT count as minor.
+        val t2 = BehavioralVerificationTracker()
+        t2.recordToolOutcome(
+            "workspace_patch_files",
+            JSONObject().put(
+                "files",
+                JSONArray().put(
+                    JSONObject()
+                        .put("path", "src/App.tsx")
+                        .put(
+                            "patches",
+                            JSONArray().put(
+                                JSONObject()
+                                    .put("startLine", 5)
+                                    .put("endLine", 20)
+                                    .put("replace", "Done"),
+                            ),
+                        ),
+                ),
+            ),
+            AgentToolResult(true, JSONObject().put("ok", true)),
+            DEFAULT_MUTATING_TOOLS,
+        )
+        assertFalse(t2.minorNonLayoutUiOnlyInRun)
+
+        // 3) Bounded line-range patch WITH explicit non-layout search remains minor copy patch.
+        val t3 = BehavioralVerificationTracker()
+        t3.recordToolOutcome(
+            "workspace_patch_file",
+            JSONObject()
+                .put("path", "src/App.tsx")
+                .put("startLine", 10)
+                .put("endLine", 12)
+                .put("search", "const CTA = 'Start';")
+                .put("replace", "const CTA = 'Mulai';"),
+            AgentToolResult(true, JSONObject().put("ok", true)),
+            DEFAULT_MUTATING_TOOLS,
+        )
+        assertTrue(t3.minorNonLayoutUiOnlyInRun)
+    }
+
+    @Test
+    fun a9_fullAllVerifyClearsPriorTypecheckAndLintFailuresWithoutClearingTest() {
+        val t1 = BehavioralVerificationTracker()
+        t1.recordToolOutcome(
+            "workspace_verify_project",
+            JSONObject().put("checkType", "all"),
+            AgentToolResult(true, JSONObject().put("ok", true).put("vmBuildRan", true)),
+            DEFAULT_MUTATING_TOOLS,
+        )
+        t1.recordToolOutcome(
+            "workspace_verify_project",
+            JSONObject().put("checkType", "typecheck"),
+            AgentToolResult(false, JSONObject().put("ok", false)),
+            DEFAULT_MUTATING_TOOLS,
+        )
+        t1.recordToolOutcome(
+            "workspace_verify_project",
+            JSONObject().put("checkType", "lint"),
+            AgentToolResult(false, JSONObject().put("ok", false)),
+            DEFAULT_MUTATING_TOOLS,
+        )
+        // Full all-check clears typecheck and lint subcheck failures.
+        t1.recordToolOutcome(
+            "workspace_verify_project",
+            JSONObject().put("checkType", "all"),
+            AgentToolResult(true, JSONObject().put("ok", true).put("vmBuildRan", true)),
+            DEFAULT_MUTATING_TOOLS,
+        )
+        assertTrue(t1.staticOrBuildVerified)
+        // Transient E2E failure then pass must cleanly restore staticOrBuildVerified.
+        t1.recordToolOutcome(
+            "sandbox_e2e_verify",
+            JSONObject().put("route", "/"),
+            AgentToolResult(false, JSONObject().put("ok", false)),
+            DEFAULT_MUTATING_TOOLS,
+        )
+        assertFalse(t1.staticOrBuildVerified)
+        t1.recordToolOutcome(
+            "sandbox_e2e_verify",
+            JSONObject().put("route", "/"),
+            AgentToolResult(true, JSONObject().put("ok", true)),
+            DEFAULT_MUTATING_TOOLS,
+        )
+        assertTrue(t1.staticOrBuildVerified)
+
+        // Subdir-scoped checkType="all" must NOT clear global typecheck failure; and full "all" must NOT clear "test" failure.
+        val t2 = BehavioralVerificationTracker()
+        t2.recordToolOutcome(
+            "workspace_verify_project",
+            JSONObject().put("checkType", "all"),
+            AgentToolResult(true, JSONObject().put("ok", true).put("vmBuildRan", true)),
+            DEFAULT_MUTATING_TOOLS,
+        )
+        t2.recordToolOutcome(
+            "workspace_verify_project",
+            JSONObject().put("checkType", "typecheck"),
+            AgentToolResult(false, JSONObject().put("ok", false)),
+            DEFAULT_MUTATING_TOOLS,
+        )
+        t2.recordToolOutcome(
+            "workspace_verify_project",
+            JSONObject().put("checkType", "all").put("subdir", "frontend"),
+            AgentToolResult(true, JSONObject().put("ok", true)),
+            DEFAULT_MUTATING_TOOLS,
+        )
+        t2.recordToolOutcome(
+            "workspace_verify_project",
+            JSONObject().put("checkType", "test"),
+            AgentToolResult(false, JSONObject().put("ok", false)),
+            DEFAULT_MUTATING_TOOLS,
+        )
+        t2.recordToolOutcome(
+            "workspace_verify_project",
+            JSONObject().put("checkType", "all"),
+            AgentToolResult(true, JSONObject().put("ok", true).put("vmBuildRan", true)),
+            DEFAULT_MUTATING_TOOLS,
+        )
+        t2.recordToolOutcome(
+            "sandbox_e2e_verify",
+            JSONObject().put("route", "/"),
+            AgentToolResult(false, JSONObject().put("ok", false)),
+            DEFAULT_MUTATING_TOOLS,
+        )
+        t2.recordToolOutcome(
+            "sandbox_e2e_verify",
+            JSONObject().put("route", "/"),
+            AgentToolResult(true, JSONObject().put("ok", true)),
+            DEFAULT_MUTATING_TOOLS,
+        )
+        assertFalse("test failure must still prevent restoration until test passes", t2.staticOrBuildVerified)
+    }
+
+    @Test
+    fun a10_noOpRollbackPreservesVerificationAndDoesNotMarkWroteFiles() {
+        val noOpRbRes = AgentToolResult(true, JSONObject().put("ok", true).put("changed", false))
+        val realRbRes = AgentToolResult(true, JSONObject().put("ok", true).put("changed", true))
+        val snapRbArgs = JSONObject().put("action", "rollback").put("checkpointId", "cp-1")
+
+        assertFalse(isEffectiveMutatingToolOutcome("workspace_rollback", JSONObject(), noOpRbRes))
+        assertTrue(isEffectiveMutatingToolOutcome("workspace_rollback", JSONObject(), realRbRes))
+        assertFalse(isEffectiveMutatingToolOutcome("workspace_snapshot", snapRbArgs, noOpRbRes))
+        assertTrue(isEffectiveMutatingToolOutcome("workspace_snapshot", snapRbArgs, realRbRes))
+        // Legacy/synthetic call without 'changed' key stays mutating.
+        assertTrue(isEffectiveMutatingToolOutcome("workspace_rollback", JSONObject(), AgentToolResult(true, JSONObject().put("ok", true))))
+
+        val tracker = BehavioralVerificationTracker()
+        tracker.recordToolOutcome(
+            "workspace_verify_project",
+            JSONObject().put("checkType", "all"),
+            AgentToolResult(true, JSONObject().put("ok", true).put("vmBuildRan", true)),
+            DEFAULT_MUTATING_TOOLS,
+        )
+        tracker.recordToolOutcome(
+            "sandbox_e2e_verify",
+            JSONObject().put("route", "/"),
+            AgentToolResult(true, JSONObject().put("ok", true).put("browserRan", true)),
+            DEFAULT_MUTATING_TOOLS,
+        )
+        assertTrue(tracker.staticOrBuildVerified)
+        assertTrue(tracker.vmBuildPassedInRun)
+        assertTrue(tracker.e2ePassedInRun)
+
+        // No-op rollback must keep all green flags and leave wroteFilesInRun false.
+        tracker.recordToolOutcome("workspace_rollback", JSONObject(), noOpRbRes, DEFAULT_MUTATING_TOOLS)
+        tracker.recordToolOutcome("workspace_snapshot", snapRbArgs, noOpRbRes, DEFAULT_MUTATING_TOOLS)
+        assertFalse(tracker.wroteFilesInRun)
+        assertTrue(tracker.staticOrBuildVerified)
+        assertTrue(tracker.vmBuildPassedInRun)
+        assertTrue(tracker.e2ePassedInRun)
+
+        // Real rollback (changed=true) must mark wroteFilesInRun and reset verification flags.
+        tracker.recordToolOutcome("workspace_snapshot", snapRbArgs, realRbRes, DEFAULT_MUTATING_TOOLS)
+        assertTrue(tracker.wroteFilesInRun)
+        assertFalse(tracker.staticOrBuildVerified)
+        assertFalse(tracker.vmBuildPassedInRun)
+        assertFalse(tracker.e2ePassedInRun)
+    }
+
+    @Test
+    fun a11_expandedScreenshotCapturesCatchSingleViewportVisualRegression() {
+        fun cap(vp: String, mode: String = "viewport", wcag: Int = 0) = JSONObject()
+            .put("viewport", vp)
+            .put("captureMode", mode)
+            .put("horizontalOverflowPx", 0)
+            .put("rootTextLength", 300)
+            .put("brokenImageCount", 0)
+            .put("wcagContrastIssueCount", wcag)
+            .put("hasCustomScrollbar", true)
+
+        val tracker = BehavioralVerificationTracker()
+        tracker.recordToolOutcome(
+            "sandbox_capture_screenshot",
+            JSONObject().put("phase", "before"),
+            AgentToolResult(
+                true,
+                JSONObject().put("ok", true).put("phase", "before").put(
+                    "captures",
+                    JSONArray()
+                        .put(cap("desktop", wcag = 1))
+                        .put(cap("mobile", wcag = 0)),
+                ),
+            ),
+            DEFAULT_MUTATING_TOOLS,
+        )
+
+        // Expanded to 4 captures where desktop worsened 1 -> 2 and 2 clean variants keep average at 2/4 == 1/2.
+        tracker.recordToolOutcome(
+            "sandbox_capture_screenshot",
+            JSONObject().put("phase", "after"),
+            AgentToolResult(
+                true,
+                JSONObject().put("ok", true).put("phase", "after").put(
+                    "captures",
+                    JSONArray()
+                        .put(cap("desktop", wcag = 2))
+                        .put(cap("mobile", wcag = 0))
+                        .put(cap("desktop_alt_theme", mode = "theme_variant", wcag = 0))
+                        .put(cap("desktop_lower", mode = "scrolled_viewport", wcag = 0)),
+                ),
+            ),
+            DEFAULT_MUTATING_TOOLS,
+        )
+
+        assertTrue("Single-viewport regression (wcag 1->2) must NOT be masked by extra clean captures", tracker.hasCriticalVisualBlockerInRun)
+        assertTrue(tracker.visualIssuesPendingInRun)
+        assertFalse(tracker.browserQaPassedInRun)
+    }
 }
