@@ -322,6 +322,9 @@ internal suspend fun executeSegmentedToolCalls(
                 }
                 scratchpad.recordToolOutcome(fc.name, fc.args, execOutput, state.currentWorkspace)
                 verificationTracker.recordToolOutcome(fc.name, fc.args, execOutput, DEFAULT_MUTATING_TOOLS)
+                if (fc.name == "workspace_self_review" || fc.name == "workspace_verify_project") {
+                    updateVerifyFailureHintAfterTool(state, fc.name, fc.args, execOutput)
+                }
                 emitRunJournal(round)
 
                 val duration = System.currentTimeMillis() - item.startedAt
@@ -741,19 +744,7 @@ internal suspend fun executeSegmentedToolCalls(
             verificationTracker.recordToolOutcome(fc.name, fc.args, execOutput, DEFAULT_MUTATING_TOOLS)
             emitRunJournal(round)
 
-            if (fc.name in setOf("workspace_verify_project", "sandbox_check_project", "sandbox_e2e_verify")) {
-                val ct = fc.args.optString("checkType", "all").trim().lowercase()
-                if (fc.name != "workspace_verify_project" || ct != "static") {
-                    state.lastVerifyFailureHint = if (execOutput.ok) {
-                        null
-                    } else {
-                        execOutput.json.optString("summary")
-                            .ifBlank { execOutput.json.optString("error") }
-                            .take(200)
-                            .takeIf { it.isNotBlank() }
-                    }
-                }
-            }
+            updateVerifyFailureHintAfterTool(state, fc.name, fc.args, execOutput)
 
             if (isCacheableRead && execOutput.ok) {
                 readCache[cacheKey] = execOutput.json
@@ -863,3 +854,48 @@ internal suspend fun executeSegmentedToolCalls(
     }
     return responseParts
 }
+
+private fun updateVerifyFailureHintAfterTool(
+    state: RoundToolExecutionState,
+    toolName: String,
+    args: JSONObject,
+    execOutput: AgentToolResult,
+) {
+    if (toolName !in setOf("workspace_self_review", "workspace_verify_project", "sandbox_check_project", "sandbox_e2e_verify")) {
+        return
+    }
+    val ct = args.optString("checkType", "all").trim().lowercase()
+    val isStaticOnly = toolName == "workspace_self_review" || (toolName == "workspace_verify_project" && ct == "static")
+    val verifyBlockers = if (toolName == "workspace_self_review" || toolName == "workspace_verify_project") {
+        val arr = if (isStaticOnly) {
+            execOutput.json.optJSONArray("blockers")
+        } else {
+            execOutput.json.optJSONObject("selfReview")?.optJSONArray("blockers")
+                ?: execOutput.json.optJSONArray("selfReviewBlockers")
+        }
+        buildList {
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val item = arr.optString(i).trim()
+                    if (item.isNotBlank()) add(item)
+                    if (size >= 2) break
+                }
+            }
+        }
+    } else {
+        emptyList()
+    }
+    if ((execOutput.ok || isStaticOnly) && verifyBlockers.isNotEmpty()) {
+        state.lastVerifyFailureHint = "Self-review blocker: ${verifyBlockers.joinToString("; ")}".take(200)
+    } else if (!isStaticOnly) {
+        state.lastVerifyFailureHint = if (execOutput.ok) {
+            null
+        } else {
+            execOutput.json.optString("summary")
+                .ifBlank { execOutput.json.optString("error") }
+                .take(200)
+                .takeIf { it.isNotBlank() }
+        }
+    }
+}
+

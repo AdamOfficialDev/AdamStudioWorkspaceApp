@@ -178,6 +178,8 @@ data class PersistedVisualBaseline(
     val garishGradientCount: Int = 0,
     val stuckHiddenCount: Int = 0,
     val captureCount: Int = 1,
+    val primaryCaptureCount: Int = 0,
+    val maxMetricCounts: Map<String, Int> = emptyMap(),
 )
 
 @Serializable
@@ -203,6 +205,7 @@ data class PersistedAgentRunJournal(
     val vmBuildPassedInRun: Boolean = false,
     val selfReviewRunInRun: Boolean = false,
     val hasSelfReviewBlockers: Boolean = false,
+    val selfReviewBlockersInRun: List<String> = emptyList(),
     val testPassedInRun: Boolean = false,
     val e2eFailedInRun: Boolean = false,
     val e2ePassedInRun: Boolean = false,

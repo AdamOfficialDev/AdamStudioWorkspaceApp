@@ -123,6 +123,8 @@ internal class StreamingRunSession(
     private var finishedWithError: String? = null
     @Volatile
     private var incompleteReason: String? = null
+    @Volatile
+    private var previousIncompleteReason: String? = continueFromMsg?.error?.takeIf { it.isNotBlank() }
     private var lastEmitAtMs = 0L
     private var pendingEmitJob: Job? = null
     private var lastCheckpointAtMs = System.currentTimeMillis()
@@ -293,6 +295,7 @@ internal class StreamingRunSession(
         apiHistory: List<ChatMessage>,
     ): Boolean {
         finishedWithError = null
+        incompleteReason?.takeIf { it.isNotBlank() }?.let { previousIncompleteReason = it }
         incompleteReason = null
         var retryRequested = false
         synchronized(streamLock) {
@@ -950,7 +953,10 @@ internal class StreamingRunSession(
                 appendLine("[RESUMED RUN JOURNAL — PUTARAN TERAKHIR ${journal.lastCompletedRound + 1}]")
                 appendLine(
                     "Status verifikasi sesi: wroteFiles=${journal.wroteFilesInRun}, buildOrStaticOk=${journal.staticOrBuildVerified}, " +
-                        "vmBuildOk=${journal.vmBuildPassedInRun}, e2eOk=${journal.e2ePassedInRun}, browserQaOk=${journal.browserQaPassedInRun}, screenshotOk=${journal.screenshotCapturedInRun}",
+                        "vmBuildOk=${journal.vmBuildPassedInRun}, e2eOk=${journal.e2ePassedInRun}, browserQaOk=${journal.browserQaPassedInRun}, " +
+                        "screenshotOk=${journal.screenshotCapturedInRun}, selfReviewBlockers=${journal.hasSelfReviewBlockers}, " +
+                        "visualIssuesPending=${journal.visualIssuesPendingInRun}, criticalVisualBlocker=${journal.hasCriticalVisualBlockerInRun}, " +
+                        "verifyGateRetries=${journal.verifyGateRetries}",
                 )
                 if (journal.inspectedFiles.isNotEmpty()) {
                     appendLine("File sudah diinspeksi (${journal.inspectedFiles.size}): ${journal.inspectedFiles.keys.take(15).joinToString(", ")}")
@@ -958,9 +964,18 @@ internal class StreamingRunSession(
                 if (journal.touchedFiles.isNotEmpty()) {
                     appendLine("File sudah dimodifikasi (${journal.touchedFiles.size}): ${journal.touchedFiles.keys.take(15).joinToString(", ")}")
                 }
+                if (journal.selfReviewBlockersInRun.isNotEmpty()) {
+                    appendLine("Blocker self-review aktif: ${journal.selfReviewBlockersInRun.joinToString("; ")}")
+                }
                 journal.lastVerifyFailureHint?.takeIf { it.isNotBlank() }?.let { err ->
                     appendLine("Catatan kegagalan verifikasi terakhir: $err")
                 }
+                previousIncompleteReason?.takeIf { it.isNotBlank() }?.let { prevReason ->
+                    appendLine("Alasan berhenti sebelumnya: $prevReason")
+                }
+                appendLine()
+            } else if (!previousIncompleteReason.isNullOrBlank()) {
+                appendLine("Alasan berhenti sebelumnya: $previousIncompleteReason")
                 appendLine()
             }
             if (activePlan != null) {

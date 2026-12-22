@@ -92,6 +92,8 @@ internal data class VisualCaptureIssueSnapshot(
     val garishGradientCount: Int = 0,
     val stuckHiddenCount: Int = 0,
     val captureCount: Int = 1,
+    val primaryCaptureCount: Int = captureCount,
+    val maxMetricCounts: Map<String, Int> = emptyMap(),
 )
 
 internal class BehavioralVerificationTracker(
@@ -143,6 +145,10 @@ internal class BehavioralVerificationTracker(
     private var beforeVisualBaseline: VisualCaptureIssueSnapshot? = null
     private var requiresMandatoryVisualScreenshot: Boolean = false
     private val touchedUiPathsInRun = LinkedHashSet<String>()
+    private val _selfReviewBlockersInRun = mutableListOf<String>()
+    val selfReviewBlockersInRun: List<String> get() = _selfReviewBlockersInRun.toList()
+    private val _lastE2eDomIssuesInRun = mutableListOf<String>()
+    val lastE2eDomIssuesInRun: List<String> get() = _lastE2eDomIssuesInRun.toList()
     private val _softVisualPolishNotesInRun = mutableListOf<String>()
     val softVisualPolishNotesInRun: List<String> get() = _softVisualPolishNotesInRun.toList()
     private val _advisoryVisualNotesInRun = mutableListOf<String>()
@@ -173,6 +179,8 @@ internal class BehavioralVerificationTracker(
         remotionRenderedVideoInRun = journal.remotionRenderedVideoInRun
         touchedUiPathsInRun.clear()
         touchedUiPathsInRun.addAll(journal.touchedUiPathsInRun.take(64))
+        _selfReviewBlockersInRun.clear()
+        _selfReviewBlockersInRun.addAll(journal.selfReviewBlockersInRun.take(8))
         _softVisualPolishNotesInRun.clear()
         _softVisualPolishNotesInRun.addAll(journal.softVisualPolishNotesInRun.take(24))
         beforeVisualBaseline = journal.beforeVisualBaseline?.let { b ->
@@ -192,6 +200,8 @@ internal class BehavioralVerificationTracker(
                 garishGradientCount = b.garishGradientCount,
                 stuckHiddenCount = b.stuckHiddenCount,
                 captureCount = b.captureCount,
+                primaryCaptureCount = if (b.primaryCaptureCount > 0) b.primaryCaptureCount else b.captureCount,
+                maxMetricCounts = b.maxMetricCounts,
             )
         }
     }
@@ -225,6 +235,7 @@ internal class BehavioralVerificationTracker(
             vmBuildPassedInRun = vmBuildPassedInRun,
             selfReviewRunInRun = selfReviewRunInRun,
             hasSelfReviewBlockers = hasSelfReviewBlockers,
+            selfReviewBlockersInRun = _selfReviewBlockersInRun.toList().take(8),
             testPassedInRun = testPassedInRun,
             e2eFailedInRun = e2eFailedInRun,
             e2ePassedInRun = e2ePassedInRun,
@@ -257,6 +268,8 @@ internal class BehavioralVerificationTracker(
                     garishGradientCount = b.garishGradientCount,
                     stuckHiddenCount = b.stuckHiddenCount,
                     captureCount = b.captureCount,
+                    primaryCaptureCount = b.primaryCaptureCount,
+                    maxMetricCounts = b.maxMetricCounts,
                 )
             },
             updatedAt = System.currentTimeMillis(),
@@ -345,6 +358,26 @@ internal class BehavioralVerificationTracker(
         }
     }
 
+    private fun isVariantCapture(c: JSONObject): Boolean {
+        val vp = c.optString("viewport", "").trim().lowercase()
+        val mode = c.optString("captureMode", "").trim().lowercase()
+        return mode == "theme_variant" ||
+            vp == "desktop_alt_theme" ||
+            vp == "desktop_lower" ||
+            vp == "desktop_footer"
+    }
+
+    private fun extractBlockers(arr: JSONArray?): List<String> {
+        if (arr == null || arr.length() == 0) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val msg = arr.optString(i).trim()
+                if (msg.isNotBlank()) add(msg.take(180))
+                if (size >= 8) break
+            }
+        }
+    }
+
     private fun extractSoftIssueSnapshot(captures: JSONArray): VisualCaptureIssueSnapshot {
         var wcag = 0
         var clipped = 0
@@ -360,25 +393,51 @@ internal class BehavioralVerificationTracker(
         var gradients = 0
         var garishGradients = 0
         var stuckHidden = 0
+        var primaryCount = 0
+        val maxCounts = mutableMapOf<String, Int>()
+        fun recordMax(key: String, value: Int) {
+            val prev = maxCounts[key] ?: 0
+            if (value > prev) maxCounts[key] = value
+        }
         for (i in 0 until captures.length()) {
             val c = captures.optJSONObject(i) ?: continue
-            wcag += c.optInt("wcagContrastIssueCount", 0)
-            clipped += c.optInt("clippedElementCount", 0)
-            placeholder += c.optInt("placeholderTextCount", 0)
-            unloadedFonts += c.optInt("unloadedFontCount", 0)
-            deadControls += c.optInt("deadControlCount", 0)
-            emptySvgs += c.optInt("emptySvgCount", 0)
-            rawHtmlControls += c.optInt("rawHtmlControlCount", 0)
-            distortedImages += c.optInt("distortedImageCount", 0)
-            smallTaps += c.optInt("smallTapTargetCount", 0)
-            overlaps += c.optInt("overlapIssueCount", 0)
-            gradients += c.optInt("gradientCount", 0)
-            garishGradients += c.optInt("garishGradientCount", 0)
-            stuckHidden += c.optInt("stuckHiddenCount", 0)
-            if (c.has("hasCustomScrollbar") && !c.optBoolean("hasCustomScrollbar", true)) {
+            if (!isVariantCapture(c)) {
+                primaryCount += 1
+            }
+            val cWcag = c.optInt("wcagContrastIssueCount", 0)
+            val cClipped = c.optInt("clippedElementCount", 0)
+            val cPlaceholder = c.optInt("placeholderTextCount", 0)
+            val cUnloadedFonts = c.optInt("unloadedFontCount", 0)
+            val cDeadControls = c.optInt("deadControlCount", 0)
+            val cEmptySvgs = c.optInt("emptySvgCount", 0)
+            val cRawHtml = c.optInt("rawHtmlControlCount", 0)
+            val cDistorted = c.optInt("distortedImageCount", 0)
+            val cSmallTaps = c.optInt("smallTapTargetCount", 0)
+            val cOverlaps = c.optInt("overlapIssueCount", 0)
+            val cGradients = c.optInt("gradientCount", 0)
+            val cGarish = c.optInt("garishGradientCount", 0)
+            val cStuckHidden = c.optInt("stuckHiddenCount", 0)
+            val cMissingScroll = if (c.has("hasCustomScrollbar") && !c.optBoolean("hasCustomScrollbar", true)) 1 else 0
+
+            wcag += cWcag; recordMax("wcag", cWcag)
+            clipped += cClipped; recordMax("clipped", cClipped)
+            placeholder += cPlaceholder; recordMax("placeholder", cPlaceholder)
+            unloadedFonts += cUnloadedFonts; recordMax("unloadedFonts", cUnloadedFonts)
+            deadControls += cDeadControls; recordMax("deadControls", cDeadControls)
+            emptySvgs += cEmptySvgs; recordMax("emptySvgs", cEmptySvgs)
+            rawHtmlControls += cRawHtml; recordMax("rawHtml", cRawHtml)
+            distortedImages += cDistorted; recordMax("distorted", cDistorted)
+            smallTaps += cSmallTaps; recordMax("smallTaps", cSmallTaps)
+            overlaps += cOverlaps; recordMax("overlaps", cOverlaps)
+            gradients += cGradients; recordMax("gradients", cGradients)
+            garishGradients += cGarish; recordMax("garish", cGarish)
+            stuckHidden += cStuckHidden; recordMax("stuckHidden", cStuckHidden)
+            if (cMissingScroll > 0) {
                 missingScrollbars += 1
+                recordMax("missingScroll", cMissingScroll)
             }
         }
+        val totalCount = captures.length().coerceAtLeast(1)
         return VisualCaptureIssueSnapshot(
             wcagContrastIssueCount = wcag,
             clippedElementCount = clipped,
@@ -394,7 +453,9 @@ internal class BehavioralVerificationTracker(
             gradientCount = gradients,
             garishGradientCount = garishGradients,
             stuckHiddenCount = stuckHidden,
-            captureCount = captures.length().coerceAtLeast(1),
+            captureCount = totalCount,
+            primaryCaptureCount = if (primaryCount > 0) primaryCount else totalCount,
+            maxMetricCounts = maxCounts.toMap(),
         )
     }
 
@@ -685,18 +746,26 @@ internal class BehavioralVerificationTracker(
             remotionRenderedInRun = false
             remotionRenderedVideoInRun = false
             hasSelfReviewBlockers = false
+            _selfReviewBlockersInRun.clear()
+            _lastE2eDomIssuesInRun.clear()
         }
         when (toolName) {
             "workspace_self_review" -> {
                 selfReviewRunInRun = true
-                hasSelfReviewBlockers = (result.json.optJSONArray("blockers")?.length() ?: 0) > 0
+                val blockers = extractBlockers(result.json.optJSONArray("blockers"))
+                _selfReviewBlockersInRun.clear()
+                _selfReviewBlockersInRun.addAll(blockers)
+                hasSelfReviewBlockers = blockers.isNotEmpty()
             }
             "workspace_verify_project" -> {
                 val ct = args.optString("checkType", "all").trim().lowercase()
                 when (ct) {
                     "static" -> {
                         selfReviewRunInRun = true
-                        hasSelfReviewBlockers = (result.json.optJSONArray("blockers")?.length() ?: 0) > 0
+                        val blockers = extractBlockers(result.json.optJSONArray("blockers"))
+                        _selfReviewBlockersInRun.clear()
+                        _selfReviewBlockersInRun.addAll(blockers)
+                        hasSelfReviewBlockers = blockers.isNotEmpty()
                     }
                     "test" -> {
                         testPassedInRun = ok
@@ -706,7 +775,10 @@ internal class BehavioralVerificationTracker(
                         val srObj = result.json.optJSONObject("selfReview")
                         if (srObj != null) {
                             selfReviewRunInRun = true
-                            hasSelfReviewBlockers = (srObj.optJSONArray("blockers")?.length() ?: 0) > 0
+                            val blockers = extractBlockers(srObj.optJSONArray("blockers"))
+                            _selfReviewBlockersInRun.clear()
+                            _selfReviewBlockersInRun.addAll(blockers)
+                            hasSelfReviewBlockers = blockers.isNotEmpty()
                         }
                     }
                 }
@@ -721,23 +793,43 @@ internal class BehavioralVerificationTracker(
             }
             "sandbox_e2e_verify" -> {
                 val browserRan = result.json.optBoolean("browserRan", true)
+                val domIssues = if (browserRan) {
+                    val brokenImg = result.json.optInt("brokenImageCount", 0)
+                    val overflowPx = result.json.optInt("horizontalOverflowPx", 0)
+                    val clipped = result.json.optInt("clippedElementCount", 0)
+                    val wcag = result.json.optInt("wcagContrastIssueCount", 0)
+                    val placeholder = result.json.optInt("placeholderTextCount", 0)
+                    buildList {
+                        if (brokenImg > 0) add("brokenImg=$brokenImg")
+                        if (overflowPx > 0) add("overflow=${overflowPx}px")
+                        if (clipped > 0) add("clipped=$clipped")
+                        if (wcag > 0) add("wcag=$wcag")
+                        if (placeholder > 0) add("placeholder=$placeholder")
+                    }
+                } else {
+                    emptyList()
+                }
                 if (ok) {
                     e2ePassedInRun = true
                     e2eFailedInRun = false
                     if (browserRan) {
-                        val domClean = result.json.optInt("brokenImageCount", 0) == 0 &&
-                            result.json.optInt("horizontalOverflowPx", 0) == 0 &&
-                            result.json.optInt("clippedElementCount", 0) == 0 &&
-                            result.json.optInt("wcagContrastIssueCount", 0) == 0 &&
-                            result.json.optInt("placeholderTextCount", 0) == 0
-                        if (domClean) {
+                        if (domIssues.isEmpty()) {
                             browserQaPassedInRun = true
+                            _lastE2eDomIssuesInRun.clear()
+                        } else {
+                            browserQaPassedInRun = false
+                            _lastE2eDomIssuesInRun.clear()
+                            _lastE2eDomIssuesInRun.addAll(domIssues)
                         }
                     }
                 } else {
                     e2eFailedInRun = true
                     e2ePassedInRun = false
-                    if (browserRan) browserQaPassedInRun = false
+                    if (browserRan) {
+                        browserQaPassedInRun = false
+                        _lastE2eDomIssuesInRun.clear()
+                        _lastE2eDomIssuesInRun.addAll(domIssues)
+                    }
                 }
             }
             "sandbox_capture_screenshot" -> {
@@ -762,41 +854,66 @@ internal class BehavioralVerificationTracker(
                             val severe = hasSevereCaptureIssue(capturesArr)
                             val snap = extractSoftIssueSnapshot(capturesArr)
                             val base = beforeVisualBaseline
-                            val baseN = (base?.captureCount ?: 1).coerceAtLeast(1)
-                            val snapN = snap.captureCount.coerceAtLeast(1)
-                            fun exceededOrRegressed(cur: Int, prev: Int?, minAbsolute: Int = 1): Boolean =
-                                if (prev == null) {
-                                    cur >= minAbsolute
+                            val baseAllN = (base?.captureCount ?: 1).coerceAtLeast(1)
+                            val snapAllN = snap.captureCount.coerceAtLeast(1)
+                            val basePrimaryN = (base?.primaryCaptureCount ?: 1).coerceAtLeast(1)
+                            val snapPrimaryN = snap.primaryCaptureCount.coerceAtLeast(1)
+                            fun exceededOrRegressed(
+                                metricKey: String,
+                                cur: Int,
+                                prev: Int?,
+                                minAbsolute: Int = 1,
+                                baseN: Int = basePrimaryN,
+                                snapN: Int = snapPrimaryN,
+                            ): Boolean {
+                                if (prev == null) return cur >= minAbsolute
+                                return if (snapN < baseN) {
+                                    val curMax = snap.maxMetricCounts[metricKey] ?: cur
+                                    val prevMax = base?.maxMetricCounts?.get(metricKey)
+                                    cur > prev || (prevMax != null && curMax > prevMax)
                                 } else {
                                     cur.toLong() * baseN > prev.toLong() * snapN
                                 }
+                            }
 
                             val criticalRegressionOrNew =
-                                exceededOrRegressed(snap.wcagContrastIssueCount, base?.wcagContrastIssueCount) ||
-                                    exceededOrRegressed(snap.clippedElementCount, base?.clippedElementCount) ||
-                                    exceededOrRegressed(snap.placeholderTextCount, base?.placeholderTextCount) ||
-                                    exceededOrRegressed(snap.distortedImageCount, base?.distortedImageCount) ||
-                                    exceededOrRegressed(snap.overlapIssueCount, base?.overlapIssueCount) ||
-                                    exceededOrRegressed(snap.stuckHiddenCount, base?.stuckHiddenCount) ||
-                                    (!allowGradients && exceededOrRegressed(snap.gradientCount, base?.gradientCount)) ||
-                                    (!allowMultiStopGradients && exceededOrRegressed(snap.garishGradientCount, base?.garishGradientCount))
+                                exceededOrRegressed(
+                                    "wcag",
+                                    snap.wcagContrastIssueCount,
+                                    base?.wcagContrastIssueCount,
+                                    baseN = baseAllN,
+                                    snapN = snapAllN,
+                                ) ||
+                                    exceededOrRegressed("clipped", snap.clippedElementCount, base?.clippedElementCount) ||
+                                    exceededOrRegressed("placeholder", snap.placeholderTextCount, base?.placeholderTextCount) ||
+                                    exceededOrRegressed("distorted", snap.distortedImageCount, base?.distortedImageCount) ||
+                                    exceededOrRegressed("overlaps", snap.overlapIssueCount, base?.overlapIssueCount) ||
+                                    exceededOrRegressed(
+                                        "stuckHidden",
+                                        snap.stuckHiddenCount,
+                                        base?.stuckHiddenCount,
+                                        baseN = baseAllN,
+                                        snapN = snapAllN,
+                                    ) ||
+                                    (!allowGradients && exceededOrRegressed("gradients", snap.gradientCount, base?.gradientCount)) ||
+                                    (!allowMultiStopGradients && exceededOrRegressed("garish", snap.garishGradientCount, base?.garishGradientCount))
 
-                            if (exceededOrRegressed(snap.rawHtmlControlCount, base?.rawHtmlControlCount)) {
+                            if (exceededOrRegressed("rawHtml", snap.rawHtmlControlCount, base?.rawHtmlControlCount)) {
                                 _softVisualPolishNotesInRun.add("${snap.rawHtmlControlCount} kontrol HTML bawaan browser")
                             }
-                            if (exceededOrRegressed(snap.missingCustomScrollbarCount, base?.missingCustomScrollbarCount)) {
+                            if (exceededOrRegressed("missingScroll", snap.missingCustomScrollbarCount, base?.missingCustomScrollbarCount)) {
                                 _softVisualPolishNotesInRun.add("scrollbar default OS belum custom thin scrollbar")
                             }
-                            if (exceededOrRegressed(snap.unloadedFontCount, base?.unloadedFontCount)) {
+                            if (exceededOrRegressed("unloadedFonts", snap.unloadedFontCount, base?.unloadedFontCount)) {
                                 _advisoryVisualNotesInRun.add("${snap.unloadedFontCount} custom font belum termuat")
                             }
-                            if (exceededOrRegressed(snap.deadControlCount, base?.deadControlCount, minAbsolute = 2)) {
+                            if (exceededOrRegressed("deadControls", snap.deadControlCount, base?.deadControlCount, minAbsolute = 2)) {
                                 _advisoryVisualNotesInRun.add("${snap.deadControlCount} kontrol/tautan placeholder (#)")
                             }
-                            if (exceededOrRegressed(snap.emptySvgCount, base?.emptySvgCount, minAbsolute = 2)) {
+                            if (exceededOrRegressed("emptySvgs", snap.emptySvgCount, base?.emptySvgCount, minAbsolute = 2)) {
                                 _advisoryVisualNotesInRun.add("${snap.emptySvgCount} SVG kosong")
                             }
-                            if (exceededOrRegressed(snap.smallTapTargetCount, base?.smallTapTargetCount, minAbsolute = 3)) {
+                            if (exceededOrRegressed("smallTaps", snap.smallTapTargetCount, base?.smallTapTargetCount, minAbsolute = 3)) {
                                 _advisoryVisualNotesInRun.add("${snap.smallTapTargetCount} target sentuh mobile < 44px")
                             }
                             (severe || criticalRegressionOrNew) to _softVisualPolishNotesInRun.isNotEmpty()
@@ -809,6 +926,9 @@ internal class BehavioralVerificationTracker(
                         visualIssuesPendingInRun = hasBlockingIssues
                         browserQaPassedInRun = !hasBlockingIssues
                         screenshotCapturedInRun = !hasCritical
+                        if (!hasBlockingIssues) {
+                            _lastE2eDomIssuesInRun.clear()
+                        }
                     }
                 }
             }
@@ -850,7 +970,12 @@ internal class BehavioralVerificationTracker(
             missing.add("Jalankan `workspace_verify_project` hingga `ok=true` setelah perubahan kode terakhir")
         }
         if (selfReviewRunInRun && hasSelfReviewBlockers) {
-            missing.add("Perbaiki temuan blocker dari `workspace_verify_project` (kontrak file/API/dependensi) lalu verifikasi ulang")
+            val blockerDetail = if (_selfReviewBlockersInRun.isNotEmpty()) {
+                " (${_selfReviewBlockersInRun.take(3).joinToString("; ")})"
+            } else {
+                " (kontrak file/API/dependensi)"
+            }
+            missing.add("Perbaiki temuan blocker dari `workspace_verify_project`$blockerDetail lalu verifikasi ulang")
         }
         if (daytonaActive && hasRealTestScript(workspace) && !testPassedInRun) {
             missing.add("Jalankan `workspace_verify_project(checkType=\"test\")` karena proyek memiliki script `test` di `package.json`")
@@ -897,7 +1022,11 @@ internal class BehavioralVerificationTracker(
                 touchedUiPathsInRun.size >= 2
             )
         if (daytonaActive && requiresBrowserQa && !effectiveBrowserQaPassed && !effectiveVisualPending) {
-            missing.add("Jalankan audit real-browser (`sandbox_capture_screenshot` atau `sandbox_e2e_verify`) untuk memverifikasi layout Desktop/Mobile, gambar, dan bebas error runtime")
+            if (_lastE2eDomIssuesInRun.isNotEmpty()) {
+                missing.add("Perbaiki temuan DOM dari `sandbox_e2e_verify` (${_lastE2eDomIssuesInRun.joinToString(", ")}) lalu jalankan ulang `sandbox_e2e_verify` atau `sandbox_capture_screenshot`")
+            } else {
+                missing.add("Jalankan audit real-browser (`sandbox_capture_screenshot` atau `sandbox_e2e_verify`) untuk memverifikasi layout Desktop/Mobile, gambar, dan bebas error runtime")
+            }
         } else if (daytonaActive && requiresBrowserQa && requiresMandatoryVisualScreenshot && !screenshotCapturedInRun && !effectiveVisualPending) {
             missing.add("Ambil inspeksi visual multimodal wajib menggunakan `sandbox_capture_screenshot` (Desktop & Mobile) sebelum finalisasi UI")
         }

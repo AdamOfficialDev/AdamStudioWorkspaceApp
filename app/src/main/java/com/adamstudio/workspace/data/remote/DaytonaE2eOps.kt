@@ -1046,7 +1046,7 @@ node /tmp/adam-e2e-runner.cjs
         val failedApi = checkResults.count { it.kind == "api" && !it.passed }
         val hasBrowserErrors = consoleErrors.isNotEmpty() || pageErrors.isNotEmpty() || httpErrors.isNotEmpty()
         val hasDomFailures = browserActuallyRan && failOnDomIssues &&
-            (brokenImageCount > 0 || horizontalOverflowPx > 0 || clsScore > 0.25 || wcagContrastIssueCount > 0 || placeholderTextCount > 0)
+            (brokenImageCount > 0 || horizontalOverflowPx > 0 || clippedElementCount > 0 || clsScore > 0.25 || wcagContrastIssueCount > 0 || placeholderTextCount > 0)
         val overallOk = failedAssertions == 0 &&
             failedApi == 0 &&
             actionErrors.isEmpty() &&
@@ -1067,8 +1067,10 @@ node /tmp/adam-e2e-runner.cjs
             if (browserActuallyRan && hasBrowserErrors) {
                 append(", browserErr=${consoleErrors.size + pageErrors.size + httpErrors.size}")
             }
-            if (browserActuallyRan && (brokenImageCount > 0 || horizontalOverflowPx > 0 || clsScore > 0.25 || wcagContrastIssueCount > 0 || placeholderTextCount > 0)) {
-                append(" | overflow=${horizontalOverflowPx}px brokenImg=$brokenImageCount CLS=$clsScore")
+            if (browserActuallyRan && (brokenImageCount > 0 || horizontalOverflowPx > 0 || clippedElementCount > 0 || clsScore > 0.25 || wcagContrastIssueCount > 0 || placeholderTextCount > 0)) {
+                append(" | overflow=${horizontalOverflowPx}px brokenImg=$brokenImageCount clipped=$clippedElementCount CLS=$clsScore")
+                if (wcagContrastIssueCount > 0) append(" wcag=$wcagContrastIssueCount")
+                if (placeholderTextCount > 0) append(" placeholder=$placeholderTextCount")
             }
         }
 

@@ -270,14 +270,21 @@ internal object WorkspaceVerifyProjectTool : HarnessTool {
         if (workingWs != ws) {
             ctx.onWorkspaceUpdate(workingWs)
         }
+        val selfReviewBlockers = selfReview.blockers.take(8)
         reportJson.put("selfReview", selfReview.toJson())
+        reportJson.put("hasSelfReviewBlockers", !selfReview.ok)
+        reportJson.put("selfReviewBlockers", JSONArray(selfReviewBlockers))
         if (fullyVerified) {
             ctx.checkpointStore?.saveCheckpoint("verified-green", workingWs, autoCreated = true)
         }
         val warnSuffix = if (warningCount > 0) " ($warningCount catatan kualitas)" else ""
         val bundleSuffix = bundleReport.toCompactSummary().takeIf { it.isNotBlank() }?.let { " | $it" }.orEmpty()
         val summary = if (finalOk) {
-            if (vmBuildRan) {
+            if (!selfReview.ok) {
+                val baseLabel = if (vmBuildRan) "Build VM lolos" else "Verifikasi statis lolos"
+                val blockerPreview = selfReviewBlockers.take(2).joinToString("; ")
+                "$baseLabel, namun self-review menemukan ${selfReview.blockers.size} blocker: $blockerPreview$warnSuffix$bundleSuffix"
+            } else if (vmBuildRan) {
                 "Verifikasi statis & build VM lolos$warnSuffix$bundleSuffix"
             } else {
                 "Verifikasi statis lolos$warnSuffix"

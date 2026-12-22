@@ -339,6 +339,7 @@ internal object HarnessOrchestrator {
                 uploadTracker.stagedRemotePathsByLocalPath,
             )
         }
+        val maxVerifyGateRetries = if (daytonaActive) 3 else 2
         var verifyGateRetries = 0
         val activeModel = ModelCatalog.normalizeModelIdInput(model).ifBlank { ModelCatalog.DEFAULT_MODEL_ID }
         val maxRounds = if (isReanimate) 36 else if (isEmergent) 28 else if (declarationsEnabled) 14 else 8
@@ -351,6 +352,7 @@ internal object HarnessOrchestrator {
         if (initialRunJournal != null) {
             scratchpad.hydrateFromJournal(initialRunJournal)
             verificationTracker.hydrateFromJournal(initialRunJournal)
+            verifyGateRetries = initialRunJournal.verifyGateRetries.coerceIn(0, maxVerifyGateRetries)
             execState.lastVerifyFailureHint = initialRunJournal.lastVerifyFailureHint
             initialRunJournal.steeringDirectives.forEach { dir ->
                 if (seenSteeringHints.isNotEmpty()) seenSteeringHints.append('\n')
@@ -538,7 +540,6 @@ internal object HarnessOrchestrator {
             finalFinishReason = result.finishReason
 
             if (result.functionCalls.isEmpty()) {
-                val maxVerifyGateRetries = if (daytonaActive) 3 else 2
                 val missingReqs = verificationTracker.missingGateRequirements(daytonaActive, execState.currentWorkspace)
                 val shouldEnforceVerifyGate = isEmergent &&
                     !execState.clarificationEmitted &&
@@ -705,8 +706,7 @@ internal object HarnessOrchestrator {
         val currentWsSnapshot = execState.currentWorkspace
         val wroteFilesInRun = verificationTracker.wroteFilesInRun
         val verifiedSuccessfullyInRun = verificationTracker.staticOrBuildVerified
-        val maxVerifyGateRetriesForRun = if (daytonaActive) 3 else 2
-        val allowSoftVisualPolishSkip = verifyGateRetries >= maxVerifyGateRetriesForRun &&
+        val allowSoftVisualPolishSkip = verifyGateRetries >= maxVerifyGateRetries &&
             verificationTracker.staticOrBuildVerified &&
             !verificationTracker.hasCriticalVisualBlockerInRun
         val missingFinalReqs = verificationTracker.missingGateRequirements(
@@ -739,7 +739,7 @@ internal object HarnessOrchestrator {
         val totalTaskCount = finalPlan?.tasks?.size ?: 0
         val incompleteInfo: Pair<String, Boolean>? = when {
             execState.clarificationEmitted -> null
-            execState.hitDoomLoopAbort != null -> "${execState.hitDoomLoopAbort} — silakan koreksi instruksi atau lanjutkan$hasGreenHint." to true
+            execState.hitDoomLoopAbort != null -> "${execState.hitDoomLoopAbort} — silakan koreksi instruksi atau lanjutkan$hasGreenHint." to false
             hitMaxRounds -> {
                 val progressHint = if (totalTaskCount > 0) " (progres $doneTaskCount/$totalTaskCount tahap)" else ""
                 "Batas $maxRounds langkah agent tercapai$progressHint — siap dilanjutkan." to true
