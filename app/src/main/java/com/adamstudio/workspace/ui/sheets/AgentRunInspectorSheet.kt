@@ -188,14 +188,14 @@ fun AgentRunInspectorSheet(
     val accentColor = when {
         isStreaming -> colors.primary
         !errorMessage.isNullOrBlank() -> colors.destructive
-        isStopped && !hasFinalContent -> colors.amber
+        isStopped -> colors.amber
         else -> colors.emerald
     }
 
     val headerStatusLabel = when {
         isStreaming -> "Berjalan"
         !errorMessage.isNullOrBlank() -> "Gagal"
-        isStopped && !hasFinalContent -> "Terjeda"
+        isStopped -> "Terjeda"
         else -> "Selesai"
     }
 
@@ -418,7 +418,7 @@ fun AgentRunInspectorSheet(
                                         )
                                     }
                                 }
-                            } else if (!hasFinalContent && (isStopped || !errorMessage.isNullOrBlank())) {
+                            } else if (isStopped || !errorMessage.isNullOrBlank()) {
                                 StudioInteractiveSurface(
                                     onClick = onContinue,
                                     shape = RoundedCornerShape(12.dp),

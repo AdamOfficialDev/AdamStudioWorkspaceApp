@@ -209,7 +209,7 @@ fun BackgroundRunCard(
             isLiveWorking && activeStage == BackgroundRunStage.VERIFY -> colors.violet
             isLiveWorking -> colors.primary
             !errorMessage.isNullOrBlank() -> colors.destructive
-            isStopped && !hasFinalContent -> colors.amber
+            isStopped -> colors.amber
             isCompletedClean -> colors.emerald
             else -> colors.primary
         },
@@ -235,12 +235,13 @@ fun BackgroundRunCard(
     if (!isLiveWorking) {
         val summaryTitle = when {
             !errorMessage.isNullOrBlank() -> "Proses latar belakang gagal"
-            isStopped && !hasFinalContent -> "Proses latar belakang terjeda"
+            isStopped -> "Proses latar belakang terjeda"
             else -> "Proses latar belakang selesai"
         }
-        val latestNarrativeHint = remember(attemptLogs, errorMessage, toolEvents) {
+        val latestNarrativeHint = remember(attemptLogs, errorMessage, toolEvents, isStopped, statusText) {
             when {
                 !errorMessage.isNullOrBlank() -> errorMessage.lineSequence().firstOrNull()?.trim().orEmpty()
+                isStopped && statusText.isNotBlank() -> statusText.lineSequence().firstOrNull()?.trim().orEmpty()
                 else -> {
                     val lastLog = attemptLogs.lastOrNull { it.narrative.isNotBlank() || it.statusText.isNotBlank() }
                     val lastTool = toolEvents.lastOrNull()
@@ -288,7 +289,7 @@ fun BackgroundRunCard(
                             Icon(
                                 imageVector = when {
                                     !errorMessage.isNullOrBlank() -> Icons.Filled.Error
-                                    isStopped && !hasFinalContent -> Icons.Filled.Schedule
+                                    isStopped -> Icons.Filled.Schedule
                                     else -> Icons.Filled.CheckCircle
                                 },
                                 contentDescription = summaryTitle,

@@ -641,4 +641,156 @@ class BackgroundRunAndInspectorTest {
         composeTestRule.onNodeWithTag("workspace_tab_2").performClick()
         assertEquals(2, selectedIdx)
     }
+
+    @Test
+    fun backgroundRunCard_whenStoppedWithFinalContent_showsPausedAndReasonInsteadOfCompleted() {
+        composeTestRule.setContent {
+            AdamStudioTheme {
+                BackgroundRunCard(
+                    messageId = "msg-stopped-content",
+                    isStreaming = false,
+                    hasFinalContent = true,
+                    isStopped = true,
+                    errorMessage = null,
+                    statusText = "Perubahan kode belum lolos verifikasi akhir (`workspace_verify_project`).",
+                    currentAttempt = 1,
+                    currentRound = 4,
+                    liveRoundDraft = "",
+                    attemptLogs = listOf(
+                        AgentAttemptLog(id = "a1", attempt = 1, round = 1, phase = "building"),
+                        AgentAttemptLog(id = "a2", attempt = 1, round = 2, phase = "verifying"),
+                    ),
+                    toolEvents = listOf(
+                        ToolTraceItem(id = "t1", name = "workspace_verify_project", argsSummary = "all", status = "error"),
+                    ),
+                    thought = "",
+                    startedAtMs = 0L,
+                    durationMs = 8_000L,
+                    onOpenInspector = {},
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Proses latar belakang terjeda").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Perubahan kode belum lolos verifikasi akhir (`workspace_verify_project`).").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Proses latar belakang selesai").assertDoesNotExist()
+    }
+
+    @Test
+    fun backgroundRunCard_whenErroredWithFinalContent_showsFailedInsteadOfCompleted() {
+        composeTestRule.setContent {
+            AdamStudioTheme {
+                BackgroundRunCard(
+                    messageId = "msg-err-content",
+                    isStreaming = false,
+                    hasFinalContent = true,
+                    isStopped = true,
+                    errorMessage = "Koneksi Daytona VM terputus.",
+                    statusText = "",
+                    currentAttempt = 1,
+                    currentRound = 2,
+                    liveRoundDraft = "",
+                    attemptLogs = emptyList(),
+                    toolEvents = emptyList(),
+                    thought = "",
+                    startedAtMs = 0L,
+                    durationMs = 3_000L,
+                    onOpenInspector = {},
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Proses latar belakang gagal").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Koneksi Daytona VM terputus.").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Proses latar belakang selesai").assertDoesNotExist()
+    }
+
+    @Test
+    fun agentRunInspectorSheet_whenStoppedWithFinalContent_showsTerjedaAndContinueButton() {
+        var continued = false
+        composeTestRule.setContent {
+            AdamStudioTheme {
+                AgentRunInspectorSheet(
+                    messageId = "insp-stopped",
+                    modelLabel = "gemini-3.8-flash",
+                    isStreaming = false,
+                    isStopped = true,
+                    errorMessage = null,
+                    statusText = "Perubahan kode belum lolos verifikasi akhir.",
+                    currentAttempt = 1,
+                    currentRound = 3,
+                    liveRoundDraft = "",
+                    attemptLogs = listOf(
+                        AgentAttemptLog(id = "l1", attempt = 1, round = 1, phase = "building"),
+                    ),
+                    toolEvents = listOf(
+                        ToolTraceItem(id = "t1", name = "workspace_verify_project", argsSummary = "all", status = "error"),
+                    ),
+                    thought = "",
+                    hasFinalContent = true,
+                    hasWorkspaceFiles = true,
+                    startedAtMs = 0L,
+                    durationMs = 7_500L,
+                    onClose = {},
+                    onStop = {},
+                    onContinue = { continued = true },
+                    onOpenWorkspace = {},
+                    onOpenArtifact = {},
+                    onSendSteering = { false },
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Terjeda").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Selesai").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Terverifikasi").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("run_inspector_continue_button").assertIsDisplayed().performClick()
+        assertTrue(continued)
+    }
+
+    @Test
+    fun agentRunInspectorSheet_whenCompletedClean_showsSelesaiAndVerifiedWithoutContinueButton() {
+        composeTestRule.setContent {
+            AdamStudioTheme {
+                AgentRunInspectorSheet(
+                    messageId = "insp-clean",
+                    modelLabel = "gemini-3.8-flash",
+                    isStreaming = false,
+                    isStopped = false,
+                    errorMessage = null,
+                    statusText = "Selesai",
+                    currentAttempt = 1,
+                    currentRound = 2,
+                    liveRoundDraft = "",
+                    attemptLogs = listOf(
+                        AgentAttemptLog(id = "l1", attempt = 1, round = 1, phase = "completed"),
+                    ),
+                    toolEvents = listOf(
+                        ToolTraceItem(id = "t1", name = "workspace_verify_project", argsSummary = "all", status = "done"),
+                    ),
+                    thought = "",
+                    hasFinalContent = true,
+                    hasWorkspaceFiles = true,
+                    startedAtMs = 0L,
+                    durationMs = 5_000L,
+                    onClose = {},
+                    onStop = {},
+                    onContinue = {},
+                    onOpenWorkspace = {},
+                    onOpenArtifact = {},
+                    onSendSteering = { false },
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Selesai").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Terverifikasi").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Terjeda").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("run_inspector_continue_button").assertDoesNotExist()
+    }
 }
+
