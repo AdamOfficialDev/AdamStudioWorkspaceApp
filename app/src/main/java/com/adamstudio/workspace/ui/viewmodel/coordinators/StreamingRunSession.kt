@@ -124,7 +124,7 @@ internal class StreamingRunSession(
     @Volatile
     private var incompleteReason: String? = null
     @Volatile
-    private var previousIncompleteReason: String? = continueFromMsg?.error?.takeIf { it.isNotBlank() }
+    private var previousIncompleteReason: String? = resolveInitialPreviousIncompleteReason(continueFromMsg)
     private var lastEmitAtMs = 0L
     private var pendingEmitJob: Job? = null
     private var lastCheckpointAtMs = System.currentTimeMillis()
@@ -294,8 +294,8 @@ internal class StreamingRunSession(
         maxAttemptRetries: Int,
         apiHistory: List<ChatMessage>,
     ): Boolean {
+        resolveNextAttemptPreviousReason(incompleteReason, finishedWithError)?.let { previousIncompleteReason = it }
         finishedWithError = null
-        incompleteReason?.takeIf { it.isNotBlank() }?.let { previousIncompleteReason = it }
         incompleteReason = null
         var retryRequested = false
         synchronized(streamLock) {
@@ -1010,3 +1010,13 @@ internal class StreamingRunSession(
         refreshNotification(detail, forceNotif)
     }
 }
+
+internal fun resolveInitialPreviousIncompleteReason(continueFromMsg: ChatMessage?): String? =
+    continueFromMsg?.error?.takeIf { it.isNotBlank() }
+        ?: continueFromMsg?.statusText?.takeIf { continueFromMsg.stopped && it.isNotBlank() }
+
+internal fun resolveNextAttemptPreviousReason(
+    incompleteReason: String?,
+    finishedWithError: String?,
+): String? = incompleteReason?.takeIf { it.isNotBlank() }
+    ?: finishedWithError?.takeIf { it.isNotBlank() }

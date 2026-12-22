@@ -25,6 +25,8 @@ import com.adamstudio.workspace.harness.core.HarnessToolContext
 import com.adamstudio.workspace.harness.guards.AgentWorkingScratchpad
 import com.adamstudio.workspace.harness.guards.BehavioralVerificationTracker
 import com.adamstudio.workspace.harness.tools.WorkspaceVerifyProjectTool
+import com.adamstudio.workspace.ui.viewmodel.coordinators.resolveInitialPreviousIncompleteReason
+import com.adamstudio.workspace.ui.viewmodel.coordinators.resolveNextAttemptPreviousReason
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -833,6 +835,45 @@ class VerificationGateLoopFixesTest {
         val lastHint = emitted.lastOrNull()?.lastVerifyFailureHint
         assertNotNull("READ_PARALLEL static verify with blockers must set lastVerifyFailureHint", lastHint)
         assertTrue("Hint must mention missing contract file: $lastHint", lastHint!!.contains("src/api/checkout.ts"))
+    }
+
+    @Test
+    fun fix1_resumePreviousIncompleteReason_readsStatusTextOnStoppedManualContinueAndErrorOnRetry() {
+        assertNull(resolveInitialPreviousIncompleteReason(null))
+        assertEquals(
+            "HTTP 500 error",
+            resolveInitialPreviousIncompleteReason(
+                ChatMessage(id = "m1", role = "assistant", content = "", stopped = true, error = "HTTP 500 error", statusText = "Fallback status"),
+            ),
+        )
+        assertEquals(
+            "Doom-loop terdeteksi — silakan koreksi instruksi",
+            resolveInitialPreviousIncompleteReason(
+                ChatMessage(id = "m2", role = "assistant", content = "partial", stopped = true, error = null, statusText = "Doom-loop terdeteksi — silakan koreksi instruksi"),
+            ),
+        )
+        assertEquals(
+            "Batas 28 langkah tercapai",
+            resolveInitialPreviousIncompleteReason(
+                ChatMessage(id = "m3", role = "assistant", content = "partial", stopped = true, error = "   ", statusText = "Batas 28 langkah tercapai"),
+            ),
+        )
+        assertNull(
+            "Non-stopped statusText must NOT be treated as an incomplete reason",
+            resolveInitialPreviousIncompleteReason(
+                ChatMessage(id = "m4", role = "assistant", content = "ok", stopped = false, error = null, statusText = "Menghubungkan..."),
+            ),
+        )
+        assertNull(
+            resolveInitialPreviousIncompleteReason(
+                ChatMessage(id = "m5", role = "assistant", content = "", stopped = true, error = " ", statusText = "   "),
+            ),
+        )
+
+        assertEquals("Doom-loop", resolveNextAttemptPreviousReason("Doom-loop", "HTTP 500"))
+        assertEquals("HTTP 500", resolveNextAttemptPreviousReason(null, "HTTP 500"))
+        assertEquals("HTTP 500", resolveNextAttemptPreviousReason("  ", "HTTP 500"))
+        assertNull(resolveNextAttemptPreviousReason(null, "  "))
     }
 }
 
