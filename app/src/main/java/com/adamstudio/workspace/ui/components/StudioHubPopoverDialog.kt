@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.KeyboardCommandKey
 import androidx.compose.material.icons.filled.Palette
@@ -92,10 +93,12 @@ internal fun StudioHubPopoverDialog(
     zenMode: Boolean,
     hasActiveConversation: Boolean,
     githubRepoLabel: String?,
+    activeConnectorsCount: Int = 0,
     onDismiss: () -> Unit,
     onSelectModel: () -> Unit,
     onOpenWorkspace: () -> Unit,
     onOpenGitHub: () -> Unit,
+    onOpenConnectors: () -> Unit = {},
     onOpenImport: () -> Unit,
     onOpenBookmarks: () -> Unit,
     onOpenCommandPalette: () -> Unit,
@@ -337,6 +340,20 @@ internal fun StudioHubPopoverDialog(
                                     modifier = Modifier.weight(1f),
                                 )
                             }
+                            HubToolTile(
+                                icon = Icons.Filled.Hub,
+                                title = "Connectors (MCP)",
+                                subtitle = if (activeConnectorsCount > 0) {
+                                    "$activeConnectorsCount konektor aktif"
+                                } else {
+                                    "Composio · Gmail, Sheets & lainnya"
+                                },
+                                accent = colors.emerald,
+                                onClick = onOpenConnectors,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("hub_connectors_tile"),
+                            )
                         }
 
                         // 3. Section: TAMPILAN & KONTROL (mobile-first, ZERO desktop Ctrl+K / Ctrl+\ shortcuts)

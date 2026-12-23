@@ -147,6 +147,7 @@ fun StudioHeader(
     activeKeyCount: Int,
     skin: ThemeSkin,
     demoMode: Boolean = false,
+    activeConnectorsCount: Int = 0,
     onOpenDrawer: () -> Unit,
     onToggleZenMode: () -> Unit,
     onRenameConversation: (String, String) -> Unit,
@@ -620,6 +621,7 @@ fun StudioHeader(
             zenMode = zenMode,
             hasActiveConversation = activeConversation != null,
             githubRepoLabel = githubProject?.repo,
+            activeConnectorsCount = activeConnectorsCount,
             onDismiss = { showHubMenu = false },
             onSelectModel = {
                 showHubMenu = false
@@ -632,6 +634,10 @@ fun StudioHeader(
             onOpenGitHub = {
                 showHubMenu = false
                 onOpenDialog(StudioDialog.GitHubConnector)
+            },
+            onOpenConnectors = {
+                showHubMenu = false
+                onOpenDialog(StudioDialog.Connectors)
             },
             onOpenImport = {
                 showHubMenu = false

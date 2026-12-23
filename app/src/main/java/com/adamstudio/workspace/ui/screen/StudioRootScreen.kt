@@ -52,6 +52,7 @@ import com.adamstudio.workspace.ui.components.SidebarContent
 import com.adamstudio.workspace.ui.components.StudioHeader
 import com.adamstudio.workspace.ui.components.StudioPremiumLaunchSplash
 import com.adamstudio.workspace.ui.components.WelcomeScreen
+import com.adamstudio.workspace.ui.dialogs.McpApprovalDialog
 import com.adamstudio.workspace.ui.dialogs.StudioDialogHost
 import com.adamstudio.workspace.ui.sheets.AgentRunInspectorSheet
 import com.adamstudio.workspace.ui.sheets.ArtifactPanelSheet
@@ -130,6 +131,10 @@ internal fun AdamStudioRootScreen(
     val daytonaCommandLabel by viewModel.daytonaCommandLabel.collectAsStateWithLifecycle()
     val contextCompacting by viewModel.contextCompacting.collectAsStateWithLifecycle()
     val contextCompactProgress by viewModel.contextCompactProgress.collectAsStateWithLifecycle()
+    val mcpConnectors by viewModel.mcpConnectors.collectAsStateWithLifecycle()
+    val mcpTestingConnectorId by viewModel.mcpTestingConnectorId.collectAsStateWithLifecycle()
+    val mcpPendingApproval by viewModel.mcpPendingApproval.collectAsStateWithLifecycle()
+    val activeMcpCount = remember(mcpConnectors) { mcpConnectors.count { it.enabled } }
     val jumpToMessageId by viewModel.jumpToMessageId.collectAsStateWithLifecycle()
     val highlightedMessageId by viewModel.highlightedMessageId.collectAsStateWithLifecycle()
 
@@ -259,6 +264,7 @@ internal fun AdamStudioRootScreen(
                             activeKeyCount = activeKeyCount,
                             skin = settings.skin,
                             demoMode = settings.demoMode,
+                            activeConnectorsCount = activeMcpCount,
                             onOpenDrawer = { scope.launch { drawerState.open() } },
                             onToggleZenMode = viewModel::toggleZenMode,
                             onRenameConversation = viewModel::renameConversation,
@@ -620,10 +626,19 @@ internal fun AdamStudioRootScreen(
                 contextCompacting = contextCompacting,
                 contextCompactProgress = contextCompactProgress,
                 scope = scope,
+                mcpConnectors = mcpConnectors,
+                mcpTestingConnectorId = mcpTestingConnectorId,
                 onExportBytes = onExportBytes,
                 onPickTextFileForImport = onPickTextFileForImport,
                 onPickBackupJsonForRestore = onPickBackupJsonForRestore,
             )
+
+            mcpPendingApproval?.let { approval ->
+                McpApprovalDialog(
+                    approval = approval,
+                    onDecision = viewModel::resolveMcpApproval,
+                )
+            }
         }
 
         StudioPremiumLaunchSplash(

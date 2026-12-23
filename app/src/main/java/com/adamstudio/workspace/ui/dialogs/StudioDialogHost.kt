@@ -5,6 +5,7 @@ import com.adamstudio.workspace.data.model.AppSettings
 import com.adamstudio.workspace.data.model.BuilderMode
 import com.adamstudio.workspace.data.model.Conversation
 import com.adamstudio.workspace.data.model.KeyPoolStatusSummary
+import com.adamstudio.workspace.data.model.McpConnectorConfig
 import com.adamstudio.workspace.ui.viewmodel.ContextTelemetry
 import com.adamstudio.workspace.ui.viewmodel.StudioDialog
 import com.adamstudio.workspace.ui.viewmodel.StudioViewModel
@@ -31,6 +32,8 @@ internal fun StudioDialogHost(
     contextCompacting: Boolean,
     contextCompactProgress: String,
     scope: CoroutineScope,
+    mcpConnectors: List<McpConnectorConfig> = emptyList(),
+    mcpTestingConnectorId: String? = null,
     onExportBytes: (String, ByteArray) -> Unit,
     onPickTextFileForImport: ((String) -> Unit) -> Unit,
     onPickBackupJsonForRestore: () -> Unit,
@@ -94,6 +97,19 @@ internal fun StudioDialogHost(
             onCloneToIde = viewModel::cloneGitHubRepoIntoEmergentWorkspace,
             onDisconnect = viewModel::disconnectGitHubRepo,
             onOpenSettingsKeys = { viewModel.openDialog(StudioDialog.Settings(0)) },
+            onDismiss = { viewModel.openDialog(null) },
+        )
+
+        StudioDialog.Connectors -> ConnectorsDialog(
+            connectors = mcpConnectors,
+            testingConnectorId = mcpTestingConnectorId,
+            onSaveConnector = viewModel::saveMcpConnector,
+            onDeleteConnector = viewModel::deleteMcpConnector,
+            onToggleConnector = viewModel::setMcpConnectorEnabled,
+            onToggleTool = viewModel::setMcpToolEnabled,
+            onToggleToolAlwaysAllowed = viewModel::setMcpToolAlwaysAllowed,
+            onRefreshTools = viewModel::refreshMcpConnectorTools,
+            onTestAndDiscover = viewModel::testAndDiscoverMcpConnector,
             onDismiss = { viewModel.openDialog(null) },
         )
 

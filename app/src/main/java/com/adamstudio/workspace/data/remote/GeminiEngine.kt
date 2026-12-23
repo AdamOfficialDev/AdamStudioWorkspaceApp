@@ -7,6 +7,8 @@ import com.adamstudio.workspace.data.model.ChatMessage
 import com.adamstudio.workspace.data.model.EmergentClarification
 import com.adamstudio.workspace.data.model.EmergentPlan
 import com.adamstudio.workspace.data.model.GitHubProjectContext
+import com.adamstudio.workspace.data.model.McpConnectorConfig
+import com.adamstudio.workspace.data.model.McpPendingApproval
 import com.adamstudio.workspace.data.model.GroundingMetadataInfo
 import com.adamstudio.workspace.data.model.PersistedAgentRunJournal
 import com.adamstudio.workspace.data.model.TokenUsage
@@ -83,6 +85,7 @@ class GeminiEngine(
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
         .build(),
+    internal val mcpClient: McpStreamableHttpClient = McpStreamableHttpClient(),
 ) {
 
     internal val activeCalls: MutableSet<Call> = ConcurrentHashMap.newKeySet()
@@ -96,12 +99,14 @@ class GeminiEngine(
         quickClient = quickClient,
         activeCalls = activeCalls,
         mediaJson = mediaJson,
+        mcpClient = mcpClient,
     )
 
     fun cancelActiveRequests() {
         activeCalls.toList().forEach { call ->
             runCatching { call.cancel() }
         }
+        mcpClient.cancelActiveCalls()
     }
 
     suspend fun runChatStream(
@@ -118,6 +123,8 @@ class GeminiEngine(
         initialRunJournal: PersistedAgentRunJournal? = null,
         remotionRenderCacheDir: File? = null,
         offlineTtsFallback: (suspend (String) -> ByteArray?)? = null,
+        mcpConnectors: List<McpConnectorConfig> = emptyList(),
+        onRequestMcpApproval: (suspend (McpPendingApproval) -> Boolean)? = null,
     ) = runChatStreamInternal(
         model = model,
         messages = messages,
@@ -133,6 +140,8 @@ class GeminiEngine(
         remotionRenderCacheDir = remotionRenderCacheDir,
         offlineTtsFallback = offlineTtsFallback,
         filesUploadTracker = null,
+        mcpConnectors = mcpConnectors,
+        onRequestMcpApproval = onRequestMcpApproval,
     )
 
     internal suspend fun runChatStreamInternal(
@@ -150,6 +159,8 @@ class GeminiEngine(
         remotionRenderCacheDir: File? = null,
         offlineTtsFallback: (suspend (String) -> ByteArray?)? = null,
         filesUploadTracker: FilesUploadRunTracker? = null,
+        mcpConnectors: List<McpConnectorConfig> = emptyList(),
+        onRequestMcpApproval: (suspend (McpPendingApproval) -> Boolean)? = null,
     ) {
         HarnessOrchestrator.runChatStream(
             runtime = runtime,
@@ -167,6 +178,8 @@ class GeminiEngine(
             remotionRenderCacheDir = remotionRenderCacheDir,
             offlineTtsFallback = offlineTtsFallback,
             filesUploadTracker = filesUploadTracker,
+            mcpConnectors = mcpConnectors,
+            onRequestMcpApproval = onRequestMcpApproval,
         )
     }
 

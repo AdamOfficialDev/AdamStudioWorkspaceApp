@@ -301,6 +301,7 @@ fun CommandPaletteDialog(
         CmdAction("settings", "Pengaturan Studio & API Keys", Icons.Filled.Settings) { onOpenDialog(StudioDialog.Settings(0)) },
         CmdAction("memory", "Manajemen Memori Konteks", Icons.Filled.Memory) { onOpenDialog(StudioDialog.ContextManager) },
         CmdAction("github", "Hubungkan Repository GitHub", Icons.Filled.Source) { onOpenDialog(StudioDialog.GitHubConnector) },
+        CmdAction("connectors", "Konektor MCP (Composio / Remote)", Icons.Filled.Memory) { onOpenDialog(StudioDialog.Connectors) },
         CmdAction("import", "Impor Percakapan JSON/MD", Icons.Filled.FileUpload) { onOpenDialog(StudioDialog.ImportChat) },
         CmdAction("bookmarks", "Lihat Bookmark", Icons.Filled.Bookmark) { onOpenDialog(StudioDialog.Bookmarks) },
         CmdAction("skin", "Ganti Tema Warna", Icons.Filled.Palette) { onCycleSkin(); onDismiss() },

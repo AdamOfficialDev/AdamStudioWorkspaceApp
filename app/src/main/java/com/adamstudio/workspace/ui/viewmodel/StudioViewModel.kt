@@ -17,6 +17,10 @@ import com.adamstudio.workspace.data.model.Conversation
 import com.adamstudio.workspace.data.model.ConversationContextConfig
 import com.adamstudio.workspace.data.model.GitHubProjectContext
 import com.adamstudio.workspace.data.model.KeyPoolStatusSummary
+import com.adamstudio.workspace.data.model.McpApprovalDecision
+import com.adamstudio.workspace.data.model.McpConnectorConfig
+import com.adamstudio.workspace.data.model.McpConnectorTestResult
+import com.adamstudio.workspace.data.model.McpPendingApproval
 import com.adamstudio.workspace.data.model.ModelCatalog
 import com.adamstudio.workspace.data.model.PersonaCatalog
 import com.adamstudio.workspace.data.model.ThemeSkin
@@ -46,6 +50,7 @@ import com.adamstudio.workspace.ui.viewmodel.coordinators.DaytonaHostingCoordina
 import com.adamstudio.workspace.ui.viewmodel.coordinators.DaytonaSessionStateHolder
 import com.adamstudio.workspace.ui.viewmodel.coordinators.DaytonaWorkspaceCoordinator
 import com.adamstudio.workspace.ui.viewmodel.coordinators.GitAndContextCoordinator
+import com.adamstudio.workspace.ui.viewmodel.coordinators.McpConnectorCoordinator
 import com.adamstudio.workspace.ui.viewmodel.coordinators.MediaAttachmentCoordinator
 import com.adamstudio.workspace.ui.viewmodel.coordinators.StudioCoordinatorHost
 import com.adamstudio.workspace.ui.viewmodel.coordinators.WorkspaceArtifactCoordinator
@@ -82,6 +87,8 @@ class StudioViewModel(
     val keyPoolManager = container.keyPoolManager
     val gitHubClient = container.gitHubClient
     val daytonaClient = container.daytonaClient
+    val mcpConnectorStore = container.mcpConnectorStore
+    val mcpClient = container.mcpClient
     val geminiEngine = container.geminiEngine
     val isVaultEncryptionReady: Boolean
         get() = settingsStore.isEncryptionReady
@@ -374,10 +381,14 @@ class StudioViewModel(
         override fun refreshKeyPoolStatus(probe: Boolean) = this@StudioViewModel.refreshKeyPoolStatus(probe)
         override fun updateSettings(next: AppSettings) = this@StudioViewModel.updateSettings(next)
         override fun cancelRecording(): Unit = this@StudioViewModel.cancelRecording()
+        override fun activeMcpConnectors(): List<McpConnectorConfig> = mcpConnectorCoordinator.connectors.value
+        override suspend fun requestMcpToolApproval(request: McpPendingApproval): Boolean =
+            mcpConnectorCoordinator.requestApproval(request)
     }
 
     private val daytonaState: DaytonaSessionStateHolder = DaytonaSessionStateHolder(coordinatorHost)
     private val mediaCoordinator: MediaAttachmentCoordinator = MediaAttachmentCoordinator(coordinatorHost, geminiEngine, wavRecorder, speechHelper, ttsController)
+    private val mcpConnectorCoordinator: McpConnectorCoordinator = McpConnectorCoordinator(coordinatorHost, mcpConnectorStore, mcpClient)
 
     private lateinit var daytonaWorkspaceCoordinator: DaytonaWorkspaceCoordinator
     private lateinit var daytonaFleetCoordinator: DaytonaFleetCoordinator
@@ -474,6 +485,10 @@ class StudioViewModel(
     val contextCompacting: StateFlow<Boolean> get() = gitAndContextCoordinator.contextCompacting
     val contextCompactProgress: StateFlow<String> get() = gitAndContextCoordinator.contextCompactProgress
 
+    val mcpConnectors: StateFlow<List<McpConnectorConfig>> get() = mcpConnectorCoordinator.connectors
+    val mcpTestingConnectorId: StateFlow<String?> get() = mcpConnectorCoordinator.testingConnectorId
+    val mcpPendingApproval: StateFlow<McpPendingApproval?> get() = mcpConnectorCoordinator.pendingApproval
+
     internal fun currentSessionKey(): String = sessionRegistry.currentSessionKey()
 
     internal fun syncActiveSessionUiState() {
@@ -541,6 +556,7 @@ class StudioViewModel(
         flushActiveStreamCheckpoint()
         AgentForegroundService.stopStreamHandler = null
         stopAllStreaming()
+        mcpConnectorCoordinator.cancelPendingApprovals()
         mediaCoordinator.release()
     }
 
@@ -969,6 +985,31 @@ class StudioViewModel(
     fun pinGitHubFilesToContext(paths: List<String>) = gitAndContextCoordinator.pinGitHubFilesToContext(paths)
     fun cloneGitHubRepoIntoEmergentWorkspace() = gitAndContextCoordinator.cloneGitHubRepoIntoEmergentWorkspace()
     fun disconnectGitHubRepo() = gitAndContextCoordinator.disconnectGitHubRepo()
+
+    // MCP Connectors (Composio, Zapier MCP, Custom Remote Streamable HTTP)
+    fun saveMcpConnector(draft: McpConnectorConfig, onSaved: (() -> Unit)? = null) =
+        mcpConnectorCoordinator.saveConnector(draft, onSaved)
+
+    fun deleteMcpConnector(connectorId: String) = mcpConnectorCoordinator.deleteConnector(connectorId)
+    fun setMcpConnectorEnabled(connectorId: String, enabled: Boolean) =
+        mcpConnectorCoordinator.setConnectorEnabled(connectorId, enabled)
+
+    fun setMcpToolEnabled(connectorId: String, toolName: String, enabled: Boolean) =
+        mcpConnectorCoordinator.setToolEnabled(connectorId, toolName, enabled)
+
+    fun setMcpToolAlwaysAllowed(connectorId: String, toolName: String, alwaysAllow: Boolean) =
+        mcpConnectorCoordinator.setToolAlwaysAllowed(connectorId, toolName, alwaysAllow)
+
+    fun refreshMcpConnectorTools(connectorId: String) =
+        mcpConnectorCoordinator.refreshConnectorTools(connectorId)
+
+    suspend fun testAndDiscoverMcpConnector(
+        draft: McpConnectorConfig,
+        persistResultIfExists: Boolean,
+    ): McpConnectorTestResult = mcpConnectorCoordinator.testAndDiscover(draft, persistResultIfExists)
+
+    fun resolveMcpApproval(approvalId: String, decision: McpApprovalDecision) =
+        mcpConnectorCoordinator.resolveApproval(approvalId, decision)
 
     suspend fun analyzeGitHubPushDiff(owner: String, repo: String, branch: String, includeWorkflows: Boolean, createBranch: Boolean): Result<GitHubDiffSummary> =
         gitAndContextCoordinator.analyzeGitHubPushDiff(owner, repo, branch, includeWorkflows, createBranch)

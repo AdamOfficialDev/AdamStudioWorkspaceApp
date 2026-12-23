@@ -36,6 +36,7 @@ sealed interface StudioDialog {
     data class Settings(val initialTab: Int = 0) : StudioDialog
     data object ContextManager : StudioDialog
     data object GitHubConnector : StudioDialog
+    data object Connectors : StudioDialog
     data object GitHubPush : StudioDialog
     data object ImportChat : StudioDialog
     data object Bookmarks : StudioDialog

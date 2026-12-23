@@ -336,6 +336,8 @@ internal class StreamingRunSession(
             },
             initialRunJournal = initialJournalSnapshot,
             filesUploadTracker = filesUploadTracker,
+            mcpConnectors = host.activeMcpConnectors(),
+            onRequestMcpApproval = { req -> host.requestMcpToolApproval(req) },
         )
         return retryRequested
     }

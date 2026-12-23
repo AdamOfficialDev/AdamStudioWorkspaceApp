@@ -6,6 +6,8 @@ import com.adamstudio.workspace.data.model.BuilderMode
 import com.adamstudio.workspace.data.model.EmergentClarification
 import com.adamstudio.workspace.data.model.EmergentPlan
 import com.adamstudio.workspace.data.model.GitHubProjectContext
+import com.adamstudio.workspace.data.model.McpConnectorConfig
+import com.adamstudio.workspace.data.model.McpPendingApproval
 import com.adamstudio.workspace.data.model.ModelCatalog
 import com.adamstudio.workspace.data.model.TokenUsage
 import com.adamstudio.workspace.data.model.ToolTraceItem
@@ -13,7 +15,9 @@ import com.adamstudio.workspace.data.model.VirtualWorkspace
 import com.adamstudio.workspace.data.remote.DaytonaClient
 import com.adamstudio.workspace.data.remote.GitHubClient
 import com.adamstudio.workspace.data.remote.KeyPoolCooldownManager
+import com.adamstudio.workspace.data.remote.McpStreamableHttpClient
 import com.adamstudio.workspace.domain.WorkspaceCheckpointStore
+import com.adamstudio.workspace.harness.tools.McpToolBinding
 import okhttp3.Call
 import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
@@ -38,6 +42,7 @@ internal class HarnessRuntime(
         .callTimeout(0, TimeUnit.SECONDS)
         .retryOnConnectionFailure(false)
         .build(),
+    val mcpClient: McpStreamableHttpClient = McpStreamableHttpClient(activeCalls = activeCalls),
 )
 
 internal data class AgentMultimodalImage(
@@ -110,6 +115,8 @@ internal data class HarnessCapabilities(
     val allowReanimateShellOverride: Boolean = isReanimateShellOverrideRequested(latestUserPrompt),
     val touchedNonRemotionWebUi: Boolean = false,
     val hasVideoAttachment: Boolean = false,
+    val mcpConnectors: List<McpConnectorConfig> = emptyList(),
+    val mcpToolBindings: List<McpToolBinding> = emptyList(),
 ) {
     val hasWorkspaceNow: Boolean
         get() = workspace != null && (
@@ -195,6 +202,9 @@ internal data class HarnessToolContext(
     ) -> Unit)? = null,
     val onStatus: (String) -> Unit = {},
     val onToolEvent: ((ToolTraceItem) -> Unit)? = null,
+    val mcpConnectors: List<McpConnectorConfig> = emptyList(),
+    val mcpToolBindings: List<McpToolBinding> = emptyList(),
+    val onRequestMcpApproval: (suspend (McpPendingApproval) -> Boolean)? = null,
 )
 
 internal interface HarnessTool {

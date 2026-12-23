@@ -4,9 +4,12 @@ import com.adamstudio.workspace.data.model.AppSettings
 import com.adamstudio.workspace.data.model.Attachment
 import com.adamstudio.workspace.data.model.BuilderMode
 import com.adamstudio.workspace.data.model.GitHubProjectContext
+import com.adamstudio.workspace.data.model.McpConnectorConfig
+import com.adamstudio.workspace.data.model.McpPendingApproval
 import com.adamstudio.workspace.data.model.TokenUsage
 import com.adamstudio.workspace.data.model.ToolTraceItem
 import com.adamstudio.workspace.data.model.VirtualWorkspace
+import com.adamstudio.workspace.harness.tools.McpToolBinding
 import com.adamstudio.workspace.data.remote.GeminiStreamCallbacks
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.domain.WorkspaceCheckpointStore
@@ -70,12 +73,15 @@ internal object SegmentPartitioner {
         }
     }
 
-    fun partition(calls: List<FunctionCallItem>): List<Pair<SegmentKind, List<FunctionCallItem>>> {
+    fun partition(
+        calls: List<FunctionCallItem>,
+        mcpBindings: List<McpToolBinding> = emptyList(),
+    ): List<Pair<SegmentKind, List<FunctionCallItem>>> {
         val segments = mutableListOf<Pair<SegmentKind, List<FunctionCallItem>>>()
         for (fc in calls) {
             val isWorkerDelegate = fc.name == "delegate_subagent" &&
                 fc.args.optString("role").equals("worker_implementer", ignoreCase = true)
-            val isParallelRead = HarnessToolRegistry.isParallelizableReadOnlyToolCall(fc.name, fc.args) && !isWorkerDelegate
+            val isParallelRead = HarnessToolRegistry.isParallelizableReadOnlyToolCall(fc.name, fc.args, mcpBindings) && !isWorkerDelegate
             val lastSeg = segments.lastOrNull()
             when {
                 isParallelRead && lastSeg != null && lastSeg.first == SegmentKind.READ_PARALLEL -> {
@@ -135,6 +141,9 @@ internal suspend fun executeSegmentedToolCalls(
     remotionRenderCacheDir: File?,
     offlineTtsFallback: (suspend (String) -> ByteArray?)?,
     callbacks: GeminiStreamCallbacks,
+    mcpConnectors: List<McpConnectorConfig> = emptyList(),
+    mcpToolBindings: List<McpToolBinding> = emptyList(),
+    onRequestMcpApproval: (suspend (McpPendingApproval) -> Boolean)? = null,
 ): JSONArray {
     val responseParts = JSONArray()
     val allowReanimateShellOverride = builderMode == BuilderMode.REANIMATE &&
@@ -183,7 +192,7 @@ internal suspend fun executeSegmentedToolCalls(
                 ToolTraceItem(
                     id = StudioFormatUtils.generateId(),
                     name = fc.name,
-                    argsSummary = HarnessToolRegistry.summarizeArgs(fc.name, fc.args),
+                    argsSummary = HarnessToolRegistry.summarizeArgs(fc.name, fc.args, mcpToolBindings),
                     status = "done",
                     resultSummary = "Dilewati setelah klarifikasi",
                     durationMs = 0L,
@@ -200,7 +209,7 @@ internal suspend fun executeSegmentedToolCalls(
         }
     }
 
-    val segments = SegmentPartitioner.partition(calls)
+    val segments = SegmentPartitioner.partition(calls, mcpToolBindings)
 
     for ((segKind, segCalls) in segments) {
         coroutineContext.ensureActive()
@@ -220,7 +229,7 @@ internal suspend fun executeSegmentedToolCalls(
                 val initialTrace = ToolTraceItem(
                     id = toolId,
                     name = fc.name,
-                    argsSummary = HarnessToolRegistry.summarizeArgs(fc.name, fc.args),
+                    argsSummary = HarnessToolRegistry.summarizeArgs(fc.name, fc.args, mcpToolBindings),
                     status = "running",
                     startedAt = startedAt,
                 )
@@ -292,6 +301,9 @@ internal suspend fun executeSegmentedToolCalls(
                                             onPlan = {},
                                             onStatus = { msg -> callbacks.onStatus(msg) },
                                             onToolEvent = { subTrace -> callbacks.onToolEvent(subTrace) },
+                                            mcpConnectors = mcpConnectors,
+                                            mcpToolBindings = mcpToolBindings,
+                                            onRequestMcpApproval = onRequestMcpApproval,
                                         ),
                                     )
                                 }
@@ -364,7 +376,7 @@ internal suspend fun executeSegmentedToolCalls(
                 val initialTrace = ToolTraceItem(
                     id = toolId,
                     name = fc.name,
-                    argsSummary = HarnessToolRegistry.summarizeArgs(fc.name, fc.args),
+                    argsSummary = HarnessToolRegistry.summarizeArgs(fc.name, fc.args, mcpToolBindings),
                     status = "running",
                     startedAt = startedAt,
                 )
@@ -423,6 +435,9 @@ internal suspend fun executeSegmentedToolCalls(
                                     isParallelWorker = true,
                                     builderMode = builderMode,
                                     allowReanimateShellOverride = allowReanimateShellOverride,
+                                    mcpConnectors = mcpConnectors,
+                                    mcpToolBindings = mcpToolBindings,
+                                    onRequestMcpApproval = onRequestMcpApproval,
                                     onUsage = recordFinalizedSubUsage,
                                     onWorkspaceUpdate = { nextWs -> workerWsOutputs[idx] = nextWs },
                                     onClarification = {},
@@ -545,7 +560,7 @@ internal suspend fun executeSegmentedToolCalls(
                 flushPendingVmSyncIfNeeded()
             }
             val toolId = StudioFormatUtils.generateId()
-            val argsSummary = HarnessToolRegistry.summarizeArgs(fc.name, fc.args)
+            val argsSummary = HarnessToolRegistry.summarizeArgs(fc.name, fc.args, mcpToolBindings)
             var trace = ToolTraceItem(
                 id = toolId,
                 name = fc.name,
@@ -658,6 +673,9 @@ internal suspend fun executeSegmentedToolCalls(
                                 allowReanimateShellOverride = allowReanimateShellOverride,
                                 renderCacheDir = remotionRenderCacheDir,
                                 offlineTtsFallback = offlineTtsFallback,
+                                mcpConnectors = mcpConnectors,
+                                mcpToolBindings = mcpToolBindings,
+                                onRequestMcpApproval = onRequestMcpApproval,
                                 onMediaFileGenerated = { mime, filePath, fileName, badge, viewport, group, qaRoundLabel, qaMetricsSummary ->
                                     callbacks.onGeneratedMediaFile(
                                         mimeType = mime,

@@ -58,6 +58,13 @@ internal fun rememberToolVisualMeta(name: String): ToolVisualMeta {
     return remember(name, colors) {
         val lower = name.lowercase()
         when {
+            lower.startsWith("mcp_") -> ToolVisualMeta(
+                badge = "MCP",
+                verb = "Menjalankan MCP",
+                icon = Icons.Filled.AccountTree,
+                accent = colors.emerald,
+                category = ToolTraceCategory.OTHER,
+            )
             lower.contains("e2e") -> ToolVisualMeta(
                 badge = "E2E",
                 verb = "Menguji E2E",

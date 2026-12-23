@@ -4,11 +4,14 @@ import com.adamstudio.workspace.data.model.AppSettings
 import com.adamstudio.workspace.data.model.BuilderMode
 import com.adamstudio.workspace.data.model.ChatMessage
 import com.adamstudio.workspace.data.model.GitHubProjectContext
+import com.adamstudio.workspace.data.model.McpConnectorConfig
+import com.adamstudio.workspace.data.model.McpPendingApproval
 import com.adamstudio.workspace.data.model.ModelCatalog
 import com.adamstudio.workspace.data.model.PersistedAgentRunJournal
 import com.adamstudio.workspace.data.model.ThinkingLevel
 import com.adamstudio.workspace.data.model.TokenUsage
 import com.adamstudio.workspace.data.model.VirtualWorkspace
+import com.adamstudio.workspace.harness.tools.McpSchemaAdapter
 import com.adamstudio.workspace.data.remote.GeminiStreamCallbacks
 import com.adamstudio.workspace.domain.ProjectMemoryEngine
 import com.adamstudio.workspace.domain.StudioFormatUtils
@@ -69,6 +72,8 @@ internal object HarnessOrchestrator {
         remotionRenderCacheDir: File? = null,
         offlineTtsFallback: (suspend (String) -> ByteArray?)? = null,
         filesUploadTracker: FilesUploadRunTracker? = null,
+        mcpConnectors: List<McpConnectorConfig> = emptyList(),
+        onRequestMcpApproval: (suspend (McpPendingApproval) -> Boolean)? = null,
     ) = withContext(Dispatchers.IO) {
         if (settings.demoMode) {
             runDemoSseStream(
@@ -206,6 +211,9 @@ internal object HarnessOrchestrator {
                 WorkspaceToolHelpers.isGradientRequestedByUser(latestUserPrompt),
             isReanimateMode = isReanimate,
         )
+        val mcpToolBindings = McpSchemaAdapter.buildBindings(mcpConnectors)
+        val mcpPromptSection = McpSchemaAdapter.buildPromptSection(mcpConnectors, mcpToolBindings)
+
         fun computeActiveDeclarations(wsNow: VirtualWorkspace?, extraPromptHint: String = ""): JSONArray =
             GeminiSystemPrompts.computeActiveDeclarations(
                 wsNow = wsNow,
@@ -220,6 +228,8 @@ internal object HarnessOrchestrator {
                 isReanimate = isReanimate,
                 allowReanimateShellOverride = allowReanimateShellOverride,
                 touchedNonRemotionWebUi = verificationTracker.touchedNonRemotionWebUiInRun,
+                mcpConnectors = mcpConnectors,
+                mcpToolBindings = mcpToolBindings,
             )
 
         val initialDeclarations = computeActiveDeclarations(currentWorkspace)
@@ -282,6 +292,7 @@ internal object HarnessOrchestrator {
                 preTurnVmFailureHint.ifBlank { null },
                 sessionSystemInstruction?.takeIf { it.isNotBlank() } ?: settings.systemInstruction.takeIf { it.isNotBlank() },
                 runtime.gitHubClient.buildProjectSystemSection(githubProject).ifBlank { null },
+                mcpPromptSection.ifBlank { null },
                 preFlightHints.ifBlank { null },
             )
             ).joinToString("\n\n")
@@ -669,6 +680,9 @@ internal object HarnessOrchestrator {
                 remotionRenderCacheDir = remotionRenderCacheDir,
                 offlineTtsFallback = offlineTtsFallback,
                 callbacks = callbacks,
+                mcpConnectors = mcpConnectors,
+                mcpToolBindings = mcpToolBindings,
+                onRequestMcpApproval = onRequestMcpApproval,
             )
 
             val userToolTurnIdx = workingContents.length()

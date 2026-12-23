@@ -10,6 +10,9 @@ import com.adamstudio.workspace.harness.tools.GenerateWebAssetTool
 import com.adamstudio.workspace.harness.tools.GitHubListFilesTool
 import com.adamstudio.workspace.harness.tools.GitHubReadFileTool
 import com.adamstudio.workspace.harness.tools.GitHubSearchCodeTool
+import com.adamstudio.workspace.harness.tools.McpDynamicToolBridge
+import com.adamstudio.workspace.harness.tools.McpSchemaAdapter
+import com.adamstudio.workspace.harness.tools.McpToolBinding
 import com.adamstudio.workspace.harness.tools.ProjectMemoryTool
 import com.adamstudio.workspace.harness.tools.SandboxCaptureScreenshotTool
 import com.adamstudio.workspace.harness.tools.SandboxCloneGithubTool
@@ -93,20 +96,43 @@ internal object HarnessToolRegistry {
                 tool.declaration(caps)?.let { put(it) }
             }
         }
+        for (binding in caps.mcpToolBindings) {
+            put(McpSchemaAdapter.buildDeclaration(binding))
+        }
     }
 
-    fun summarizeArgs(name: String, args: JSONObject): String =
-        findTool(name)?.summarizeArgs(name, args)
-            ?: args.optString("path").ifBlank { args.optString("title") }.ifBlank { name }
+    fun summarizeArgs(
+        name: String,
+        args: JSONObject,
+        mcpBindings: List<McpToolBinding> = emptyList(),
+    ): String {
+        findTool(name)?.let { return it.summarizeArgs(name, args) }
+        McpDynamicToolBridge.findBinding(name, mcpBindings)?.let {
+            return McpDynamicToolBridge.summarizeArgs(it, args)
+        }
+        return args.optString("path").ifBlank { args.optString("title") }.ifBlank { name }
+    }
 
     fun isCacheableReadOnlyTool(toolName: String, args: JSONObject): Boolean =
         findTool(toolName)?.isCacheableReadOnly(toolName, args) ?: false
 
-    fun isReadOnlyToolCall(toolName: String, args: JSONObject): Boolean =
-        findTool(toolName)?.isReadOnly(toolName, args) ?: false
+    fun isReadOnlyToolCall(
+        toolName: String,
+        args: JSONObject,
+        mcpBindings: List<McpToolBinding> = emptyList(),
+    ): Boolean {
+        findTool(toolName)?.let { return it.isReadOnly(toolName, args) }
+        return McpDynamicToolBridge.findBinding(toolName, mcpBindings)?.isReadOnly ?: false
+    }
 
-    fun isParallelizableReadOnlyToolCall(toolName: String, args: JSONObject): Boolean =
-        findTool(toolName)?.isParallelizable(toolName, args) ?: false
+    fun isParallelizableReadOnlyToolCall(
+        toolName: String,
+        args: JSONObject,
+        mcpBindings: List<McpToolBinding> = emptyList(),
+    ): Boolean {
+        findTool(toolName)?.let { return it.isParallelizable(toolName, args) }
+        return McpDynamicToolBridge.findBinding(toolName, mcpBindings)?.isReadOnly ?: false
+    }
 
     fun requiresFreshVmBeforeExecution(toolName: String, args: JSONObject): Boolean =
         findTool(toolName)?.requiresFreshVmBeforeExecution(toolName, args) ?: toolName.startsWith("sandbox_")
@@ -119,9 +145,11 @@ internal object HarnessToolRegistry {
         args: JSONObject,
         ctx: HarnessToolContext,
     ): AgentToolResult {
-        val tool = findTool(name)
-            ?: return AgentToolResult(false, JSONObject().put("error", "Tool tidak dikenal: $name"))
-        return tool.execute(name, args, ctx)
+        findTool(name)?.let { return it.execute(name, args, ctx) }
+        McpDynamicToolBridge.findBinding(name, ctx.mcpToolBindings)?.let { binding ->
+            return McpDynamicToolBridge.execute(binding, args, ctx)
+        }
+        return AgentToolResult(false, JSONObject().put("error", "Tool tidak dikenal: $name"))
     }
 }
 

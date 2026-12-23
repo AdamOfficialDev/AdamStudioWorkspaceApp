@@ -6,6 +6,8 @@ import com.adamstudio.workspace.data.local.StudioRepository
 import com.adamstudio.workspace.data.model.AppSettings
 import com.adamstudio.workspace.data.model.ArtifactItem
 import com.adamstudio.workspace.data.model.Conversation
+import com.adamstudio.workspace.data.model.McpConnectorConfig
+import com.adamstudio.workspace.data.model.McpPendingApproval
 import com.adamstudio.workspace.ui.viewmodel.SessionComposerState
 import com.adamstudio.workspace.ui.viewmodel.StudioDialog
 import com.adamstudio.workspace.ui.viewmodel.StudioSessionRegistry
@@ -69,4 +71,6 @@ internal interface StudioCoordinatorHost {
     fun refreshKeyPoolStatus(probe: Boolean)
     fun updateSettings(next: AppSettings)
     fun cancelRecording()
+    fun activeMcpConnectors(): List<McpConnectorConfig> = emptyList()
+    suspend fun requestMcpToolApproval(request: McpPendingApproval): Boolean = false
 }

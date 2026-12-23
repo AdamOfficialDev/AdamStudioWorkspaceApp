@@ -1,7 +1,9 @@
 package com.adamstudio.workspace.harness.prompt
 
 import com.adamstudio.workspace.data.model.GitHubProjectContext
+import com.adamstudio.workspace.data.model.McpConnectorConfig
 import com.adamstudio.workspace.data.model.VirtualWorkspace
+import com.adamstudio.workspace.harness.tools.McpToolBinding
 import com.adamstudio.workspace.harness.core.HarnessCapabilities
 import com.adamstudio.workspace.harness.core.HarnessToolRegistry
 import org.json.JSONArray
@@ -235,6 +237,8 @@ internal object GeminiSystemPrompts {
         isReanimate: Boolean = false,
         allowReanimateShellOverride: Boolean = false,
         touchedNonRemotionWebUi: Boolean = false,
+        mcpConnectors: List<McpConnectorConfig> = emptyList(),
+        mcpToolBindings: List<McpToolBinding> = emptyList(),
     ): JSONArray = HarnessToolRegistry.buildDeclarations(
         HarnessCapabilities(
             workspace = wsNow,
@@ -249,6 +253,8 @@ internal object GeminiSystemPrompts {
             isReanimate = isReanimate,
             allowReanimateShellOverride = allowReanimateShellOverride,
             touchedNonRemotionWebUi = touchedNonRemotionWebUi,
+            mcpConnectors = mcpConnectors,
+            mcpToolBindings = mcpToolBindings,
         ),
     )
 }

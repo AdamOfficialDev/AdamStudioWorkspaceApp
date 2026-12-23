@@ -4,6 +4,7 @@ import android.app.Application
 import com.adamstudio.workspace.audio.AndroidSpeechHelper
 import com.adamstudio.workspace.audio.StudioTtsController
 import com.adamstudio.workspace.audio.WavAudioRecorder
+import com.adamstudio.workspace.data.local.McpConnectorStore
 import com.adamstudio.workspace.data.local.SettingsStore
 import com.adamstudio.workspace.data.local.StudioDatabase
 import com.adamstudio.workspace.data.local.StudioRepository
@@ -11,6 +12,7 @@ import com.adamstudio.workspace.data.remote.DaytonaClient
 import com.adamstudio.workspace.data.remote.GeminiEngine
 import com.adamstudio.workspace.data.remote.GitHubClient
 import com.adamstudio.workspace.data.remote.KeyPoolCooldownManager
+import com.adamstudio.workspace.data.remote.McpStreamableHttpClient
 
 /**
  * Lightweight manual dependency-injection container for Adam Studio.
@@ -34,6 +36,10 @@ class AppContainer(val application: Application) {
         SettingsStore(application)
     }
 
+    val mcpConnectorStore: McpConnectorStore by lazy {
+        McpConnectorStore(application)
+    }
+
     val keyPoolManager: KeyPoolCooldownManager by lazy {
         KeyPoolCooldownManager(settingsStore)
     }
@@ -46,8 +52,12 @@ class AppContainer(val application: Application) {
         DaytonaClient()
     }
 
+    val mcpClient: McpStreamableHttpClient by lazy {
+        McpStreamableHttpClient()
+    }
+
     val geminiEngine: GeminiEngine by lazy {
-        GeminiEngine(keyPoolManager, gitHubClient, daytonaClient)
+        GeminiEngine(keyPoolManager, gitHubClient, daytonaClient, mcpClient = mcpClient)
     }
 
     fun createWavRecorder(): WavAudioRecorder = WavAudioRecorder()
