@@ -184,6 +184,7 @@ internal fun StudioSelectablePill(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    fillWidth: Boolean = false,
 ) {
     val colors = LocalStudioColors.current
     val bg by animateColorAsState(
@@ -203,10 +204,11 @@ internal fun StudioSelectablePill(
         borderColor = border,
         borderWidth = if (selected) 1.5.dp else 1.dp,
         pressedScale = 0.95f,
-        modifier = modifier,
+        modifier = if (fillWidth) modifier.fillMaxWidth() else modifier,
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = (if (fillWidth) Modifier.fillMaxWidth() else Modifier)
+                .padding(horizontal = 10.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
         ) {
@@ -219,6 +221,7 @@ internal fun StudioSelectablePill(
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 color = if (selected) colors.primary else colors.foreground,
                 maxLines = 1,
+                softWrap = false,
                 overflow = TextOverflow.Ellipsis,
             )
         }

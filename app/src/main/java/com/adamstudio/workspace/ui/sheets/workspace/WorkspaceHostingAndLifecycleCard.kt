@@ -5,9 +5,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -57,6 +56,7 @@ import com.adamstudio.workspace.data.remote.DaytonaVmTelemetry
 import com.adamstudio.workspace.data.remote.sanitizeExternalTunnelUrl
 import com.adamstudio.workspace.ui.components.PulsingStatusDot
 import com.adamstudio.workspace.ui.components.StudioAnimatedCopyPill
+import com.adamstudio.workspace.ui.components.StudioBalancedGrid
 import com.adamstudio.workspace.ui.components.StudioGradientHairline
 import com.adamstudio.workspace.ui.components.StudioInteractiveSurface
 import com.adamstudio.workspace.ui.components.StudioPremiumSwitchRow
@@ -66,7 +66,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.net.URLEncoder
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun DaytonaHostingAndControlCard(
     workspace: VirtualWorkspace,
@@ -212,10 +211,9 @@ internal fun DaytonaHostingAndControlCard(
                     )
                 }
 
-                // Unified Status & Supervisor Badge FlowRow (never squashes or clips)
-                FlowRow(
+                // Unified Status & Supervisor Badge Grid (live pill full width, badges balanced evenly)
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     val supAlive = scopedTelemetry?.hostingSupervisorAlive == true && !isVmStoppedOrArchived
@@ -247,11 +245,14 @@ internal fun DaytonaHostingAndControlCard(
                                 else -> colors.border
                             },
                         ),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 9.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                         ) {
                             PulsingStatusDot(
                                 color = when {
@@ -269,52 +270,77 @@ internal fun DaytonaHostingAndControlCard(
                                 color = if (hasCrashLoop || isVmStoppedOrArchived) colors.destructive else colors.foreground,
                                 maxLines = 1,
                                 softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
-                    HostingStatusBadge(
-                        text = when {
-                            vmState == "archived" -> "VM ARCHIVED"
-                            vmState == "stopped" -> "VM STOPPED"
-                            isProdMode -> "PROD HOST"
-                            isStoppedMode -> "STOPPED"
-                            else -> "DEV PREVIEW"
-                        },
-                        accent = when {
-                            isVmStoppedOrArchived || isStoppedMode -> colors.destructive
-                            isProdMode -> colors.emerald
-                            else -> colors.primary
-                        },
-                        testTag = "hosting_mode_badge",
-                    )
-                    if (isAlwaysOn) {
-                        HostingStatusBadge(
-                            text = "ALWAYS-ON",
-                            accent = colors.emerald,
-                            testTag = "hosting_always_on_badge",
+                    val statusBadgeItems: List<Triple<String, Color, String>> = buildList {
+                        add(
+                            Triple(
+                                when {
+                                    vmState == "archived" -> "VM ARCHIVED"
+                                    vmState == "stopped" -> "VM STOPPED"
+                                    isProdMode -> "PROD HOST"
+                                    isStoppedMode -> "STOPPED"
+                                    else -> "DEV PREVIEW"
+                                },
+                                when {
+                                    isVmStoppedOrArchived || isStoppedMode -> colors.destructive
+                                    isProdMode -> colors.emerald
+                                    else -> colors.primary
+                                },
+                                "hosting_mode_badge",
+                            ),
                         )
-                    }
-                    HostingStatusBadge(
-                        text = if (isPublic) "PUBLIC" else "PRIVATE",
-                        accent = if (isPublic) colors.emerald else colors.amber,
-                        testTag = "hosting_visibility_badge",
-                    )
-                    HostingStatusBadge(
-                        text = if (effectiveAutoStop == 0) "AUTO-STOP 0m" else "AUTO-STOP ${effectiveAutoStop}m",
-                        accent = if (effectiveAutoStop == 0) colors.emerald else colors.mutedForeground,
-                        testTag = "hosting_autostop_badge",
-                    )
-                    if (!effectiveTunnelUrl.isNullOrBlank()) {
-                        val providerText = when (effectiveTunnelProvider) {
-                            "cloudflare-named" -> "CF NAMED"
-                            "localhost.run" -> "LOCALHOST.RUN"
-                            "pinggy" -> "PINGGY"
-                            else -> "CF QUICK"
+                        if (isAlwaysOn) {
+                            add(Triple("ALWAYS-ON", colors.emerald, "hosting_always_on_badge"))
                         }
+                        add(
+                            Triple(
+                                if (isPublic) "PUBLIC" else "PRIVATE",
+                                if (isPublic) colors.emerald else colors.amber,
+                                "hosting_visibility_badge",
+                            ),
+                        )
+                        add(
+                            Triple(
+                                if (effectiveAutoStop == 0) "AUTO-STOP 0m" else "AUTO-STOP ${effectiveAutoStop}m",
+                                if (effectiveAutoStop == 0) colors.emerald else colors.mutedForeground,
+                                "hosting_autostop_badge",
+                            ),
+                        )
+                        if (!effectiveTunnelUrl.isNullOrBlank()) {
+                            val providerText = when (effectiveTunnelProvider) {
+                                "cloudflare-named" -> "CF NAMED"
+                                "localhost.run" -> "LOCALHOST.RUN"
+                                "pinggy" -> "PINGGY"
+                                else -> "CF QUICK"
+                            }
+                            add(
+                                Triple(
+                                    providerText,
+                                    if (effectiveTunnelProvider == "cloudflare-named") colors.emerald else colors.amber,
+                                    "hosting_tunnel_provider_badge",
+                                ),
+                            )
+                        }
+                    }
+                    val statusBadgeCols = when (statusBadgeItems.size) {
+                        1 -> 1
+                        2, 4 -> 2
+                        else -> 3
+                    }
+                    StudioBalancedGrid(
+                        items = statusBadgeItems,
+                        columns = statusBadgeCols,
+                        horizontalSpacing = 6.dp,
+                        verticalSpacing = 6.dp,
+                    ) { (label, accent, tag) ->
                         HostingStatusBadge(
-                            text = providerText,
-                            accent = if (effectiveTunnelProvider == "cloudflare-named") colors.emerald else colors.amber,
-                            testTag = "hosting_tunnel_provider_badge",
+                            text = label,
+                            accent = accent,
+                            testTag = tag,
+                            fillWidth = true,
                         )
                     }
                 }
@@ -405,212 +431,259 @@ internal fun DaytonaHostingAndControlCard(
                     }
                 }
 
-                // Secondary Service Actions (clean FlowRow, all actions visible)
+                // Secondary Service Actions (symmetric 2-column grid, all actions visible)
                 if (hasVmActive) {
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                        verticalArrangement = Arrangement.spacedBy(7.dp),
-                    ) {
-                        StudioInteractiveSurface(
-                            onClick = { onRestartHostingService(selectedPort) },
-                            enabled = !daytonaBusy,
-                            shape = RoundedCornerShape(9.dp),
-                            color = colors.secondary,
-                            borderColor = colors.border,
-                            pressedScale = 0.95f,
-                            modifier = Modifier.testTag("hosting_restart_service_button"),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                Icon(Icons.Filled.RestartAlt, null, tint = colors.foreground, modifier = Modifier.size(14.dp))
-                                Text(
-                                    text = "Restart App",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.foreground,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            }
-                        }
-
-                        StudioInteractiveSurface(
-                            onClick = { onStopHostingService(selectedPort) },
-                            enabled = !daytonaBusy,
-                            shape = RoundedCornerShape(9.dp),
-                            color = colors.destructive.copy(alpha = 0.12f),
-                            borderColor = colors.destructive.copy(alpha = 0.36f),
-                            pressedScale = 0.95f,
-                            modifier = Modifier.testTag("hosting_stop_service_button"),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                Icon(Icons.Filled.Stop, null, tint = colors.destructive, modifier = Modifier.size(14.dp))
-                                Text(
-                                    text = "Stop Service",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Medium,
-                                    color = colors.destructive,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            }
-                        }
-
-                        StudioInteractiveSurface(
-                            onClick = { onStartQuickTunnel(selectedPort) },
-                            enabled = !daytonaBusy,
-                            shape = RoundedCornerShape(9.dp),
-                            color = colors.amber.copy(alpha = 0.14f),
-                            borderColor = colors.amber.copy(alpha = 0.4f),
-                            pressedScale = 0.95f,
-                            modifier = Modifier.testTag("hosting_start_tunnel_button"),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                Icon(Icons.Filled.Language, null, tint = colors.amber, modifier = Modifier.size(14.dp))
-                                Text(
-                                    text = if (effectiveTunnelUrl.isNullOrBlank()) "Cloudflare Tunnel" else "Refresh Tunnel",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = colors.amber,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            }
-                        }
-
-                        if (!effectiveTunnelUrl.isNullOrBlank()) {
+                    val secondaryActions: List<@Composable () -> Unit> = buildList {
+                        add {
                             StudioInteractiveSurface(
-                                onClick = onStopQuickTunnel,
+                                onClick = { onRestartHostingService(selectedPort) },
+                                enabled = !daytonaBusy,
+                                shape = RoundedCornerShape(9.dp),
+                                color = colors.secondary,
+                                borderColor = colors.border,
+                                pressedScale = 0.95f,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("hosting_restart_service_button"),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 9.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                                ) {
+                                    Icon(Icons.Filled.RestartAlt, null, tint = colors.foreground, modifier = Modifier.size(14.dp))
+                                    Text(
+                                        text = "Restart App",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.foreground,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                        add {
+                            StudioInteractiveSurface(
+                                onClick = { onStopHostingService(selectedPort) },
                                 enabled = !daytonaBusy,
                                 shape = RoundedCornerShape(9.dp),
                                 color = colors.destructive.copy(alpha = 0.12f),
                                 borderColor = colors.destructive.copy(alpha = 0.36f),
                                 pressedScale = 0.95f,
-                                modifier = Modifier.testTag("hosting_stop_tunnel_button"),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("hosting_stop_service_button"),
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 9.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
                                 ) {
                                     Icon(Icons.Filled.Stop, null, tint = colors.destructive, modifier = Modifier.size(14.dp))
                                     Text(
-                                        text = "Stop Tunnel",
+                                        text = "Stop Service",
                                         style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Medium,
                                         color = colors.destructive,
                                         maxLines = 1,
                                         softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                             }
                         }
-
-                        StudioInteractiveSurface(
-                            onClick = { showTunnelConfigDialog = true },
-                            enabled = !daytonaBusy,
-                            shape = RoundedCornerShape(9.dp),
-                            color = colors.secondary,
-                            borderColor = if (cloudflareTunnelToken.isNotBlank()) colors.emerald.copy(alpha = 0.45f) else colors.border,
-                            pressedScale = 0.95f,
-                            modifier = Modifier.testTag("hosting_tunnel_config_button"),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                Icon(
-                                    Icons.Filled.Settings,
-                                    null,
-                                    tint = if (cloudflareTunnelToken.isNotBlank()) colors.emerald else colors.amber,
-                                    modifier = Modifier.size(14.dp),
-                                )
-                                Text(
-                                    text = if (cloudflareTunnelToken.isNotBlank()) "Tunnel: Named" else "Konfigurasi Tunnel",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.foreground,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            }
-                        }
-
-                        if (onCheckHostingHealth != null) {
+                        add {
                             StudioInteractiveSurface(
-                                onClick = {
-                                    if (!checkingHealth) {
-                                        scope.launch {
-                                            checkingHealth = true
-                                            healthError = null
-                                            onCheckHostingHealth(selectedPort)
-                                                .onSuccess { healthResult = it }
-                                                .onFailure {
-                                                    healthResult = null
-                                                    healthError = it.message ?: "Gagal memeriksa health port"
-                                                }
-                                            checkingHealth = false
-                                        }
-                                    }
-                                },
-                                enabled = !daytonaBusy && !checkingHealth,
+                                onClick = { onStartQuickTunnel(selectedPort) },
+                                enabled = !daytonaBusy,
                                 shape = RoundedCornerShape(9.dp),
-                                color = colors.secondary,
-                                borderColor = colors.border,
+                                color = colors.amber.copy(alpha = 0.14f),
+                                borderColor = colors.amber.copy(alpha = 0.4f),
                                 pressedScale = 0.95f,
-                                modifier = Modifier.testTag("hosting_health_check_button"),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("hosting_start_tunnel_button"),
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 9.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
                                 ) {
-                                    Icon(Icons.Filled.HealthAndSafety, null, tint = colors.emerald, modifier = Modifier.size(14.dp))
+                                    Icon(Icons.Filled.Language, null, tint = colors.amber, modifier = Modifier.size(14.dp))
                                     Text(
-                                        text = if (checkingHealth) "Checking…" else "Cek Health",
+                                        text = if (effectiveTunnelUrl.isNullOrBlank()) "Cloudflare Tunnel" else "Refresh Tunnel",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.amber,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                        if (!effectiveTunnelUrl.isNullOrBlank()) {
+                            add {
+                                StudioInteractiveSurface(
+                                    onClick = onStopQuickTunnel,
+                                    enabled = !daytonaBusy,
+                                    shape = RoundedCornerShape(9.dp),
+                                    color = colors.destructive.copy(alpha = 0.12f),
+                                    borderColor = colors.destructive.copy(alpha = 0.36f),
+                                    pressedScale = 0.95f,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("hosting_stop_tunnel_button"),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 9.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                                    ) {
+                                        Icon(Icons.Filled.Stop, null, tint = colors.destructive, modifier = Modifier.size(14.dp))
+                                        Text(
+                                            text = "Stop Tunnel",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.destructive,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        add {
+                            StudioInteractiveSurface(
+                                onClick = { showTunnelConfigDialog = true },
+                                enabled = !daytonaBusy,
+                                shape = RoundedCornerShape(9.dp),
+                                color = colors.secondary,
+                                borderColor = if (cloudflareTunnelToken.isNotBlank()) colors.emerald.copy(alpha = 0.45f) else colors.border,
+                                pressedScale = 0.95f,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("hosting_tunnel_config_button"),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 9.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Settings,
+                                        null,
+                                        tint = if (cloudflareTunnelToken.isNotBlank()) colors.emerald else colors.amber,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Text(
+                                        text = if (cloudflareTunnelToken.isNotBlank()) "Tunnel: Named" else "Konfigurasi Tunnel",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = colors.foreground,
                                         maxLines = 1,
                                         softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                             }
                         }
-
-                        StudioInteractiveSurface(
-                            onClick = onFetchHostLogs,
-                            enabled = !daytonaBusy,
-                            shape = RoundedCornerShape(9.dp),
-                            color = colors.secondary,
-                            borderColor = colors.border,
-                            pressedScale = 0.95f,
-                            modifier = Modifier.testTag("hosting_logs_button"),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                Icon(Icons.Filled.Description, null, tint = colors.primary, modifier = Modifier.size(14.dp))
-                                Text(
-                                    text = "Host Logs",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.foreground,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
+                        if (onCheckHostingHealth != null) {
+                            add {
+                                StudioInteractiveSurface(
+                                    onClick = {
+                                        if (!checkingHealth) {
+                                            scope.launch {
+                                                checkingHealth = true
+                                                healthError = null
+                                                onCheckHostingHealth(selectedPort)
+                                                    .onSuccess { healthResult = it }
+                                                    .onFailure {
+                                                        healthResult = null
+                                                        healthError = it.message ?: "Gagal memeriksa health port"
+                                                    }
+                                                checkingHealth = false
+                                            }
+                                        }
+                                    },
+                                    enabled = !daytonaBusy && !checkingHealth,
+                                    shape = RoundedCornerShape(9.dp),
+                                    color = colors.secondary,
+                                    borderColor = colors.border,
+                                    pressedScale = 0.95f,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("hosting_health_check_button"),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 9.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                                    ) {
+                                        Icon(Icons.Filled.HealthAndSafety, null, tint = colors.emerald, modifier = Modifier.size(14.dp))
+                                        Text(
+                                            text = if (checkingHealth) "Checking…" else "Cek Health",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.foreground,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
                             }
                         }
+                        add {
+                            StudioInteractiveSurface(
+                                onClick = onFetchHostLogs,
+                                enabled = !daytonaBusy,
+                                shape = RoundedCornerShape(9.dp),
+                                color = colors.secondary,
+                                borderColor = colors.border,
+                                pressedScale = 0.95f,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("hosting_logs_button"),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 9.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                                ) {
+                                    Icon(Icons.Filled.Description, null, tint = colors.primary, modifier = Modifier.size(14.dp))
+                                    Text(
+                                        text = "Host Logs",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.foreground,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    StudioBalancedGrid(
+                        items = secondaryActions,
+                        columns = 2,
+                        horizontalSpacing = 7.dp,
+                        verticalSpacing = 7.dp,
+                    ) { action ->
+                        action()
                     }
 
                     HostingHealthCheckStrip(
@@ -716,49 +789,75 @@ internal fun DaytonaHostingAndControlCard(
                                 }
                             }
 
-                            FlowRow(
+                            Column(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                if (hasVmActive) {
-                                    StudioInteractiveSurface(
-                                        onClick = {
-                                            scope.launch {
-                                                signedError = null
-                                                onGenerateSignedUrl(selectedPort)
-                                                    .onSuccess { (url, tok) ->
-                                                        val finalSignedUrl = if (!tok.isNullOrBlank() && !url.contains("token=")) {
-                                                            val sep = if (url.contains("?")) "&" else "?"
-                                                            val encodedTok = runCatching { URLEncoder.encode(tok, "UTF-8") }.getOrDefault(tok)
-                                                            "$url${sep}token=$encodedTok"
-                                                        } else {
-                                                            url
-                                                        }
-                                                        copyClipboard("signed-preview-url", finalSignedUrl)
-                                                        copiedSigned = true
-                                                    }
-                                                    .onFailure { signedError = it.message }
-                                            }
-                                        },
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = colors.secondary,
-                                        borderColor = colors.border,
-                                        pressedScale = 0.94f,
-                                        modifier = Modifier.testTag("hosting_signed_url_button"),
+                                val hasActiveTunnelLink = !effectiveTunnelUrl.isNullOrBlank() && effectiveTunnelUrl != "cloudflare-named://active"
+                                if (hasVmActive || hasActiveTunnelLink) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                        ) {
-                                            Icon(Icons.Filled.Key, null, tint = colors.amber, modifier = Modifier.size(12.dp))
-                                            Text(
-                                                text = if (copiedSigned) "Signed URL Disalin!" else "Signed Link (1h)",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (copiedSigned) colors.emerald else colors.foreground,
-                                                maxLines = 1,
-                                                softWrap = false,
+                                        if (hasVmActive) {
+                                            StudioInteractiveSurface(
+                                                onClick = {
+                                                    scope.launch {
+                                                        signedError = null
+                                                        onGenerateSignedUrl(selectedPort)
+                                                            .onSuccess { (url, tok) ->
+                                                                val finalSignedUrl = if (!tok.isNullOrBlank() && !url.contains("token=")) {
+                                                                    val sep = if (url.contains("?")) "&" else "?"
+                                                                    val encodedTok = runCatching { URLEncoder.encode(tok, "UTF-8") }.getOrDefault(tok)
+                                                                    "$url${sep}token=$encodedTok"
+                                                                } else {
+                                                                    url
+                                                                }
+                                                                copyClipboard("signed-preview-url", finalSignedUrl)
+                                                                copiedSigned = true
+                                                            }
+                                                            .onFailure { signedError = it.message }
+                                                    }
+                                                },
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = colors.secondary,
+                                                borderColor = colors.border,
+                                                pressedScale = 0.94f,
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("hosting_signed_url_button"),
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                                                ) {
+                                                    Icon(Icons.Filled.Key, null, tint = colors.amber, modifier = Modifier.size(12.dp))
+                                                    Text(
+                                                        text = if (copiedSigned) "Signed URL Disalin!" else "Signed Link (1h)",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = if (copiedSigned) colors.emerald else colors.foreground,
+                                                        maxLines = 1,
+                                                        softWrap = false,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        if (hasActiveTunnelLink && effectiveTunnelUrl != null) {
+                                            StudioAnimatedCopyPill(
+                                                copied = copiedTunnel,
+                                                idleLabel = "Copy Tunnel",
+                                                copiedLabel = "Copied",
+                                                onClick = {
+                                                    copyClipboard("cloudflare-tunnel-url", effectiveTunnelUrl)
+                                                    copiedTunnel = true
+                                                },
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("hosting_copy_tunnel_button"),
                                             )
                                         }
                                     }
@@ -769,14 +868,16 @@ internal fun DaytonaHostingAndControlCard(
                                             shape = RoundedCornerShape(8.dp),
                                             color = colors.emerald.copy(alpha = 0.14f),
                                             border = BorderStroke(1.dp, colors.emerald.copy(alpha = 0.4f)),
-                                            modifier = Modifier.testTag("hosting_named_tunnel_active_pill"),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("hosting_named_tunnel_active_pill"),
                                         ) {
                                             Text(
                                                 text = "Zero Trust Tunnel Aktif (Isi Public URL di Konfigurasi)",
                                                 fontFamily = JetBrainsMonoFontFamily,
                                                 fontSize = 10.sp,
                                                 color = colors.emerald,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
                                             )
                                         }
                                     } else {
@@ -795,28 +896,26 @@ internal fun DaytonaHostingAndControlCard(
                                             color = colors.amber.copy(alpha = 0.14f),
                                             borderColor = colors.amber.copy(alpha = 0.45f),
                                             pressedScale = 0.94f,
-                                            modifier = Modifier.testTag("hosting_open_tunnel_button"),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("hosting_open_tunnel_button"),
                                         ) {
-                                            Text(
-                                                text = "$prefixLabel: ${effectiveTunnelUrl.removePrefix("https://")}",
-                                                fontFamily = JetBrainsMonoFontFamily,
-                                                fontSize = 10.sp,
-                                                color = colors.amber,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 9.dp, vertical = 6.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Text(
+                                                    text = "$prefixLabel: ${effectiveTunnelUrl.removePrefix("https://")}",
+                                                    fontFamily = JetBrainsMonoFontFamily,
+                                                    fontSize = 10.sp,
+                                                    color = colors.amber,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
                                         }
-                                        StudioAnimatedCopyPill(
-                                            copied = copiedTunnel,
-                                            idleLabel = "Copy Tunnel",
-                                            copiedLabel = "Copied",
-                                            onClick = {
-                                                copyClipboard("cloudflare-tunnel-url", effectiveTunnelUrl)
-                                                copiedTunnel = true
-                                            },
-                                            modifier = Modifier.testTag("hosting_copy_tunnel_button"),
-                                        )
                                     }
                                 }
                             }
@@ -1103,27 +1202,33 @@ private fun HostingStatusBadge(
     text: String,
     accent: Color,
     testTag: String,
+    fillWidth: Boolean = false,
 ) {
     Surface(
         shape = RoundedCornerShape(50),
         color = accent.copy(alpha = 0.15f),
         border = BorderStroke(1.dp, accent.copy(alpha = 0.38f)),
-        modifier = Modifier.testTag(testTag),
+        modifier = (if (fillWidth) Modifier.fillMaxWidth() else Modifier).testTag(testTag),
     ) {
-        Text(
-            text = text,
-            fontFamily = JetBrainsMonoFontFamily,
-            fontSize = 9.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = accent,
-            maxLines = 1,
-            softWrap = false,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-        )
+        Box(
+            modifier = (if (fillWidth) Modifier.fillMaxWidth() else Modifier)
+                .padding(horizontal = 7.dp, vertical = 4.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = text,
+                fontFamily = JetBrainsMonoFontFamily,
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = accent,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LifecyclePresetRow(
     title: String,
@@ -1135,6 +1240,11 @@ private fun LifecyclePresetRow(
     onSelect: (Int) -> Unit,
 ) {
     val colors = LocalStudioColors.current
+    val columns = when {
+        options.size == 4 -> 2
+        options.size >= 5 -> 3
+        else -> options.size.coerceAtLeast(1)
+    }
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -1145,21 +1255,29 @@ private fun LifecyclePresetRow(
             fontWeight = FontWeight.Medium,
             color = colors.mutedForeground,
         )
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            options.forEach { (value, label) ->
-                val active = selected == value
-                StudioInteractiveSurface(
-                    onClick = { onSelect(value) },
-                    enabled = enabled,
-                    shape = RoundedCornerShape(8.dp),
-                    color = if (active) accent.copy(alpha = 0.16f) else colors.secondary,
-                    borderColor = if (active) accent.copy(alpha = 0.5f) else colors.border,
-                    pressedScale = 0.94f,
-                    modifier = Modifier.testTag("$testTagPrefix$value"),
+        StudioBalancedGrid(
+            items = options,
+            columns = columns,
+            horizontalSpacing = 6.dp,
+            verticalSpacing = 6.dp,
+        ) { (value, label) ->
+            val active = selected == value
+            StudioInteractiveSurface(
+                onClick = { onSelect(value) },
+                enabled = enabled,
+                shape = RoundedCornerShape(8.dp),
+                color = if (active) accent.copy(alpha = 0.16f) else colors.secondary,
+                borderColor = if (active) accent.copy(alpha = 0.5f) else colors.border,
+                pressedScale = 0.94f,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("$testTagPrefix$value"),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = label,
@@ -1169,7 +1287,7 @@ private fun LifecyclePresetRow(
                         color = if (active) accent else colors.foreground,
                         maxLines = 1,
                         softWrap = false,
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }

@@ -3,6 +3,7 @@ package com.adamstudio.workspace.ui.dialogs
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -51,6 +52,7 @@ import com.adamstudio.workspace.data.remote.parseRemotionCompositions
 import com.adamstudio.workspace.domain.RemotionAudioGenerator
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.ui.components.StudioAnimatedDialogShell
+import com.adamstudio.workspace.ui.components.StudioBalancedGrid
 import com.adamstudio.workspace.ui.components.StudioDialogHeader
 import com.adamstudio.workspace.ui.components.StudioInputField
 import com.adamstudio.workspace.ui.components.StudioInteractiveSurface
@@ -322,42 +324,47 @@ fun RemotionRenderDialog(
                         Triple("GIF", "video", "gif"),
                         Triple("Cover PNG", "still", "png"),
                     )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        formats.forEach { (label, rType, codecVal) ->
-                            val isSel = selectedRenderType == rType && selectedCodec == codecVal
-                            StudioInteractiveSurface(
-                                onClick = {
-                                    selectedRenderType = rType
-                                    selectedCodec = codecVal
-                                },
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (isSel) colors.primary.copy(alpha = 0.16f) else colors.secondary,
-                                borderColor = if (isSel) colors.primary.copy(alpha = 0.55f) else colors.border,
-                                modifier = Modifier.heightIn(min = 48.dp),
+                    StudioBalancedGrid(
+                        items = formats,
+                        columns = 2,
+                        horizontalSpacing = 8.dp,
+                        verticalSpacing = 8.dp,
+                    ) { (label, rType, codecVal) ->
+                        val isSel = selectedRenderType == rType && selectedCodec == codecVal
+                        StudioInteractiveSurface(
+                            onClick = {
+                                selectedRenderType = rType
+                                selectedCodec = codecVal
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isSel) colors.primary.copy(alpha = 0.16f) else colors.secondary,
+                            borderColor = if (isSel) colors.primary.copy(alpha = 0.55f) else colors.border,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = if (rType == "still") Icons.Filled.PhotoCamera else Icons.Filled.MovieCreation,
-                                        contentDescription = label,
-                                        tint = if (isSel) colors.primary else colors.mutedForeground,
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (isSel) colors.primary else colors.foreground,
-                                    )
-                                }
+                                Icon(
+                                    imageVector = if (rType == "still") Icons.Filled.PhotoCamera else Icons.Filled.MovieCreation,
+                                    contentDescription = label,
+                                    tint = if (isSel) colors.primary else colors.mutedForeground,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isSel) colors.primary else colors.foreground,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
                     }
@@ -541,27 +548,36 @@ fun RemotionRenderDialog(
                             fontWeight = FontWeight.SemiBold,
                             color = colors.mutedForeground,
                         )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            RemotionAudioGenerator.SUPPORTED_BGM_STYLES.forEach { st ->
-                                val sel = selectedBgmStyle == st
-                                StudioInteractiveSurface(
-                                    onClick = { selectedBgmStyle = st },
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (sel) colors.violet.copy(alpha = 0.16f) else colors.secondary,
-                                    borderColor = if (sel) colors.violet.copy(alpha = 0.55f) else colors.border,
-                                    modifier = Modifier.heightIn(min = 48.dp),
+                        StudioBalancedGrid(
+                            items = RemotionAudioGenerator.SUPPORTED_BGM_STYLES,
+                            columns = 2,
+                            horizontalSpacing = 8.dp,
+                            verticalSpacing = 8.dp,
+                        ) { st ->
+                            val sel = selectedBgmStyle == st
+                            StudioInteractiveSurface(
+                                onClick = { selectedBgmStyle = st },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (sel) colors.violet.copy(alpha = 0.16f) else colors.secondary,
+                                borderColor = if (sel) colors.violet.copy(alpha = 0.55f) else colors.border,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 12.dp),
+                                    contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
                                         text = st,
                                         fontFamily = JetBrainsMonoFontFamily,
                                         style = MaterialTheme.typography.labelMedium,
                                         color = if (sel) colors.violet else colors.foreground,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                             }
@@ -589,27 +605,36 @@ fun RemotionRenderDialog(
                             fontWeight = FontWeight.SemiBold,
                             color = colors.mutedForeground,
                         )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            RemotionAudioGenerator.SUPPORTED_SFX_STYLES.forEach { st ->
-                                val sel = selectedSfxStyle == st
-                                StudioInteractiveSurface(
-                                    onClick = { selectedSfxStyle = st },
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (sel) colors.violet.copy(alpha = 0.16f) else colors.secondary,
-                                    borderColor = if (sel) colors.violet.copy(alpha = 0.55f) else colors.border,
-                                    modifier = Modifier.heightIn(min = 48.dp),
+                        StudioBalancedGrid(
+                            items = RemotionAudioGenerator.SUPPORTED_SFX_STYLES,
+                            columns = 2,
+                            horizontalSpacing = 8.dp,
+                            verticalSpacing = 8.dp,
+                        ) { st ->
+                            val sel = selectedSfxStyle == st
+                            StudioInteractiveSurface(
+                                onClick = { selectedSfxStyle = st },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (sel) colors.violet.copy(alpha = 0.16f) else colors.secondary,
+                                borderColor = if (sel) colors.violet.copy(alpha = 0.55f) else colors.border,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 12.dp),
+                                    contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
                                         text = st,
                                         fontFamily = JetBrainsMonoFontFamily,
                                         style = MaterialTheme.typography.labelMedium,
                                         color = if (sel) colors.violet else colors.foreground,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                             }
@@ -634,26 +659,35 @@ fun RemotionRenderDialog(
                             singleLine = false,
                             accent = colors.emerald,
                         )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            listOf("Kore", "Puck", "Charon", "Fenrir", "Aoede").forEach { v ->
-                                val sel = selectedVoiceName == v
-                                StudioInteractiveSurface(
-                                    onClick = { selectedVoiceName = v },
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (sel) colors.primary.copy(alpha = 0.16f) else colors.secondary,
-                                    borderColor = if (sel) colors.primary.copy(alpha = 0.55f) else colors.border,
-                                    modifier = Modifier.heightIn(min = 48.dp),
+                        StudioBalancedGrid(
+                            items = listOf("Kore", "Puck", "Charon", "Fenrir", "Aoede"),
+                            columns = 3,
+                            horizontalSpacing = 8.dp,
+                            verticalSpacing = 8.dp,
+                        ) { v ->
+                            val sel = selectedVoiceName == v
+                            StudioInteractiveSurface(
+                                onClick = { selectedVoiceName = v },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (sel) colors.primary.copy(alpha = 0.16f) else colors.secondary,
+                                borderColor = if (sel) colors.primary.copy(alpha = 0.55f) else colors.border,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 12.dp),
+                                    contentAlignment = Alignment.Center,
                                 ) {
                                     Text(
                                         text = v,
                                         style = MaterialTheme.typography.labelMedium,
                                         color = if (sel) colors.primary else colors.foreground,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                             }

@@ -4,8 +4,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -45,6 +43,7 @@ import androidx.compose.ui.unit.sp
 import com.adamstudio.workspace.data.model.VirtualWorkspace
 import com.adamstudio.workspace.data.remote.DaytonaSandboxSummary
 import com.adamstudio.workspace.ui.components.PulsingStatusDot
+import com.adamstudio.workspace.ui.components.StudioBalancedGrid
 import com.adamstudio.workspace.ui.components.StudioGradientHairline
 import com.adamstudio.workspace.ui.components.StudioInputField
 import com.adamstudio.workspace.ui.components.StudioInteractiveSurface
@@ -58,7 +57,6 @@ private enum class FleetFilterMode(val tag: String, val label: String) {
     PROJECT("project", "Project Ini"),
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun DaytonaVmFleetCard(
     workspace: VirtualWorkspace,
@@ -275,19 +273,23 @@ internal fun DaytonaVmFleetCard(
                             modifier = Modifier.padding(10.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            FlowRow(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                FleetMetricPill("$runningCount Aktif", colors.emerald)
-                                FleetMetricPill("$stoppedCount Stopped", colors.amber)
+                            val fleetMetrics = buildList {
+                                add("$runningCount Aktif" to colors.emerald)
+                                add("$stoppedCount Stopped" to colors.amber)
                                 if (archivedCount > 0) {
-                                    FleetMetricPill("$archivedCount Archived", colors.mutedForeground)
+                                    add("$archivedCount Archived" to colors.mutedForeground)
                                 }
                                 if (totalCpu > 0 || totalRamGb > 0) {
-                                    FleetMetricPill("${totalCpu} vCPU / ${totalRamGb} GB", colors.primary)
+                                    add("${totalCpu} vCPU / ${totalRamGb} GB" to colors.primary)
                                 }
+                            }
+                            StudioBalancedGrid(
+                                items = fleetMetrics,
+                                columns = 2,
+                                horizontalSpacing = 6.dp,
+                                verticalSpacing = 6.dp,
+                            ) { (label, accent) ->
+                                FleetMetricPill(label, accent, fillWidth = true)
                             }
                             if (idleRunningIds.isNotEmpty() && onStopIdleSandboxes != null) {
                                 StudioInteractiveSurface(
@@ -329,20 +331,28 @@ internal fun DaytonaVmFleetCard(
                         inputTestTag = "fleet_search_input",
                     )
 
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        FleetFilterMode.entries.forEach { mode ->
-                            val selected = filterMode == mode
-                            StudioInteractiveSurface(
-                                onClick = { filterMode = mode },
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (selected) colors.primary.copy(alpha = 0.16f) else colors.secondary,
-                                borderColor = if (selected) colors.primary.copy(alpha = 0.5f) else colors.border,
-                                pressedScale = 0.94f,
-                                modifier = Modifier.testTag("fleet_filter_${mode.tag}"),
+                    StudioBalancedGrid(
+                        items = FleetFilterMode.entries,
+                        columns = 2,
+                        horizontalSpacing = 6.dp,
+                        verticalSpacing = 6.dp,
+                    ) { mode ->
+                        val selected = filterMode == mode
+                        StudioInteractiveSurface(
+                            onClick = { filterMode = mode },
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (selected) colors.primary.copy(alpha = 0.16f) else colors.secondary,
+                            borderColor = if (selected) colors.primary.copy(alpha = 0.5f) else colors.border,
+                            pressedScale = 0.94f,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("fleet_filter_${mode.tag}"),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 7.dp),
+                                contentAlignment = Alignment.Center,
                             ) {
                                 Text(
                                     text = mode.label,
@@ -351,7 +361,7 @@ internal fun DaytonaVmFleetCard(
                                     color = if (selected) colors.primary else colors.foreground,
                                     maxLines = 1,
                                     softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
@@ -558,53 +568,128 @@ internal fun DaytonaVmFleetCard(
                                         }
                                     }
 
-                                    FlowRow(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
+                                    val vmActions: List<@Composable () -> Unit> = buildList {
                                         if (!isRunning) {
-                                            StudioInteractiveSurface(
-                                                onClick = { onStartSandbox(sb.id) },
-                                                enabled = !isCardBusy && !daytonaBusy,
-                                                shape = RoundedCornerShape(8.dp),
-                                                color = colors.emerald.copy(alpha = 0.14f),
-                                                borderColor = colors.emerald.copy(alpha = 0.4f),
-                                                pressedScale = 0.94f,
-                                                modifier = Modifier.testTag("fleet_start_button_${sb.id}"),
-                                            ) {
-                                                Text(
-                                                    text = when {
-                                                        isCardBusy -> "Starting…"
-                                                        isArchived -> "Restore & Start"
-                                                        else -> "Start"
-                                                    },
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = colors.emerald,
-                                                    maxLines = 1,
-                                                    softWrap = false,
-                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                                )
+                                            add {
+                                                StudioInteractiveSurface(
+                                                    onClick = { onStartSandbox(sb.id) },
+                                                    enabled = !isCardBusy && !daytonaBusy,
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    color = colors.emerald.copy(alpha = 0.14f),
+                                                    borderColor = colors.emerald.copy(alpha = 0.4f),
+                                                    pressedScale = 0.94f,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .testTag("fleet_start_button_${sb.id}"),
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                                                        contentAlignment = Alignment.Center,
+                                                    ) {
+                                                        Text(
+                                                            text = when {
+                                                                isCardBusy -> "Starting…"
+                                                                isArchived -> "Restore & Start"
+                                                                else -> "Start"
+                                                            },
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = colors.emerald,
+                                                            maxLines = 1,
+                                                            softWrap = false,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                    }
+                                                }
                                             }
                                             if (!isArchived && onArchiveSandbox != null) {
+                                                add {
+                                                    StudioInteractiveSurface(
+                                                        onClick = { onArchiveSandbox(sb.id) },
+                                                        enabled = !isCardBusy && !daytonaBusy,
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        color = colors.secondary,
+                                                        borderColor = colors.border,
+                                                        pressedScale = 0.94f,
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .testTag("fleet_archive_button_${sb.id}"),
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                                                        ) {
+                                                            Icon(Icons.Filled.Archive, null, tint = colors.foreground, modifier = Modifier.size(12.dp))
+                                                            Text(
+                                                                text = "Archive",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = colors.foreground,
+                                                                maxLines = 1,
+                                                                softWrap = false,
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        } else if (onStopSandbox != null) {
+                                            add {
                                                 StudioInteractiveSurface(
-                                                    onClick = { onArchiveSandbox(sb.id) },
+                                                    onClick = { onStopSandbox(sb.id) },
                                                     enabled = !isCardBusy && !daytonaBusy,
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    color = colors.amber.copy(alpha = 0.14f),
+                                                    borderColor = colors.amber.copy(alpha = 0.4f),
+                                                    pressedScale = 0.94f,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .testTag("fleet_stop_button_${sb.id}"),
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                                                        contentAlignment = Alignment.Center,
+                                                    ) {
+                                                        Text(
+                                                            text = if (isCardBusy) "Stopping…" else "Stop",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = colors.amber,
+                                                            maxLines = 1,
+                                                            softWrap = false,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if (onCloneSandbox != null) {
+                                            add {
+                                                StudioInteractiveSurface(
+                                                    onClick = { onCloneSandbox(sb) },
+                                                    enabled = !isCardBusy,
                                                     shape = RoundedCornerShape(8.dp),
                                                     color = colors.secondary,
                                                     borderColor = colors.border,
                                                     pressedScale = 0.94f,
-                                                    modifier = Modifier.testTag("fleet_archive_button_${sb.id}"),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .testTag("fleet_clone_button_${sb.id}"),
                                                 ) {
                                                     Row(
-                                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(horizontal = 8.dp, vertical = 8.dp),
                                                         verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
                                                     ) {
-                                                        Icon(Icons.Filled.Archive, null, tint = colors.foreground, modifier = Modifier.size(12.dp))
+                                                        Icon(Icons.Filled.ContentCopy, null, tint = colors.primary, modifier = Modifier.size(12.dp))
                                                         Text(
-                                                            text = "Archive",
+                                                            text = "Clone",
                                                             style = MaterialTheme.typography.labelSmall,
                                                             color = colors.foreground,
                                                             maxLines = 1,
@@ -613,113 +698,109 @@ internal fun DaytonaVmFleetCard(
                                                     }
                                                 }
                                             }
-                                        } else if (onStopSandbox != null) {
-                                            StudioInteractiveSurface(
-                                                onClick = { onStopSandbox(sb.id) },
-                                                enabled = !isCardBusy && !daytonaBusy,
-                                                shape = RoundedCornerShape(8.dp),
-                                                color = colors.amber.copy(alpha = 0.14f),
-                                                borderColor = colors.amber.copy(alpha = 0.4f),
-                                                pressedScale = 0.94f,
-                                                modifier = Modifier.testTag("fleet_stop_button_${sb.id}"),
-                                            ) {
-                                                Text(
-                                                    text = if (isCardBusy) "Stopping…" else "Stop",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = colors.amber,
-                                                    maxLines = 1,
-                                                    softWrap = false,
-                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                                )
-                                            }
-                                        }
-                                        if (onCloneSandbox != null) {
-                                            StudioInteractiveSurface(
-                                                onClick = { onCloneSandbox(sb) },
-                                                enabled = !isCardBusy,
-                                                shape = RoundedCornerShape(8.dp),
-                                                color = colors.secondary,
-                                                borderColor = colors.border,
-                                                pressedScale = 0.94f,
-                                                modifier = Modifier.testTag("fleet_clone_button_${sb.id}"),
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                                ) {
-                                                    Icon(Icons.Filled.ContentCopy, null, tint = colors.primary, modifier = Modifier.size(12.dp))
-                                                    Text(
-                                                        text = "Clone",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = colors.foreground,
-                                                        maxLines = 1,
-                                                        softWrap = false,
-                                                    )
-                                                }
-                                            }
                                         }
                                         if (!isCurrent) {
-                                            StudioInteractiveSurface(
-                                                onClick = { onAttachSandbox(sb.id, selectedPort) },
-                                                enabled = !isCardBusy && !daytonaBusy,
-                                                shape = RoundedCornerShape(8.dp),
-                                                color = colors.primary.copy(alpha = 0.14f),
-                                                borderColor = colors.primary.copy(alpha = 0.4f),
-                                                pressedScale = 0.94f,
-                                                modifier = Modifier.testTag("fleet_attach_button_${sb.id}"),
-                                            ) {
-                                                Text(
-                                                    text = "Hubungkan",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = colors.primary,
-                                                    maxLines = 1,
-                                                    softWrap = false,
-                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                                )
-                                            }
-                                        } else {
-                                            Surface(
-                                                shape = RoundedCornerShape(8.dp),
-                                                color = colors.emerald.copy(alpha = 0.14f),
-                                            ) {
-                                                Text(
-                                                    text = "Terhubung",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = colors.emerald,
-                                                    maxLines = 1,
-                                                    softWrap = false,
-                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                                )
-                                            }
-                                            if (onDetachSandbox != null) {
+                                            add {
                                                 StudioInteractiveSurface(
-                                                    onClick = onDetachSandbox,
+                                                    onClick = { onAttachSandbox(sb.id, selectedPort) },
                                                     enabled = !isCardBusy && !daytonaBusy,
                                                     shape = RoundedCornerShape(8.dp),
-                                                    color = colors.secondary,
-                                                    borderColor = colors.border,
+                                                    color = colors.primary.copy(alpha = 0.14f),
+                                                    borderColor = colors.primary.copy(alpha = 0.4f),
                                                     pressedScale = 0.94f,
-                                                    modifier = Modifier.testTag("fleet_detach_button_${sb.id}"),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .testTag("fleet_attach_button_${sb.id}"),
                                                 ) {
-                                                    Row(
-                                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                                                        contentAlignment = Alignment.Center,
                                                     ) {
-                                                        Icon(Icons.Filled.LinkOff, null, tint = colors.mutedForeground, modifier = Modifier.size(12.dp))
                                                         Text(
-                                                            text = "Putuskan",
+                                                            text = "Hubungkan",
                                                             style = MaterialTheme.typography.labelSmall,
-                                                            color = colors.mutedForeground,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = colors.primary,
                                                             maxLines = 1,
                                                             softWrap = false,
                                                         )
                                                     }
                                                 }
+                                            }
+                                        } else {
+                                            add {
+                                                Surface(
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    color = colors.emerald.copy(alpha = 0.14f),
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                                                        contentAlignment = Alignment.Center,
+                                                    ) {
+                                                        Text(
+                                                            text = "Terhubung",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = colors.emerald,
+                                                            maxLines = 1,
+                                                            softWrap = false,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            if (onDetachSandbox != null) {
+                                                add {
+                                                    StudioInteractiveSurface(
+                                                        onClick = onDetachSandbox,
+                                                        enabled = !isCardBusy && !daytonaBusy,
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        color = colors.secondary,
+                                                        borderColor = colors.border,
+                                                        pressedScale = 0.94f,
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .testTag("fleet_detach_button_${sb.id}"),
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                                                        ) {
+                                                            Icon(Icons.Filled.LinkOff, null, tint = colors.mutedForeground, modifier = Modifier.size(12.dp))
+                                                            Text(
+                                                                text = "Putuskan",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = colors.mutedForeground,
+                                                                maxLines = 1,
+                                                                softWrap = false,
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        if (vmActions.isNotEmpty()) {
+                                            StudioBalancedGrid(
+                                                items = vmActions,
+                                                columns = if (vmActions.size == 1) 1 else 2,
+                                                horizontalSpacing = 6.dp,
+                                                verticalSpacing = 6.dp,
+                                                modifier = Modifier.weight(1f),
+                                            ) { action ->
+                                                action()
                                             }
                                         }
                                         StudioInteractiveSurface(
@@ -788,22 +869,30 @@ internal fun DaytonaVmFleetCard(
 private fun FleetMetricPill(
     text: String,
     accent: androidx.compose.ui.graphics.Color,
+    fillWidth: Boolean = false,
 ) {
     Surface(
         shape = RoundedCornerShape(50),
         color = accent.copy(alpha = 0.13f),
         border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
+        modifier = if (fillWidth) Modifier.fillMaxWidth() else Modifier,
     ) {
-        Text(
-            text = text,
-            fontFamily = JetBrainsMonoFontFamily,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = accent,
-            maxLines = 1,
-            softWrap = false,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-        )
+        Box(
+            modifier = (if (fillWidth) Modifier.fillMaxWidth() else Modifier)
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = text,
+                fontFamily = JetBrainsMonoFontFamily,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = accent,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 

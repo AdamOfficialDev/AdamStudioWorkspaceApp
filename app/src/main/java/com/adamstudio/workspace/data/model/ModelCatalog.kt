@@ -43,7 +43,7 @@ data class MediaModelPreset(
 )
 
 object ModelCatalog {
-    const val DEFAULT_MODEL_ID = "gemini-4-hydrogen"
+    const val DEFAULT_MODEL_ID = "gemini-helium"
     const val DEFAULT_FAST_MODEL_ID = "gemini-3.8-flash"
     const val DEFAULT_IMAGE_MODEL_ID = "gemini-3.1-flash-lite-image"
     const val DEFAULT_TTS_MODEL_ID = "gemini-3.8-flash-tts"
@@ -84,26 +84,57 @@ object ModelCatalog {
         ThinkingLevel.LOW to ThinkingLevelMeta(ThinkingLevel.LOW, "Low", "Cepat untuk task harian", "LOW"),
         ThinkingLevel.MEDIUM to ThinkingLevelMeta(ThinkingLevel.MEDIUM, "Medium", "Seimbang untuk coding & analisis", "MEDIUM"),
         ThinkingLevel.HIGH to ThinkingLevelMeta(ThinkingLevel.HIGH, "High", "Deep reasoning & arsitektur kompleks", "HIGH"),
+        ThinkingLevel.XHIGH to ThinkingLevelMeta(ThinkingLevel.XHIGH, "X-High", "Reasoning ekstra dalam untuk tugas tersulit", "XHIGH"),
     )
 
     val PRESET_MODELS: List<ModelInfo> = listOf(
         ModelInfo(
-            id = "gemini-4-hydrogen",
-            name = "Gemini 4 Hydrogen",
-            description = "Model flagship generasi terbaru untuk eksekusi cepat, arsitektur web kompleks, agentic workflow, dan multimodal.",
+            id = "gemini-helium",
+            name = "Gemini Helium",
+            description = "Model flagship terbaru dari Gemini dengan konteks 1M token, agentic workflow, multimodal, dan dukungan X-High reasoning.",
             inputPricePerMillion = 1.5,
             outputPricePerMillion = 7.5,
-            contextLimit = 1_000_000,
-            contextLabel = "All context lengths",
-            releaseDate = "Nov 13, 2026",
+            contextLimit = 1_048_576,
+            contextLabel = "1M context",
+            releaseDate = "Dec 2026",
             isNew = true,
             categories = listOf(ModelCategory.FEATURED, ModelCategory.GEMINI),
             thinking = ThinkingCapabilities(
                 supported = true,
                 canDisable = false,
-                supportedLevels = listOf(ThinkingLevel.LOW, ThinkingLevel.MEDIUM, ThinkingLevel.HIGH),
+                supportedLevels = listOf(
+                    ThinkingLevel.MINIMAL,
+                    ThinkingLevel.LOW,
+                    ThinkingLevel.MEDIUM,
+                    ThinkingLevel.HIGH,
+                    ThinkingLevel.XHIGH,
+                ),
                 defaultLevel = ThinkingLevel.HIGH,
-                note = "Model flagship reasoning: mendukung Low, Medium, dan High.",
+                note = "Gemini Helium mendukung Minimal, Low, Medium, High, dan X-High.",
+            ),
+        ),
+        ModelInfo(
+            id = "gemini-4-hydrogen",
+            name = "Gemini 4 Hydrogen",
+            description = "Model flagship generasi sebelumnya untuk eksekusi cepat, arsitektur web kompleks, agentic workflow, dan multimodal.",
+            inputPricePerMillion = 1.5,
+            outputPricePerMillion = 7.5,
+            contextLimit = 1_000_000,
+            contextLabel = "All context lengths",
+            releaseDate = "Nov 13, 2026",
+            isNew = false,
+            categories = listOf(ModelCategory.FEATURED, ModelCategory.GEMINI),
+            thinking = ThinkingCapabilities(
+                supported = true,
+                canDisable = false,
+                supportedLevels = listOf(
+                    ThinkingLevel.LOW,
+                    ThinkingLevel.MEDIUM,
+                    ThinkingLevel.HIGH,
+                    ThinkingLevel.XHIGH,
+                ),
+                defaultLevel = ThinkingLevel.HIGH,
+                note = "Model flagship reasoning: mendukung Low, Medium, High, dan X-High.",
             ),
         ),
         ModelInfo(
@@ -180,13 +211,18 @@ object ModelCatalog {
             )
         }
 
-        if (Regex("pro|ultra|hydrogen|deep").containsMatchIn(id) && !id.contains("flash")) {
+        if (Regex("pro|ultra|hydrogen|neon|deep").containsMatchIn(id) && !id.contains("flash")) {
             return ThinkingCapabilities(
                 supported = true,
                 canDisable = false,
-                supportedLevels = listOf(ThinkingLevel.LOW, ThinkingLevel.MEDIUM, ThinkingLevel.HIGH),
+                supportedLevels = listOf(
+                    ThinkingLevel.LOW,
+                    ThinkingLevel.MEDIUM,
+                    ThinkingLevel.HIGH,
+                    ThinkingLevel.XHIGH,
+                ),
                 defaultLevel = ThinkingLevel.HIGH,
-                note = "Model flagship Pro/Reasoning mendukung Low, Medium, dan High.",
+                note = "Model flagship Pro/Reasoning mendukung Low, Medium, High, dan X-High.",
             )
         }
 
@@ -219,6 +255,11 @@ object ModelCatalog {
                 ThinkingLevel.LOW
             } else {
                 caps.supportedLevels.first()
+            }
+            ThinkingLevel.XHIGH -> if (caps.supportedLevels.contains(ThinkingLevel.HIGH)) {
+                ThinkingLevel.HIGH
+            } else {
+                caps.defaultLevel
             }
             else -> caps.defaultLevel
         }

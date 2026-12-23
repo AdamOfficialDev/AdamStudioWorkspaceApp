@@ -416,7 +416,7 @@ fun StudioSegmentedTabBar(
                         label = "seg_tab_icon",
                     )
 
-                    val tabWeight = if (evenly) {
+                    val tabWeight = if (evenly && !compactStacked) {
                         1f + if (tab.label.length >= 8 && !tab.badge.isNullOrBlank()) 0.22f else 0f
                     } else {
                         1f
@@ -448,14 +448,48 @@ fun StudioSegmentedTabBar(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(3.dp),
                             ) {
-                                if (tab.icon != null) {
-                                    Icon(
-                                        imageVector = tab.icon,
-                                        contentDescription = null,
-                                        tint = iconTint,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
+                                Row(
+                                    modifier = Modifier.height(18.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally),
+                                ) {
+                                        if (tab.icon != null) {
+                                            Icon(
+                                                imageVector = tab.icon,
+                                                contentDescription = null,
+                                                tint = iconTint,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                        if (!tab.badge.isNullOrBlank()) {
+                                            if (tab.badge == "•") {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(5.5.dp)
+                                                        .background(colors.amber, CircleShape),
+                                                )
+                                            } else {
+                                                Surface(
+                                                    shape = RoundedCornerShape(50),
+                                                    color = if (selected) accent.copy(alpha = 0.22f) else colors.muted,
+                                                    border = if (selected) BorderStroke(0.7.dp, accent.copy(alpha = 0.36f)) else null,
+                                                ) {
+                                                    Text(
+                                                        text = tab.badge,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontFamily = JetBrainsMonoFontFamily,
+                                                        fontSize = 8.5.sp,
+                                                        lineHeight = 10.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = if (selected) accent else colors.mutedForeground,
+                                                        maxLines = 1,
+                                                        softWrap = false,
+                                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                 Text(
                                     text = tab.label,
                                     style = MaterialTheme.typography.labelSmall,

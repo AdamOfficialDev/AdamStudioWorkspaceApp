@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -46,6 +47,7 @@ import com.adamstudio.workspace.data.model.ContextMode
 import com.adamstudio.workspace.data.model.ModelCatalog
 import com.adamstudio.workspace.data.model.PersonaCatalog
 import com.adamstudio.workspace.data.model.SttMode
+import com.adamstudio.workspace.ui.components.StudioBalancedGrid
 import com.adamstudio.workspace.ui.components.StudioHorizontalScrollRow
 import com.adamstudio.workspace.ui.components.StudioInputField
 import com.adamstudio.workspace.ui.components.StudioInteractiveSurface
@@ -277,20 +279,73 @@ internal fun SettingsPersonaTab(
 
         val caps = ModelCatalog.getModelThinkingCapabilities(activeModelId)
         if (caps.supported) {
-            SliderHeaderRow(
-                label = "Thinking Level",
-                badge = caps.note,
-                accent = colors.primary,
-            )
-            StudioHorizontalScrollRow(
-                accent = colors.primary,
-                itemSpacing = 8.dp,
+            val activeMeta = ModelCatalog.THINKING_LEVEL_META[draft.thinkingLevel]
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                caps.supportedLevels.forEach { level ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Thinking Level",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.foreground,
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = colors.primary.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.32f)),
+                    ) {
+                        Text(
+                            text = activeMeta?.label ?: draft.thinkingLevel.id,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.primary,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                        )
+                    }
+                }
+                Text(
+                    text = caps.note,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp,
+                    color = colors.mutedForeground,
+                )
+                val thinkingColumns = when {
+                    caps.supportedLevels.size >= 5 -> 3
+                    caps.supportedLevels.size == 4 -> 2
+                    else -> caps.supportedLevels.size.coerceAtLeast(1)
+                }
+                StudioBalancedGrid(
+                    items = caps.supportedLevels,
+                    columns = thinkingColumns,
+                    horizontalSpacing = 8.dp,
+                    verticalSpacing = 8.dp,
+                    modifier = Modifier.testTag("settings_thinking_level_flow"),
+                ) { level ->
                     StudioSelectablePill(
                         label = ModelCatalog.THINKING_LEVEL_META[level]?.label ?: level.id,
                         selected = draft.thinkingLevel == level,
+                        fillWidth = true,
                         onClick = { onDraftChange(draft.copy(thinkingLevel = level)) },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("settings_thinking_level_${level.id}"),
+                    )
+                }
+                activeMeta?.shortDesc?.takeIf { it.isNotBlank() }?.let { desc ->
+                    Text(
+                        text = desc,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 11.sp,
+                        color = colors.primary.copy(alpha = 0.9f),
                     )
                 }
             }

@@ -593,61 +593,71 @@ internal fun QuickConfigPopoverDialog(
                                         ) {
                                             Surface(
                                                 shape = RoundedCornerShape(12.dp),
-                                                color = colors.secondary.copy(alpha = 0.56f),
-                                                border = BorderStroke(1.dp, colors.border.copy(alpha = 0.48f)),
+                                                color = colors.secondary.copy(alpha = 0.44f),
+                                                border = BorderStroke(1.dp, colors.border.copy(alpha = 0.42f)),
                                                 modifier = Modifier.fillMaxWidth(),
                                             ) {
-                                                Row(
+                                                val quickThinkColumns = when {
+                                                    displayLevels.size <= 3 -> displayLevels.size.coerceAtLeast(1)
+                                                    displayLevels.size == 4 -> 2
+                                                    else -> 3
+                                                }
+                                                StudioBalancedGrid(
+                                                    items = displayLevels,
+                                                    columns = quickThinkColumns,
+                                                    horizontalSpacing = 6.dp,
+                                                    verticalSpacing = 6.dp,
                                                     modifier = Modifier
                                                         .fillMaxWidth()
-                                                        .padding(3.dp),
-                                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                                ) {
-                                                    displayLevels.forEach { lvl ->
-                                                        val sel = validThinking == lvl && settings.includeThoughts
-                                                        val metaLabel = ModelCatalog.THINKING_LEVEL_META[lvl]?.label ?: lvl.id
-                                                        val segBg by animateColorAsState(
-                                                            targetValue = if (sel) colors.primary.copy(alpha = 0.18f) else Color.Transparent,
-                                                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                                                            label = "think_seg_bg",
-                                                        )
-                                                        val segBorder by animateColorAsState(
-                                                            targetValue = if (sel) colors.primary.copy(alpha = 0.48f) else Color.Transparent,
-                                                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                                                            label = "think_seg_border",
-                                                        )
-                                                        Surface(
-                                                            shape = RoundedCornerShape(9.dp),
-                                                            color = segBg,
-                                                            border = if (sel) BorderStroke(1.dp, segBorder) else null,
-                                                            modifier = Modifier
-                                                                .weight(1f)
-                                                                .minimumInteractiveComponentSize()
-                                                                .clip(RoundedCornerShape(9.dp))
-                                                                .clickable {
-                                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                                    onUpdateSettings(
-                                                                        settings.copy(
-                                                                            thinkingLevel = lvl,
-                                                                            includeThoughts = true,
-                                                                        ),
-                                                                    )
-                                                                },
-                                                        ) {
-                                                            Box(
-                                                                modifier = Modifier.padding(vertical = 10.dp),
-                                                                contentAlignment = Alignment.Center,
-                                                            ) {
-                                                                Text(
-                                                                    text = metaLabel,
-                                                                    style = MaterialTheme.typography.labelMedium,
-                                                                    fontSize = 11.5.sp,
-                                                                    fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium,
-                                                                    color = if (sel) colors.primary else colors.mutedForeground,
-                                                                    maxLines = 1,
-                                                                    softWrap = false,
+                                                        .padding(6.dp),
+                                                ) { lvl ->
+                                                    val sel = validThinking == lvl && (settings.includeThoughts || !thinkingCaps.canDisable)
+                                                    val metaLabel = ModelCatalog.THINKING_LEVEL_META[lvl]?.label ?: lvl.id
+                                                    val segBg by animateColorAsState(
+                                                        targetValue = if (sel) colors.primary.copy(alpha = 0.16f) else colors.background.copy(alpha = 0.56f),
+                                                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                                        label = "think_seg_bg",
+                                                    )
+                                                    val segBorder by animateColorAsState(
+                                                        targetValue = if (sel) colors.primary.copy(alpha = 0.68f) else colors.border.copy(alpha = 0.58f),
+                                                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                                        label = "think_seg_border",
+                                                    )
+                                                    Surface(
+                                                        shape = RoundedCornerShape(9.dp),
+                                                        color = segBg,
+                                                        border = BorderStroke(if (sel) 1.2.dp else 1.dp, segBorder),
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .minimumInteractiveComponentSize()
+                                                            .testTag("quick_config_thinking_level_${lvl.id}")
+                                                            .clip(RoundedCornerShape(9.dp))
+                                                            .clickable {
+                                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                onUpdateSettings(
+                                                                    settings.copy(
+                                                                        thinkingLevel = lvl,
+                                                                        includeThoughts = true,
+                                                                    ),
                                                                 )
-                                                            }
+                                                            },
+                                                    ) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .padding(horizontal = 6.dp, vertical = 10.dp),
+                                                            contentAlignment = Alignment.Center,
+                                                        ) {
+                                                            Text(
+                                                                text = metaLabel,
+                                                                style = MaterialTheme.typography.labelMedium,
+                                                                fontSize = 11.5.sp,
+                                                                fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium,
+                                                                color = if (sel) colors.primary else colors.foreground.copy(alpha = 0.78f),
+                                                                maxLines = 1,
+                                                                softWrap = false,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                            )
                                                         }
                                                     }
                                                 }

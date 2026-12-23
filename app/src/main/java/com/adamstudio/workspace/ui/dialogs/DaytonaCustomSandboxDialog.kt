@@ -1,8 +1,8 @@
 package com.adamstudio.workspace.ui.dialogs
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -23,13 +23,16 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.adamstudio.workspace.data.remote.DaytonaCreateSandboxRequest
 import com.adamstudio.workspace.ui.components.StudioAnimatedDialogShell
+import com.adamstudio.workspace.ui.components.StudioBalancedGrid
 import com.adamstudio.workspace.ui.components.StudioDialogHeader
 import com.adamstudio.workspace.ui.components.StudioInputField
 import com.adamstudio.workspace.ui.components.StudioInteractiveSurface
@@ -137,22 +140,21 @@ fun DaytonaCustomSandboxDialog(
                     fontWeight = FontWeight.SemiBold,
                     color = colors.mutedForeground,
                 )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    listOf("daytona-large", "daytona-medium", "daytona-small", "custom").forEach { preset ->
-                        val active = snapshotChoice == preset
-                        DialogPresetChip(
-                            label = if (preset == "custom") "Custom" else preset,
-                            selected = active,
-                            accent = colors.emerald,
-                            testTag = "custom_vm_snapshot_$preset",
-                            onClick = { snapshotChoice = preset },
-                        )
-                    }
+                StudioBalancedGrid(
+                    items = listOf("daytona-large", "daytona-medium", "daytona-small", "custom"),
+                    columns = 2,
+                    horizontalSpacing = 6.dp,
+                    verticalSpacing = 6.dp,
+                ) { preset ->
+                    val active = snapshotChoice == preset
+                    DialogPresetChip(
+                        label = if (preset == "custom") "Custom" else preset,
+                        selected = active,
+                        accent = colors.emerald,
+                        testTag = "custom_vm_snapshot_$preset",
+                        fillWidth = true,
+                        onClick = { snapshotChoice = preset },
+                    )
                 }
                 if (snapshotChoice == "custom") {
                     StudioInputField(
@@ -173,19 +175,20 @@ fun DaytonaCustomSandboxDialog(
                     fontWeight = FontWeight.SemiBold,
                     color = colors.mutedForeground,
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    listOf("typescript", "python", "javascript").forEach { lang ->
-                        DialogPresetChip(
-                            label = lang,
-                            selected = language == lang,
-                            accent = colors.primary,
-                            testTag = "custom_vm_lang_$lang",
-                            onClick = { language = lang },
-                        )
-                    }
+                StudioBalancedGrid(
+                    items = listOf("typescript", "python", "javascript"),
+                    columns = 3,
+                    horizontalSpacing = 6.dp,
+                    verticalSpacing = 6.dp,
+                ) { lang ->
+                    DialogPresetChip(
+                        label = lang,
+                        selected = language == lang,
+                        accent = colors.primary,
+                        testTag = "custom_vm_lang_$lang",
+                        fillWidth = true,
+                        onClick = { language = lang },
+                    )
                 }
             }
 
@@ -196,26 +199,25 @@ fun DaytonaCustomSandboxDialog(
                     fontWeight = FontWeight.SemiBold,
                     color = colors.mutedForeground,
                 )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    listOf(
+                StudioBalancedGrid(
+                    items = listOf(
                         0 to "Always-On (0m)",
                         15 to "15m",
                         60 to "60m",
                         360 to "6 Jam",
-                    ).forEach { (mins, label) ->
-                        DialogPresetChip(
-                            label = label,
-                            selected = autoStopMinutes == mins,
-                            accent = colors.emerald,
-                            testTag = "custom_vm_autostop_$mins",
-                            onClick = { autoStopMinutes = mins },
-                        )
-                    }
+                    ),
+                    columns = 2,
+                    horizontalSpacing = 6.dp,
+                    verticalSpacing = 6.dp,
+                ) { (mins, label) ->
+                    DialogPresetChip(
+                        label = label,
+                        selected = autoStopMinutes == mins,
+                        accent = colors.emerald,
+                        testTag = "custom_vm_autostop_$mins",
+                        fillWidth = true,
+                        onClick = { autoStopMinutes = mins },
+                    )
                 }
             }
 
@@ -226,26 +228,25 @@ fun DaytonaCustomSandboxDialog(
                     fontWeight = FontWeight.SemiBold,
                     color = colors.mutedForeground,
                 )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    listOf(
+                StudioBalancedGrid(
+                    items = listOf(
                         0 to "Max (0)",
                         60 to "1 Jam",
                         1440 to "24 Jam",
                         10080 to "7 Hari",
-                    ).forEach { (mins, label) ->
-                        DialogPresetChip(
-                            label = label,
-                            selected = autoArchiveMinutes == mins,
-                            accent = colors.primary,
-                            testTag = "custom_vm_autoarchive_$mins",
-                            onClick = { autoArchiveMinutes = mins },
-                        )
-                    }
+                    ),
+                    columns = 2,
+                    horizontalSpacing = 6.dp,
+                    verticalSpacing = 6.dp,
+                ) { (mins, label) ->
+                    DialogPresetChip(
+                        label = label,
+                        selected = autoArchiveMinutes == mins,
+                        accent = colors.primary,
+                        testTag = "custom_vm_autoarchive_$mins",
+                        fillWidth = true,
+                        onClick = { autoArchiveMinutes = mins },
+                    )
                 }
             }
 
@@ -256,23 +257,24 @@ fun DaytonaCustomSandboxDialog(
                     fontWeight = FontWeight.SemiBold,
                     color = colors.mutedForeground,
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    listOf(
+                StudioBalancedGrid(
+                    items = listOf(
                         -1 to "Never (-1)",
                         1440 to "24 Jam",
                         10080 to "7 Hari",
-                    ).forEach { (mins, label) ->
-                        DialogPresetChip(
-                            label = label,
-                            selected = autoDeleteMinutes == mins,
-                            accent = colors.amber,
-                            testTag = "custom_vm_autodelete_$mins",
-                            onClick = { autoDeleteMinutes = mins },
-                        )
-                    }
+                    ),
+                    columns = 3,
+                    horizontalSpacing = 6.dp,
+                    verticalSpacing = 6.dp,
+                ) { (mins, label) ->
+                    DialogPresetChip(
+                        label = label,
+                        selected = autoDeleteMinutes == mins,
+                        accent = colors.amber,
+                        testTag = "custom_vm_autodelete_$mins",
+                        fillWidth = true,
+                        onClick = { autoDeleteMinutes = mins },
+                    )
                 }
             }
 
@@ -283,31 +285,30 @@ fun DaytonaCustomSandboxDialog(
                     fontWeight = FontWeight.SemiBold,
                     color = colors.mutedForeground,
                 )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    listOf(
+                StudioBalancedGrid(
+                    items = listOf(
                         Triple(1, 2, 10) to "1vCPU / 2GB",
                         Triple(2, 4, 20) to "2vCPU / 4GB",
                         Triple(4, 8, 40) to "4vCPU / 8GB",
                         Triple(null, null, null) to "Default Snapshot",
-                    ).forEach { (res, label) ->
-                        val active = cpuChoice == res.first && memoryChoice == res.second && diskChoice == res.third
-                        DialogPresetChip(
-                            label = label,
-                            selected = active,
-                            accent = colors.primary,
-                            testTag = "custom_vm_res_${res.first ?: 0}",
-                            onClick = {
-                                cpuChoice = res.first
-                                memoryChoice = res.second
-                                diskChoice = res.third
-                            },
-                        )
-                    }
+                    ),
+                    columns = 2,
+                    horizontalSpacing = 6.dp,
+                    verticalSpacing = 6.dp,
+                ) { (res, label) ->
+                    val active = cpuChoice == res.first && memoryChoice == res.second && diskChoice == res.third
+                    DialogPresetChip(
+                        label = label,
+                        selected = active,
+                        accent = colors.primary,
+                        testTag = "custom_vm_res_${res.first ?: 0}",
+                        fillWidth = true,
+                        onClick = {
+                            cpuChoice = res.first
+                            memoryChoice = res.second
+                            diskChoice = res.third
+                        },
+                    )
                 }
             }
 
@@ -377,6 +378,7 @@ private fun DialogPresetChip(
     selected: Boolean,
     accent: androidx.compose.ui.graphics.Color,
     testTag: String,
+    fillWidth: Boolean = false,
     onClick: () -> Unit,
 ) {
     val colors = LocalStudioColors.current
@@ -386,15 +388,26 @@ private fun DialogPresetChip(
         color = if (selected) accent.copy(alpha = 0.16f) else colors.secondary,
         borderColor = if (selected) accent.copy(alpha = 0.55f) else colors.border,
         pressedScale = 0.94f,
-        modifier = Modifier.testTag(testTag),
+        modifier = Modifier
+            .let { if (fillWidth) it.fillMaxWidth() else it }
+            .testTag(testTag),
     ) {
-        Text(
-            text = label,
-            fontFamily = JetBrainsMonoFontFamily,
-            fontSize = 11.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            color = if (selected) accent else colors.foreground,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-        )
+        Box(
+            modifier = Modifier
+                .let { if (fillWidth) it.fillMaxWidth() else it }
+                .padding(horizontal = 8.dp, vertical = 7.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = label,
+                fontFamily = JetBrainsMonoFontFamily,
+                fontSize = 11.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (selected) accent else colors.foreground,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }

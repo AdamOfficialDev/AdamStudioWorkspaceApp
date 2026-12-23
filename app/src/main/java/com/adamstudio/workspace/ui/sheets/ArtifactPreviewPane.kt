@@ -22,7 +22,6 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -35,7 +34,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -79,6 +77,7 @@ import com.adamstudio.workspace.data.model.VisualTarget
 import com.adamstudio.workspace.domain.ArtifactEngine
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.ui.components.PulsingStatusDot
+import com.adamstudio.workspace.ui.components.StudioBalancedGrid
 import com.adamstudio.workspace.ui.components.StudioGradientHairline
 import com.adamstudio.workspace.ui.components.StudioInteractiveSurface
 import com.adamstudio.workspace.ui.sheets.workspace.IdeViewport
@@ -182,17 +181,20 @@ internal fun ArtifactPreviewPane(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Preview controls bar
-        Row(
+        // Preview controls bar: balanced 2-row layout (zero horizontal clipping)
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(colors.cardElevated)
-                .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 10.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            PreviewViewport.entries.forEach { vp ->
+            StudioBalancedGrid(
+                items = PreviewViewport.entries,
+                columns = 3,
+                horizontalSpacing = 6.dp,
+                verticalSpacing = 6.dp,
+            ) { vp ->
                 val active = viewport == vp
                 val pillBg by animateColorAsState(
                     targetValue = if (active) colors.primary.copy(alpha = 0.18f) else colors.secondary,
@@ -210,11 +212,16 @@ internal fun ArtifactPreviewPane(
                     color = pillBg,
                     borderColor = pillBorder,
                     pressedScale = 0.94f,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("artifact_viewport_${vp.name.lowercase()}"),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
                     ) {
                         val vpIcon = when (vp) {
                             PreviewViewport.FULL -> Icons.Filled.WebAsset
@@ -232,126 +239,161 @@ internal fun ArtifactPreviewPane(
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                             color = if (active) colors.primary else colors.foreground,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                 }
             }
 
-            val inspectBg by animateColorAsState(
-                targetValue = if (inspectorEnabled) colors.primary else colors.secondary,
-                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                label = "inspect_bg",
-            )
-            val inspectBorder by animateColorAsState(
-                targetValue = if (inspectorEnabled) colors.primary else colors.border,
-                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                label = "inspect_border",
-            )
-            StudioInteractiveSurface(
-                onClick = onToggleInspector,
-                shape = RoundedCornerShape(9.dp),
-                color = inspectBg,
-                borderColor = inspectBorder,
-                pressedScale = 0.94f,
-                modifier = Modifier.testTag("artifact_inspector_toggle"),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    if (inspectorEnabled) {
-                        PulsingStatusDot(color = colors.primaryForeground, size = 6.dp)
-                    }
-                    Icon(
-                        Icons.Filled.AdsClick,
-                        contentDescription = null,
-                        modifier = Modifier.size(14.dp),
-                        tint = if (inspectorEnabled) colors.primaryForeground else colors.foreground,
-                    )
-                    Text(
-                        text = if (inspectorEnabled) "Inspect ON" else "Inspect",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (inspectorEnabled) colors.primaryForeground else colors.foreground,
-                    )
-                }
-            }
-
-            StudioInteractiveSurface(
-                onClick = onToggleDarkPreview,
-                shape = RoundedCornerShape(9.dp),
-                color = colors.secondary,
-                borderColor = colors.border,
-                pressedScale = 0.94f,
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    AnimatedContent(
-                        targetState = isDarkPreview,
-                        transitionSpec = {
-                            (fadeIn(tween(130)) + scaleIn(initialScale = 0.8f))
-                                .togetherWith(fadeOut(tween(100)) + scaleOut(targetScale = 0.8f))
-                        },
-                        label = "dark_toggle_icon",
-                    ) { dark ->
-                        Icon(
-                            if (dark) Icons.Filled.DarkMode else Icons.Filled.LightMode,
-                            contentDescription = null,
-                            modifier = Modifier.size(14.dp),
-                            tint = if (dark) colors.primary else colors.amber,
-                        )
-                    }
-                    Text(
-                        text = if (isDarkPreview) "Dark" else "Light",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.foreground,
-                    )
-                }
-            }
-
-            StudioInteractiveSurface(
-                onClick = onReload,
-                shape = RoundedCornerShape(9.dp),
-                color = colors.secondary,
-                borderColor = colors.border,
-                pressedScale = 0.94f,
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Icon(Icons.Filled.Refresh, null, modifier = Modifier.size(14.dp), tint = colors.foreground)
-                    Text("Reload", style = MaterialTheme.typography.labelSmall, color = colors.foreground)
-                }
-            }
-
-            if (consoleLogs.isNotEmpty()) {
-                val errTint = if (errorLogCount > 0) colors.destructive else colors.emerald
+                val inspectBg by animateColorAsState(
+                    targetValue = if (inspectorEnabled) colors.primary else colors.secondary,
+                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                    label = "inspect_bg",
+                )
+                val inspectBorder by animateColorAsState(
+                    targetValue = if (inspectorEnabled) colors.primary else colors.border,
+                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                    label = "inspect_border",
+                )
                 StudioInteractiveSurface(
-                    onClick = { onSelectTab(3) },
+                    onClick = onToggleInspector,
                     shape = RoundedCornerShape(9.dp),
-                    color = errTint.copy(alpha = 0.14f),
-                    borderColor = errTint.copy(alpha = 0.45f),
+                    color = inspectBg,
+                    borderColor = inspectBorder,
                     pressedScale = 0.94f,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("artifact_inspector_toggle"),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
                     ) {
-                        Icon(Icons.Filled.Terminal, null, modifier = Modifier.size(13.dp), tint = errTint)
-                        Text(
-                            text = "${consoleLogs.size}",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontFamily = JetBrainsMonoFontFamily,
-                            fontWeight = FontWeight.SemiBold,
-                            color = errTint,
+                        if (inspectorEnabled) {
+                            PulsingStatusDot(color = colors.primaryForeground, size = 6.dp)
+                        }
+                        Icon(
+                            Icons.Filled.AdsClick,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp),
+                            tint = if (inspectorEnabled) colors.primaryForeground else colors.foreground,
                         )
+                        Text(
+                            text = if (inspectorEnabled) "Inspect ON" else "Inspect",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (inspectorEnabled) colors.primaryForeground else colors.foreground,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+
+                StudioInteractiveSurface(
+                    onClick = onToggleDarkPreview,
+                    shape = RoundedCornerShape(9.dp),
+                    color = colors.secondary,
+                    borderColor = colors.border,
+                    pressedScale = 0.94f,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("artifact_preview_theme_toggle"),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                    ) {
+                        AnimatedContent(
+                            targetState = isDarkPreview,
+                            transitionSpec = {
+                                (fadeIn(tween(130)) + scaleIn(initialScale = 0.8f))
+                                    .togetherWith(fadeOut(tween(100)) + scaleOut(targetScale = 0.8f))
+                            },
+                            label = "dark_toggle_icon",
+                        ) { dark ->
+                            Icon(
+                                if (dark) Icons.Filled.DarkMode else Icons.Filled.LightMode,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp),
+                                tint = if (dark) colors.primary else colors.amber,
+                            )
+                        }
+                        Text(
+                            text = if (isDarkPreview) "Dark" else "Light",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.foreground,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+
+                StudioInteractiveSurface(
+                    onClick = onReload,
+                    shape = RoundedCornerShape(9.dp),
+                    color = colors.secondary,
+                    borderColor = colors.border,
+                    pressedScale = 0.94f,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("artifact_preview_reload"),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                    ) {
+                        Icon(Icons.Filled.Refresh, null, modifier = Modifier.size(14.dp), tint = colors.foreground)
+                        Text(
+                            text = "Reload",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.foreground,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+
+                if (consoleLogs.isNotEmpty()) {
+                    val errTint = if (errorLogCount > 0) colors.destructive else colors.emerald
+                    StudioInteractiveSurface(
+                        onClick = { onSelectTab(3) },
+                        shape = RoundedCornerShape(9.dp),
+                        color = errTint.copy(alpha = 0.14f),
+                        borderColor = errTint.copy(alpha = 0.45f),
+                        pressedScale = 0.94f,
+                        modifier = Modifier.testTag("artifact_preview_console_jump"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(Icons.Filled.Terminal, null, modifier = Modifier.size(13.dp), tint = errTint)
+                            Text(
+                                text = "${consoleLogs.size}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                color = errTint,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
                     }
                 }
             }

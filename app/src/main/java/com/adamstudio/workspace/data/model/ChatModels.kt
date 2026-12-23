@@ -58,6 +58,9 @@ enum class ThinkingLevel(val id: String) {
 
     @SerialName("high")
     HIGH("high"),
+
+    @SerialName("xhigh")
+    XHIGH("xhigh"),
 }
 
 @Serializable

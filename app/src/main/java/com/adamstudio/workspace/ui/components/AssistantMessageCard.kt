@@ -171,7 +171,7 @@ internal fun AssistantMessageCard(
     }
 
     val modelLabel = remember(message.model) {
-        val raw = message.model?.takeIf { it.isNotBlank() } ?: "gemini-4-hydrogen"
+        val raw = message.model?.takeIf { it.isNotBlank() } ?: ModelCatalog.DEFAULT_MODEL_ID
         ModelCatalog.getModelInfo(raw).name
     }
 

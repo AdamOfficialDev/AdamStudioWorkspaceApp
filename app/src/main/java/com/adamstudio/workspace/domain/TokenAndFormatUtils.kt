@@ -160,6 +160,7 @@ object StudioFormatUtils {
     }
 
     fun shortModelTag(modelId: String): String = when (modelId) {
+        "gemini-helium" -> "He"
         "gemini-4-hydrogen" -> "H4"
         "gemini-3.8-flash" -> "3.8F"
         else -> modelId

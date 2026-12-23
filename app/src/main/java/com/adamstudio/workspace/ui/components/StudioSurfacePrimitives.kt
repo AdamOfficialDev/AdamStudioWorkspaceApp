@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -202,3 +203,38 @@ fun StudioSectionSurface(
         }
     }
 }
+
+/**
+ * Symmetric multi-row grid where every item in every row (including a shorter final row)
+ * shares the available width evenly with zero empty trailing gaps.
+ */
+@Composable
+fun <T> StudioBalancedGrid(
+    items: List<T>,
+    columns: Int,
+    modifier: Modifier = Modifier,
+    horizontalSpacing: Dp = 8.dp,
+    verticalSpacing: Dp = 8.dp,
+    itemContent: @Composable (T) -> Unit,
+) {
+    if (items.isEmpty()) return
+    val safeCols = columns.coerceAtLeast(1)
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(verticalSpacing),
+    ) {
+        items.chunked(safeCols).forEach { rowItems ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(horizontalSpacing),
+            ) {
+                rowItems.forEach { item ->
+                    Box(modifier = Modifier.weight(1f)) {
+                        itemContent(item)
+                    }
+                }
+            }
+        }
+    }
+}
+

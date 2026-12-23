@@ -460,6 +460,7 @@ fun ArtifactPanelSheet(
                     selectedIndex = selectedTab,
                     onSelect = { selectedTab = it },
                     accent = colors.primary,
+                    compactStacked = true,
                 )
             }
 

@@ -3,7 +3,6 @@ package com.adamstudio.workspace.ui.sheets
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,7 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -34,6 +32,7 @@ import com.adamstudio.workspace.domain.DiffLine
 import com.adamstudio.workspace.ui.components.IdeCodeEditor
 import com.adamstudio.workspace.ui.components.PulsingStatusDot
 import com.adamstudio.workspace.ui.components.StudioAnimatedCopyPill
+import com.adamstudio.workspace.ui.components.StudioBalancedGrid
 import com.adamstudio.workspace.ui.components.StudioInteractiveSurface
 import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
@@ -55,102 +54,163 @@ internal fun ArtifactCodePane(
 ) {
     val colors = LocalStudioColors.current
     Column(modifier = Modifier.fillMaxSize()) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(colors.cardElevated)
-                .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Surface(
-                shape = RoundedCornerShape(7.dp),
-                color = colors.secondary,
-                border = BorderStroke(1.dp, colors.border),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(
-                    text = "$lineCount ln • $sizeKbText",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontFamily = JetBrainsMonoFontFamily,
-                    fontSize = 10.5.sp,
-                    color = colors.mutedForeground,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(7.dp),
+                        color = colors.secondary,
+                        border = BorderStroke(1.dp, colors.border),
+                    ) {
+                        Text(
+                            text = "$lineCount ln • $sizeKbText",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 10.5.sp,
+                            color = colors.mutedForeground,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                    AnimatedVisibility(visible = hasUnsavedEdits) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = colors.amber.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.35f)),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                PulsingStatusDot(color = colors.amber, size = 6.dp)
+                                Text(
+                                    text = "Edited",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.amber,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
+                }
+                StudioAnimatedCopyPill(
+                    copied = copiedEditorCode,
+                    onClick = onCopyCode,
                 )
             }
             AnimatedVisibility(visible = hasUnsavedEdits) {
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = colors.amber.copy(alpha = 0.14f),
-                    border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.35f)),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        PulsingStatusDot(color = colors.amber, size = 6.dp)
-                        Text(
-                            text = "Edited",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.amber,
-                        )
+                val editActions = buildList<@Composable () -> Unit> {
+                    add {
+                        StudioInteractiveSurface(
+                            onClick = onSaveCode,
+                            shape = RoundedCornerShape(8.dp),
+                            color = colors.emerald,
+                            borderColor = colors.emerald,
+                            pressedScale = 0.94f,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("artifact_save_code_button"),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "Simpan",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.primaryForeground,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
+                    add {
+                        StudioInteractiveSurface(
+                            onClick = onResetCode,
+                            shape = RoundedCornerShape(8.dp),
+                            color = colors.secondary,
+                            borderColor = colors.border,
+                            pressedScale = 0.94f,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("artifact_reset_code_button"),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "Reset",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.foreground,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
+                    if (isPreviewable) {
+                        add {
+                            StudioInteractiveSurface(
+                                onClick = onOpenPreview,
+                                shape = RoundedCornerShape(8.dp),
+                                color = colors.primary,
+                                borderColor = colors.primary,
+                                pressedScale = 0.94f,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("artifact_code_preview_button"),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = "Preview",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.primaryForeground,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
-            }
-            StudioAnimatedCopyPill(
-                copied = copiedEditorCode,
-                onClick = onCopyCode,
-            )
-            if (hasUnsavedEdits) {
-                StudioInteractiveSurface(
-                    onClick = onSaveCode,
-                    shape = RoundedCornerShape(8.dp),
-                    color = colors.emerald,
-                    borderColor = colors.emerald,
-                    pressedScale = 0.94f,
-                    modifier = Modifier.testTag("artifact_save_code_button"),
-                ) {
-                    Text(
-                        text = "Simpan",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.primaryForeground,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                    )
-                }
-                StudioInteractiveSurface(
-                    onClick = onResetCode,
-                    shape = RoundedCornerShape(8.dp),
-                    color = colors.secondary,
-                    borderColor = colors.border,
-                    pressedScale = 0.94f,
-                ) {
-                    Text(
-                        text = "Reset",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.foreground,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                    )
-                }
-                if (isPreviewable) {
-                    StudioInteractiveSurface(
-                        onClick = onOpenPreview,
-                        shape = RoundedCornerShape(8.dp),
-                        color = colors.primary,
-                        borderColor = colors.primary,
-                        pressedScale = 0.94f,
-                    ) {
-                        Text(
-                            text = "Preview",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.primaryForeground,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                        )
-                    }
+                StudioBalancedGrid(
+                    items = editActions,
+                    columns = editActions.size,
+                    horizontalSpacing = 6.dp,
+                    verticalSpacing = 6.dp,
+                ) { action ->
+                    action()
                 }
             }
         }

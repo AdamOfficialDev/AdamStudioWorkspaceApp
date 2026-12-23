@@ -2,15 +2,18 @@ package com.adamstudio.workspace
 
 import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.height
 import androidx.test.core.app.ApplicationProvider
 import com.adamstudio.workspace.data.local.McpConnectorStore
 import com.adamstudio.workspace.data.local.SecretVault
+import com.adamstudio.workspace.data.model.AppSettings
 import com.adamstudio.workspace.data.model.McpApprovalDecision
 import com.adamstudio.workspace.data.model.McpAuthHeaderType
 import com.adamstudio.workspace.data.model.McpConnectorConfig
@@ -19,8 +22,10 @@ import com.adamstudio.workspace.data.model.McpConnectorTestResult
 import com.adamstudio.workspace.data.model.McpDiscoveredTool
 import com.adamstudio.workspace.data.model.McpPendingApproval
 import com.adamstudio.workspace.data.model.ThemeSkin
+import com.adamstudio.workspace.data.model.ThinkingLevel
 import com.adamstudio.workspace.ui.dialogs.ConnectorsDialog
 import com.adamstudio.workspace.ui.dialogs.McpApprovalDialog
+import com.adamstudio.workspace.ui.dialogs.SettingsDialog
 import com.adamstudio.workspace.ui.theme.AdamStudioTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -286,5 +291,87 @@ class McpConnectorsStoreAndUiRobolectricTest {
         composeTestRule.onNodeWithTag("connector_tool_search_input_comp-big").performScrollTo().performTextInput("zzz_none")
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("Tidak ada tool yang cocok dengan filter.").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun connectorsDialog_autoAllowedBadgeStaysSingleLine_andDeleteRequiresInlineConfirm() {
+        val deletedIds = mutableListOf<String>()
+        val sample = McpConnectorConfig(
+            id = "comp-guard",
+            name = "Composio",
+            url = "https://connect.composio.dev/mcp",
+            apiKey = "ck_live_example",
+            enabled = true,
+            confirmWriteActions = true,
+            alwaysAllowedTools = setOf("GMAIL_SEND_EMAIL", "GMAIL_CREATE_DRAFT", "GMAIL_REPLY", "GMAIL_DELETE_THREAD"),
+            lastConnectedAt = 1700000000000L,
+            discoveredTools = listOf(
+                McpDiscoveredTool("GMAIL_SEND_EMAIL", "Send"),
+                McpDiscoveredTool("GMAIL_CREATE_DRAFT", "Draft"),
+                McpDiscoveredTool("GMAIL_REPLY", "Reply"),
+                McpDiscoveredTool("GMAIL_DELETE_THREAD", "Delete"),
+            ),
+        )
+        composeTestRule.setContent {
+            AdamStudioTheme(skin = ThemeSkin.OBSIDIAN) {
+                ConnectorsDialog(
+                    connectors = listOf(sample),
+                    testingConnectorId = null,
+                    onSaveConnector = { _, _ -> },
+                    onDeleteConnector = { deletedIds.add(it) },
+                    onToggleConnector = { _, _ -> },
+                    onToggleTool = { _, _, _ -> },
+                    onRefreshTools = {},
+                    onTestAndDiscover = { _, _ -> McpConnectorTestResult(ok = true) },
+                    onDismiss = {},
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        val headerBounds = composeTestRule.onNodeWithText("Connectors (MCP)", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        assertTrue("Header should stay single line", headerBounds.height.value < 32f)
+        val badgeBounds = composeTestRule.onNodeWithText("4 auto-izin", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        assertTrue("Auto-izin badge must not wrap vertically: height=${badgeBounds.height}", badgeBounds.height.value < 28f)
+
+        composeTestRule.onNodeWithTag("connector_delete_comp-guard").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Batal").performClick()
+        composeTestRule.waitForIdle()
+        assertTrue("Cancel must not delete connector", deletedIds.isEmpty())
+
+        composeTestRule.onNodeWithTag("connector_delete_comp-guard").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("connector_confirm_delete_comp-guard").performClick()
+        assertEquals(listOf("comp-guard"), deletedIds)
+    }
+
+    @Test
+    fun settingsDialog_personaTab_thinkingLevelFlowDisplaysAllLevelsAndUpdatesDraft() {
+        var saved: AppSettings? = null
+        composeTestRule.setContent {
+            AdamStudioTheme(skin = ThemeSkin.OBSIDIAN) {
+                SettingsDialog(
+                    initialTab = 2,
+                    settings = AppSettings(thinkingLevel = ThinkingLevel.HIGH),
+                    activeModelId = "gemini-3.8-flash",
+                    keyPoolSummary = null,
+                    onSaveSettings = { saved = it },
+                    onProbeKeys = {},
+                    onClearKeyCooldowns = {},
+                    onExportBackup = {},
+                    onImportBackup = {},
+                    onClearAllConversations = {},
+                    onDismiss = {},
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("settings_thinking_level_flow").performScrollTo().assertIsDisplayed()
+        listOf("off", "minimal", "low", "medium", "high").forEach { levelId ->
+            composeTestRule.onNodeWithTag("settings_thinking_level_$levelId").performScrollTo().assertIsDisplayed()
+        }
+        composeTestRule.onNodeWithTag("settings_thinking_level_medium").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("settings_save_button").performClick()
+        assertEquals(ThinkingLevel.MEDIUM, saved?.thinkingLevel)
     }
 }

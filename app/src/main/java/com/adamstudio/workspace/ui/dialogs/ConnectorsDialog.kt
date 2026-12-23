@@ -1,30 +1,45 @@
 package com.adamstudio.workspace.ui.dialogs
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.CircularProgressIndicator
@@ -44,6 +59,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -58,7 +75,7 @@ import com.adamstudio.workspace.data.model.isMcpToolLikelyReadOnly
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.ui.components.PulsingStatusDot
 import com.adamstudio.workspace.ui.components.StudioAnimatedDialogShell
-import com.adamstudio.workspace.ui.components.StudioDialogHeader
+import com.adamstudio.workspace.ui.components.StudioBalancedGrid
 import com.adamstudio.workspace.ui.components.StudioInputField
 import com.adamstudio.workspace.ui.components.StudioInteractiveSurface
 import com.adamstudio.workspace.ui.components.StudioPrimaryButton
@@ -90,6 +107,13 @@ internal fun ConnectorsDialog(
             cfg.discoveredTools.count { it.enabled }.coerceAtMost(cfg.maxExposedTools)
         }
     }
+    val totalAutoAllowedCount = remember(connectors) {
+        connectors.sumOf { cfg ->
+            if (!cfg.confirmWriteActions) 0 else cfg.discoveredTools.count {
+                !isMcpToolLikelyReadOnly(it) && it.name in cfg.alwaysAllowedTools
+            }
+        }
+    }
     val accent = if (activeCount > 0) colors.emerald else colors.primary
 
     fun openPresetEditor(presetId: String) {
@@ -108,38 +132,26 @@ internal fun ConnectorsDialog(
 
     StudioAnimatedDialogShell(
         onDismiss = onDismiss,
-        maxWidth = 580.dp,
-        maxHeight = 720.dp,
+        maxWidth = 600.dp,
+        maxHeight = 760.dp,
         accentColor = accent,
     ) {
-        StudioDialogHeader(
-            icon = Icons.Filled.Hub,
-            title = if (editingDraft != null) {
-                if (editingIsExisting) "Edit Konektor MCP" else "Tambah Konektor MCP"
-            } else {
-                "Connectors (MCP)"
-            },
-            subtitle = if (editingDraft != null) {
-                "Konfigurasi endpoint Remote MCP Streamable HTTP & autentikasi terenkripsi."
-            } else {
-                "Hubungkan Composio (Gmail, Sheets, YouTube, Canva) atau server MCP lainnya."
-            },
-            badgeText = if (editingDraft == null && connectors.isNotEmpty()) {
-                "$activeCount aktif · $activeToolCount tools"
-            } else {
-                "MCP"
-            },
+        ConnectorsResponsiveHeader(
+            isEditing = editingDraft != null,
+            isEditingExisting = editingIsExisting,
             accent = accent,
+            onBackFromEditor = { editingDraft = null },
             onDismiss = onDismiss,
         )
 
-        HorizontalDivider(color = colors.border.copy(alpha = 0.7f))
+        HorizontalDivider(color = colors.border.copy(alpha = 0.65f))
 
         Column(
             modifier = Modifier
                 .weight(1f, fill = false)
+                .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(16.dp),
+                .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             val activeDraft = editingDraft
@@ -164,28 +176,18 @@ internal fun ConnectorsDialog(
                         onAddCustom = { openPresetEditor(McpConnectorPresets.PRESET_CUSTOM) },
                     )
                 } else {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        StudioPrimaryButton(
-                            text = "Composio",
-                            icon = Icons.Filled.Add,
-                            accent = colors.emerald,
-                            onClick = { openPresetEditor(McpConnectorPresets.PRESET_COMPOSIO) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("connectors_add_composio"),
-                        )
-                        StudioSecondaryButton(
-                            text = "Custom MCP",
-                            icon = Icons.Filled.Add,
-                            onClick = { openPresetEditor(McpConnectorPresets.PRESET_CUSTOM) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("connectors_add_custom"),
-                        )
-                    }
+                    ConnectorsOverviewStatsBar(
+                        activeCount = activeCount,
+                        totalCount = connectors.size,
+                        activeToolCount = activeToolCount,
+                        autoAllowedCount = totalAutoAllowedCount,
+                    )
+
+                    ConnectorsQuickAddBar(
+                        onAddComposio = { openPresetEditor(McpConnectorPresets.PRESET_COMPOSIO) },
+                        onAddZapier = { openPresetEditor(McpConnectorPresets.PRESET_ZAPIER) },
+                        onAddCustom = { openPresetEditor(McpConnectorPresets.PRESET_CUSTOM) },
+                    )
 
                     connectors.forEach { cfg ->
                         ConnectorCardItem(
@@ -209,16 +211,318 @@ internal fun ConnectorsDialog(
 }
 
 @Composable
+private fun ConnectorsResponsiveHeader(
+    isEditing: Boolean,
+    isEditingExisting: Boolean,
+    accent: Color,
+    onBackFromEditor: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = LocalStudioColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 6.dp, top = 14.dp, bottom = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (isEditing) {
+            IconButton(
+                onClick = onBackFromEditor,
+                modifier = Modifier
+                    .background(colors.secondary, CircleShape)
+                    .border(1.dp, colors.border, CircleShape)
+                    .testTag("connectors_header_back"),
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Kembali ke daftar konektor",
+                    tint = colors.foreground,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .background(
+                        Brush.linearGradient(
+                            listOf(accent.copy(alpha = 0.24f), colors.primary.copy(alpha = 0.1f)),
+                        ),
+                        RoundedCornerShape(14.dp),
+                    )
+                    .border(1.dp, accent.copy(alpha = 0.42f), RoundedCornerShape(14.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Hub,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                Text(
+                    text = if (isEditing) {
+                        if (isEditingExisting) "Edit Konektor MCP" else "Tambah Konektor MCP"
+                    } else {
+                        "Connectors (MCP)"
+                    },
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.foreground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Surface(
+                    shape = CircleShape,
+                    color = accent.copy(alpha = 0.14f),
+                    border = BorderStroke(0.8.dp, accent.copy(alpha = 0.36f)),
+                ) {
+                    Text(
+                        text = "HTTP",
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = accent,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                    )
+                }
+            }
+            Text(
+                text = if (isEditing) {
+                    "Streamable HTTP endpoint & autentikasi AES-256 lokal."
+                } else {
+                    "Hubungkan Composio, Zapier, atau server Remote MCP lainnya."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                fontSize = 11.5.sp,
+                lineHeight = 15.sp,
+                color = colors.mutedForeground,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        IconButton(
+            onClick = onDismiss,
+            modifier = Modifier.testTag("connectors_close_button"),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .background(colors.secondary, CircleShape)
+                    .border(1.dp, colors.border, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = "Tutup",
+                    tint = colors.mutedForeground,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConnectorsOverviewStatsBar(
+    activeCount: Int,
+    totalCount: Int,
+    activeToolCount: Int,
+    autoAllowedCount: Int,
+) {
+    val colors = LocalStudioColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        ConnectorMetricTile(
+            label = "Aktif",
+            value = "$activeCount/$totalCount",
+            tint = if (activeCount > 0) colors.emerald else colors.mutedForeground,
+            showPulse = activeCount > 0,
+            modifier = Modifier.weight(1f),
+        )
+        ConnectorMetricTile(
+            label = "Tools",
+            value = activeToolCount.toString(),
+            tint = if (activeToolCount > 0) colors.primary else colors.mutedForeground,
+            showPulse = false,
+            modifier = Modifier.weight(1f),
+        )
+        ConnectorMetricTile(
+            label = "Auto-Izin",
+            value = autoAllowedCount.toString(),
+            tint = if (autoAllowedCount > 0) colors.amber else colors.mutedForeground,
+            showPulse = false,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun ConnectorMetricTile(
+    label: String,
+    value: String,
+    tint: Color,
+    showPulse: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalStudioColors.current
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = colors.background.copy(alpha = if (colors.isDark) 0.56f else 0.92f),
+        border = BorderStroke(1.dp, if (showPulse) tint.copy(alpha = 0.34f) else colors.border.copy(alpha = 0.8f)),
+        modifier = modifier,
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                if (showPulse) {
+                    PulsingStatusDot(color = tint, active = true, size = 6.dp)
+                }
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontSize = 10.5.sp,
+                    color = colors.mutedForeground,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Text(
+                text = value,
+                fontFamily = JetBrainsMonoFontFamily,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = tint,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ConnectorsQuickAddBar(
+    onAddComposio: () -> Unit,
+    onAddZapier: () -> Unit,
+    onAddCustom: () -> Unit,
+) {
+    val colors = LocalStudioColors.current
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val isCompact = maxWidth < 340.dp
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (isCompact) {
+                StudioPrimaryButton(
+                    text = "Composio",
+                    icon = Icons.Filled.Add,
+                    accent = colors.emerald,
+                    onClick = onAddComposio,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("connectors_add_composio"),
+                )
+                StudioSecondaryButton(
+                    text = "Custom MCP",
+                    icon = Icons.Filled.Add,
+                    onClick = onAddCustom,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("connectors_add_custom"),
+                )
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    StudioPrimaryButton(
+                        text = "Composio",
+                        icon = Icons.Filled.Add,
+                        accent = colors.emerald,
+                        onClick = onAddComposio,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("connectors_add_composio"),
+                    )
+                    StudioSecondaryButton(
+                        text = "Custom MCP",
+                        icon = Icons.Filled.Add,
+                        onClick = onAddCustom,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("connectors_add_custom"),
+                    )
+                }
+            }
+            StudioInteractiveSurface(
+                onClick = onAddZapier,
+                shape = RoundedCornerShape(12.dp),
+                color = colors.cardElevated,
+                borderColor = colors.border,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .minimumInteractiveComponentSize()
+                    .testTag("connectors_add_zapier"),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Bolt,
+                        contentDescription = null,
+                        tint = colors.amber,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Text(
+                        text = "Preset Zapier MCP",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.foreground,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ConnectorsEmptyOnboarding(
     onConnectComposio: () -> Unit,
     onAddZapier: () -> Unit,
     onAddCustom: () -> Unit,
 ) {
     val colors = LocalStudioColors.current
-    StudioSectionSurface(modifier = Modifier.fillMaxWidth()) {
+    StudioSectionSurface(modifier = Modifier.fillMaxWidth(), accent = colors.emerald) {
         Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.padding(2.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -226,19 +530,24 @@ private fun ConnectorsEmptyOnboarding(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(44.dp)
-                        .background(colors.emerald.copy(alpha = 0.16f), RoundedCornerShape(14.dp))
-                        .border(1.dp, colors.emerald.copy(alpha = 0.4f), RoundedCornerShape(14.dp)),
+                        .size(48.dp)
+                        .background(
+                            Brush.linearGradient(
+                                listOf(colors.emerald.copy(alpha = 0.24f), colors.primary.copy(alpha = 0.12f)),
+                            ),
+                            RoundedCornerShape(15.dp),
+                        )
+                        .border(1.dp, colors.emerald.copy(alpha = 0.45f), RoundedCornerShape(15.dp)),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Extension,
                         contentDescription = null,
                         tint = colors.emerald,
-                        modifier = Modifier.size(22.dp),
+                        modifier = Modifier.size(24.dp),
                     )
                 }
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(
                         text = "Composio MCP (Direkomendasikan)",
                         style = MaterialTheme.typography.titleSmall,
@@ -248,42 +557,32 @@ private fun ConnectorsEmptyOnboarding(
                     Text(
                         text = "Satu koneksi untuk Gmail, Google Sheets, YouTube, Canva, Notion, dan ribuan aplikasi lain.",
                         style = MaterialTheme.typography.bodySmall,
+                        lineHeight = 17.sp,
                         color = colors.mutedForeground,
                     )
                 }
             }
 
             Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = colors.background.copy(alpha = if (colors.isDark) 0.65f else 0.9f),
-                border = BorderStroke(1.dp, colors.border),
+                shape = RoundedCornerShape(14.dp),
+                color = colors.background.copy(alpha = if (colors.isDark) 0.6f else 0.92f),
+                border = BorderStroke(1.dp, colors.border.copy(alpha = 0.85f)),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(
                     modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
-                        text = "Cara cepat (~3 menit):",
+                        text = "MULAI CEPAT (~3 MENIT)",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
-                        color = colors.foreground,
+                        letterSpacing = 0.8.sp,
+                        color = colors.emerald,
                     )
-                    Text(
-                        text = "1. Login ke app.composio.dev & hubungkan akun Gmail / Sheets / YouTube / Canva.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.mutedForeground,
-                    )
-                    Text(
-                        text = "2. Salin Composio API Key (atau consumer key ck_...).",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.mutedForeground,
-                    )
-                    Text(
-                        text = "3. Klik Hubungkan Composio di bawah, tempel key, lalu Tes & Simpan.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.mutedForeground,
-                    )
+                    OnboardingStepRow("1", "Login ke app.composio.dev & hubungkan akun Gmail, Sheets, YouTube, atau Canva.")
+                    OnboardingStepRow("2", "Salin Composio API Key (atau consumer key ck_...).")
+                    OnboardingStepRow("3", "Klik Hubungkan Composio, tempel key, lalu Tes & Simpan.")
                 }
             }
 
@@ -297,26 +596,84 @@ private fun ConnectorsEmptyOnboarding(
                     .testTag("connectors_add_composio"),
             )
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                StudioSecondaryButton(
-                    text = "Zapier MCP",
-                    onClick = onAddZapier,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("connectors_add_zapier"),
-                )
-                StudioSecondaryButton(
-                    text = "Custom MCP",
-                    onClick = onAddCustom,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("connectors_add_custom"),
-                )
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val stacked = maxWidth < 310.dp
+                if (stacked) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        StudioSecondaryButton(
+                            text = "Zapier MCP",
+                            icon = Icons.Filled.Bolt,
+                            onClick = onAddZapier,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("connectors_add_zapier"),
+                        )
+                        StudioSecondaryButton(
+                            text = "Custom MCP",
+                            icon = Icons.Filled.Add,
+                            onClick = onAddCustom,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("connectors_add_custom"),
+                        )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        StudioSecondaryButton(
+                            text = "Zapier MCP",
+                            icon = Icons.Filled.Bolt,
+                            onClick = onAddZapier,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("connectors_add_zapier"),
+                        )
+                        StudioSecondaryButton(
+                            text = "Custom MCP",
+                            icon = Icons.Filled.Add,
+                            onClick = onAddCustom,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("connectors_add_custom"),
+                        )
+                    }
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun OnboardingStepRow(stepNumber: String, text: String) {
+    val colors = LocalStudioColors.current
+    Row(
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(20.dp)
+                .background(colors.emerald.copy(alpha = 0.16f), CircleShape)
+                .border(1.dp, colors.emerald.copy(alpha = 0.4f), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = stepNumber,
+                fontFamily = JetBrainsMonoFontFamily,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                color = colors.emerald,
+            )
+        }
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall,
+            lineHeight = 17.sp,
+            color = colors.foreground.copy(alpha = 0.88f),
+            modifier = Modifier.weight(1f),
+        )
     }
 }
 
@@ -342,6 +699,7 @@ private fun ConnectorCardItem(
     var expanded by remember(connector.id) { mutableStateOf(false) }
     var searchQuery by remember(connector.id) { mutableStateOf("") }
     var activeFilter by remember(connector.id) { mutableStateOf(ConnectorToolFilter.ALL) }
+    var confirmDelete by remember(connector.id) { mutableStateOf(false) }
 
     val statusColor = when {
         !connector.enabled -> colors.mutedForeground
@@ -352,31 +710,84 @@ private fun ConnectorCardItem(
     val enabledToolsCount = remember(connector.discoveredTools, connector.maxExposedTools) {
         connector.discoveredTools.count { it.enabled }.coerceAtMost(connector.maxExposedTools)
     }
+    val autoCount = remember(connector.discoveredTools, connector.alwaysAllowedTools) {
+        connector.discoveredTools.count { !isMcpToolLikelyReadOnly(it) && it.name in connector.alwaysAllowedTools }
+    }
+    val readCount = remember(connector.discoveredTools) {
+        connector.discoveredTools.count { isMcpToolLikelyReadOnly(it) }
+    }
+    val actionCount = remember(connector.discoveredTools, connector.alwaysAllowedTools) {
+        connector.discoveredTools.count { !isMcpToolLikelyReadOnly(it) && it.name !in connector.alwaysAllowedTools }
+    }
+    val isLiveHealthy = connector.enabled && connector.lastConnectedAt != null && connector.lastError.isNullOrBlank()
 
-    StudioSectionSurface(modifier = Modifier.fillMaxWidth()) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = colors.cardElevated.copy(alpha = if (colors.isDark) 0.88f else 1f),
+        border = BorderStroke(
+            width = 1.dp,
+            color = when {
+                !connector.enabled -> colors.border.copy(alpha = 0.65f)
+                !connector.lastError.isNullOrBlank() -> colors.destructive.copy(alpha = 0.45f)
+                isLiveHealthy -> colors.emerald.copy(alpha = 0.3f)
+                else -> colors.border
+            },
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
         Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(11.dp),
         ) {
+            // Card Identity Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                PulsingStatusDot(
-                    color = statusColor,
-                    active = connector.enabled && connector.lastConnectedAt != null && connector.lastError.isNullOrBlank(),
-                    size = 9.dp,
-                )
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = connector.name,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = colors.foreground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .background(statusColor.copy(alpha = 0.14f), RoundedCornerShape(12.dp))
+                        .border(1.dp, statusColor.copy(alpha = 0.36f), RoundedCornerShape(12.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = when (connector.presetId) {
+                            McpConnectorPresets.PRESET_ZAPIER -> Icons.Filled.Bolt
+                            McpConnectorPresets.PRESET_COMPOSIO -> Icons.Filled.Hub
+                            else -> Icons.Filled.Extension
+                        },
+                        contentDescription = null,
+                        tint = statusColor,
+                        modifier = Modifier.size(19.dp),
                     )
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        PulsingStatusDot(
+                            color = statusColor,
+                            active = isLiveHealthy,
+                            size = 7.dp,
+                        )
+                        Text(
+                            text = connector.name,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = if (connector.enabled) colors.foreground else colors.mutedForeground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
                     Text(
                         text = extractMcpDisplayHost(connector.url),
                         fontFamily = JetBrainsMonoFontFamily,
@@ -397,91 +808,113 @@ private fun ConnectorCardItem(
                 )
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = statusColor.copy(alpha = 0.14f),
-                ) {
-                    Text(
+            // Balanced Badge Grid (equal widths, zero orphans, single-line text)
+            val cardBadges = buildList {
+                add(
+                    ConnectorBadgeSpec(
                         text = when {
                             !connector.enabled -> "Nonaktif"
                             !connector.lastError.isNullOrBlank() -> "Error"
                             connector.lastConnectedAt != null -> "$enabledToolsCount/${connector.discoveredTools.size} tools"
                             else -> "Belum dites"
                         },
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = statusColor,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        tint = statusColor,
+                        bold = true,
+                    ),
+                )
+                if (connector.apiKey.isNotBlank()) {
+                    add(
+                        ConnectorBadgeSpec(
+                            text = "AES-256",
+                            tint = colors.mutedForeground,
+                            icon = Icons.Filled.Lock,
+                        ),
                     )
                 }
-
                 if (connector.confirmWriteActions) {
-                    val autoCount = remember(connector.discoveredTools, connector.alwaysAllowedTools) {
-                        connector.discoveredTools.count { !isMcpToolLikelyReadOnly(it) && it.name in connector.alwaysAllowedTools }
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = colors.amber.copy(alpha = 0.12f),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Security,
-                                contentDescription = null,
-                                tint = colors.amber,
-                                modifier = Modifier.size(12.dp),
-                            )
-                            Text(
-                                text = "Konfirmasi tulis",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.amber,
-                            )
-                        }
-                    }
+                    add(
+                        ConnectorBadgeSpec(
+                            text = "Izin tulis",
+                            tint = colors.amber,
+                            icon = Icons.Filled.Security,
+                        ),
+                    )
                     if (autoCount > 0) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = colors.primary.copy(alpha = 0.12f),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.VerifiedUser,
-                                    contentDescription = null,
-                                    tint = colors.primary,
-                                    modifier = Modifier.size(12.dp),
-                                )
-                                Text(
-                                    text = "$autoCount auto-izin",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.primary,
-                                )
-                            }
-                        }
+                        add(
+                            ConnectorBadgeSpec(
+                                text = "$autoCount auto-izin",
+                                tint = colors.primary,
+                                icon = Icons.Filled.VerifiedUser,
+                            ),
+                        )
+                    }
+                }
+                connector.lastProtocolVersion.takeIf { it.isNotBlank() }?.let { ver ->
+                    add(
+                        ConnectorBadgeSpec(
+                            text = "MCP $ver",
+                            tint = colors.mutedForeground,
+                            monospace = true,
+                        ),
+                    )
+                }
+            }
+            val badgeColumns = when (cardBadges.size) {
+                1 -> 1
+                2, 4 -> 2
+                else -> 3
+            }
+            StudioBalancedGrid(
+                items = cardBadges,
+                columns = badgeColumns,
+                horizontalSpacing = 6.dp,
+                verticalSpacing = 6.dp,
+            ) { badge ->
+                ConnectorStatusBadge(
+                    text = badge.text,
+                    tint = badge.tint,
+                    icon = badge.icon,
+                    bold = badge.bold,
+                    monospace = badge.monospace,
+                    fillWidth = true,
+                )
+            }
+
+            // Error Callout Banner
+            connector.lastError?.takeIf { it.isNotBlank() }?.let { err ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.destructive.copy(alpha = 0.1f),
+                    border = BorderStroke(1.dp, colors.destructive.copy(alpha = 0.34f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.ErrorOutline,
+                            contentDescription = null,
+                            tint = colors.destructive,
+                            modifier = Modifier.size(16.dp).padding(top = 1.dp),
+                        )
+                        Text(
+                            text = err,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontSize = 11.5.sp,
+                            lineHeight = 16.sp,
+                            color = colors.destructive,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                 }
             }
 
-            connector.lastError?.takeIf { it.isNotBlank() }?.let { err ->
-                Text(
-                    text = err,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.destructive,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            // Card Footer Action Bar
+            HorizontalDivider(color = colors.border.copy(alpha = 0.45f))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -491,14 +924,15 @@ private fun ConnectorCardItem(
                 StudioInteractiveSurface(
                     onClick = { expanded = !expanded },
                     shape = RoundedCornerShape(10.dp),
-                    color = colors.background.copy(alpha = if (colors.isDark) 0.5f else 0.85f),
-                    borderColor = colors.border,
+                    color = if (expanded) colors.primary.copy(alpha = 0.14f) else colors.background.copy(alpha = if (colors.isDark) 0.55f else 0.9f),
+                    borderColor = if (expanded) colors.primary.copy(alpha = 0.45f) else colors.border,
                     modifier = Modifier
-                        .minimumInteractiveComponentSize()
+                        .weight(1f, fill = false)
+                        .heightIn(min = 48.dp)
                         .testTag("connector_expand_tools_${connector.id}"),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
@@ -506,12 +940,15 @@ private fun ConnectorCardItem(
                             text = if (connector.discoveredTools.isEmpty()) "Belum ada tools" else "Daftar Tools (${connector.discoveredTools.size})",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
-                            color = colors.foreground,
+                            color = if (expanded) colors.primary else colors.foreground,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         Icon(
                             imageVector = if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
                             contentDescription = if (expanded) "Tutup daftar tools" else "Buka daftar tools",
-                            tint = colors.mutedForeground,
+                            tint = if (expanded) colors.primary else colors.mutedForeground,
                             modifier = Modifier.size(16.dp),
                         )
                     }
@@ -530,7 +967,7 @@ private fun ConnectorCardItem(
                                 imageVector = Icons.Filled.Refresh,
                                 contentDescription = "Segarkan daftar tool",
                                 tint = colors.primary,
-                                modifier = Modifier.size(18.dp),
+                                modifier = Modifier.size(19.dp),
                             )
                         }
                     }
@@ -546,20 +983,74 @@ private fun ConnectorCardItem(
                         )
                     }
                     IconButton(
-                        onClick = onDelete,
+                        onClick = { confirmDelete = !confirmDelete },
                         modifier = Modifier.testTag("connector_delete_${connector.id}"),
                     ) {
                         Icon(
                             imageVector = Icons.Filled.DeleteOutline,
                             contentDescription = "Hapus konektor",
                             tint = colors.destructive,
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(19.dp),
                         )
                     }
                 }
             }
 
-            AnimatedVisibility(visible = expanded && connector.discoveredTools.isNotEmpty()) {
+            // Inline Delete Confirmation Guard
+            AnimatedVisibility(
+                visible = confirmDelete,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.destructive.copy(alpha = 0.1f),
+                    border = BorderStroke(1.dp, colors.destructive.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "Hapus \"${connector.name}\" beserta API key terenkripsinya?",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.foreground,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            StudioSecondaryButton(
+                                text = "Batal",
+                                onClick = { confirmDelete = false },
+                                modifier = Modifier.weight(1f),
+                            )
+                            StudioPrimaryButton(
+                                text = "Hapus",
+                                icon = Icons.Filled.DeleteOutline,
+                                accent = colors.destructive,
+                                contentColor = Color.White,
+                                onClick = {
+                                    confirmDelete = false
+                                    onDelete()
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("connector_confirm_delete_${connector.id}"),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Expandable Tool Management Drawer
+            AnimatedVisibility(
+                visible = expanded && connector.discoveredTools.isNotEmpty(),
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
                 val showFilterControls = connector.discoveredTools.size > 6
                 val filteredTools = remember(
                     connector.discoveredTools,
@@ -586,11 +1077,13 @@ private fun ConnectorCardItem(
                             "$svc $act".lowercase().contains(q)
                     }
                 }
+
                 Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    HorizontalDivider(color = colors.border.copy(alpha = 0.55f))
+                    HorizontalDivider(color = colors.border.copy(alpha = 0.5f))
+
                     if (showFilterControls) {
                         StudioInputField(
                             value = searchQuery,
@@ -600,16 +1093,18 @@ private fun ConnectorCardItem(
                             placeholder = "Misal: gmail, sheet, send…",
                             leadingIcon = Icons.Filled.Search,
                             singleLine = true,
+                            showClearButton = true,
                             accent = colors.primary,
                             modifier = Modifier.testTag("connector_tool_search_${connector.id}"),
                         )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            ConnectorToolFilter.entries.forEach { filter ->
+                        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                            val filterCols = if (maxWidth < 310.dp) 2 else 4
+                            StudioBalancedGrid(
+                                items = ConnectorToolFilter.entries,
+                                columns = filterCols,
+                                horizontalSpacing = 6.dp,
+                                verticalSpacing = 6.dp,
+                            ) { filter ->
                                 val selected = activeFilter == filter
                                 val chipColor = when (filter) {
                                     ConnectorToolFilter.ALL -> colors.primary
@@ -617,134 +1112,258 @@ private fun ConnectorCardItem(
                                     ConnectorToolFilter.ACTION -> colors.amber
                                     ConnectorToolFilter.AUTO -> colors.primary
                                 }
+                                val bucketCount = when (filter) {
+                                    ConnectorToolFilter.ALL -> connector.discoveredTools.size
+                                    ConnectorToolFilter.READ -> readCount
+                                    ConnectorToolFilter.ACTION -> actionCount
+                                    ConnectorToolFilter.AUTO -> autoCount
+                                }
                                 StudioInteractiveSurface(
                                     onClick = { activeFilter = filter },
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (selected) chipColor.copy(alpha = 0.16f) else colors.background,
-                                    borderColor = if (selected) chipColor.copy(alpha = 0.55f) else colors.border,
+                                    shape = RoundedCornerShape(9.dp),
+                                    color = if (selected) chipColor.copy(alpha = 0.16f) else colors.background.copy(alpha = 0.7f),
+                                    borderColor = if (selected) chipColor.copy(alpha = 0.58f) else colors.border,
                                     modifier = Modifier
+                                        .fillMaxWidth()
                                         .minimumInteractiveComponentSize()
                                         .testTag("connector_filter_${connector.id}_${filter.id}"),
                                 ) {
-                                    Text(
-                                        text = filter.label,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (selected) chipColor else colors.foreground,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    if (filteredTools.isEmpty()) {
-                        Text(
-                            text = "Tidak ada tool yang cocok dengan filter.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.mutedForeground,
-                            modifier = Modifier.padding(vertical = 8.dp),
-                        )
-                    }
-                    filteredTools.forEach { tool ->
-                        val isRead = isMcpToolLikelyReadOnly(tool)
-                        val isAutoTrusted = !isRead && tool.name in connector.alwaysAllowedTools
-                        val (serviceLabel, actionLabel) = remember(tool.name) { formatMcpToolDisplayTitle(tool.name) }
-                        val badgeColor = when {
-                            isRead -> colors.emerald
-                            isAutoTrusted -> colors.primary
-                            else -> colors.amber
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(colors.background.copy(alpha = if (colors.isDark) 0.45f else 0.75f), RoundedCornerShape(10.dp))
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Text(
-                                        text = "$serviceLabel · $actionLabel",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = colors.foreground,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false),
-                                    )
-                                    Surface(
-                                        shape = RoundedCornerShape(5.dp),
-                                        color = badgeColor.copy(alpha = 0.14f),
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 6.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
                                     ) {
                                         Text(
-                                            text = when {
-                                                isRead -> "READ"
-                                                isAutoTrusted -> "AUTO"
-                                                else -> "ACTION"
-                                            },
-                                            fontSize = 9.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = badgeColor,
-                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                            text = filter.label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (selected) chipColor else colors.foreground,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = bucketCount.toString(),
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            fontSize = 9.5.sp,
+                                            color = if (selected) chipColor else colors.mutedForeground,
+                                            maxLines = 1,
+                                            softWrap = false,
                                         )
                                     }
                                 }
-                                Text(
-                                    text = tool.name,
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    fontSize = 10.sp,
-                                    color = colors.mutedForeground,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                            }
+                        }
+                    }
+
+                    if (filteredTools.isEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.background.copy(alpha = 0.5f),
+                            border = BorderStroke(1.dp, colors.border.copy(alpha = 0.6f)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.SearchOff,
+                                    contentDescription = null,
+                                    tint = colors.mutedForeground,
+                                    modifier = Modifier.size(18.dp),
                                 )
-                                if (!isRead && connector.confirmWriteActions) {
-                                    StudioInteractiveSurface(
-                                        onClick = { onToggleToolAlwaysAllowed(tool.name, !isAutoTrusted) },
-                                        shape = RoundedCornerShape(7.dp),
-                                        color = if (isAutoTrusted) colors.primary.copy(alpha = 0.13f) else colors.cardElevated,
-                                        borderColor = if (isAutoTrusted) colors.primary.copy(alpha = 0.45f) else colors.border,
-                                        modifier = Modifier
-                                            .padding(top = 4.dp)
-                                            .minimumInteractiveComponentSize()
-                                            .testTag("connector_trust_${tool.name}"),
+                                Text(
+                                    text = "Tidak ada tool yang cocok dengan filter.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.mutedForeground,
+                                )
+                            }
+                        }
+                    } else {
+                        filteredTools.forEach { tool ->
+                            val isRead = isMcpToolLikelyReadOnly(tool)
+                            val isAutoTrusted = !isRead && tool.name in connector.alwaysAllowedTools
+                            val (serviceLabel, actionLabel) = remember(tool.name) { formatMcpToolDisplayTitle(tool.name) }
+                            val badgeColor = when {
+                                isRead -> colors.emerald
+                                isAutoTrusted -> colors.primary
+                                else -> colors.amber
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = colors.background.copy(alpha = if (colors.isDark) 0.5f else 0.85f),
+                                border = BorderStroke(1.dp, if (tool.enabled) badgeColor.copy(alpha = 0.22f) else colors.border.copy(alpha = 0.6f)),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 11.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp),
                                     ) {
                                         Row(
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                            modifier = Modifier.fillMaxWidth(),
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
-                                            Icon(
-                                                imageVector = if (isAutoTrusted) Icons.Filled.VerifiedUser else Icons.Filled.Security,
-                                                contentDescription = null,
-                                                tint = if (isAutoTrusted) colors.primary else colors.amber,
-                                                modifier = Modifier.size(12.dp),
-                                            )
                                             Text(
-                                                text = if (isAutoTrusted) "Auto-izin (ketuk utk tanya)" else "Tanya dulu (ketuk utk auto)",
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                color = if (isAutoTrusted) colors.primary else colors.foreground,
+                                                text = "$serviceLabel · $actionLabel",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (tool.enabled) colors.foreground else colors.mutedForeground,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false),
+                                            )
+                                            Surface(
+                                                shape = RoundedCornerShape(5.dp),
+                                                color = badgeColor.copy(alpha = 0.14f),
+                                            ) {
+                                                Text(
+                                                    text = when {
+                                                        isRead -> "READ"
+                                                        isAutoTrusted -> "AUTO"
+                                                        else -> "ACTION"
+                                                    },
+                                                    fontFamily = JetBrainsMonoFontFamily,
+                                                    fontSize = 9.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = badgeColor,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp),
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = tool.name,
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            fontSize = 10.sp,
+                                            color = colors.mutedForeground,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (tool.description.isNotBlank()) {
+                                            Text(
+                                                text = tool.description,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontSize = 11.sp,
+                                                lineHeight = 14.5.sp,
+                                                color = colors.mutedForeground.copy(alpha = 0.85f),
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
                                             )
                                         }
+                                        if (!isRead && connector.confirmWriteActions) {
+                                            Spacer(Modifier.height(2.dp))
+                                            StudioInteractiveSurface(
+                                                onClick = { onToggleToolAlwaysAllowed(tool.name, !isAutoTrusted) },
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = if (isAutoTrusted) colors.primary.copy(alpha = 0.14f) else colors.cardElevated,
+                                                borderColor = if (isAutoTrusted) colors.primary.copy(alpha = 0.45f) else colors.border,
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .testTag("connector_trust_${tool.name}"),
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                ) {
+                                                    Icon(
+                                                        imageVector = if (isAutoTrusted) Icons.Filled.VerifiedUser else Icons.Filled.Security,
+                                                        contentDescription = null,
+                                                        tint = if (isAutoTrusted) colors.primary else colors.amber,
+                                                        modifier = Modifier.size(12.dp),
+                                                    )
+                                                    Text(
+                                                        text = if (isAutoTrusted) "Auto-izin · ketuk utk tanya" else "Tanya dulu · ketuk utk auto",
+                                                        fontSize = 10.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = if (isAutoTrusted) colors.primary else colors.foreground,
+                                                        maxLines = 1,
+                                                        softWrap = false,
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
+                                    Switch(
+                                        checked = tool.enabled,
+                                        onCheckedChange = { onToggleTool(tool.name, it) },
+                                        colors = SwitchDefaults.colors(
+                                            checkedThumbColor = colors.background,
+                                            checkedTrackColor = colors.primary,
+                                        ),
+                                    )
                                 }
                             }
-                            Switch(
-                                checked = tool.enabled,
-                                onCheckedChange = { onToggleTool(tool.name, it) },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = colors.background,
-                                    checkedTrackColor = colors.primary,
-                                ),
-                            )
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+private data class ConnectorBadgeSpec(
+    val text: String,
+    val tint: Color,
+    val icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    val bold: Boolean = false,
+    val monospace: Boolean = false,
+)
+
+@Composable
+private fun ConnectorStatusBadge(
+    text: String,
+    tint: Color,
+    icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    bold: Boolean = false,
+    monospace: Boolean = false,
+    fillWidth: Boolean = false,
+) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = tint.copy(alpha = 0.13f),
+        border = BorderStroke(0.7.dp, tint.copy(alpha = 0.28f)),
+        modifier = if (fillWidth) Modifier.fillMaxWidth() else Modifier,
+    ) {
+        Row(
+            modifier = (if (fillWidth) Modifier.fillMaxWidth() else Modifier)
+                .padding(horizontal = 7.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+        ) {
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(12.dp),
+                )
+            }
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = if (monospace) JetBrainsMonoFontFamily else MaterialTheme.typography.labelSmall.fontFamily,
+                fontSize = if (monospace) 10.sp else 10.5.sp,
+                fontWeight = if (bold) FontWeight.SemiBold else FontWeight.Medium,
+                color = tint,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

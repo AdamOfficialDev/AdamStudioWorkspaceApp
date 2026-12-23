@@ -3,9 +3,8 @@ package com.adamstudio.workspace.ui.sheets.workspace
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -48,6 +47,7 @@ import com.adamstudio.workspace.data.model.VirtualWorkspace
 import com.adamstudio.workspace.data.remote.DAYTONA_INTERNAL_PORTS
 import com.adamstudio.workspace.data.remote.DaytonaVmTelemetry
 import com.adamstudio.workspace.ui.components.PulsingStatusDot
+import com.adamstudio.workspace.ui.components.StudioBalancedGrid
 import com.adamstudio.workspace.ui.components.StudioGradientHairline
 import com.adamstudio.workspace.ui.components.StudioInputField
 import com.adamstudio.workspace.ui.components.StudioInteractiveSurface
@@ -127,7 +127,6 @@ internal fun DaytonaUnconfiguredBanner(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun DaytonaTelemetryDashboardCard(
     workspace: VirtualWorkspace,
@@ -232,142 +231,175 @@ internal fun DaytonaTelemetryDashboardCard(
                     }
                 }
 
-                // Quick Action Cluster (wrapped cleanly with FlowRow, never clipped)
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    verticalArrangement = Arrangement.spacedBy(7.dp),
-                ) {
-                    StudioInteractiveSurface(
-                        onClick = { onDeployPreview(selectedPort) },
-                        enabled = !daytonaBusy,
-                        shape = RoundedCornerShape(9.dp),
-                        color = colors.emerald,
-                        borderColor = colors.emerald,
-                        pressedScale = 0.95f,
-                        modifier = Modifier.testTag("telemetry_deploy_button"),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                // Quick Action Cluster (symmetric balanced grid, zero orphans)
+                val quickActions: List<@Composable () -> Unit> = buildList {
+                    add {
+                        StudioInteractiveSurface(
+                            onClick = { onDeployPreview(selectedPort) },
+                            enabled = !daytonaBusy,
+                            shape = RoundedCornerShape(9.dp),
+                            color = colors.emerald,
+                            borderColor = colors.emerald,
+                            pressedScale = 0.95f,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("telemetry_deploy_button"),
                         ) {
-                            Icon(Icons.Filled.PlayArrow, null, tint = colors.primaryForeground, modifier = Modifier.size(14.dp))
-                            Text(
-                                text = if (hasVmActive) "Redeploy :$selectedPort" else "Deploy :$selectedPort",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.primaryForeground,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                            ) {
+                                Icon(Icons.Filled.PlayArrow, null, tint = colors.primaryForeground, modifier = Modifier.size(14.dp))
+                                Text(
+                                    text = if (hasVmActive) "Redeploy :$selectedPort" else "Deploy :$selectedPort",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.primaryForeground,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
-
-                    StudioInteractiveSurface(
-                        onClick = onSyncToDaytona,
-                        enabled = !daytonaBusy,
-                        shape = RoundedCornerShape(9.dp),
-                        color = colors.primary.copy(alpha = 0.14f),
-                        borderColor = colors.primary.copy(alpha = 0.4f),
-                        pressedScale = 0.95f,
-                        modifier = Modifier.testTag("telemetry_sync_button"),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    add {
+                        StudioInteractiveSurface(
+                            onClick = onSyncToDaytona,
+                            enabled = !daytonaBusy,
+                            shape = RoundedCornerShape(9.dp),
+                            color = colors.primary.copy(alpha = 0.14f),
+                            borderColor = colors.primary.copy(alpha = 0.4f),
+                            pressedScale = 0.95f,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("telemetry_sync_button"),
                         ) {
-                            Icon(Icons.Filled.CloudUpload, null, tint = colors.primary, modifier = Modifier.size(14.dp))
-                            Text(
-                                text = "Sync VM",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.primary,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                            ) {
+                                Icon(Icons.Filled.CloudUpload, null, tint = colors.primary, modifier = Modifier.size(14.dp))
+                                Text(
+                                    text = "Sync VM",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.primary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
-
                     if (hasVmActive) {
-                        StudioInteractiveSurface(
-                            onClick = onPullFromDaytona,
-                            enabled = !daytonaBusy,
-                            shape = RoundedCornerShape(9.dp),
-                            color = colors.secondary,
-                            borderColor = colors.border,
-                            pressedScale = 0.95f,
-                            modifier = Modifier.testTag("telemetry_pull_button"),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        add {
+                            StudioInteractiveSurface(
+                                onClick = onPullFromDaytona,
+                                enabled = !daytonaBusy,
+                                shape = RoundedCornerShape(9.dp),
+                                color = colors.secondary,
+                                borderColor = colors.border,
+                                pressedScale = 0.95f,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("telemetry_pull_button"),
                             ) {
-                                Icon(Icons.Filled.CloudDownload, null, tint = colors.foreground, modifier = Modifier.size(14.dp))
-                                Text(
-                                    text = "Pull VM",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.foreground,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                                ) {
+                                    Icon(Icons.Filled.CloudDownload, null, tint = colors.foreground, modifier = Modifier.size(14.dp))
+                                    Text(
+                                        text = "Pull VM",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.foreground,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
-
-                        StudioInteractiveSurface(
-                            onClick = onToggleEnvEditor,
-                            enabled = !daytonaBusy,
-                            shape = RoundedCornerShape(9.dp),
-                            color = if (showEnvEditor) colors.amber.copy(alpha = 0.16f) else colors.secondary,
-                            borderColor = if (showEnvEditor) colors.amber.copy(alpha = 0.45f) else colors.border,
-                            pressedScale = 0.95f,
-                            modifier = Modifier.testTag("telemetry_toggle_env_button"),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        add {
+                            StudioInteractiveSurface(
+                                onClick = onToggleEnvEditor,
+                                enabled = !daytonaBusy,
+                                shape = RoundedCornerShape(9.dp),
+                                color = if (showEnvEditor) colors.amber.copy(alpha = 0.16f) else colors.secondary,
+                                borderColor = if (showEnvEditor) colors.amber.copy(alpha = 0.45f) else colors.border,
+                                pressedScale = 0.95f,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("telemetry_toggle_env_button"),
                             ) {
-                                Icon(Icons.Filled.Key, null, tint = colors.amber, modifier = Modifier.size(14.dp))
-                                Text(
-                                    text = ".env",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = colors.foreground,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                                ) {
+                                    Icon(Icons.Filled.Key, null, tint = colors.amber, modifier = Modifier.size(14.dp))
+                                    Text(
+                                        text = ".env",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.foreground,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
                             }
                         }
-
-                        StudioInteractiveSurface(
-                            onClick = onStopSandbox,
-                            enabled = !daytonaBusy,
-                            shape = RoundedCornerShape(9.dp),
-                            color = colors.destructive.copy(alpha = 0.14f),
-                            borderColor = colors.destructive.copy(alpha = 0.4f),
-                            pressedScale = 0.95f,
-                            modifier = Modifier.testTag("telemetry_stop_button"),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        add {
+                            StudioInteractiveSurface(
+                                onClick = onStopSandbox,
+                                enabled = !daytonaBusy,
+                                shape = RoundedCornerShape(9.dp),
+                                color = colors.destructive.copy(alpha = 0.14f),
+                                borderColor = colors.destructive.copy(alpha = 0.4f),
+                                pressedScale = 0.95f,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("telemetry_stop_button"),
                             ) {
-                                Icon(Icons.Filled.Stop, null, tint = colors.destructive, modifier = Modifier.size(14.dp))
-                                Text(
-                                    text = "Stop VM",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = colors.destructive,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                                ) {
+                                    Icon(Icons.Filled.Stop, null, tint = colors.destructive, modifier = Modifier.size(14.dp))
+                                    Text(
+                                        text = "Stop VM",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.destructive,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
                             }
                         }
                     }
+                }
+                StudioBalancedGrid(
+                    items = quickActions,
+                    columns = 2,
+                    horizontalSpacing = 7.dp,
+                    verticalSpacing = 7.dp,
+                ) { action ->
+                    action()
                 }
 
                 if (!vmTelemetryError.isNullOrBlank() && hasVmActive) {
@@ -528,19 +560,27 @@ internal fun DaytonaTelemetryDashboardCard(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = colors.mutedForeground,
                                 )
-                                FlowRow(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    appListeningPorts.forEach { port ->
-                                        val isSelected = port == selectedPort
-                                        Surface(
-                                            onClick = { onSelectPort(port) },
-                                            shape = RoundedCornerShape(7.dp),
-                                            color = if (isSelected) colors.emerald.copy(alpha = 0.16f) else colors.secondary,
-                                            border = BorderStroke(1.dp, if (isSelected) colors.emerald.copy(alpha = 0.45f) else colors.border),
-                                            modifier = Modifier.testTag("telemetry_port_chip_$port"),
+                                StudioBalancedGrid(
+                                    items = appListeningPorts,
+                                    columns = minOf(appListeningPorts.size.coerceAtLeast(1), 4),
+                                    horizontalSpacing = 6.dp,
+                                    verticalSpacing = 6.dp,
+                                ) { port ->
+                                    val isSelected = port == selectedPort
+                                    Surface(
+                                        onClick = { onSelectPort(port) },
+                                        shape = RoundedCornerShape(7.dp),
+                                        color = if (isSelected) colors.emerald.copy(alpha = 0.16f) else colors.secondary,
+                                        border = BorderStroke(1.dp, if (isSelected) colors.emerald.copy(alpha = 0.45f) else colors.border),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("telemetry_port_chip_$port"),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                                            contentAlignment = Alignment.Center,
                                         ) {
                                             Text(
                                                 text = ":$port",
@@ -550,7 +590,6 @@ internal fun DaytonaTelemetryDashboardCard(
                                                 color = if (isSelected) colors.emerald else colors.foreground,
                                                 maxLines = 1,
                                                 softWrap = false,
-                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
                                             )
                                         }
                                     }

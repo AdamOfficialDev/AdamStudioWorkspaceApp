@@ -448,6 +448,7 @@ fun WorkspacePanelSheet(
                     selectedIndex = selectedTab,
                     onSelect = { selectedTab = it },
                     accent = colors.emerald,
+                    compactStacked = true,
                 )
             }
 

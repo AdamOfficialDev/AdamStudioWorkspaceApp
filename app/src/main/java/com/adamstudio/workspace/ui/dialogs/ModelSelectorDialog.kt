@@ -8,8 +8,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -45,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.adamstudio.workspace.data.model.MediaModelPreset
@@ -52,6 +51,7 @@ import com.adamstudio.workspace.data.model.ModelCatalog
 import com.adamstudio.workspace.data.model.ModelCategory
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.ui.components.StudioAnimatedDialogShell
+import com.adamstudio.workspace.ui.components.StudioBalancedGrid
 import com.adamstudio.workspace.ui.components.StudioDialogHeader
 import com.adamstudio.workspace.ui.components.StudioGradientHairline
 import com.adamstudio.workspace.ui.components.StudioInputField
@@ -69,7 +69,6 @@ private enum class ModelRoleTab(val label: String) {
     TTS("TTS"),
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ModelSelectorDialog(
     activeModelId: String,
@@ -258,7 +257,6 @@ fun ModelSelectorDialog(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ChatModelTabContent(
     selectedCategory: ModelCategory,
@@ -422,21 +420,21 @@ private fun ChatModelTabContent(
                             color = colors.mutedForeground,
                         )
 
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
+                        val metricSpecs = listOf(
+                            "In $${model.inputPricePerMillion}/1M" to colors.mutedForeground,
+                            "Out $${model.outputPricePerMillion}/1M" to colors.mutedForeground,
+                            model.contextLabel to colors.emerald,
+                        )
+                        StudioBalancedGrid(
+                            items = metricSpecs,
+                            columns = 3,
+                            horizontalSpacing = 6.dp,
+                            verticalSpacing = 6.dp,
+                        ) { (label, tint) ->
                             ModelMetricChip(
-                                text = "In $${model.inputPricePerMillion}/1M",
-                                tint = colors.mutedForeground,
-                            )
-                            ModelMetricChip(
-                                text = "Out $${model.outputPricePerMillion}/1M",
-                                tint = colors.mutedForeground,
-                            )
-                            ModelMetricChip(
-                                text = model.contextLabel,
-                                tint = colors.emerald,
+                                text = label,
+                                tint = tint,
+                                fillWidth = true,
                             )
                         }
 
@@ -748,20 +746,30 @@ private fun SavedCustomModelsSection(
 private fun ModelMetricChip(
     text: String,
     tint: androidx.compose.ui.graphics.Color,
+    fillWidth: Boolean = false,
 ) {
     val colors = LocalStudioColors.current
     Surface(
         shape = RoundedCornerShape(7.dp),
         color = colors.background.copy(alpha = 0.72f),
         border = BorderStroke(1.dp, colors.border),
+        modifier = if (fillWidth) Modifier.fillMaxWidth() else Modifier,
     ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            fontFamily = JetBrainsMonoFontFamily,
-            fontSize = 10.5.sp,
-            color = tint,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-        )
+        Box(
+            modifier = (if (fillWidth) Modifier.fillMaxWidth() else Modifier)
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = JetBrainsMonoFontFamily,
+                fontSize = 10.sp,
+                color = tint,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }

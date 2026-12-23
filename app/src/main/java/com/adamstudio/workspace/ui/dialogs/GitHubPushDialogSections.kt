@@ -16,8 +16,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -63,6 +61,7 @@ import com.adamstudio.workspace.data.remote.GitHubDiffSummary
 import com.adamstudio.workspace.data.remote.GitHubPushResult
 import com.adamstudio.workspace.data.remote.GitHubRepoSummary
 import com.adamstudio.workspace.ui.components.StudioAnimatedCopyPill
+import com.adamstudio.workspace.ui.components.StudioBalancedGrid
 import com.adamstudio.workspace.ui.components.StudioHorizontalScrollRow
 import com.adamstudio.workspace.ui.components.StudioInputField
 import com.adamstudio.workspace.ui.components.StudioInteractiveSurface
@@ -415,7 +414,6 @@ internal fun GitHubBranchChipsRow(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun GitHubDiffSummaryCard(
     diff: GitHubDiffSummary,
@@ -474,17 +472,21 @@ internal fun GitHubDiffSummaryCard(
             }
         }
 
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            if (diff.isEmptyRepo) {
-                DiffCountPill("Repo Kosong • Auto-Init", colors.primary)
-            }
-            DiffCountPill("+${diff.addedPaths.size} ditambah", colors.emerald)
-            DiffCountPill("~${diff.modifiedPaths.size} diubah", colors.amber)
-            DiffCountPill("-${diff.deletedPaths.size} dihapus", colors.destructive)
-            DiffCountPill("${diff.unchangedCount} sama", colors.mutedForeground)
+        if (diff.isEmptyRepo) {
+            DiffCountPill("Repo Kosong • Auto-Init", colors.primary, fillWidth = true)
+        }
+        StudioBalancedGrid(
+            items = listOf(
+                "+${diff.addedPaths.size} ditambah" to colors.emerald,
+                "~${diff.modifiedPaths.size} diubah" to colors.amber,
+                "-${diff.deletedPaths.size} dihapus" to colors.destructive,
+                "${diff.unchangedCount} sama" to colors.mutedForeground,
+            ),
+            columns = 2,
+            horizontalSpacing = 6.dp,
+            verticalSpacing = 6.dp,
+        ) { (label, tint) ->
+            DiffCountPill(label, tint, fillWidth = true)
         }
 
         if (totalChanges == 0) {
@@ -802,20 +804,33 @@ internal fun GitHubPushResultCard(
 }
 
 @Composable
-internal fun DiffCountPill(text: String, tint: Color) {
+internal fun DiffCountPill(
+    text: String,
+    tint: Color,
+    fillWidth: Boolean = false,
+) {
     Surface(
         shape = RoundedCornerShape(50),
         color = tint.copy(alpha = 0.14f),
         border = BorderStroke(1.dp, tint.copy(alpha = 0.3f)),
+        modifier = if (fillWidth) Modifier.fillMaxWidth() else Modifier,
     ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            fontFamily = JetBrainsMonoFontFamily,
-            fontSize = 10.5.sp,
-            color = tint,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-        )
+        Box(
+            modifier = (if (fillWidth) Modifier.fillMaxWidth() else Modifier)
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = JetBrainsMonoFontFamily,
+                fontSize = 10.5.sp,
+                color = tint,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
