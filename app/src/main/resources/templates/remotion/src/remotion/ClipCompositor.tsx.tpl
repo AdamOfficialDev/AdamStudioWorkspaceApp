@@ -384,6 +384,11 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
   const stickers = clip.stickers ?? [];
   const cutaways = clip.cutaways ?? [];
   const kineticTitles = clip.kineticTitles ?? [];
+  const behindSubjectTitles = kineticTitles.filter((kt) => kt.layer === 'behind-subject');
+  const frontKineticTitles = kineticTitles.filter((kt) => kt.layer !== 'behind-subject');
+  const hasAnyForegroundMask = timeline.some((item) =>
+    Boolean(item.segment.foregroundMaskPath && item.segment.foregroundMaskPath.trim().length > 0),
+  );
   const beatEffects = clip.beatEffects ?? [];
   const videoEffects = clip.videoEffects ?? [];
   const zoomEvents = clip.zoomEvents ?? [];
@@ -656,10 +661,108 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
               </Sequence>
             );
           });
+          const behindTitleNodes = behindSubjectTitles.map((kt, idx) => {
+            const fromF = Math.max(0, Math.round(kt.fromSec * fps));
+            const durF = Math.max(6, Math.round(kt.durationSec * fps));
+            return (
+              <Sequence
+                key={kt.id || `kt-behind-${idx}`}
+                from={fromF}
+                durationInFrames={durF}
+              >
+                <KineticTitleOverlay
+                  title={kt}
+                  durationInFrames={durF}
+                  layout={layout}
+                  accentHex={accentHex}
+                  secondaryHex={secondaryHex}
+                  fontFamily={resolvedFontFamily}
+                  damping={profile.springConfig.damping}
+                  stiffness={profile.springConfig.stiffness}
+                  mass={profile.springConfig.mass}
+                />
+              </Sequence>
+            );
+          });
+          const foregroundMaskNodes = hasAnyForegroundMask
+            ? timeline.map((item) => {
+                const seg = item.segment;
+                const maskPath = (
+                  useProxy && seg.foregroundMaskProxyPath && seg.foregroundMaskProxyPath.trim().length > 0
+                    ? seg.foregroundMaskProxyPath
+                    : seg.foregroundMaskPath ?? ''
+                ).trim();
+                if (!maskPath) return null;
+                const localFrame = frame - item.fromFrame;
+                const localTimeSec =
+                  Math.max(0, localFrame / Math.max(1, fps)) * item.playbackRate +
+                  Math.max(0, seg.trimBeforeSec || 0);
+                const { focusX, focusY } = resolveEdlReframeFocus(seg.reframe, localTimeSec);
+                const segObjectFit = resolveEdlReframeObjectFit(seg.reframe, localTimeSec);
+                const segObjectPosition =
+                  segObjectFit === 'contain'
+                    ? '50% 50%'
+                    : `${(focusX * 100).toFixed(1)}% ${(focusY * 100).toFixed(1)}%`;
+                const segTransition = resolveSegmentTransitionVisual(
+                  seg.transition,
+                  Math.max(0, localFrame),
+                  item.durationInFrames,
+                  fps,
+                  seg.transitionDurationSec,
+                );
+                return (
+                  <Sequence
+                    key={`${seg.id || `seg-${item.index}`}-fgmask`}
+                    from={item.fromFrame}
+                    durationInFrames={item.durationInFrames}
+                    premountFor={Math.round(fps * 1.5)}
+                  >
+                    <AbsoluteFill
+                      style={{
+                        opacity: segTransition.opacity,
+                        transform: segTransition.transform,
+                        clipPath: segTransition.clipPath,
+                        pointerEvents: 'none',
+                      }}
+                    >
+                      <OffthreadVideo
+                        src={resolveEdlMediaSrc(maskPath)}
+                        trimBefore={item.trimBeforeFrames}
+                        playbackRate={item.playbackRate}
+                        volume={0}
+                        muted
+                        transparent
+                        style={{
+                          width: '100%',
+                          height: '100%',
+                          objectFit: segObjectFit,
+                          objectPosition: segObjectPosition,
+                          ...(combinedVideoFilter ? { filter: combinedVideoFilter } : {}),
+                        }}
+                      />
+                    </AbsoluteFill>
+                  </Sequence>
+                );
+              })
+            : null;
           if (videoFxState.freezeFrame !== null) {
-            return <Freeze frame={videoFxState.freezeFrame}>{footageNodes}</Freeze>;
+            return (
+              <>
+                <Freeze frame={videoFxState.freezeFrame}>{footageNodes}</Freeze>
+                {behindTitleNodes}
+                {foregroundMaskNodes ? (
+                  <Freeze frame={videoFxState.freezeFrame}>{foregroundMaskNodes}</Freeze>
+                ) : null}
+              </>
+            );
           }
-          return footageNodes;
+          return (
+            <>
+              {footageNodes}
+              {behindTitleNodes}
+              {foregroundMaskNodes}
+            </>
+          );
         })()}
       </AbsoluteFill>
 
@@ -808,7 +911,7 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
         );
       })}
 
-      {kineticTitles.map((kt, idx) => {
+      {frontKineticTitles.map((kt, idx) => {
         const fromF = Math.max(0, Math.round(kt.fromSec * fps));
         const durF = Math.max(6, Math.round(kt.durationSec * fps));
         return (

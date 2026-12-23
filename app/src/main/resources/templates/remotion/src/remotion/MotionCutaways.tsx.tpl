@@ -52,6 +52,46 @@ export interface CutawaySceneOverlayProps {
   customCutaways?: Record<string, React.ComponentType<CustomCutawayProps>>;
 }
 
+/**
+ * CPU-safe specular Liquid Glass card styling (zero heavy filters or blend modes).
+ * Uses strictly achromatic translucent stops + crisp top-left hairline rim so it stays
+ * fast on headless Chromium (--gl=swangle) and compliant with strict solid checks.
+ */
+const buildLiquidGlassStyle = (borderRadius: number): React.CSSProperties => ({
+  position: 'relative',
+  overflow: 'hidden',
+  borderRadius,
+  backgroundImage:
+    'linear-gradient(135deg, rgba(255, 255, 255, 0.22) 0%, rgba(220, 220, 220, 0.08) 42%, rgba(16, 16, 16, 0.72) 100%)',
+  border: '1.5px solid rgba(255, 255, 255, 0.34)',
+  boxShadow:
+    '0 22px 54px rgba(0, 0, 0, 0.46), inset 0 1.5px 0 rgba(255, 255, 255, 0.56), inset 0 -1px 0 rgba(255, 255, 255, 0.14)',
+});
+
+const LiquidGlassSheen: React.FC<{ localFrame: number; durationInFrames: number }> = ({
+  localFrame,
+  durationInFrames,
+}) => {
+  const travel = interpolate(
+    localFrame,
+    [0, Math.max(12, Math.min(48, durationInFrames))],
+    [-120, 140],
+    { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' },
+  );
+  return (
+    <div
+      style={{
+        position: 'absolute',
+        inset: 0,
+        pointerEvents: 'none',
+        backgroundImage:
+          'linear-gradient(115deg, rgba(255,255,255,0) 28%, rgba(255,255,255,0.2) 48%, rgba(255,255,255,0) 68%)',
+        transform: `translateX(${travel.toFixed(1)}%)`,
+      }}
+    />
+  );
+};
+
 export const DottedCanvasBackdrop: React.FC<{
   bgHex: string;
   accentHex: string;
@@ -369,6 +409,64 @@ export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
       extrapolateLeft: 'clamp',
       extrapolateRight: 'clamp',
     });
+    const isGlass = scene.surfaceStyle === 'liquid-glass';
+    const statContent = (
+      <>
+        {isGlass ? <LiquidGlassSheen localFrame={localFrame} durationInFrames={durationInFrames} /> : null}
+        {scene.eyebrow ? (
+          <div
+            style={{
+              fontSize: Math.max(18, Math.round(baseUnit * 0.028)),
+              fontWeight: 900,
+              letterSpacing: '0.14em',
+              textTransform: 'uppercase',
+              color: 'rgba(248, 250, 252, 0.88)',
+              marginBottom: Math.round(baseUnit * 0.018),
+            }}
+          >
+            {scene.eyebrow}
+          </div>
+        ) : null}
+        <div
+          style={{
+            fontSize: fitTextToWidth({
+              text: scene.title || '3×',
+              withinWidth: isGlass ? layout.contentMaxWidth * 0.84 : layout.contentMaxWidth,
+              fontFamily,
+              fontWeight: 900,
+              minFontSize: Math.max(54, Math.round(baseUnit * 0.095)),
+              maxFontSize: Math.max(140, Math.round(baseUnit * 0.24)),
+              fallbackFontSize: Math.max(96, Math.round(baseUnit * 0.16)),
+            }),
+            fontWeight: 900,
+            fontVariantNumeric: 'tabular-nums',
+            lineHeight: 0.95,
+            letterSpacing: '-0.04em',
+            color: accent,
+            transform: `scale(${statScale.toFixed(3)})`,
+            textAlign: 'center',
+          }}
+        >
+          {scene.title || '100%'}
+        </div>
+        {scene.subtitle ? (
+          <div
+            style={{
+              marginTop: Math.round(baseUnit * 0.025),
+              maxWidth: layout.contentMaxWidth * 0.88,
+              fontSize: Math.max(22, Math.round(baseUnit * 0.038)),
+              fontWeight: 800,
+              color: '#f8fafc',
+              textAlign: 'center',
+              lineHeight: 1.2,
+              opacity: Math.min(1, enter),
+            }}
+          >
+            {scene.subtitle}
+          </div>
+        ) : null}
+      </>
+    );
     return (
       <AbsoluteFill
         style={{
@@ -380,58 +478,23 @@ export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
       >
         <DottedCanvasBackdrop bgHex={bgHex} accentHex={accent} backdropStyle={backdropStyle}>
           <div style={stagePad}>
-            {scene.eyebrow ? (
+            {isGlass ? (
               <div
                 style={{
-                  fontSize: Math.max(18, Math.round(baseUnit * 0.028)),
-                  fontWeight: 900,
-                  letterSpacing: '0.14em',
-                  textTransform: 'uppercase',
-                  color: 'rgba(248, 250, 252, 0.88)',
-                  marginBottom: Math.round(baseUnit * 0.018),
+                  ...buildLiquidGlassStyle(Math.round(baseUnit * 0.038)),
+                  padding: `${Math.round(baseUnit * 0.05)}px ${Math.round(baseUnit * 0.055)}px`,
+                  maxWidth: layout.contentMaxWidth,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  transform: `scale(${statScale.toFixed(3)})`,
                 }}
               >
-                {scene.eyebrow}
+                {statContent}
               </div>
-            ) : null}
-            <div
-              style={{
-                fontSize: fitTextToWidth({
-                  text: scene.title || '3×',
-                  withinWidth: layout.contentMaxWidth,
-                  fontFamily,
-                  fontWeight: 900,
-                  minFontSize: Math.max(54, Math.round(baseUnit * 0.095)),
-                  maxFontSize: Math.max(140, Math.round(baseUnit * 0.24)),
-                  fallbackFontSize: Math.max(96, Math.round(baseUnit * 0.16)),
-                }),
-                fontWeight: 900,
-                fontVariantNumeric: 'tabular-nums',
-                lineHeight: 0.95,
-                letterSpacing: '-0.04em',
-                color: accent,
-                transform: `scale(${statScale.toFixed(3)})`,
-                textAlign: 'center',
-              }}
-            >
-              {scene.title || '100%'}
-            </div>
-            {scene.subtitle ? (
-              <div
-                style={{
-                  marginTop: Math.round(baseUnit * 0.025),
-                  maxWidth: layout.contentMaxWidth * 0.92,
-                  fontSize: Math.max(22, Math.round(baseUnit * 0.038)),
-                  fontWeight: 800,
-                  color: '#f8fafc',
-                  textAlign: 'center',
-                  lineHeight: 1.2,
-                  opacity: Math.min(1, enter),
-                }}
-              >
-                {scene.subtitle}
-              </div>
-            ) : null}
+            ) : (
+              statContent
+            )}
           </div>
         </DottedCanvasBackdrop>
       </AbsoluteFill>
@@ -558,6 +621,7 @@ export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
   }
 
   if (scene.kind === 'quote') {
+    const isGlass = scene.surfaceStyle === 'liquid-glass';
     return (
       <AbsoluteFill
         style={{
@@ -568,13 +632,20 @@ export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
         }}
       >
         <DottedCanvasBackdrop bgHex={bgHex} accentHex={accent} backdropStyle={backdropStyle}>
-          <div style={{ ...stagePad, alignItems: 'flex-start' }}>
+          <div style={{ ...stagePad, alignItems: isGlass ? 'center' : 'flex-start' }}>
             <div
               style={{
                 width: '100%',
                 maxWidth: layout.contentMaxWidth,
-                borderLeft: `6px solid ${accent}`,
-                paddingLeft: Math.round(baseUnit * 0.034),
+                ...(isGlass
+                  ? {
+                      ...buildLiquidGlassStyle(Math.round(baseUnit * 0.036)),
+                      padding: `${Math.round(baseUnit * 0.044)}px ${Math.round(baseUnit * 0.048)}px`,
+                    }
+                  : {
+                      borderLeft: `6px solid ${accent}`,
+                      paddingLeft: Math.round(baseUnit * 0.034),
+                    }),
                 transform: `translateY(${interpolate(enter, [0, 1], [24, 0]).toFixed(1)}px)`,
                 opacity: Math.min(1, enter),
                 display: 'flex',
@@ -582,6 +653,7 @@ export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
                 gap: Math.round(baseUnit * 0.022),
               }}
             >
+              {isGlass ? <LiquidGlassSheen localFrame={localFrame} durationInFrames={durationInFrames} /> : null}
               {scene.eyebrow ? (
                 <span
                   style={{
@@ -599,7 +671,7 @@ export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
                 style={{
                   fontSize: fitTextToWidth({
                     text: scene.title || '',
-                    withinWidth: layout.contentMaxWidth * 0.9,
+                    withinWidth: layout.contentMaxWidth * 0.86,
                     fontFamily,
                     fontWeight: 800,
                     minFontSize: Math.max(24, Math.round(baseUnit * 0.034)),
@@ -783,7 +855,7 @@ export const KineticTitleOverlay: React.FC<KineticTitleOverlayProps> = ({
   mass,
 }) => {
   const localFrame = useCurrentFrame();
-  const { fps } = useVideoConfig();
+  const { fps, width, height } = useVideoConfig();
   const enter = spring({
     frame: localFrame,
     fps,
@@ -810,7 +882,108 @@ export const KineticTitleOverlay: React.FC<KineticTitleOverlayProps> = ({
         ? 'flex-end'
         : 'center';
 
+  if (title.layout === 'depth-poster') {
+    const slowDriftScale = interpolate(
+      localFrame,
+      [0, Math.max(1, durationInFrames)],
+      [0.97, 1.04],
+      { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' },
+    );
+    const riseY = interpolate(enter, [0, 1], [54, 0], {
+      extrapolateLeft: 'clamp',
+      extrapolateRight: 'clamp',
+    });
+    const depthJustify =
+      title.position === 'bottom'
+        ? 'flex-end'
+        : title.position === 'center'
+          ? 'center'
+          : 'flex-start';
+    const primaryFontSize = fitTextToWidth({
+      text: title.primaryText.toUpperCase(),
+      withinWidth: Math.round(width * 0.94),
+      fontFamily,
+      fontWeight: 900,
+      minFontSize: Math.max(76, Math.round(baseUnit * 0.13)),
+      maxFontSize: Math.max(180, Math.round(baseUnit * 0.28)),
+      fallbackFontSize: Math.max(120, Math.round(baseUnit * 0.2)),
+    });
+    const isLight = Boolean(title.accentHex?.trim());
+    return (
+      <AbsoluteFill
+        style={{
+          paddingTop: Math.max(layout.safeTop, Math.round(height * 0.14)),
+          paddingBottom: Math.max(layout.safeBottom, Math.round(height * 0.22)),
+          paddingLeft: Math.round(width * 0.03),
+          paddingRight: Math.round(width * 0.03),
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: depthJustify,
+          pointerEvents: 'none',
+          opacity,
+          fontFamily,
+        }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            textAlign: 'center',
+            transform: `translateY(${riseY.toFixed(1)}px) scale(${(slowDriftScale * userScale).toFixed(3)})`,
+          }}
+        >
+          {title.eyebrow ? (
+            <span
+              style={{
+                fontSize: Math.max(20, Math.round(baseUnit * 0.03)),
+                fontWeight: 900,
+                letterSpacing: '0.26em',
+                textTransform: 'uppercase',
+                color: 'rgba(248, 250, 252, 0.92)',
+                marginBottom: Math.round(baseUnit * 0.012),
+                textShadow: '0 4px 16px rgba(0, 0, 0, 0.65)',
+              }}
+            >
+              {title.eyebrow}
+            </span>
+          ) : null}
+          <span
+            style={{
+              fontSize: primaryFontSize,
+              fontWeight: 900,
+              textTransform: 'uppercase',
+              lineHeight: 0.88,
+              letterSpacing: '-0.05em',
+              color: isLight ? accent : '#f8fafc',
+              textShadow: '0 10px 30px rgba(0, 0, 0, 0.65), 0 2px 0 rgba(0, 0, 0, 0.55)',
+            }}
+          >
+            {title.primaryText}
+          </span>
+          {title.secondaryText ? (
+            <span
+              style={{
+                marginTop: Math.round(baseUnit * 0.01),
+                fontSize: Math.max(28, Math.round(baseUnit * 0.05)),
+                fontWeight: 900,
+                letterSpacing: '0.08em',
+                textTransform: 'uppercase',
+                color: secondaryHex,
+                textShadow: '0 6px 20px rgba(0, 0, 0, 0.72)',
+              }}
+            >
+              {title.secondaryText}
+            </span>
+          ) : null}
+        </div>
+      </AbsoluteFill>
+    );
+  }
+
   if (title.layout === 'hero-stat') {
+    const isGlass = title.surfaceStyle === 'liquid-glass';
     return (
       <AbsoluteFill
         style={{
@@ -829,6 +1002,12 @@ export const KineticTitleOverlay: React.FC<KineticTitleOverlayProps> = ({
       >
         <div
           style={{
+            ...(isGlass
+              ? {
+                  ...buildLiquidGlassStyle(Math.round(baseUnit * 0.036)),
+                  padding: `${Math.round(baseUnit * 0.034)}px ${Math.round(baseUnit * 0.05)}px`,
+                }
+              : {}),
             display: 'flex',
             flexDirection: 'column',
             alignItems: 'center',
@@ -836,6 +1015,7 @@ export const KineticTitleOverlay: React.FC<KineticTitleOverlayProps> = ({
             transform: `scale(${(interpolate(enter, [0, 1], [0.78, 1]) * userScale).toFixed(3)})`,
           }}
         >
+          {isGlass ? <LiquidGlassSheen localFrame={localFrame} durationInFrames={durationInFrames} /> : null}
           {title.eyebrow ? (
             <span
               style={{
@@ -941,6 +1121,7 @@ export const KineticTitleOverlay: React.FC<KineticTitleOverlayProps> = ({
   }
 
   if (title.layout === 'lower-third') {
+    const isGlass = title.surfaceStyle === 'liquid-glass';
     return (
       <AbsoluteFill
         style={{
@@ -960,14 +1141,19 @@ export const KineticTitleOverlay: React.FC<KineticTitleOverlayProps> = ({
           style={{
             display: 'flex',
             alignItems: 'stretch',
-            backgroundColor: 'rgba(9, 13, 24, 0.94)',
-            border: '1.5px solid rgba(255,255,255,0.16)',
-            borderRadius: Math.round(baseUnit * 0.014),
-            overflow: 'hidden',
+            ...(isGlass
+              ? buildLiquidGlassStyle(Math.round(baseUnit * 0.024))
+              : {
+                  backgroundColor: 'rgba(9, 13, 24, 0.94)',
+                  border: '1.5px solid rgba(255,255,255,0.16)',
+                  borderRadius: Math.round(baseUnit * 0.014),
+                  overflow: 'hidden',
+                }),
             transform: `translateX(${interpolate(enter, [0, 1], [-38, 0]).toFixed(1)}px)`,
             maxWidth: layout.contentMaxWidth * 0.92,
           }}
         >
+          {isGlass ? <LiquidGlassSheen localFrame={localFrame} durationInFrames={durationInFrames} /> : null}
           <div style={{ width: 10, backgroundColor: accent }} />
           <div
             style={{
@@ -1018,6 +1204,7 @@ export const KineticTitleOverlay: React.FC<KineticTitleOverlayProps> = ({
   }
 
   if (title.layout === 'chapter') {
+    const isGlass = title.surfaceStyle === 'liquid-glass';
     return (
       <AbsoluteFill
         style={{
@@ -1038,12 +1225,17 @@ export const KineticTitleOverlay: React.FC<KineticTitleOverlayProps> = ({
             alignItems: 'center',
             gap: 12,
             padding: `${Math.round(baseUnit * 0.015)}px ${Math.round(baseUnit * 0.028)}px`,
-            borderRadius: 9999,
-            backgroundColor: 'rgba(9, 13, 24, 0.94)',
-            border: `2.5px solid ${accent}`,
+            ...(isGlass
+              ? buildLiquidGlassStyle(9999)
+              : {
+                  borderRadius: 9999,
+                  backgroundColor: 'rgba(9, 13, 24, 0.94)',
+                  border: `2.5px solid ${accent}`,
+                }),
             transform: `translateY(${interpolate(enter, [0, 1], [-18, 0]).toFixed(1)}px)`,
           }}
         >
+          {isGlass ? <LiquidGlassSheen localFrame={localFrame} durationInFrames={durationInFrames} /> : null}
           <span
             style={{
               width: 11,

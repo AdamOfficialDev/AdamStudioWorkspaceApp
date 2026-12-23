@@ -36,7 +36,7 @@ internal fun isActionAwareMutatingToolCall(
         "sandbox_git" -> args.optString("action", "status").trim().lowercase() == "checkout"
         "sandbox_video_clipper" -> {
             val act = args.optString("action", "").trim().lowercase()
-            act in setOf("upload_attachment", "cut_clip", "precomposite_grid") ||
+            act in setOf("upload_attachment", "cut_clip", "precomposite_grid", "isolate_subject") ||
                 (act == "transcribe" && args.optBoolean("writeCaptionsTs", false))
         }
         else -> false
@@ -690,7 +690,7 @@ internal class BehavioralVerificationTracker(
         val isSnapshotRollback = toolName == "workspace_snapshot" && isWorkspaceSnapshotRollback(args)
         val clipperAct = args.optString("action", "").trim().lowercase()
         val isClipperWorkspaceWrite = toolName == "sandbox_video_clipper" && (
-            clipperAct in setOf("cut_clip", "precomposite_grid") ||
+            clipperAct in setOf("cut_clip", "precomposite_grid", "isolate_subject") ||
                 (clipperAct == "transcribe" && args.optBoolean("writeCaptionsTs", false))
             )
         val syncedFromVmCount = result.json.optInt("syncedFromVm", 0)
@@ -738,7 +738,7 @@ internal class BehavioralVerificationTracker(
             if (isClipperWorkspaceWrite) {
                 remotionRenderedInRun = false
                 remotionRenderedVideoInRun = false
-                if (clipperAct in setOf("cut_clip", "precomposite_grid")) {
+                if (clipperAct in setOf("cut_clip", "precomposite_grid", "isolate_subject")) {
                     clipperCutInRun = true
                 }
             }
