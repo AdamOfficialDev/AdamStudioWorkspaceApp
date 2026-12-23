@@ -262,6 +262,68 @@ class ReanimateFullyAdaptiveTest {
         """.trimIndent()
         val rawLongReport = ReanimateEditorialGuard.auditEdl(rawLongEdl)
         assertTrue(rawLongReport.advisories.any { it.contains("tanpa surfaceTheme") })
+
+        // 6. Consecutive 'cut' transitions must NOT trigger repeated_transitions
+        val manyCutsEdl = """
+            export const DEFAULT_EDL = {
+              clips: [
+                {
+                  id: 'fast_cuts',
+                  surfaceTheme: 'dark',
+                  segments: [
+                    { startSec: 0, endSec: 4, transition: 'cut' },
+                    { startSec: 4, endSec: 8, transition: 'cut' },
+                    { startSec: 8, endSec: 12, transition: 'cut' },
+                    { startSec: 12, endSec: 16, transition: 'cut' },
+                  ],
+                },
+              ],
+            };
+        """.trimIndent()
+        val manyCutsReport = ReanimateEditorialGuard.auditEdl(manyCutsEdl)
+        assertEquals(100, manyCutsReport.score)
+        assertTrue(manyCutsReport.advisories.isEmpty())
+
+        // 7. playbackRate scales effective clip duration (60s @ 3x = 20s -> no flat_span >= 22s)
+        val fastRateEdl = """
+            export const DEFAULT_EDL = {
+              clips: [
+                {
+                  id: 'fast_rate',
+                  surfaceTheme: 'warm',
+                  segments: [{ startSec: 0, endSec: 60, playbackRate: 3 }],
+                },
+              ],
+            };
+        """.trimIndent()
+        val fastRateReport = ReanimateEditorialGuard.auditEdl(fastRateEdl)
+        assertTrue("Expected no flat_span for 20s effective duration, got: ${fastRateReport.advisories}",
+            fastRateReport.advisories.none { it.contains("rentang datar") })
+
+        // 8. beatMarkersSec breaks up a 30s clip and prevents flat_span
+        val beatMarkedEdl = """
+            export const DEFAULT_EDL = {
+              clips: [
+                {
+                  id: 'beat_marked',
+                  surfaceTheme: 'dark',
+                  segments: [{ startSec: 0, endSec: 30 }],
+                  beatMarkersSec: [10, 20],
+                },
+              ],
+            };
+        """.trimIndent()
+        val beatMarkedReport = ReanimateEditorialGuard.auditEdl(beatMarkedEdl)
+        assertTrue("Expected beatMarkersSec to prevent flat_span, got: ${beatMarkedReport.advisories}",
+            beatMarkedReport.advisories.none { it.contains("rentang datar") })
+
+        // 9. Legacy EDL without clips[] still flags unsynced foregroundMaskPath + grid-2
+        val legacyUnsynced = ReanimateEditorialGuard.auditEdl(
+            edlContent = "export const DEFAULT_EDL = { foregroundMaskPath: 'clips/fg.webm', wideShotLayout: 'grid-2' };",
+            clipCompositorContent = "export const ClipCompositor = () => null;",
+        )
+        assertEquals(0, legacyUnsynced.clipCount)
+        assertTrue(legacyUnsynced.advisories.any { it.contains("renderMaskTile") })
     }
 
     @Test
@@ -340,6 +402,112 @@ class ReanimateFullyAdaptiveTest {
             ctx = emergentCtx,
         )
         assertFalse(emergentRes.json.has("editorialAudit"))
+
+        // Alias path: workspace_self_review in REANIMATE mode also attaches editorialAudit
+        val selfReviewRes = WorkspaceVerifyProjectTool.execute(
+            toolName = "workspace_self_review",
+            args = JSONObject(),
+            ctx = reanimateCtx,
+        )
+        assertTrue(selfReviewRes.json.has("editorialAudit"))
+
+        // Nested subdir EDL is still discovered by auditWorkspace
+        val nestedFiles = ws.files.mapKeys { (k, _) -> "project/$k" }
+        val nestedAudit = ReanimateEditorialGuard.auditWorkspace(nestedFiles)
+        assertTrue(nestedAudit.checksRun.contains("flat_span"))
+    }
+
+    @Test
+    fun shellScriptsPassBashSyntaxPythonAstAndLutValidation() {
+        if (System.getProperty("os.name")?.lowercase()?.contains("win") == true) return
+
+        val beatScript = buildAudioBeatAnalysisScript(
+            remotePathB64 = b64("/home/user/public/clips/clip_01.mp4"),
+            startSec = 0.0,
+            endSec = 10.0,
+        )
+        val cutScript = buildClipCutNormalizeScript(
+            remotePathB64 = b64("/home/user/.adam-media/raw.mp4"),
+            outputRelPathB64 = b64("public/clips/clip_01.mp4"),
+            proxyRelPathB64 = null,
+            segmentsJsonB64 = b64("""[{"startSec":0,"endSec":8}]"""),
+            lookPreset = "film-matte",
+            lutPath = "public/luts/cinema.cube",
+            voiceCleanup = true,
+            speedFactor = 0.25,
+        )
+
+        listOf("audioBeat" to beatScript, "clipCut" to cutScript).forEach { (label, script) ->
+            val bashProc = ProcessBuilder("bash", "-n").redirectErrorStream(true).start()
+            bashProc.outputStream.bufferedWriter().use { it.write(script) }
+            val bashOut = bashProc.inputStream.bufferedReader().readText()
+            assertEquals("bash -n failed for $label: $bashOut", 0, bashProc.waitFor())
+        }
+
+        // Validate Python AST of both emitted heredocs and test real LUT security checks
+        val pyCheck = """
+import ast, base64, os, re, subprocess, sys, tempfile
+
+beat_script = os.environ['ADAM_TEST_BEAT_SCRIPT']
+cut_script = os.environ['ADAM_TEST_CUT_SCRIPT']
+
+for label, s in [('beat', beat_script), ('cut', cut_script)]:
+    m = re.search(r"<<\s*'?PYEOF'?\s*\n(.*?)\nPYEOF", s, re.S)
+    assert m, f'missing PYEOF in {label}'
+    ast.parse(m.group(1))
+
+# Extract the exact LUT guard block from cut_script and execute it against real temp paths
+m_cut = re.search(r"<<\s*'?PYEOF'?\s*\n(.*?)\nPYEOF", cut_script, re.S).group(1)
+start = m_cut.index('lut_filter = ')
+end = m_cut.index('if not os.path.isfile(src):')
+lut_block = m_cut[start:end]
+
+def run_lut_case(home_dir, lut_value):
+    env = os.environ.copy()
+    env['HOME'] = home_dir
+    runner = (
+        "import base64, os, sys\n"
+        f"home = {home_dir!r}\n"
+        "app_dir = os.path.join(home, 'adam-app')\n"
+        f"lut_b64 = {base64.b64encode(lut_value.encode()).decode()!r}\n"
+        + lut_block
+        + "\nprint('OK:' + lut_filter)\n"
+    )
+    return subprocess.run([sys.executable, '-c', runner], capture_output=True, text=True, env=env)
+
+with tempfile.TemporaryDirectory() as td:
+    lut_dir = os.path.join(td, 'adam-app', 'public', 'luts')
+    os.makedirs(lut_dir, exist_ok=True)
+    valid_lut = os.path.join(lut_dir, 'warm.cube')
+    with open(valid_lut, 'w', encoding='utf-8') as f:
+        f.write('TITLE "warm"\n')
+    outside_lut = os.path.join(td, 'outside.cube')
+    with open(outside_lut, 'w', encoding='utf-8') as f:
+        f.write('TITLE "outside"\n')
+
+    r_ok = run_lut_case(td, 'public/luts/warm.cube')
+    assert r_ok.returncode == 0 and 'OK:lut3d=file=' in r_ok.stdout, r_ok.stdout + r_ok.stderr
+
+    r_missing = run_lut_case(td, 'public/luts/missing.cube')
+    assert r_missing.returncode != 0 and 'tidak ditemukan' in r_missing.stdout, r_missing.stdout
+
+    r_trav = run_lut_case(td, '../outside.cube')
+    assert r_trav.returncode != 0 and 'tidak aman' in r_trav.stdout, r_trav.stdout
+
+    r_ext = run_lut_case(td, 'public/luts/warm.txt')
+    assert r_ext.returncode != 0 and '.cube' in r_ext.stdout, r_ext.stdout
+
+    r_out = run_lut_case(td, outside_lut)
+    assert r_out.returncode != 0 and 'harus berada di dalam' in r_out.stdout, r_out.stdout
+print('PY_LUT_ALL_OK')
+        """.trimIndent()
+        val pb = ProcessBuilder("python3", "-c", pyCheck).redirectErrorStream(true)
+        pb.environment()["ADAM_TEST_BEAT_SCRIPT"] = beatScript
+        pb.environment()["ADAM_TEST_CUT_SCRIPT"] = cutScript
+        val pyProc = pb.start()
+        val pyOut = pyProc.inputStream.bufferedReader().readText()
+        assertEquals("Python AST/LUT validation failed: $pyOut", 0, pyProc.waitFor())
+        assertTrue(pyOut.contains("PY_LUT_ALL_OK"))
     }
 
     @Test
