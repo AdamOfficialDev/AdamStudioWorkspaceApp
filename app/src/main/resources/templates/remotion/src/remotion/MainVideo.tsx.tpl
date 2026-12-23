@@ -11,24 +11,32 @@ import {
 import { useAudioData, visualizeAudio } from '@remotion/media-utils';
 import { noise2D } from '@remotion/noise';
 import { springTiming, TransitionSeries } from '@remotion/transitions';
+import { fade } from '@remotion/transitions/fade';
 import { slide } from '@remotion/transitions/slide';
 import { wipe } from '@remotion/transitions/wipe';
 import type { MainVideoProps } from './types';
 import { CTA_SCENE_DURATION } from './types';
-import { VOICEOVER_AUDIO_PATH, VOICEOVER_CAPTIONS } from './captions';
+import { VOICEOVER_AUDIO_PATH, VOICEOVER_CAPTIONS, VOICEOVER_DURATION_FRAMES } from './captions';
 import { formatTimecode, getVideoLayoutMetrics } from './layout';
 import {
   DEFAULT_VIDEO_FONT_FAMILY,
   buildCaptionPages,
   getActiveCaptionPage,
   getDirectorProfile,
+  resolveAdaptiveMotionTimeline,
   resolveEffectiveDirectorProfile,
+  resolveSurfacePalette,
 } from './director';
 import { HookScene } from './scenes/HookScene';
 import { ShowcaseScene } from './scenes/ShowcaseScene';
 import { CtaScene } from './scenes/CtaScene';
 import { ClipCompositor } from './ClipCompositor';
-import { DEFAULT_EDL, getActiveEdlClip, type EdlClipSpec } from './edl';
+import {
+  DEFAULT_EDL,
+  getActiveEdlClip,
+  resolveDynamicBgmVolumeAtFrame,
+  type EdlClipSpec,
+} from './edl';
 import type { CustomCutawayProps } from './MotionCutaways';
 
 /**
@@ -52,13 +60,30 @@ const MotionMainVideo: React.FC<MainVideoProps> = (props) => {
   const { durationInFrames, fps, width, height } = useVideoConfig();
   const progress = Math.min(1, Math.max(0, frame / Math.max(1, durationInFrames - 1)));
 
-  const profile = getDirectorProfile(props.genreProfile);
+  const profile = props.directorOverride
+    ? resolveEffectiveDirectorProfile(props.genreProfile, props.directorOverride)
+    : getDirectorProfile(props.genreProfile);
+  const surfacePalette = resolveSurfacePalette(
+    props.surfaceTheme ?? profile.defaultSurfaceTheme,
+    props.genreProfile,
+  );
+  const adaptiveTimeline = React.useMemo(
+    () =>
+      resolveAdaptiveMotionTimeline({
+        totalFrames: durationInFrames,
+        fps,
+        voiceoverFrames: VOICEOVER_DURATION_FRAMES,
+        genre: props.genreProfile,
+        override: props.directorOverride,
+        ctaFallbackFrames: CTA_SCENE_DURATION,
+      }),
+    [durationInFrames, fps, props.genreProfile, props.directorOverride],
+  );
   const bgmSrc = (props.bgmPath ?? '').trim() || profile.recommendedBgmPath;
   const voPath = (props.voiceoverPath ?? VOICEOVER_AUDIO_PATH).trim();
   const hasVoiceover = voPath.length > 0;
   const rawBgmVol = props.muted ? 0 : Math.max(0, Math.min(1, props.bgmVolume ?? 0.42));
-  const defaultDuckedBgm = hasVoiceover ? rawBgmVol * 0.42 : rawBgmVol;
-  const bgmVol = hasVoiceover ? rawBgmVol * profile.bgmDuckFactor : defaultDuckedBgm;
+  const bgmVol = hasVoiceover ? rawBgmVol * 0.42 : rawBgmVol;
   const voVol = props.muted ? 0 : Math.max(0, Math.min(1, props.voiceoverVolume ?? 0.96));
   const sfxVol = props.muted
     ? 0
@@ -83,8 +108,8 @@ const MotionMainVideo: React.FC<MainVideoProps> = (props) => {
     : null;
 
   const captionPages = React.useMemo(
-    () => buildCaptionPages(VOICEOVER_CAPTIONS, profile.id),
-    [profile.id],
+    () => buildCaptionPages(VOICEOVER_CAPTIONS, profile.id, props.directorOverride),
+    [profile.id, props.directorOverride],
   );
   const activeCaptionPage = hasCaptionTrack
     ? getActiveCaptionPage(captionPages, frame, fps)
@@ -101,7 +126,7 @@ const MotionMainVideo: React.FC<MainVideoProps> = (props) => {
   return (
     <AbsoluteFill
       style={{
-        backgroundColor: '#07080f',
+        backgroundColor: surfacePalette.backdropBg,
         fontFamily: DEFAULT_VIDEO_FONT_FAMILY,
         overflow: 'hidden',
         boxSizing: 'border-box',
@@ -112,15 +137,27 @@ const MotionMainVideo: React.FC<MainVideoProps> = (props) => {
           <Audio
             src={staticFile(bgmSrc)}
             loop
-            volume={(f) =>
-              bgmVol *
-              interpolate(
-                f,
-                [0, 8, Math.max(9, durationInFrames - 10), durationInFrames],
-                [0, 1, 1, 0.05],
-                { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' },
-              )
-            }
+            volume={(f) => {
+              const dynVol =
+                hasVoiceover && VOICEOVER_CAPTIONS.length > 0
+                  ? resolveDynamicBgmVolumeAtFrame({
+                      frame: f,
+                      fps,
+                      baseVolume: rawBgmVol,
+                      duckFactor: profile.bgmDuckFactor,
+                      captions: VOICEOVER_CAPTIONS,
+                    })
+                  : bgmVol;
+              return (
+                dynVol *
+                interpolate(
+                  f,
+                  [0, 8, Math.max(9, durationInFrames - 10), durationInFrames],
+                  [0, 1, 1, 0.05],
+                  { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' },
+                )
+              );
+            }}
           />
         </Sequence>
       ) : null}
@@ -140,48 +177,33 @@ const MotionMainVideo: React.FC<MainVideoProps> = (props) => {
           />
         </Sequence>
       ) : null}
-      <Sequence from={6} durationInFrames={16}>
-        <Audio
-          src={staticFile('audio/sfx-pop.wav')}
-          volume={(f) =>
-            sfxVol *
-            0.8 *
-            interpolate(f, [0, 2, 12, 16], [0, 1, 1, 0], {
-              extrapolateLeft: 'clamp',
-              extrapolateRight: 'clamp',
-            })
-          }
-        />
-      </Sequence>
-      <Sequence from={55} durationInFrames={20}>
-        <Audio
-          src={staticFile('audio/sfx-whoosh.wav')}
-          volume={(f) =>
-            sfxVol *
-            interpolate(f, [0, 2, 15, 20], [0, 1, 1, 0], {
-              extrapolateLeft: 'clamp',
-              extrapolateRight: 'clamp',
-            })
-          }
-        />
-      </Sequence>
-      <Sequence from={120} durationInFrames={20}>
-        <Audio
-          src={staticFile('audio/sfx-whoosh.wav')}
-          volume={(f) =>
-            sfxVol *
-            interpolate(f, [0, 2, 15, 20], [0, 1, 1, 0], {
-              extrapolateLeft: 'clamp',
-              extrapolateRight: 'clamp',
-            })
-          }
-        />
-      </Sequence>
+      {adaptiveTimeline.sfxCues.map((cue) => (
+        <Sequence
+          key={cue.id}
+          from={Math.max(0, Math.min(Math.max(0, durationInFrames - 4), cue.fromFrame))}
+          durationInFrames={Math.max(6, cue.durationFrames)}
+        >
+          <Audio
+            src={staticFile(cue.src)}
+            volume={(f) =>
+              sfxVol *
+              cue.volumeScale *
+              interpolate(
+                f,
+                [0, 2, Math.max(3, cue.durationFrames - 4), Math.max(4, cue.durationFrames)],
+                [0, 1, 1, 0],
+                { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' },
+              )
+            }
+          />
+        </Sequence>
+      ))}
 
       <AbsoluteFill
         style={{
-          backgroundImage:
-            'linear-gradient(rgba(255,255,255,0.05) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.05) 1px, transparent 1px)',
+          backgroundImage: surfacePalette.isLight
+            ? 'linear-gradient(rgba(17,17,17,0.06) 1px, transparent 1px), linear-gradient(90deg, rgba(17,17,17,0.06) 1px, transparent 1px)'
+            : 'linear-gradient(rgba(255,255,255,0.05) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.05) 1px, transparent 1px)',
           backgroundSize: `${Math.round(baseUnit / 12)}px ${Math.round(baseUnit / 12)}px`,
         }}
       />
@@ -212,21 +234,39 @@ const MotionMainVideo: React.FC<MainVideoProps> = (props) => {
       </AbsoluteFill>
 
       <TransitionSeries>
-        <TransitionSeries.Sequence durationInFrames={65}>
+        <TransitionSeries.Sequence durationInFrames={adaptiveTimeline.hookFrames}>
           <HookScene {...props} />
         </TransitionSeries.Sequence>
         <TransitionSeries.Transition
-          presentation={wipe({ direction: 'from-left' })}
-          timing={springTiming({ config: { damping: 200 }, durationInFrames: 10 })}
+          presentation={
+            adaptiveTimeline.hookTransition === 'fade'
+              ? fade()
+              : adaptiveTimeline.hookTransition === 'slide'
+                ? slide({ direction: 'from-bottom' })
+                : wipe({ direction: 'from-left' })
+          }
+          timing={springTiming({
+            config: { damping: profile.springConfig.damping * 10 },
+            durationInFrames: adaptiveTimeline.transitionFrames,
+          })}
         />
-        <TransitionSeries.Sequence durationInFrames={75}>
+        <TransitionSeries.Sequence durationInFrames={adaptiveTimeline.showcaseFrames}>
           <ShowcaseScene {...props} />
         </TransitionSeries.Sequence>
         <TransitionSeries.Transition
-          presentation={slide({ direction: 'from-right' })}
-          timing={springTiming({ config: { damping: 200 }, durationInFrames: 10 })}
+          presentation={
+            adaptiveTimeline.showcaseTransition === 'fade'
+              ? fade()
+              : adaptiveTimeline.showcaseTransition === 'wipe'
+                ? wipe({ direction: 'from-right' })
+                : slide({ direction: 'from-right' })
+          }
+          timing={springTiming({
+            config: { damping: profile.springConfig.damping * 10 },
+            durationInFrames: adaptiveTimeline.transitionFrames,
+          })}
         />
-        <TransitionSeries.Sequence durationInFrames={CTA_SCENE_DURATION}>
+        <TransitionSeries.Sequence durationInFrames={adaptiveTimeline.ctaFrames}>
           <CtaScene {...props} />
         </TransitionSeries.Sequence>
       </TransitionSeries>
@@ -264,7 +304,7 @@ const MotionMainVideo: React.FC<MainVideoProps> = (props) => {
                   ? `${Math.round(layout.captionPaddingY * 0.6)}px ${Math.round(layout.captionPaddingX * 0.6)}px`
                   : `${layout.captionPaddingY}px ${layout.captionPaddingX}px`,
                 borderRadius: layout.captionRadius,
-                backgroundColor: profile.captionBg,
+                backgroundColor: profile.captionStroke ? 'transparent' : surfacePalette.captionBg,
                 border: profile.captionStroke ? 'none' : `1.5px solid ${props.accentHex}77`,
               }}
             >
@@ -289,7 +329,7 @@ const MotionMainVideo: React.FC<MainVideoProps> = (props) => {
                       letterSpacing: profile.captionLetterSpacing,
                       textTransform: profile.captionUppercase ? 'uppercase' : 'none',
                       lineHeight: 1.15,
-                      color: isActive ? '#ffffff' : profile.captionStroke ? '#f8fafc' : '#94a3b8',
+                      color: isActive ? surfacePalette.textPrimary : profile.captionStroke ? '#f8fafc' : surfacePalette.captionInactiveText,
                       textShadow: captionTextShadow,
                       transform: `scale(${isActive ? profile.captionActiveScale : 1})`,
                     }}
@@ -323,8 +363,8 @@ const MotionMainVideo: React.FC<MainVideoProps> = (props) => {
             margin: '0 auto',
             padding: `${layout.hudPaddingY}px ${layout.hudPaddingX}px`,
             borderRadius: layout.hudRadius,
-            backgroundColor: 'rgba(10, 12, 22, 0.88)',
-            border: '1.5px solid rgba(148, 163, 184, 0.22)',
+            backgroundColor: surfacePalette.cardBg,
+            border: `1.5px solid ${surfacePalette.cardBorder}`,
             display: 'flex',
             alignItems: 'center',
             gap: layout.hudGap,
@@ -411,7 +451,7 @@ const MotionMainVideo: React.FC<MainVideoProps> = (props) => {
 };
 
 const EdlClipMainVideo: React.FC<MainVideoProps & { clip: EdlClipSpec }> = ({ clip, ...props }) => {
-  const { durationInFrames } = useVideoConfig();
+  const { durationInFrames, fps } = useVideoConfig();
   const bgmSrc = (props.bgmPath ?? '').trim();
   const voPath = (props.voiceoverPath ?? VOICEOVER_AUDIO_PATH).trim();
   const hasVoiceover = voPath.length > 0;
@@ -419,8 +459,12 @@ const EdlClipMainVideo: React.FC<MainVideoProps & { clip: EdlClipSpec }> = ({ cl
     props.genreProfile ?? clip.genreProfile,
     clip.directorOverride,
   );
+  const surfacePalette = resolveSurfacePalette(
+    props.surfaceTheme ?? clip.surfaceTheme ?? profile.defaultSurfaceTheme,
+    props.genreProfile ?? clip.genreProfile,
+  );
   const rawBgmVol = props.muted ? 0 : Math.max(0, Math.min(1, props.bgmVolume ?? 0.42));
-  const bgmVol = rawBgmVol * profile.bgmDuckFactor * 0.5;
+  const bgmBaseVol = rawBgmVol * 0.5;
   const voVol = props.muted ? 0 : Math.max(0, Math.min(1, props.voiceoverVolume ?? 0.96));
   const effectiveCaptions =
     clip.captions && clip.captions.length > 0 ? clip.captions : VOICEOVER_CAPTIONS;
@@ -432,7 +476,7 @@ const EdlClipMainVideo: React.FC<MainVideoProps & { clip: EdlClipSpec }> = ({ cl
   const safeEnd = Math.max(fadeOutStart + 0.01, durationInFrames);
 
   return (
-    <AbsoluteFill style={{ backgroundColor: '#05070d' }}>
+    <AbsoluteFill style={{ backgroundColor: surfacePalette.backdropBg }}>
       <ClipCompositor
         edl={DEFAULT_EDL}
         clipId={clip.id}
@@ -448,18 +492,28 @@ const EdlClipMainVideo: React.FC<MainVideoProps & { clip: EdlClipSpec }> = ({ cl
         showHud={false}
         customCutaways={CUSTOM_CUTAWAYS}
       />
-      {bgmSrc && bgmVol > 0.001 ? (
+      {bgmSrc && bgmBaseVol > 0.001 ? (
         <Sequence from={0} durationInFrames={durationInFrames}>
           <Audio
             src={staticFile(bgmSrc)}
             loop
-            volume={(f) =>
-              bgmVol *
-              interpolate(f, [0, fadeInEnd, fadeOutStart, safeEnd], [0, 1, 1, 0.05], {
-                extrapolateLeft: 'clamp',
-                extrapolateRight: 'clamp',
-              })
-            }
+            volume={(f) => {
+              const ducked = resolveDynamicBgmVolumeAtFrame({
+                frame: f,
+                fps,
+                baseVolume: bgmBaseVol,
+                duckFactor: profile.bgmDuckFactor,
+                captions: effectiveCaptions,
+                enabled: clip.enableDynamicDucking !== false,
+              });
+              return (
+                ducked *
+                interpolate(f, [0, fadeInEnd, fadeOutStart, safeEnd], [0, 1, 1, 0.05], {
+                  extrapolateLeft: 'clamp',
+                  extrapolateRight: 'clamp',
+                })
+              );
+            }}
           />
         </Sequence>
       ) : null}

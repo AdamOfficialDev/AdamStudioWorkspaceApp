@@ -1,4 +1,5 @@
 import { VOICEOVER_AUDIO_PATH, VOICEOVER_DURATION_FRAMES } from './captions';
+import type { DirectorProfileOverride, SurfaceThemeMode } from './director';
 
 export type AspectPreset = '9:16' | '16:9' | '1:1' | '4:5';
 export type VideoLayoutMode = 'standard' | 'social';
@@ -20,6 +21,8 @@ export type MainVideoProps = {
   aspect: AspectPreset;
   layoutMode: VideoLayoutMode;
   genreProfile: VideoGenreProfile;
+  surfaceTheme?: SurfaceThemeMode;
+  directorOverride?: DirectorProfileOverride;
   bgmPath: string;
   bgmVolume: number;
   sfxVolume: number;

@@ -21,6 +21,7 @@ import {
   useVideoConfig,
 } from 'remotion';
 import rough from 'roughjs';
+import type { ResolvedSurfacePalette } from './director';
 import type {
   BuiltinStickerPreset,
   EdlAnnotationEvent,
@@ -139,6 +140,7 @@ export interface RoughAnnotationOverlayProps {
   baseUnit: number;
   accentHex: string;
   fontFamily: string;
+  surfacePalette?: ResolvedSurfacePalette;
 }
 
 export const RoughAnnotationOverlay: React.FC<RoughAnnotationOverlayProps> = ({
@@ -150,6 +152,7 @@ export const RoughAnnotationOverlay: React.FC<RoughAnnotationOverlayProps> = ({
   baseUnit,
   accentHex,
   fontFamily,
+  surfacePalette,
 }) => {
   const localFrame = useCurrentFrame();
   const safeDur = Math.max(2, durationInFrames);
@@ -359,11 +362,11 @@ export const RoughAnnotationOverlay: React.FC<RoughAnnotationOverlayProps> = ({
             left: '50%',
             top: Math.max(0, pad - labelFontSize - 18),
             transform: 'translateX(-50%)',
-            backgroundColor: 'rgba(11, 15, 28, 0.94)',
+            backgroundColor: surfacePalette?.cardBg || 'rgba(11, 15, 28, 0.94)',
             border: `2px solid ${color}`,
             borderRadius: 999,
             padding: '4px 14px',
-            color: '#f8fafc',
+            color: surfacePalette?.textPrimary || '#f8fafc',
             fontFamily,
             fontSize: labelFontSize,
             fontWeight: 800,
@@ -428,6 +431,7 @@ export interface LottieOrPresetStickerOverlayProps {
   damping: number;
   stiffness: number;
   mass: number;
+  surfacePalette?: ResolvedSurfacePalette;
 }
 
 export const LottieOrPresetStickerOverlay: React.FC<
@@ -444,6 +448,7 @@ export const LottieOrPresetStickerOverlay: React.FC<
   damping,
   stiffness,
   mass,
+  surfacePalette,
 }) => {
   const localFrame = useCurrentFrame();
   const { fps } = useVideoConfig();
@@ -574,7 +579,7 @@ export const LottieOrPresetStickerOverlay: React.FC<
           minHeight: Math.round(pxSize * 0.62),
           padding: `${Math.round(pxSize * 0.14)}px ${Math.round(pxSize * 0.22)}px`,
           borderRadius: Math.round(pxSize * 0.24),
-          backgroundColor: 'rgba(11, 15, 28, 0.94)',
+          backgroundColor: surfacePalette?.cardBg || 'rgba(11, 15, 28, 0.94)',
           border: `3px solid ${badgeColor}`,
           boxShadow: '0 10px 22px rgba(0, 0, 0, 0.38)',
           display: 'flex',
@@ -591,7 +596,7 @@ export const LottieOrPresetStickerOverlay: React.FC<
             fontSize,
             fontWeight: 900,
             letterSpacing: '0.06em',
-            color: '#f8fafc',
+            color: surfacePalette?.textPrimary || '#f8fafc',
             lineHeight: 1,
             whiteSpace: 'nowrap',
           }}

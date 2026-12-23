@@ -82,6 +82,112 @@ export interface DirectorProfile {
   recommendedSfx: readonly string[];
   recommendedLocalSfx: readonly string[];
   pacingNote: string;
+  defaultSurfaceTheme: Exclude<SurfaceThemeMode, 'auto'>;
+}
+
+export type SurfaceThemeMode = 'auto' | 'dark' | 'light' | 'warm' | 'editorial-ink';
+
+export interface ResolvedSurfacePalette {
+  mode: Exclude<SurfaceThemeMode, 'auto'>;
+  backdropBg: string;
+  cardBg: string;
+  cardBgMuted: string;
+  cardBorder: string;
+  textPrimary: string;
+  textSecondary: string;
+  textMuted: string;
+  captionBg: string;
+  captionBorder: string;
+  captionInactiveText: string;
+  scrimColor: string;
+  tileBg: string;
+  isLight: boolean;
+}
+
+export function resolveSurfacePalette(
+  mode: SurfaceThemeMode | undefined,
+  genre?: VideoGenreProfile,
+): ResolvedSurfacePalette {
+  const resolvedMode: Exclude<SurfaceThemeMode, 'auto'> =
+    !mode || mode === 'auto'
+      ? genre === 'cinematic'
+        ? 'editorial-ink'
+        : genre === 'podcast'
+          ? 'warm'
+          : 'dark'
+      : mode;
+
+  switch (resolvedMode) {
+    case 'light':
+      return {
+        mode: 'light',
+        backdropBg: '#f1f5f9',
+        cardBg: 'rgba(255, 255, 255, 0.94)',
+        cardBgMuted: 'rgba(241, 245, 249, 0.88)',
+        cardBorder: 'rgba(15, 23, 42, 0.16)',
+        textPrimary: '#0f172a',
+        textSecondary: '#334155',
+        textMuted: '#64748b',
+        captionBg: 'rgba(255, 255, 255, 0.92)',
+        captionBorder: 'rgba(15, 23, 42, 0.18)',
+        captionInactiveText: '#475569',
+        scrimColor: 'rgba(241, 245, 249, 0.72)',
+        tileBg: '#e2e8f0',
+        isLight: true,
+      };
+    case 'warm':
+      return {
+        mode: 'warm',
+        backdropBg: '#16110e',
+        cardBg: 'rgba(28, 21, 16, 0.94)',
+        cardBgMuted: 'rgba(22, 17, 14, 0.84)',
+        cardBorder: 'rgba(253, 230, 138, 0.22)',
+        textPrimary: '#fef9f0',
+        textSecondary: '#f3e8d2',
+        textMuted: '#cbbba0',
+        captionBg: 'rgba(24, 18, 14, 0.92)',
+        captionBorder: 'rgba(253, 230, 138, 0.24)',
+        captionInactiveText: 'rgba(243, 232, 210, 0.76)',
+        scrimColor: 'rgba(18, 12, 8, 0.68)',
+        tileBg: '#130e0b',
+        isLight: false,
+      };
+    case 'editorial-ink':
+      return {
+        mode: 'editorial-ink',
+        backdropBg: '#0b0b0f',
+        cardBg: 'rgba(17, 17, 22, 0.95)',
+        cardBgMuted: 'rgba(12, 12, 16, 0.86)',
+        cardBorder: 'rgba(255, 255, 255, 0.18)',
+        textPrimary: '#fafafa',
+        textSecondary: '#e4e4e7',
+        textMuted: '#a1a1aa',
+        captionBg: 'rgba(10, 10, 14, 0.84)',
+        captionBorder: 'rgba(255, 255, 255, 0.2)',
+        captionInactiveText: 'rgba(244, 244, 245, 0.72)',
+        scrimColor: 'rgba(6, 6, 8, 0.72)',
+        tileBg: '#09090b',
+        isLight: false,
+      };
+    case 'dark':
+    default:
+      return {
+        mode: 'dark',
+        backdropBg: '#060913',
+        cardBg: 'rgba(11, 16, 30, 0.95)',
+        cardBgMuted: 'rgba(11, 15, 28, 0.82)',
+        cardBorder: 'rgba(255, 255, 255, 0.16)',
+        textPrimary: '#f8fafc',
+        textSecondary: '#e2e8f0',
+        textMuted: '#cbd5e1',
+        captionBg: 'rgba(9, 13, 24, 0.92)',
+        captionBorder: 'rgba(255, 255, 255, 0.18)',
+        captionInactiveText: '#94a3b8',
+        scrimColor: 'rgba(5, 7, 13, 0.68)',
+        tileBg: '#070b14',
+        isLight: false,
+      };
+  }
 }
 
 export const DIRECTOR_PROFILES: Record<VideoGenreProfile, DirectorProfile> = {
@@ -114,6 +220,7 @@ export const DIRECTOR_PROFILES: Record<VideoGenreProfile, DirectorProfile> = {
     recommendedSfx: ['pop', 'mouseClick', 'pageTurn', 'ding'],
     recommendedLocalSfx: ['audio/sfx-pop.wav', 'audio/sfx-highlight-swish.wav', 'audio/sfx-chime.wav', 'audio/sfx-whoosh.wav'],
     pacingNote: 'Keep sentences clear; trim dead air > 0.45s and highlight one keyword per beat.',
+    defaultSurfaceTheme: 'dark',
   },
   meme: {
     id: 'meme',
@@ -144,6 +251,7 @@ export const DIRECTOR_PROFILES: Record<VideoGenreProfile, DirectorProfile> = {
     recommendedSfx: ['vineBoom', 'bruh', 'whip', 'whoosh'],
     recommendedLocalSfx: ['audio/sfx-vine-boom.wav', 'audio/sfx-record-scratch.wav', 'audio/sfx-rimshot.wav', 'audio/sfx-sad-deflate.wav'],
     pacingNote: 'Fast 1-2 word pops, aggressive dead-air cuts > 0.20s, and snappy zoom hits on punchlines.',
+    defaultSurfaceTheme: 'dark',
   },
   podcast: {
     id: 'podcast',
@@ -174,6 +282,7 @@ export const DIRECTOR_PROFILES: Record<VideoGenreProfile, DirectorProfile> = {
     recommendedSfx: ['uiSwitch', 'mouseClick', 'whoosh'],
     recommendedLocalSfx: ['audio/sfx-pop.wav', 'audio/sfx-whoosh.wav', 'audio/sfx-typewriter-tick.wav'],
     pacingNote: 'Preserve natural laughter/reactions; steady 3-4 word karaoke captions and soft punch-ins.',
+    defaultSurfaceTheme: 'warm',
   },
   cinematic: {
     id: 'cinematic',
@@ -204,6 +313,7 @@ export const DIRECTOR_PROFILES: Record<VideoGenreProfile, DirectorProfile> = {
     recommendedSfx: ['whoosh', 'pageTurn', 'shutterModern'],
     recommendedLocalSfx: ['audio/sfx-cinematic-riser.wav', 'audio/sfx-sub-impact.wav', 'audio/sfx-heartbeat-pulse.wav'],
     pacingNote: 'Let emotional beats breathe; smooth Ken Burns drift and understated tracking.',
+    defaultSurfaceTheme: 'editorial-ink',
   },
 };
 
@@ -215,10 +325,11 @@ export function getDirectorProfile(genre?: VideoGenreProfile): DirectorProfile {
 }
 
 export type DirectorProfileOverride = Partial<
-  Omit<DirectorProfile, 'id' | 'label' | 'springConfig'>
+  Omit<DirectorProfile, 'id' | 'label' | 'springConfig' | 'defaultSurfaceTheme'>
 > & {
   label?: string;
   springConfig?: Partial<DirectorSpringConfig>;
+  surfaceTheme?: SurfaceThemeMode;
 };
 
 /**
@@ -238,6 +349,10 @@ export function resolveEffectiveDirectorProfile(
     ...base,
     ...override,
     label: override.label?.trim() ? override.label.trim() : base.label,
+    defaultSurfaceTheme:
+      override.surfaceTheme && override.surfaceTheme !== 'auto'
+        ? override.surfaceTheme
+        : base.defaultSurfaceTheme,
     springConfig: override.springConfig
       ? {
           damping: override.springConfig.damping ?? base.springConfig.damping,
@@ -247,6 +362,82 @@ export function resolveEffectiveDirectorProfile(
       : base.springConfig,
     recommendedSfx: override.recommendedSfx ?? base.recommendedSfx,
     recommendedLocalSfx: override.recommendedLocalSfx ?? base.recommendedLocalSfx,
+  };
+}
+
+export interface AdaptiveSfxCue {
+  id: string;
+  fromFrame: number;
+  durationFrames: number;
+  src: string;
+  volumeScale: number;
+}
+
+export interface AdaptiveMotionTimeline {
+  hookFrames: number;
+  showcaseFrames: number;
+  ctaFrames: number;
+  transitionFrames: number;
+  hookTransition: 'fade' | 'wipe' | 'slide';
+  showcaseTransition: 'fade' | 'wipe' | 'slide';
+  sfxCues: AdaptiveSfxCue[];
+}
+
+/**
+ * Computes proportional standalone motion-graphics scene durations, genre-matched
+ * transitions, and staggered SFX cues from the real voiceover/composition duration
+ * instead of locking every video to hardcoded frame numbers.
+ */
+export function resolveAdaptiveMotionTimeline(opts: {
+  totalFrames: number;
+  fps: number;
+  voiceoverFrames?: number;
+  genre?: VideoGenreProfile;
+  override?: DirectorProfileOverride;
+  ctaFallbackFrames?: number;
+}): AdaptiveMotionTimeline {
+  const safeFps = Math.max(15, Math.round(opts.fps || 30));
+  const profile = resolveEffectiveDirectorProfile(opts.genre, opts.override);
+  const minTotal = Math.round(safeFps * 5);
+  const voTotal = opts.voiceoverFrames && opts.voiceoverFrames > 0 ? opts.voiceoverFrames + Math.round(safeFps * 0.65) : 0;
+  const effectiveTotal = Math.max(minTotal, Math.round(Math.max(opts.totalFrames || 0, voTotal)));
+  const trFrames = Math.max(6, Math.min(20, Math.round(profile.transitionFrames)));
+
+  const hookRatio = profile.id === 'meme' ? 0.28 : profile.id === 'cinematic' ? 0.32 : 0.3;
+  const ctaRatio = profile.id === 'meme' ? 0.24 : 0.26;
+  const paddedTotal = effectiveTotal + trFrames * 2;
+  const hookFrames = Math.max(Math.round(safeFps * 1.4), Math.round(paddedTotal * hookRatio));
+  const ctaFrames = Math.max(
+    opts.ctaFallbackFrames ?? Math.round(safeFps * 1.8),
+    Math.round(paddedTotal * ctaRatio),
+  );
+  const showcaseFrames = Math.max(Math.round(safeFps * 1.8), paddedTotal - hookFrames - ctaFrames);
+
+  const hookTransition: AdaptiveMotionTimeline['hookTransition'] =
+    profile.id === 'cinematic' ? 'fade' : profile.id === 'meme' ? 'slide' : 'wipe';
+  const showcaseTransition: AdaptiveMotionTimeline['showcaseTransition'] =
+    profile.id === 'cinematic' ? 'fade' : profile.id === 'education' ? 'slide' : 'wipe';
+
+  const localSfx = profile.recommendedLocalSfx;
+  const openerSfx = localSfx[0] || 'audio/sfx-pop.wav';
+  const midSfx = localSfx[1] || 'audio/sfx-whoosh.wav';
+  const ctaSfx = localSfx[2] || midSfx;
+  const hookHit = Math.max(4, Math.min(18, Math.round(safeFps * 0.2)));
+  const midCutFrame = Math.max(hookHit + 6, hookFrames - trFrames);
+  const ctaCutFrame = Math.max(midCutFrame + 8, hookFrames + showcaseFrames - trFrames * 2);
+
+  return {
+    hookFrames,
+    showcaseFrames,
+    ctaFrames,
+    transitionFrames: trFrames,
+    hookTransition,
+    showcaseTransition,
+    sfxCues: [
+      { id: 'adaptive-open', fromFrame: hookHit, durationFrames: Math.round(safeFps * 0.55), src: openerSfx, volumeScale: 0.78 },
+      { id: 'adaptive-mid', fromFrame: midCutFrame, durationFrames: Math.round(safeFps * 0.65), src: midSfx, volumeScale: 0.92 },
+      { id: 'adaptive-cta', fromFrame: ctaCutFrame, durationFrames: Math.round(safeFps * 0.7), src: ctaSfx, volumeScale: 0.85 },
+    ],
   };
 }
 

@@ -1,0 +1,421 @@
+package com.adamstudio.workspace
+
+import com.adamstudio.workspace.data.model.AppSettings
+import com.adamstudio.workspace.data.model.BuilderMode
+import com.adamstudio.workspace.data.remote.DaytonaClient
+import com.adamstudio.workspace.data.remote.GitHubClient
+import com.adamstudio.workspace.data.remote.KeyPoolCooldownManager
+import com.adamstudio.workspace.data.remote.buildAudioBeatAnalysisScript
+import com.adamstudio.workspace.data.remote.buildClipCutNormalizeScript
+import com.adamstudio.workspace.data.remote.parseAudioBeatAnalysisOutput
+import com.adamstudio.workspace.domain.ReanimateEditorialGuard
+import com.adamstudio.workspace.domain.WorkspaceEngine
+import com.adamstudio.workspace.domain.WorkspaceToolHelpers
+import com.adamstudio.workspace.harness.core.AgentToolResult
+import com.adamstudio.workspace.harness.core.HarnessCapabilities
+import com.adamstudio.workspace.harness.core.HarnessRuntime
+import com.adamstudio.workspace.harness.core.HarnessToolContext
+import okhttp3.OkHttpClient
+import com.adamstudio.workspace.harness.guards.BehavioralVerificationTracker
+import com.adamstudio.workspace.harness.guards.isActionAwareMutatingToolCall
+import com.adamstudio.workspace.harness.prompt.GeminiSystemPrompts
+import com.adamstudio.workspace.harness.tools.SandboxVideoClipperTool
+import com.adamstudio.workspace.harness.tools.WorkspaceVerifyProjectTool
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.nio.charset.StandardCharsets
+import java.util.Base64
+
+class ReanimateFullyAdaptiveTest {
+
+    private fun b64(s: String): String =
+        Base64.getEncoder().encodeToString(s.toByteArray(StandardCharsets.UTF_8))
+
+    private fun testRuntime(): HarnessRuntime {
+        val http = OkHttpClient()
+        return HarnessRuntime(
+            keyPoolManager = KeyPoolCooldownManager({ null }, {}, http),
+            gitHubClient = GitHubClient(http),
+            daytonaClient = DaytonaClient(http),
+            streamClient = http,
+            quickClient = http,
+            activeCalls = mutableSetOf(),
+        )
+    }
+
+    @Test
+    fun audioBeatAnalysisScriptAndParserHandleHappyAndErrorPaths() {
+        val script = buildAudioBeatAnalysisScript(
+            remotePathB64 = b64("/home/user/public/clips/clip_01.mp4"),
+            startSec = 1.0,
+            endSec = 12.5,
+            maxBeats = 9999, // clamped to 600
+            maxPeaks = 1,    // clamped to 4
+            rmsBucketCount = 2, // clamped to 8
+        )
+        assertTrue(script.contains("VISION_PY"))
+        assertTrue(script.contains("import numpy"))
+        assertTrue(script.contains("ADAM_BEAT_START='1.000'"))
+        assertTrue(script.contains("ADAM_BEAT_END='12.500'"))
+        assertTrue(script.contains("ADAM_BEAT_MAX_BEATS='600'"))
+        assertTrue(script.contains("ADAM_BEAT_MAX_PEAKS='4'"))
+        assertTrue(script.contains("ADAM_BEAT_BUCKETS='8'"))
+        assertTrue(script.contains("np.fft.rfft"))
+        assertTrue(script.contains("np.correlate"))
+
+        val okRaw = """
+            preparing...
+            __ADAM_BEATS_START__
+            {"remotePath":"/home/u/c.mp4","durationSec":11.5,"bpm":122.5,"bpmConfidence":1.4,"beatTimesSec":[0.5,1.0,1.5,-2.0],"energyPeaksSec":[2.0,6.5],"rmsBuckets":[0.2,1.8,-0.3],"backend":"ffmpeg-numpy-spectral-flux"}
+            __ADAM_BEATS_END__
+        """.trimIndent()
+        val parsed = parseAudioBeatAnalysisOutput(okRaw).getOrThrow()
+        assertEquals(122.5, parsed.bpm, 0.001)
+        assertEquals(1.0, parsed.bpmConfidence, 0.001)
+        assertEquals(listOf(0.5, 1.0, 1.5), parsed.beatTimesSec)
+        assertEquals(listOf(2.0, 6.5), parsed.energyPeaksSec)
+        assertEquals(listOf(0.2, 1.0, 0.0), parsed.rmsBuckets)
+        assertEquals("ffmpeg-numpy-spectral-flux", parsed.backend)
+
+        val noAudioErr = "ERROR: File media tidak memiliki stream audio untuk analisis beat."
+        val failRes = parseAudioBeatAnalysisOutput(noAudioErr)
+        assertTrue(failRes.isFailure)
+        assertTrue(failRes.exceptionOrNull()?.message.orEmpty().contains("stream audio"))
+        assertTrue(parseAudioBeatAnalysisOutput("   ").isFailure)
+    }
+
+    @Test
+    fun clipCutScriptSupportsLookPresetsLutVoiceCleanupAndChainedSpeedFactor() {
+        val segs = b64("""[{"startSec":0,"endSec":8}]""")
+        val src = b64("/home/user/.adam-media/raw.mp4")
+        val out = b64("public/clips/clip_01.mp4")
+
+        // Default backward-compatible call keeps new optional filters empty
+        val defaultScript = buildClipCutNormalizeScript(
+            remotePathB64 = src,
+            outputRelPathB64 = out,
+            proxyRelPathB64 = null,
+            segmentsJsonB64 = segs,
+        )
+        assertTrue(defaultScript.contains("""export ADAM_LOOK_FILTER="""""))
+        assertTrue(defaultScript.contains("export ADAM_LUT_B64=''"))
+        assertTrue(defaultScript.contains("export ADAM_VOICE_CLEANUP_FILTER=''"))
+        assertTrue(defaultScript.contains("export ADAM_SPEED_VIDEO_FILTER=''"))
+        assertTrue(defaultScript.contains("export ADAM_SPEED_AUDIO_FILTER=''"))
+
+        // All look presets emit CPU-safe FFmpeg expressions
+        listOf(
+            "teal-orange-subtle" to "colorbalance=",
+            "clean-editorial-warm" to "colorbalance=",
+            "crisp-tech-cool" to "colorbalance=",
+            "film-matte" to "curves=master='0/0.05",
+        ).forEach { (preset, expectedToken) ->
+            val s = buildClipCutNormalizeScript(
+                remotePathB64 = src,
+                outputRelPathB64 = out,
+                proxyRelPathB64 = null,
+                segmentsJsonB64 = segs,
+                lookPreset = preset,
+            )
+            assertTrue("Missing $expectedToken for $preset", s.contains(expectedToken))
+            assertTrue(s.contains("look_applied") || s.contains("look_filter"))
+        }
+
+        // Voice cleanup + LUT + ultra-slow speedFactor (< 0.5 -> chained atempo)
+        val slowLutScript = buildClipCutNormalizeScript(
+            remotePathB64 = src,
+            outputRelPathB64 = out,
+            proxyRelPathB64 = null,
+            segmentsJsonB64 = segs,
+            lutPath = "public/luts/cinema.cube",
+            voiceCleanup = true,
+            speedFactor = 0.05, // clamped to 0.25
+        )
+        assertTrue(slowLutScript.contains("afftdn=nf=-25,highpass=f=80,acompressor="))
+        assertTrue(slowLutScript.contains(b64("public/luts/cinema.cube")))
+        assertTrue(slowLutScript.contains("lut3d=file="))
+        assertTrue(slowLutScript.contains("File LUT .cube tidak ditemukan"))
+        assertTrue(slowLutScript.contains("Path LUT tidak aman"))
+        assertTrue(slowLutScript.contains("setpts=PTS/0.2500"))
+        assertTrue(slowLutScript.contains("atempo=0.5000,atempo=0.5000"))
+
+        // Fast speedFactor (> 2.0 -> chained atempo)
+        val fastScript = buildClipCutNormalizeScript(
+            remotePathB64 = src,
+            outputRelPathB64 = out,
+            proxyRelPathB64 = null,
+            segmentsJsonB64 = segs,
+            speedFactor = 3.2,
+        )
+        assertTrue(fastScript.contains("setpts=PTS/3.2000"))
+        assertTrue(fastScript.contains("atempo=2.0000,atempo=1.6000"))
+
+        // Upper clamp (> 4.0 -> 4.0)
+        val maxScript = buildClipCutNormalizeScript(
+            remotePathB64 = src,
+            outputRelPathB64 = out,
+            proxyRelPathB64 = null,
+            segmentsJsonB64 = segs,
+            speedFactor = 9.0,
+        )
+        assertTrue(maxScript.contains("setpts=PTS/4.0000"))
+        assertTrue(maxScript.contains("atempo=2.0000,atempo=2.0000"))
+    }
+
+    @Test
+    fun editorialGuardCatchesStagnationRepetitionUnsyncedMaskAndRespectsCleanEdls() {
+        // 1. Flat long clip + repeated transitions/SFX/titles + unsynced grid mask
+        val badEdl = """
+            export const DEFAULT_EDL = {
+              clips: [
+                {
+                  id: 'clip_flat',
+                  segments: [
+                    { startSec: 0, endSec: 8, transition: 'fade', foregroundMaskPath: 'clips/fg.webm' },
+                    { startSec: 8, endSec: 16, transition: 'fade' },
+                    { startSec: 16, endSec: 24, transition: 'fade' },
+                    { startSec: 24, endSec: 32, transition: 'fade' },
+                  ],
+                  reframe: { wideShotLayout: 'grid-2' },
+                  sfxEvents: [
+                    { timeSec: 1.0, src: 'audio/sfx-pop.wav' },
+                    { timeSec: 1.5, src: 'audio/sfx-pop.wav' },
+                    { timeSec: 2.0, src: 'audio/sfx-pop.wav' },
+                  ],
+                  kineticTitles: [
+                    { startSec: 1.0, layout: 'slam', text: 'A' },
+                    { startSec: 1.6, layout: 'slam', text: 'B' },
+                    { startSec: 2.2, layout: 'slam', text: 'C' },
+                  ],
+                },
+              ],
+            };
+        """.trimIndent()
+        val badReport = ReanimateEditorialGuard.auditEdl(badEdl, clipCompositorContent = "export const ClipCompositor = () => null;")
+        assertEquals(1, badReport.clipCount)
+        assertTrue(badReport.score < 60)
+        assertTrue(badReport.advisories.any { it.contains("rentang datar") })
+        assertTrue(badReport.advisories.any { it.contains("transisi 'fade'") })
+        assertTrue(badReport.advisories.any { it.contains("sfx-pop.wav") })
+        assertTrue(badReport.advisories.any { it.contains("layout kineticTitles 'slam'") })
+        assertTrue(badReport.advisories.any { it.contains("renderMaskTile") })
+
+        // 2. Improved clip -> score 100 and zero advisories (state transition check)
+        val goodEdl = """
+            export const DEFAULT_EDL = {
+              clips: [
+                {
+                  id: 'clip_pro',
+                  surfaceTheme: 'editorial-ink',
+                  lookPreset: 'clean-editorial-warm',
+                  segments: [
+                    { startSec: 0, endSec: 10, transition: 'cut', foregroundMaskPath: 'clips/fg.webm' },
+                    { startSec: 10, endSec: 20, transition: 'cut' },
+                    { startSec: 20, endSec: 30, transition: 'wipe-left' },
+                    { startSec: 30, endSec: 40, transition: 'cut' },
+                  ],
+                  reframe: { wideShotLayout: 'grid-3' },
+                  sfxEvents: [
+                    { timeSec: 2.0, src: 'audio/sfx-whoosh.wav' },
+                    { timeSec: 12.0, src: 'audio/sfx-pop.wav' },
+                    { timeSec: 22.0, src: 'audio/sfx-chime.wav' },
+                    { timeSec: 32.0, src: 'audio/sfx-bass-drop.wav' },
+                  ],
+                  kineticTitles: [
+                    { startSec: 4.0, layout: 'depth-poster', text: 'FOKUS' },
+                    { startSec: 18.0, layout: 'lower-third', text: 'HOST' },
+                    { startSec: 28.0, layout: 'hero-stat', text: '99%' },
+                  ],
+                },
+              ],
+            };
+        """.trimIndent()
+        val goodReport = ReanimateEditorialGuard.auditEdl(goodEdl, clipCompositorContent = "const renderMaskTile = () => null;")
+        assertEquals(100, goodReport.score)
+        assertTrue("Expected zero advisories, got: ${goodReport.advisories}", goodReport.advisories.isEmpty())
+
+        // 3. Short minimal clip false-positive guard (< 12s)
+        val shortEdl = """
+            export const DEFAULT_EDL = {
+              clips: [{ id: 'tiny', segments: [{ startSec: 0, endSec: 6 }] }],
+            };
+        """.trimIndent()
+        val shortReport = ReanimateEditorialGuard.auditEdl(shortEdl)
+        assertEquals(100, shortReport.score)
+        assertTrue(shortReport.advisories.isEmpty())
+
+        // 4. Legacy empty EDL backward compatibility
+        val legacyReport = ReanimateEditorialGuard.auditEdl("export const DEFAULT_EDL = { version: 1 };")
+        assertEquals(0, legacyReport.clipCount)
+        assertEquals(100, legacyReport.score)
+        assertTrue(legacyReport.advisories.isEmpty())
+
+        // 5. Long unpolished clip with zero beats triggers low variation
+        val rawLongEdl = """
+            export const DEFAULT_EDL = {
+              clips: [{ id: 'raw', segments: [{ startSec: 0, endSec: 25 }] }],
+            };
+        """.trimIndent()
+        val rawLongReport = ReanimateEditorialGuard.auditEdl(rawLongEdl)
+        assertTrue(rawLongReport.advisories.any { it.contains("tanpa surfaceTheme") })
+    }
+
+    @Test
+    fun clipperToolExposesBeatsAsReadOnlyAndFinishingParamsInCutClip() {
+        val caps = HarnessCapabilities(
+            workspace = null,
+            isEmergent = true,
+            daytonaActive = true,
+            githubProject = null,
+            hasGitHubTools = false,
+            hasLargeAttachment = false,
+            isPureBackendTask = false,
+            latestUserPrompt = "",
+            isReanimate = true,
+        )
+        val decl = SandboxVideoClipperTool.declaration(caps).toString()
+        listOf("analyze_audio_beats", "lookPreset", "lutPath", "voiceCleanup", "speedFactor").forEach { token ->
+            assertTrue("Missing '$token' in declaration", decl.contains(token))
+        }
+
+        val beatArgs = JSONObject().put("action", "analyze_audio_beats").put("remotePath", "/home/u/public/clips/c1.mp4")
+        assertTrue(SandboxVideoClipperTool.isReadOnly("sandbox_video_clipper", beatArgs))
+        assertFalse(SandboxVideoClipperTool.isMutating("sandbox_video_clipper", beatArgs))
+        assertFalse(SandboxVideoClipperTool.isParallelizable("sandbox_video_clipper", beatArgs))
+        assertFalse(isActionAwareMutatingToolCall("sandbox_video_clipper", beatArgs))
+        assertEquals("beats c1.mp4", SandboxVideoClipperTool.summarizeArgs("sandbox_video_clipper", beatArgs))
+
+        val tracker = BehavioralVerificationTracker(isReanimateMode = true)
+        tracker.recordToolOutcome(
+            toolName = "sandbox_video_clipper",
+            args = beatArgs,
+            result = AgentToolResult(true, JSONObject().put("ok", true).put("bpm", 120.0)),
+        )
+        assertFalse(tracker.wroteFilesInRun)
+        assertFalse(tracker.clipperCutInRun)
+
+        val cutArgs = JSONObject().put("action", "cut_clip").put("lookPreset", "film-matte")
+        assertTrue(SandboxVideoClipperTool.isMutating("sandbox_video_clipper", cutArgs))
+    }
+
+    @Test
+    fun verifyToolAttachesEditorialAuditOnlyInReanimateModeWithEdl() = runBlocking {
+        val (ws, _) = WorkspaceEngine.initProjectTemplate(
+            ws = WorkspaceEngine.createEmptyWorkspace(),
+            template = "remotion",
+            projectTitle = "Editorial Audit Test",
+            port = 5173,
+        )
+        val reanimateCtx = HarnessToolContext(
+            runtime = testRuntime(),
+            workspace = ws,
+            githubProject = null,
+            attachmentFiles = emptyMap(),
+            settings = AppSettings(),
+            builderMode = BuilderMode.REANIMATE,
+            latestUserPrompt = "",
+            preferredModel = "gemini-2.5-flash",
+            onWorkspaceUpdate = {},
+            onPlan = {},
+            onStatus = {},
+        )
+        val reanimateRes = WorkspaceVerifyProjectTool.execute(
+            toolName = "workspace_verify_project",
+            args = JSONObject().put("checkType", "static"),
+            ctx = reanimateCtx,
+        )
+        assertTrue(reanimateRes.json.has("editorialAudit"))
+        val auditObj = reanimateRes.json.getJSONObject("editorialAudit")
+        assertTrue(auditObj.has("score"))
+        assertTrue(auditObj.has("advisories"))
+
+        val emergentCtx = reanimateCtx.copy(builderMode = BuilderMode.EMERGENT)
+        val emergentRes = WorkspaceVerifyProjectTool.execute(
+            toolName = "workspace_verify_project",
+            args = JSONObject().put("checkType", "static"),
+            ctx = emergentCtx,
+        )
+        assertFalse(emergentRes.json.has("editorialAudit"))
+    }
+
+    @Test
+    fun remotionTemplatesAndPromptExposeFullAdaptiveUpgradesWithZeroForbiddenCss() {
+        val (ws, _) = WorkspaceEngine.initProjectTemplate(
+            ws = WorkspaceEngine.createEmptyWorkspace(),
+            template = "remotion",
+            projectTitle = "Fully Adaptive Test",
+            port = 5173,
+        )
+        val directorTs = ws.files.getValue("src/remotion/director.ts").content
+        val typesTs = ws.files.getValue("src/remotion/types.ts").content
+        val edlTs = ws.files.getValue("src/remotion/edl.ts").content
+        val cutawaysTsx = ws.files.getValue("src/remotion/MotionCutaways.tsx").content
+        val genreOverlaysTsx = ws.files.getValue("src/remotion/GenreOverlays.tsx").content
+        val compositorTsx = ws.files.getValue("src/remotion/ClipCompositor.tsx").content
+        val mainVideoTsx = ws.files.getValue("src/remotion/MainVideo.tsx").content
+
+        assertTrue(directorTs.contains("resolveSurfacePalette"))
+        assertTrue(directorTs.contains("resolveAdaptiveMotionTimeline"))
+        assertTrue(directorTs.contains("defaultSurfaceTheme"))
+        assertTrue(typesTs.contains("surfaceTheme?: SurfaceThemeMode"))
+        assertTrue(typesTs.contains("directorOverride?: DirectorProfileOverride"))
+        assertTrue(edlTs.contains("resolveSegmentAudioWindow"))
+        assertTrue(edlTs.contains("resolveDynamicBgmVolumeAtFrame"))
+        assertTrue(edlTs.contains("resolveEdlSegmentPlaybackRateAtFrame"))
+        assertTrue(edlTs.contains("getBeatAlignedSnapTime"))
+        assertTrue(edlTs.contains("speedRamp"))
+        assertTrue(edlTs.contains("audioPreRollSec"))
+        assertTrue(edlTs.contains("audioPostRollSec"))
+        assertTrue(cutawaysTsx.contains("buildLiquidGlassStyle"))
+        assertTrue(genreOverlaysTsx.contains("surfacePalette"))
+        assertTrue(compositorTsx.contains("renderMaskTile"))
+        assertTrue(compositorTsx.contains("resolveSegmentAudioWindow"))
+        assertTrue(compositorTsx.contains("resolveEdlSegmentPlaybackRateAtFrame"))
+        assertTrue(mainVideoTsx.contains("MotionMainVideo"))
+        assertTrue(mainVideoTsx.contains("CTA_SCENE_DURATION"))
+        assertTrue(mainVideoTsx.contains("resolveAdaptiveMotionTimeline"))
+        assertTrue(mainVideoTsx.contains("resolveDynamicBgmVolumeAtFrame"))
+
+        val forbidden = listOf("blur(", "backdropFilter", "feGaussianBlur", "mixBlendMode", "playbackRate={0}")
+        ws.files.filterKeys { it.startsWith("src/remotion/") && (it.endsWith(".ts") || it.endsWith(".tsx")) }
+            .forEach { (name, file) ->
+                forbidden.forEach { bad ->
+                    assertFalse("Forbidden '$bad' found in $name", file.content.contains(bad))
+                }
+                assertFalse(
+                    "Unresolved template token in $name",
+                    Regex("""\{\{[A-Z0-9_]+\}\}""").containsMatchIn(file.content),
+                )
+            }
+
+        val (ok, report) = WorkspaceToolHelpers.verifyWorkspaceProject(
+            files = ws.files,
+            strictSolidRemotion = true,
+        )
+        assertTrue("Remotion template must pass strict solid verify: $report", ok)
+        val warnings = report["warnings"] as? List<*> ?: emptyList<Any>()
+        assertTrue("Expected zero warnings under strictSolidRemotion, got: $warnings", warnings.isEmpty())
+
+        val skill = GeminiSystemPrompts.buildReanimateSkill()
+        listOf(
+            "analyze_audio_beats",
+            "surfaceTheme",
+            "resolveAdaptiveMotionTimeline",
+            "speedRamp",
+            "audioPreRollSec",
+            "audioPostRollSec",
+            "lookPreset",
+            "lutPath",
+            "voiceCleanup",
+            "speedFactor",
+            "editorialAudit",
+            "backdropFilter", // prohibition rule preserved
+        ).forEach { token ->
+            assertTrue("Missing '$token' in buildReanimateSkill()", skill.contains(token))
+        }
+    }
+}

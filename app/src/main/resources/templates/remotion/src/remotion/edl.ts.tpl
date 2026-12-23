@@ -1,7 +1,7 @@
 import { noise2D } from '@remotion/noise';
 import { interpolate } from 'remotion';
 import type { WordCaptionCue } from './captions';
-import { resolveEffectiveDirectorProfile, type DirectorProfileOverride } from './director';
+import { resolveEffectiveDirectorProfile, type DirectorProfileOverride, type SurfaceThemeMode } from './director';
 import type { AspectPreset, VideoGenreProfile, VideoLayoutMode } from './types';
 
 export interface EdlFaceBox {
@@ -50,6 +50,12 @@ export type EdlSegmentTransition =
   | 'slide-up'
   | 'zoom-punch';
 
+export type EdlSpeedRampPreset =
+  | 'constant'
+  | 'punch-fast-in'
+  | 'slow-mo-reveal'
+  | 'hero-hold';
+
 export interface EdlClipSegment {
   id: string;
   sourcePath: string;
@@ -57,6 +63,12 @@ export interface EdlClipSegment {
   trimBeforeSec: number;
   durationSec: number;
   playbackRate?: number;
+  /** Optional eased speed-ramp curve preset applied smoothly inside the segment (never stalls to 0). */
+  speedRamp?: EdlSpeedRampPreset;
+  /** Optional J-cut audio pre-roll in seconds (incoming dialogue enters before the visual cut). */
+  audioPreRollSec?: number;
+  /** Optional L-cut audio post-roll in seconds (outgoing dialogue lingers briefly past the visual cut). */
+  audioPostRollSec?: number;
   volume?: number;
   muted?: boolean;
   reframe?: EdlReframe;
@@ -94,6 +106,7 @@ export interface EdlCalloutEvent {
   badge?: string;
   position?: 'top' | 'center' | 'bottom';
   accentHex?: string;
+  surfaceStyle?: 'solid' | 'liquid-glass';
 }
 
 export type RoughAnnotationKind =
@@ -281,6 +294,7 @@ export interface EdlIntroHook {
   title: string;
   subtitle?: string;
   accentHex?: string;
+  surfaceStyle?: 'solid' | 'liquid-glass';
 }
 
 export type EdlOutroCtaStyle =
@@ -300,6 +314,7 @@ export interface EdlOutroCta {
   accentHex?: string;
   secondaryHex?: string;
   sfxSrc?: string;
+  surfaceStyle?: 'solid' | 'liquid-glass';
 }
 
 export interface EdlClipSpec {
@@ -310,7 +325,15 @@ export interface EdlClipSpec {
   genreProfile?: VideoGenreProfile;
   layoutMode?: VideoLayoutMode;
   aspect?: AspectPreset;
+  /** Optional adaptive surface palette override ('auto' resolves from genre). */
+  surfaceTheme?: SurfaceThemeMode;
   directorOverride?: DirectorProfileOverride;
+  /** Optional real beat timestamps from analyze_audio_beats for rhythmic cuts and zoom hits. */
+  beatMarkersSec?: number[];
+  /** Smoothly ducks BGM under active caption/speech cues and swells during pauses (default true). */
+  enableDynamicDucking?: boolean;
+  /** Optional baked FFmpeg look preset metadata (e.g. 'teal-orange-subtle', 'clean-editorial-warm'). */
+  lookPreset?: string;
   captionTimebase?: 'output' | 'source';
   captions?: WordCaptionCue[];
   segments: EdlClipSegment[];
@@ -1148,4 +1171,181 @@ export function resolveCutawayEnvelope(
     default:
       return { opacity: alpha, transform: 'none' };
   }
+}
+
+export interface ResolvedSegmentAudioWindow {
+  fromFrame: number;
+  durationInFrames: number;
+  trimBeforeFrames: number;
+  preRollFrames: number;
+  postRollFrames: number;
+}
+
+/**
+ * Computes J-cut (pre-roll) and L-cut (post-roll) audio window for a segment so
+ * dialogue transitions smoothly across hard picture cuts like a broadcast edit.
+ */
+export function resolveSegmentAudioWindow(
+  item: ResolvedEdlSegment,
+  fps: number,
+  totalContentFrames: number,
+): ResolvedSegmentAudioWindow {
+  const safeFps = Math.max(1, fps || 30);
+  const rawPre = Math.max(0, Math.min(2.0, item.segment.audioPreRollSec ?? 0));
+  const rawPost = Math.max(0, Math.min(2.0, item.segment.audioPostRollSec ?? 0));
+  const requestedPreF = Math.round(rawPre * safeFps);
+  const maxAvailablePreF = Math.min(item.fromFrame, item.trimBeforeFrames);
+  const preRollFrames = Math.max(0, Math.min(requestedPreF, maxAvailablePreF));
+  const requestedPostF = Math.round(rawPost * safeFps);
+  const segEnd = item.fromFrame + item.durationInFrames;
+  const maxAvailablePostF = Math.max(0, totalContentFrames - segEnd);
+  const postRollFrames = Math.max(0, Math.min(requestedPostF, maxAvailablePostF));
+  return {
+    fromFrame: item.fromFrame - preRollFrames,
+    durationInFrames: Math.max(1, item.durationInFrames + preRollFrames + postRollFrames),
+    trimBeforeFrames: Math.max(0, item.trimBeforeFrames - preRollFrames),
+    preRollFrames,
+    postRollFrames,
+  };
+}
+
+/**
+ * Smooth speech-envelope BGM ducking derived from real word caption timestamps.
+ * Ducks smoothly down to `duckFactor` during speech spans and swells gently
+ * back toward `1.0` during pauses longer than ~450ms, intros, and outros.
+ */
+export function resolveDynamicBgmVolumeAtFrame(opts: {
+  frame: number;
+  fps: number;
+  baseVolume: number;
+  duckFactor: number;
+  captions: readonly WordCaptionCue[];
+  enabled?: boolean;
+  attackMs?: number;
+  releaseMs?: number;
+}): number {
+  const base = Math.max(0, Math.min(1, opts.baseVolume));
+  if (base <= 0.0005) return 0;
+  const duck = Math.max(0.08, Math.min(1, opts.duckFactor));
+  if (opts.enabled === false || !Array.isArray(opts.captions) || opts.captions.length === 0) {
+    return base * duck;
+  }
+  const safeFps = Math.max(1, opts.fps || 30);
+  const currentMs = (Math.max(0, opts.frame) / safeFps) * 1000;
+  const attackMs = Math.max(60, opts.attackMs ?? 160);
+  const releaseMs = Math.max(140, opts.releaseMs ?? 420);
+  const mergeGapMs = 460;
+
+  let speechWeight = 0;
+  let spanStart = -1;
+  let spanEnd = -1;
+
+  const evaluateSpan = (s: number, e: number) => {
+    if (currentMs >= s && currentMs <= e) {
+      speechWeight = 1;
+      return;
+    }
+    if (currentMs >= s - attackMs && currentMs < s) {
+      const p = (currentMs - (s - attackMs)) / attackMs;
+      speechWeight = Math.max(speechWeight, p);
+      return;
+    }
+    if (currentMs > e && currentMs <= e + releaseMs) {
+      const p = 1 - (currentMs - e) / releaseMs;
+      speechWeight = Math.max(speechWeight, p);
+    }
+  };
+
+  for (let i = 0; i < opts.captions.length; i += 1) {
+    const cue = opts.captions[i];
+    if (!cue || !Number.isFinite(cue.startMs) || !Number.isFinite(cue.endMs)) continue;
+    const cs = Math.max(0, cue.startMs);
+    const ce = Math.max(cs + 10, cue.endMs);
+    if (spanStart < 0) {
+      spanStart = cs;
+      spanEnd = ce;
+    } else if (cs - spanEnd <= mergeGapMs) {
+      spanEnd = Math.max(spanEnd, ce);
+    } else {
+      evaluateSpan(spanStart, spanEnd);
+      if (speechWeight >= 0.999) break;
+      spanStart = cs;
+      spanEnd = ce;
+    }
+  }
+  if (spanStart >= 0 && speechWeight < 0.999) {
+    evaluateSpan(spanStart, spanEnd);
+  }
+  const factor = 1 - speechWeight * (1 - duck);
+  return base * Math.max(duck, Math.min(1, factor));
+}
+
+/**
+ * Computes a smooth, CPU-safe speed-ramp multiplier for a segment position in [0, 1].
+ * Always clamped strictly above 0.25 and at most 4.0 to avoid stalled playback.
+ */
+export function resolveSegmentSpeedRampFactor(
+  preset: EdlSpeedRampPreset | undefined,
+  normalizedProgress: number,
+): number {
+  const p = Number.isFinite(normalizedProgress) ? Math.max(0, Math.min(1, normalizedProgress)) : 0;
+  switch (preset) {
+    case 'punch-fast-in': {
+      // Quick burst at entry (1.45x) easing smoothly into natural 1.0x
+      return p < 0.25 ? 1.45 - (p / 0.25) * 0.45 : 1.0;
+    }
+    case 'slow-mo-reveal': {
+      // Subtle slow-down into the reveal (0.65x) then back to 1.0x
+      return p < 0.2
+        ? 1.0 - (p / 0.2) * 0.35
+        : p < 0.7
+          ? 0.65
+          : 0.65 + ((p - 0.7) / 0.3) * 0.35;
+    }
+    case 'hero-hold': {
+      // Enters fast (1.35x), breathes around midpoint (0.78x), exits crisp (1.2x)
+      if (p < 0.25) return 1.35 - (p / 0.25) * 0.57;
+      if (p < 0.75) return 0.78;
+      return 0.78 + ((p - 0.75) / 0.25) * 0.42;
+    }
+    case 'constant':
+    default:
+      return 1.0;
+  }
+}
+
+export function resolveEdlSegmentPlaybackRateAtFrame(
+  item: ResolvedEdlSegment,
+  localFrame: number,
+): number {
+  const progress = item.durationInFrames > 1 ? localFrame / (item.durationInFrames - 1) : 0;
+  const factor = resolveSegmentSpeedRampFactor(item.segment.speedRamp, progress);
+  return Math.max(0.25, Math.min(4, item.playbackRate * factor));
+}
+
+/**
+ * Snaps a candidate event time (in seconds) to the nearest detected audio beat
+ * marker when within `maxDeltaSec` (otherwise returns the original timestamp).
+ */
+export function getBeatAlignedSnapTime(
+  targetSec: number,
+  beatMarkersSec: readonly number[] | undefined,
+  maxDeltaSec = 0.14,
+): number {
+  if (!Number.isFinite(targetSec) || !Array.isArray(beatMarkersSec) || beatMarkersSec.length === 0) {
+    return Math.max(0, targetSec || 0);
+  }
+  const tol = Math.max(0.02, Math.min(0.5, maxDeltaSec));
+  let best = targetSec;
+  let bestDist = tol + 0.0001;
+  for (let i = 0; i < beatMarkersSec.length; i += 1) {
+    const b = beatMarkersSec[i];
+    if (!Number.isFinite(b) || b < 0) continue;
+    const d = Math.abs(b - targetSec);
+    if (d < bestDist) {
+      bestDist = d;
+      best = b;
+    }
+  }
+  return Math.max(0, best);
 }

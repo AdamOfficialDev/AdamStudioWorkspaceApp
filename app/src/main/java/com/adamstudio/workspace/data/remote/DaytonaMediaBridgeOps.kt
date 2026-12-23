@@ -824,6 +824,10 @@ fun buildClipCutNormalizeScript(
     colorBrightness: Double? = null,
     audioFx: String = "none",
     videoFilterPreset: String = "none",
+    lookPreset: String = "none",
+    lutPath: String? = null,
+    voiceCleanup: Boolean = false,
+    speedFactor: Double? = null,
 ): String {
     val cleanSrcB64 = remotePathB64.filter { it.isLetterOrDigit() || it == '+' || it == '/' || it == '=' }
     val cleanOutB64 = outputRelPathB64.filter { it.isLetterOrDigit() || it == '+' || it == '/' || it == '=' }
@@ -850,11 +854,49 @@ fun buildClipCutNormalizeScript(
         "podcast-warm" -> "highpass=f=85,equalizer=f=180:width_type=h:width=120:g=3,acompressor=threshold=-18dB:ratio=3"
         else -> ""
     }
+    val voiceCleanupExpr = if (voiceCleanup) {
+        "afftdn=nf=-25,highpass=f=80,acompressor=threshold=-18dB:ratio=3:attack=5:release=60,treble=g=-2:f=6500"
+    } else {
+        ""
+    }
     val videoPresetExpr = when (videoFilterPreset.trim().lowercase()) {
         "bw-dramatic" -> "hue=s=0,eq=contrast=1.32:brightness=-0.04"
         "sepia-vintage" -> "colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131,eq=contrast=1.06:brightness=-0.03"
         "high-contrast-news" -> "eq=contrast=1.18:saturation=1.12:brightness=0.01"
         else -> ""
+    }
+    val lookPresetExpr = when (lookPreset.trim().lowercase()) {
+        "teal-orange-subtle" -> "colorbalance=rs=-0.04:gs=0.0:bs=0.06:rh=0.06:gh=0.01:bh=-0.05,eq=contrast=1.08:saturation=1.06"
+        "clean-editorial-warm" -> "colorbalance=rs=0.04:gs=0.015:bs=-0.03:rm=0.02:bm=-0.02,eq=contrast=1.05:saturation=1.04:brightness=0.01"
+        "crisp-tech-cool" -> "colorbalance=rs=-0.03:gs=0.01:bs=0.05:rh=-0.01:bh=0.03,eq=contrast=1.10:saturation=1.03"
+        "film-matte" -> "curves=master='0/0.05 0.25/0.24 0.75/0.78 1/0.95',eq=contrast=1.02:saturation=0.90"
+        else -> ""
+    }
+    val cleanLutB64 = lutPath?.trim()?.takeIf { it.isNotEmpty() }
+        ?.let { Base64.getEncoder().encodeToString(it.toByteArray(StandardCharsets.UTF_8)) }
+        .orEmpty()
+    val safeSpeed = speedFactor?.takeIf { it.isFinite() }?.coerceIn(0.25, 4.0) ?: 1.0
+    val applySpeed = kotlin.math.abs(safeSpeed - 1.0) > 0.01
+    val speedVideoExpr = if (applySpeed) {
+        "setpts=PTS/${fmtDouble(safeSpeed, 4)}"
+    } else {
+        ""
+    }
+    val speedAudioExpr = if (applySpeed) {
+        buildList {
+            var remaining = safeSpeed
+            while (remaining > 2.0) {
+                add("atempo=2.0000")
+                remaining /= 2.0
+            }
+            while (remaining < 0.5) {
+                add("atempo=0.5000")
+                remaining /= 0.5
+            }
+            add("atempo=${fmtDouble(remaining, 4)}")
+        }.joinToString(",")
+    } else {
+        ""
     }
     return """
 set -e
@@ -870,7 +912,12 @@ export ADAM_MAKE_PROXY='${if (makeProxy && cleanProxyB64.isNotBlank()) "1" else 
 export ADAM_MAX_WIDTH='$clampedMaxW'
 export ADAM_EQ_FILTER='$eqExpr'
 export ADAM_VIDEO_PRESET_FILTER='$videoPresetExpr'
+export ADAM_LOOK_FILTER="$lookPresetExpr"
+export ADAM_LUT_B64='$cleanLutB64'
+export ADAM_VOICE_CLEANUP_FILTER='$voiceCleanupExpr'
 export ADAM_AUDIO_FX_FILTER='$audioFxExpr'
+export ADAM_SPEED_VIDEO_FILTER='$speedVideoExpr'
+export ADAM_SPEED_AUDIO_FILTER='$speedAudioExpr'
 python3 - <<'PYEOF'
 import base64, json, os, subprocess, sys, tempfile
 
@@ -904,7 +951,40 @@ make_proxy = os.environ['ADAM_MAKE_PROXY'] == '1' and bool(proxy_rel)
 max_width = int(os.environ['ADAM_MAX_WIDTH'])
 eq_filter = os.environ.get('ADAM_EQ_FILTER', '').strip()
 vpreset_filter = os.environ.get('ADAM_VIDEO_PRESET_FILTER', '').strip()
+look_filter = os.environ.get('ADAM_LOOK_FILTER', '').strip()
+lut_b64 = os.environ.get('ADAM_LUT_B64', '').strip()
+voice_cleanup_filter = os.environ.get('ADAM_VOICE_CLEANUP_FILTER', '').strip()
 afx_filter = os.environ.get('ADAM_AUDIO_FX_FILTER', '').strip()
+speed_v_filter = os.environ.get('ADAM_SPEED_VIDEO_FILTER', '').strip()
+speed_a_filter = os.environ.get('ADAM_SPEED_AUDIO_FILTER', '').strip()
+
+lut_filter = ''
+lut_applied = False
+if lut_b64:
+    raw_lut = base64.b64decode(lut_b64).decode('utf-8').strip()
+    if '\x00' in raw_lut or '..' in raw_lut.replace('\\', '/').split('/'):
+        print(f'ERROR: Path LUT tidak aman: {raw_lut}')
+        sys.exit(1)
+    if not raw_lut.lower().endswith('.cube'):
+        print(f'ERROR: lutPath harus file .cube: {raw_lut}')
+        sys.exit(1)
+    media_dir = os.path.realpath(os.path.join(home, '.adam-media'))
+    app_real = os.path.realpath(app_dir)
+    if os.path.isabs(raw_lut):
+        cand_lut = os.path.realpath(raw_lut)
+    else:
+        cand_lut = os.path.realpath(os.path.join(app_dir, raw_lut.lstrip('/')))
+    in_app = cand_lut == app_real or cand_lut.startswith(app_real + os.sep)
+    in_media = cand_lut == media_dir or cand_lut.startswith(media_dir + os.sep)
+    if not (in_app or in_media):
+        print(f'ERROR: lutPath harus berada di dalam ~/adam-app atau ~/.adam-media: {raw_lut}')
+        sys.exit(1)
+    if not os.path.isfile(cand_lut):
+        print(f'ERROR: File LUT .cube tidak ditemukan: {cand_lut}')
+        sys.exit(1)
+    esc_lut = cand_lut.replace('\\', '\\\\').replace(':', '\\:').replace("'", "\\'")
+    lut_filter = f"lut3d=file='{esc_lut}'"
+    lut_applied = True
 
 if not os.path.isfile(src):
     print(f'ERROR: File sumber video tidak ditemukan: {src}')
@@ -971,15 +1051,15 @@ else:
         v_in, a_in = '[vc]', ''
 
 scale_expr = f"scale='trunc(min({max_width},iw)/2)*2':-2" if max_width > 0 else "scale=trunc(iw/2)*2:trunc(ih/2)*2"
-v_filters = [f for f in (vpreset_filter, eq_filter) if f]
+v_filters = [f for f in (speed_v_filter, vpreset_filter, look_filter, lut_filter, eq_filter) if f]
 eq_part = ("," + ",".join(v_filters)) if v_filters else ""
 fc_lines.append(f'{v_in}fps={fps},{scale_expr}{eq_part},format=yuv420p[vout]')
 if has_audio:
-    afx_part = f"{afx_filter}," if afx_filter else ""
+    a_filters = [f for f in (voice_cleanup_filter, afx_filter, speed_a_filter) if f]
     if norm_loud:
-        fc_lines.append(f'{a_in}{afx_part}loudnorm=I={target_lufs}:TP=-1.5:LRA=11,aresample=48000[aout]')
-    else:
-        fc_lines.append(f'{a_in}{afx_part}aresample=48000[aout]')
+        a_filters.append(f'loudnorm=I={target_lufs}:TP=-1.5:LRA=11')
+    a_filters.append('aresample=48000')
+    fc_lines.append(f'{a_in}' + ','.join(a_filters) + '[aout]')
 
 fd, fc_path = tempfile.mkstemp(prefix='adam_fc_', suffix='.txt')
 with os.fdopen(fd, 'w', encoding='utf-8') as f:
@@ -1055,7 +1135,7 @@ try:
         'hasAudio': oa is not None,
         'proxyRelPath': proxy_rel if proxy_size is not None else None,
         'proxySizeBytes': proxy_size,
-        'colorGradeBaked': bool(eq_filter or vpreset_filter),
+        'colorGradeBaked': bool(eq_filter or vpreset_filter or look_filter or lut_applied),
     }
     print('$CLIP_START_MARKER')
     print(json.dumps(res, ensure_ascii=False))
@@ -1680,6 +1760,10 @@ suspend fun DaytonaClient.cutAndNormalizeClipInSandbox(
     colorBrightness: Double? = null,
     audioFx: String = "none",
     videoFilterPreset: String = "none",
+    lookPreset: String = "none",
+    lutPath: String? = null,
+    voiceCleanup: Boolean = false,
+    speedFactor: Double? = null,
     apiKey: String,
     apiUrl: String? = null,
     toolboxBaseUrl: String? = null,
@@ -1719,6 +1803,10 @@ suspend fun DaytonaClient.cutAndNormalizeClipInSandbox(
         colorBrightness = colorBrightness,
         audioFx = audioFx,
         videoFilterPreset = videoFilterPreset,
+        lookPreset = lookPreset,
+        lutPath = lutPath,
+        voiceCleanup = voiceCleanup,
+        speedFactor = speedFactor,
     )
     return suspendRunCatching {
         val exec = execCommandResilient(

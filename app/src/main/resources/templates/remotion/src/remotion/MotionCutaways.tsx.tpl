@@ -13,6 +13,7 @@ import {
   fitTextToWidth,
   getReadableTextColor,
   type BackdropStyleVariant,
+  type ResolvedSurfacePalette,
 } from './director';
 import {
   resolveCutawayEnvelope,
@@ -50,6 +51,7 @@ export interface CutawaySceneOverlayProps {
   stiffness: number;
   mass: number;
   customCutaways?: Record<string, React.ComponentType<CustomCutawayProps>>;
+  surfacePalette?: ResolvedSurfacePalette;
 }
 
 /**
@@ -57,15 +59,22 @@ export interface CutawaySceneOverlayProps {
  * Uses strictly achromatic translucent stops + crisp top-left hairline rim so it stays
  * fast on headless Chromium (--gl=swangle) and compliant with strict solid checks.
  */
-const buildLiquidGlassStyle = (borderRadius: number): React.CSSProperties => ({
+export const buildLiquidGlassStyle = (
+  borderRadius: number,
+  isLight = false,
+): React.CSSProperties => ({
   position: 'relative',
   overflow: 'hidden',
   borderRadius,
-  backgroundImage:
-    'linear-gradient(135deg, rgba(255, 255, 255, 0.22) 0%, rgba(220, 220, 220, 0.08) 42%, rgba(16, 16, 16, 0.72) 100%)',
-  border: '1.5px solid rgba(255, 255, 255, 0.34)',
-  boxShadow:
-    '0 22px 54px rgba(0, 0, 0, 0.46), inset 0 1.5px 0 rgba(255, 255, 255, 0.56), inset 0 -1px 0 rgba(255, 255, 255, 0.14)',
+  backgroundImage: isLight
+    ? 'linear-gradient(135deg, rgba(255, 255, 255, 0.9) 0%, rgba(236, 236, 236, 0.72) 48%, rgba(218, 218, 218, 0.84) 100%)'
+    : 'linear-gradient(135deg, rgba(255, 255, 255, 0.22) 0%, rgba(220, 220, 220, 0.08) 42%, rgba(16, 16, 16, 0.72) 100%)',
+  border: isLight
+    ? '1.5px solid rgba(20, 20, 20, 0.2)'
+    : '1.5px solid rgba(255, 255, 255, 0.34)',
+  boxShadow: isLight
+    ? '0 18px 42px rgba(0, 0, 0, 0.16), inset 0 1.5px 0 rgba(255, 255, 255, 0.95), inset 0 -1px 0 rgba(0, 0, 0, 0.08)'
+    : '0 22px 54px rgba(0, 0, 0, 0.46), inset 0 1.5px 0 rgba(255, 255, 255, 0.56), inset 0 -1px 0 rgba(255, 255, 255, 0.14)',
 });
 
 const LiquidGlassSheen: React.FC<{ localFrame: number; durationInFrames: number }> = ({
@@ -173,13 +182,22 @@ export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
   stiffness,
   mass,
   customCutaways,
+  surfacePalette,
 }) => {
   const localFrame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const envelope = resolveCutawayEnvelope(scene.transition, localFrame, durationInFrames);
   const accent = scene.accentHex?.trim() || accentHex;
   const secondary = scene.secondaryHex?.trim() || secondaryHex;
-  const bgHex = scene.backgroundHex?.trim() || '#060913';
+  const isLightTheme = Boolean(surfacePalette?.isLight);
+  const bgHex = scene.backgroundHex?.trim() || surfacePalette?.backdropBg || '#060913';
+  const textPrimary = surfacePalette?.textPrimary || '#f8fafc';
+  const textSecondary = surfacePalette?.textSecondary || '#e2e8f0';
+  const textMuted = surfacePalette?.textMuted || 'rgba(203, 213, 225, 0.92)';
+  const cardBg = surfacePalette?.cardBg || 'rgba(15, 23, 42, 0.95)';
+  const cardBgMuted = surfacePalette?.cardBgMuted || 'rgba(11, 15, 28, 0.82)';
+  const cardBorder = surfacePalette?.cardBorder || 'rgba(255,255,255,0.16)';
+  const isGlass = scene.surfaceStyle === 'liquid-glass';
   const baseUnit = layout.baseUnit;
 
   if (scene.kind === 'custom' && scene.customKey && customCutaways?.[scene.customKey]) {
@@ -282,7 +300,7 @@ export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
                     fallbackFontSize: Math.max(30, Math.round(baseUnit * 0.048)),
                   }),
                   fontWeight: 900,
-                  color: '#f8fafc',
+                  color: textPrimary,
                   textAlign: 'center',
                   lineHeight: 1.08,
                   marginBottom: Math.round(baseUnit * 0.038),
@@ -346,13 +364,23 @@ export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
                       flexDirection: 'column',
                       gap: Math.round(baseUnit * 0.008),
                       padding: `${Math.round(baseUnit * 0.024)}px ${Math.round(baseUnit * 0.03)}px`,
-                      borderRadius: Math.round(baseUnit * 0.022),
-                      backgroundColor: isActive ? 'rgba(15, 23, 42, 0.96)' : 'rgba(11, 15, 28, 0.82)',
-                      border: isActive ? `2px solid ${cardAccent}` : '1.5px solid rgba(255,255,255,0.14)',
+                      ...(isGlass
+                        ? {
+                            ...buildLiquidGlassStyle(Math.round(baseUnit * 0.022), isLightTheme),
+                            border: isActive ? `2px solid ${cardAccent}` : `1.5px solid ${cardBorder}`,
+                          }
+                        : {
+                            borderRadius: Math.round(baseUnit * 0.022),
+                            backgroundColor: isActive ? cardBg : cardBgMuted,
+                            border: isActive ? `2px solid ${cardAccent}` : `1.5px solid ${cardBorder}`,
+                          }),
                       opacity: Math.max(0.2, Math.min(1, itemSpring)) * (isActive ? 1 : 0.78),
                       transform: `translateX(${interpolate(itemSpring, [0, 1], [28, 0]).toFixed(1)}px) scale(${(isActive ? 1.02 : 0.98).toFixed(3)})`,
                     }}
                   >
+                    {isGlass && isActive ? (
+                      <LiquidGlassSheen localFrame={localFrame} durationInFrames={durationInFrames} />
+                    ) : null}
                     <div
                       style={{
                         display: 'flex',
@@ -375,7 +403,7 @@ export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
                         style={{
                           fontSize: Math.max(18, Math.round(baseUnit * 0.03)),
                           fontWeight: 800,
-                          color: '#f8fafc',
+                          color: textPrimary,
                           lineHeight: 1.15,
                         }}
                       >
@@ -387,7 +415,7 @@ export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
                         style={{
                           fontSize: Math.max(17, Math.round(baseUnit * 0.026)),
                           fontWeight: 600,
-                          color: 'rgba(226, 232, 240, 0.9)',
+                          color: textSecondary,
                           lineHeight: 1.35,
                         }}
                       >
@@ -409,7 +437,6 @@ export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
       extrapolateLeft: 'clamp',
       extrapolateRight: 'clamp',
     });
-    const isGlass = scene.surfaceStyle === 'liquid-glass';
     const statContent = (
       <>
         {isGlass ? <LiquidGlassSheen localFrame={localFrame} durationInFrames={durationInFrames} /> : null}
@@ -420,7 +447,7 @@ export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
               fontWeight: 900,
               letterSpacing: '0.14em',
               textTransform: 'uppercase',
-              color: 'rgba(248, 250, 252, 0.88)',
+              color: textSecondary,
               marginBottom: Math.round(baseUnit * 0.018),
             }}
           >
@@ -456,7 +483,7 @@ export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
               maxWidth: layout.contentMaxWidth * 0.88,
               fontSize: Math.max(22, Math.round(baseUnit * 0.038)),
               fontWeight: 800,
-              color: '#f8fafc',
+              color: textPrimary,
               textAlign: 'center',
               lineHeight: 1.2,
               opacity: Math.min(1, enter),
@@ -481,7 +508,7 @@ export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
             {isGlass ? (
               <div
                 style={{
-                  ...buildLiquidGlassStyle(Math.round(baseUnit * 0.038)),
+                  ...buildLiquidGlassStyle(Math.round(baseUnit * 0.038), isLightTheme),
                   padding: `${Math.round(baseUnit * 0.05)}px ${Math.round(baseUnit * 0.055)}px`,
                   maxWidth: layout.contentMaxWidth,
                   display: 'flex',
@@ -526,7 +553,7 @@ export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
                 style={{
                   fontSize: Math.max(22, Math.round(baseUnit * 0.036)),
                   fontWeight: 900,
-                  color: '#f8fafc',
+                  color: textPrimary,
                   textAlign: 'center',
                 }}
               >
@@ -546,22 +573,27 @@ export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
                 style={{
                   flex: 1,
                   padding: `${Math.round(baseUnit * 0.032)}px ${Math.round(baseUnit * 0.028)}px`,
-                  borderRadius: Math.round(baseUnit * 0.024),
-                  backgroundColor: 'rgba(15, 23, 42, 0.9)',
-                  border: '1.5px solid rgba(255,255,255,0.18)',
+                  ...(isGlass
+                    ? buildLiquidGlassStyle(Math.round(baseUnit * 0.024), isLightTheme)
+                    : {
+                        borderRadius: Math.round(baseUnit * 0.024),
+                        backgroundColor: cardBgMuted,
+                        border: `1.5px solid ${cardBorder}`,
+                      }),
                   transform: `translateX(${slideLeft.toFixed(1)}px)`,
                   display: 'flex',
                   flexDirection: 'column',
                   gap: Math.round(baseUnit * 0.012),
                 }}
               >
+                {isGlass ? <LiquidGlassSheen localFrame={localFrame} durationInFrames={durationInFrames} /> : null}
                 <span
                   style={{
                     fontSize: Math.max(18, Math.round(baseUnit * 0.025)),
                     fontWeight: 900,
                     letterSpacing: '0.1em',
                     textTransform: 'uppercase',
-                    color: 'rgba(203, 213, 225, 0.95)',
+                    color: textMuted,
                   }}
                 >
                   {scene.leftLabel || 'SEBELUM'}
@@ -570,7 +602,7 @@ export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
                   style={{
                     fontSize: Math.max(22, Math.round(baseUnit * 0.038)),
                     fontWeight: 900,
-                    color: '#e2e8f0',
+                    color: textSecondary,
                     lineHeight: 1.15,
                   }}
                 >
@@ -582,15 +614,23 @@ export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
                 style={{
                   flex: 1,
                   padding: `${Math.round(baseUnit * 0.032)}px ${Math.round(baseUnit * 0.028)}px`,
-                  borderRadius: Math.round(baseUnit * 0.024),
-                  backgroundColor: 'rgba(15, 23, 42, 0.96)',
-                  border: `2px solid ${accent}`,
+                  ...(isGlass
+                    ? {
+                        ...buildLiquidGlassStyle(Math.round(baseUnit * 0.024), isLightTheme),
+                        border: `2px solid ${accent}`,
+                      }
+                    : {
+                        borderRadius: Math.round(baseUnit * 0.024),
+                        backgroundColor: cardBg,
+                        border: `2px solid ${accent}`,
+                      }),
                   transform: `translateX(${slideRight.toFixed(1)}px)`,
                   display: 'flex',
                   flexDirection: 'column',
                   gap: Math.round(baseUnit * 0.012),
                 }}
               >
+                {isGlass ? <LiquidGlassSheen localFrame={localFrame} durationInFrames={durationInFrames} /> : null}
                 <span
                   style={{
                     fontSize: Math.max(18, Math.round(baseUnit * 0.025)),
@@ -606,7 +646,7 @@ export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
                   style={{
                     fontSize: Math.max(22, Math.round(baseUnit * 0.038)),
                     fontWeight: 900,
-                    color: '#ffffff',
+                    color: textPrimary,
                     lineHeight: 1.15,
                   }}
                 >
@@ -621,7 +661,6 @@ export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
   }
 
   if (scene.kind === 'quote') {
-    const isGlass = scene.surfaceStyle === 'liquid-glass';
     return (
       <AbsoluteFill
         style={{
@@ -639,7 +678,7 @@ export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
                 maxWidth: layout.contentMaxWidth,
                 ...(isGlass
                   ? {
-                      ...buildLiquidGlassStyle(Math.round(baseUnit * 0.036)),
+                      ...buildLiquidGlassStyle(Math.round(baseUnit * 0.036), isLightTheme),
                       padding: `${Math.round(baseUnit * 0.044)}px ${Math.round(baseUnit * 0.048)}px`,
                     }
                   : {
@@ -680,7 +719,7 @@ export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
                   }),
                   fontWeight: 800,
                   lineHeight: 1.24,
-                  color: '#f8fafc',
+                  color: textPrimary,
                 }}
               >
                 {`"${scene.title || ''}"`}
@@ -738,7 +777,7 @@ export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
                 style={{
                   fontSize: Math.max(24, Math.round(baseUnit * 0.042)),
                   fontWeight: 900,
-                  color: '#f8fafc',
+                  color: textPrimary,
                   textAlign: 'center',
                 }}
               >
@@ -749,11 +788,18 @@ export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
               style={{
                 width: '100%',
                 maxWidth: Math.min(layout.contentMaxWidth, 820),
+                ...(isGlass
+                  ? {
+                      ...buildLiquidGlassStyle(Math.round(baseUnit * 0.03), isLightTheme),
+                      padding: `${Math.round(baseUnit * 0.032)}px ${Math.round(baseUnit * 0.036)}px`,
+                    }
+                  : {}),
                 display: 'flex',
                 flexDirection: 'column',
                 gap: Math.round(baseUnit * 0.022),
               }}
             >
+              {isGlass ? <LiquidGlassSheen localFrame={localFrame} durationInFrames={durationInFrames} /> : null}
               {items.map((item, idx) => {
                 const rawVal =
                   typeof item.value === 'number' && Number.isFinite(item.value)
@@ -781,7 +827,7 @@ export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
                         justifyContent: 'space-between',
                         fontSize: Math.max(18, Math.round(baseUnit * 0.028)),
                         fontWeight: 800,
-                        color: '#f8fafc',
+                        color: textPrimary,
                       }}
                     >
                       <span>{item.title}</span>
@@ -794,7 +840,7 @@ export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
                         width: '100%',
                         height: Math.max(14, Math.round(baseUnit * 0.022)),
                         borderRadius: 9999,
-                        backgroundColor: 'rgba(255,255,255,0.1)',
+                        backgroundColor: isLightTheme ? 'rgba(15,23,42,0.12)' : 'rgba(255,255,255,0.1)',
                         overflow: 'hidden',
                       }}
                     >
@@ -816,7 +862,7 @@ export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
                 style={{
                   fontSize: Math.max(16, Math.round(baseUnit * 0.022)),
                   fontWeight: 600,
-                  color: 'rgba(203, 213, 225, 0.92)',
+                  color: textMuted,
                 }}
               >
                 {`Sumber: ${scene.source}`}
@@ -841,6 +887,7 @@ export interface KineticTitleOverlayProps {
   damping: number;
   stiffness: number;
   mass: number;
+  surfacePalette?: ResolvedSurfacePalette;
 }
 
 export const KineticTitleOverlay: React.FC<KineticTitleOverlayProps> = ({
@@ -853,6 +900,7 @@ export const KineticTitleOverlay: React.FC<KineticTitleOverlayProps> = ({
   damping,
   stiffness,
   mass,
+  surfacePalette,
 }) => {
   const localFrame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
@@ -869,6 +917,11 @@ export const KineticTitleOverlay: React.FC<KineticTitleOverlayProps> = ({
   );
   const opacity = Math.min(1, enter) * fadeOut;
   const accent = title.accentHex?.trim() || accentHex;
+  const isLightTheme = Boolean(surfacePalette?.isLight);
+  const cardBg = surfacePalette?.cardBg || 'rgba(9, 13, 24, 0.94)';
+  const cardBorder = surfacePalette?.cardBorder || 'rgba(255,255,255,0.16)';
+  const textPrimary = surfacePalette?.textPrimary || '#f8fafc';
+  const textSecondary = surfacePalette?.textSecondary || 'rgba(226, 232, 240, 0.92)';
   const userScale = typeof title.scale === 'number' && Number.isFinite(title.scale)
     ? Math.max(0.6, Math.min(1.6, title.scale))
     : 1;
@@ -1004,7 +1057,7 @@ export const KineticTitleOverlay: React.FC<KineticTitleOverlayProps> = ({
           style={{
             ...(isGlass
               ? {
-                  ...buildLiquidGlassStyle(Math.round(baseUnit * 0.036)),
+                  ...buildLiquidGlassStyle(Math.round(baseUnit * 0.036), isLightTheme),
                   padding: `${Math.round(baseUnit * 0.034)}px ${Math.round(baseUnit * 0.05)}px`,
                 }
               : {}),
@@ -1142,10 +1195,10 @@ export const KineticTitleOverlay: React.FC<KineticTitleOverlayProps> = ({
             display: 'flex',
             alignItems: 'stretch',
             ...(isGlass
-              ? buildLiquidGlassStyle(Math.round(baseUnit * 0.024))
+              ? buildLiquidGlassStyle(Math.round(baseUnit * 0.024), isLightTheme)
               : {
-                  backgroundColor: 'rgba(9, 13, 24, 0.94)',
-                  border: '1.5px solid rgba(255,255,255,0.16)',
+                  backgroundColor: cardBg,
+                  border: `1.5px solid ${cardBorder}`,
                   borderRadius: Math.round(baseUnit * 0.014),
                   overflow: 'hidden',
                 }),
@@ -1180,7 +1233,7 @@ export const KineticTitleOverlay: React.FC<KineticTitleOverlayProps> = ({
               style={{
                 fontSize: Math.max(24, Math.round(baseUnit * 0.04)),
                 fontWeight: 900,
-                color: '#ffffff',
+                color: textPrimary,
                 lineHeight: 1.12,
               }}
             >
@@ -1191,7 +1244,7 @@ export const KineticTitleOverlay: React.FC<KineticTitleOverlayProps> = ({
                 style={{
                   fontSize: Math.max(17, Math.round(baseUnit * 0.026)),
                   fontWeight: 700,
-                  color: 'rgba(226, 232, 240, 0.92)',
+                  color: textSecondary,
                 }}
               >
                 {title.secondaryText}
@@ -1226,10 +1279,10 @@ export const KineticTitleOverlay: React.FC<KineticTitleOverlayProps> = ({
             gap: 12,
             padding: `${Math.round(baseUnit * 0.015)}px ${Math.round(baseUnit * 0.028)}px`,
             ...(isGlass
-              ? buildLiquidGlassStyle(9999)
+              ? buildLiquidGlassStyle(9999, isLightTheme)
               : {
                   borderRadius: 9999,
-                  backgroundColor: 'rgba(9, 13, 24, 0.94)',
+                  backgroundColor: cardBg,
                   border: `2.5px solid ${accent}`,
                 }),
             transform: `translateY(${interpolate(enter, [0, 1], [-18, 0]).toFixed(1)}px)`,
@@ -1250,7 +1303,7 @@ export const KineticTitleOverlay: React.FC<KineticTitleOverlayProps> = ({
               fontWeight: 900,
               letterSpacing: '0.07em',
               textTransform: 'uppercase',
-              color: '#f8fafc',
+              color: textPrimary,
             }}
           >
             {title.primaryText}
@@ -1641,6 +1694,7 @@ export interface IntroHookOverlayProps {
   damping: number;
   stiffness: number;
   mass: number;
+  surfacePalette?: ResolvedSurfacePalette;
 }
 
 export const IntroHookOverlay: React.FC<IntroHookOverlayProps> = ({
@@ -1653,6 +1707,7 @@ export const IntroHookOverlay: React.FC<IntroHookOverlayProps> = ({
   damping,
   stiffness,
   mass,
+  surfacePalette,
 }) => {
   const localFrame = useCurrentFrame();
   const { fps } = useVideoConfig();
@@ -1669,6 +1724,12 @@ export const IntroHookOverlay: React.FC<IntroHookOverlayProps> = ({
   );
   const opacity = Math.min(1, enter) * fadeOut;
   const accent = hook.accentHex?.trim() || accentHex;
+  const isLightTheme = Boolean(surfacePalette?.isLight);
+  const isGlass = hook.surfaceStyle === 'liquid-glass';
+  const cardBg = surfacePalette?.cardBg || 'rgba(11, 16, 32, 0.95)';
+  const cardBorder = surfacePalette?.cardBorder || 'rgba(255, 255, 255, 0.16)';
+  const textPrimary = surfacePalette?.textPrimary || '#f8fafc';
+  const textMuted = surfacePalette?.textMuted || '#cbd5e1';
   const baseUnit = layout.baseUnit;
   const styleKind = hook.style ?? 'headline-slam';
   const titleText = hook.title?.trim() || '';
@@ -1705,14 +1766,22 @@ export const IntroHookOverlay: React.FC<IntroHookOverlayProps> = ({
           style={{
             width: '100%',
             maxWidth: layout.contentMaxWidth,
-            backgroundColor: '#0b1020',
-            border: '1.5px solid rgba(255, 255, 255, 0.14)',
-            borderTop: `4px solid ${accent}`,
-            borderRadius: Math.round(baseUnit * 0.016),
-            overflow: 'hidden',
+            ...(isGlass
+              ? {
+                  ...buildLiquidGlassStyle(Math.round(baseUnit * 0.016), isLightTheme),
+                  borderTop: `4px solid ${accent}`,
+                }
+              : {
+                  backgroundColor: cardBg,
+                  border: `1.5px solid ${cardBorder}`,
+                  borderTop: `4px solid ${accent}`,
+                  borderRadius: Math.round(baseUnit * 0.016),
+                  overflow: 'hidden',
+                }),
             transform: `translateY(${interpolate(enter, [0, 1], [-20, 0]).toFixed(1)}px)`,
           }}
         >
+          {isGlass ? <LiquidGlassSheen localFrame={localFrame} durationInFrames={durationInFrames} /> : null}
           <div
             style={{
               backgroundColor: accent,
@@ -1734,11 +1803,11 @@ export const IntroHookOverlay: React.FC<IntroHookOverlayProps> = ({
               gap: 4,
             }}
           >
-            <div style={{ fontSize: Math.round(titleFontSize * 0.88), fontWeight: 900, color: '#f8fafc', lineHeight: 1.12 }}>
+            <div style={{ fontSize: Math.round(titleFontSize * 0.88), fontWeight: 900, color: textPrimary, lineHeight: 1.12 }}>
               {titleText}
             </div>
             {hook.subtitle?.trim() ? (
-              <div style={{ fontSize: Math.max(16, Math.round(baseUnit * 0.024)), color: '#cbd5e1', fontWeight: 700 }}>
+              <div style={{ fontSize: Math.max(16, Math.round(baseUnit * 0.024)), color: textMuted, fontWeight: 700 }}>
                 {hook.subtitle.trim()}
               </div>
             ) : null}
@@ -1767,18 +1836,26 @@ export const IntroHookOverlay: React.FC<IntroHookOverlayProps> = ({
         <div
           style={{
             padding: `${Math.round(baseUnit * 0.01)}px ${Math.round(baseUnit * 0.024)}px`,
-            borderRadius: 9999,
-            backgroundColor: 'rgba(11, 16, 32, 0.94)',
-            border: `2px solid ${accent}`,
+            ...(isGlass
+              ? {
+                  ...buildLiquidGlassStyle(9999, isLightTheme),
+                  border: `2px solid ${accent}`,
+                }
+              : {
+                  borderRadius: 9999,
+                  backgroundColor: cardBg,
+                  border: `2px solid ${accent}`,
+                }),
             transform: `scale(${interpolate(enter, [0, 1], [0.9, 1]).toFixed(3)})`,
             textAlign: 'center',
           }}
         >
+          {isGlass ? <LiquidGlassSheen localFrame={localFrame} durationInFrames={durationInFrames} /> : null}
           <span
             style={{
               fontSize: Math.max(18, Math.round(baseUnit * 0.028)),
               fontWeight: 800,
-              color: '#f8fafc',
+              color: textPrimary,
               letterSpacing: '0.01em',
             }}
           >
@@ -1810,13 +1887,20 @@ export const IntroHookOverlay: React.FC<IntroHookOverlayProps> = ({
         style={{
           width: '100%',
           maxWidth: Math.min(layout.contentMaxWidth, Math.round(baseUnit * 0.88)),
-          backgroundColor: 'rgba(11, 16, 32, 0.95)',
-          border: '1.5px solid rgba(255, 255, 255, 0.16)',
-          borderTop: `4px solid ${accent}`,
-          borderRadius: Math.round(baseUnit * 0.02),
+          ...(isGlass
+            ? {
+                ...buildLiquidGlassStyle(Math.round(baseUnit * 0.02), isLightTheme),
+                borderTop: `4px solid ${accent}`,
+              }
+            : {
+                backgroundColor: cardBg,
+                border: `1.5px solid ${cardBorder}`,
+                borderTop: `4px solid ${accent}`,
+                borderRadius: Math.round(baseUnit * 0.02),
+                boxShadow: '0 10px 28px rgba(0, 0, 0, 0.42)',
+              }),
           padding: `${Math.round(baseUnit * 0.014)}px ${Math.round(baseUnit * 0.024)}px ${Math.round(baseUnit * 0.016)}px`,
           textAlign: 'center',
-          boxShadow: '0 10px 28px rgba(0, 0, 0, 0.42)',
           transform: `translateY(${interpolate(enter, [0, 1], [-18, 0]).toFixed(1)}px) scale(${interpolate(enter, [0, 1], [isQuestion ? 0.94 : 1.06, 1]).toFixed(3)})`,
           display: 'flex',
           flexDirection: 'column',
@@ -1824,6 +1908,7 @@ export const IntroHookOverlay: React.FC<IntroHookOverlayProps> = ({
           gap: Math.round(baseUnit * 0.006),
         }}
       >
+        {isGlass ? <LiquidGlassSheen localFrame={localFrame} durationInFrames={durationInFrames} /> : null}
         {hook.eyebrow?.trim() ? (
           <span
             style={{
@@ -1847,7 +1932,7 @@ export const IntroHookOverlay: React.FC<IntroHookOverlayProps> = ({
             fontWeight: 900,
             letterSpacing: '-0.02em',
             lineHeight: 1.08,
-            color: '#f8fafc',
+            color: textPrimary,
           }}
         >
           {titleText}
@@ -1858,7 +1943,7 @@ export const IntroHookOverlay: React.FC<IntroHookOverlayProps> = ({
               fontSize: Math.max(16, Math.round(baseUnit * 0.023)),
               fontWeight: 600,
               lineHeight: 1.25,
-              color: '#cbd5e1',
+              color: textMuted,
             }}
           >
             {hook.subtitle.trim()}
@@ -1880,6 +1965,7 @@ export interface OutroCtaOverlayProps {
   damping: number;
   stiffness: number;
   mass: number;
+  surfacePalette?: ResolvedSurfacePalette;
 }
 
 export const OutroCtaOverlay: React.FC<OutroCtaOverlayProps> = ({
@@ -1893,6 +1979,7 @@ export const OutroCtaOverlay: React.FC<OutroCtaOverlayProps> = ({
   damping,
   stiffness,
   mass,
+  surfacePalette,
 }) => {
   const localFrame = useCurrentFrame();
   const { fps } = useVideoConfig();
@@ -1961,28 +2048,45 @@ export const OutroCtaOverlay: React.FC<OutroCtaOverlayProps> = ({
     fontFamily,
   };
 
+  const isLightTheme = Boolean(surfacePalette?.isLight);
+  const isGlass = outro.surfaceStyle === 'liquid-glass';
+  const outroBackdrop = surfacePalette?.backdropBg || '#070b14';
+  const cardBg = surfacePalette?.cardBg || '#0e1424';
+  const cardBorder = surfacePalette?.cardBorder || 'rgba(255, 255, 255, 0.14)';
+  const textPrimary = surfacePalette?.textPrimary || '#f8fafc';
+  const textSecondary = surfacePalette?.textSecondary || '#e2e8f0';
+  const textMuted = surfacePalette?.textMuted || '#cbd5e1';
+
   return (
     <AbsoluteFill style={{ opacity: Math.min(1, cardEnter) * fadeOut }}>
-      <DottedCanvasBackdrop bgHex="#070b14" accentHex={accent} backdropStyle={backdropStyle}>
+      <DottedCanvasBackdrop bgHex={outroBackdrop} accentHex={accent} backdropStyle={backdropStyle}>
         <div style={stageStyle}>
           <div
             style={{
               width: '100%',
               maxWidth: Math.min(layout.contentMaxWidth, 860),
-              backgroundColor: '#0e1424',
-              border: '1.5px solid rgba(255, 255, 255, 0.14)',
-              borderTop: `6px solid ${accent}`,
-              borderRadius: Math.round(baseUnit * 0.032),
+              ...(isGlass
+                ? {
+                    ...buildLiquidGlassStyle(Math.round(baseUnit * 0.032), isLightTheme),
+                    borderTop: `6px solid ${accent}`,
+                  }
+                : {
+                    backgroundColor: cardBg,
+                    border: `1.5px solid ${cardBorder}`,
+                    borderTop: `6px solid ${accent}`,
+                    borderRadius: Math.round(baseUnit * 0.032),
+                    boxShadow: '0 22px 54px rgba(0, 0, 0, 0.55)',
+                  }),
               padding: `${Math.round(baseUnit * 0.044)}px ${Math.round(baseUnit * 0.04)}px`,
               display: 'flex',
               flexDirection: 'column',
               alignItems: 'center',
               textAlign: 'center',
               gap: Math.round(baseUnit * 0.022),
-              boxShadow: '0 22px 54px rgba(0, 0, 0, 0.55)',
               transform: `translateY(${interpolate(cardEnter, [0, 1], [28, 0]).toFixed(1)}px) scale(${interpolate(cardEnter, [0, 1], [0.94, 1]).toFixed(3)})`,
             }}
           >
+            {isGlass ? <LiquidGlassSheen localFrame={localFrame} durationInFrames={durationInFrames} /> : null}
             {/* Eyebrow pill */}
             <div
               style={{
@@ -1991,9 +2095,9 @@ export const OutroCtaOverlay: React.FC<OutroCtaOverlayProps> = ({
                 gap: 8,
                 padding: `${Math.round(baseUnit * 0.008)}px ${Math.round(baseUnit * 0.022)}px`,
                 borderRadius: 9999,
-                backgroundColor: 'rgba(255, 255, 255, 0.08)',
-                border: '1px solid rgba(255, 255, 255, 0.16)',
-                color: '#e2e8f0',
+                backgroundColor: isLightTheme ? 'rgba(15, 23, 42, 0.08)' : 'rgba(255, 255, 255, 0.08)',
+                border: `1px solid ${cardBorder}`,
+                color: textSecondary,
                 fontSize: Math.max(14, Math.round(baseUnit * 0.02)),
                 fontWeight: 800,
                 letterSpacing: '0.1em',
@@ -2017,7 +2121,7 @@ export const OutroCtaOverlay: React.FC<OutroCtaOverlayProps> = ({
                 fontSize: headlineSize,
                 fontWeight: 900,
                 letterSpacing: '-0.025em',
-                color: '#f8fafc',
+                color: textPrimary,
                 lineHeight: 1.12,
                 opacity: Math.min(1, headlineEnter),
                 transform: `translateY(${interpolate(headlineEnter, [0, 1], [16, 0]).toFixed(1)}px)`,
@@ -2034,8 +2138,8 @@ export const OutroCtaOverlay: React.FC<OutroCtaOverlayProps> = ({
                 gap: Math.round(baseUnit * 0.012),
                 padding: `${Math.round(baseUnit * 0.012)}px ${Math.round(baseUnit * 0.028)}px`,
                 borderRadius: Math.round(baseUnit * 0.018),
-                backgroundColor: '#070b14',
-                border: '1.5px solid rgba(255, 255, 255, 0.14)',
+                backgroundColor: outroBackdrop,
+                border: `1.5px solid ${cardBorder}`,
                 opacity: Math.min(1, headlineEnter),
               }}
             >
@@ -2060,7 +2164,7 @@ export const OutroCtaOverlay: React.FC<OutroCtaOverlayProps> = ({
                   fontSize: handleSize,
                   fontWeight: 900,
                   letterSpacing: '-0.02em',
-                  color: '#f8fafc',
+                  color: textPrimary,
                 }}
               >
                 {handle}
@@ -2119,7 +2223,7 @@ export const OutroCtaOverlay: React.FC<OutroCtaOverlayProps> = ({
               style={{
                 fontSize: Math.max(17, Math.round(baseUnit * 0.024)),
                 fontWeight: 600,
-                color: '#cbd5e1',
+                color: textMuted,
                 lineHeight: 1.35,
               }}
             >

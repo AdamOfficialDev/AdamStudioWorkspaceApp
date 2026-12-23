@@ -365,7 +365,7 @@ class ReanimateCriticalFixesTest {
         assertTrue("Must emit FFmpeg eq filter when color grade provided", scriptGraded.contains("eq=contrast=1.12:saturation=1.18:brightness=0.05"))
         assertTrue("Must compute fast seek start/duration", scriptGraded.contains("seek_start = round(max(0.0, min_s - 1.0), 3)"))
         assertTrue("Must pass -ss/-t before -i", scriptGraded.contains("cmd += ['-ss', f'{seek_start:.3f}', '-t', f'{seek_dur:.3f}']"))
-        assertTrue("Must report colorGradeBaked in JSON", scriptGraded.contains("'colorGradeBaked': bool(eq_filter or vpreset_filter)"))
+        assertTrue("Must report colorGradeBaked in JSON", scriptGraded.contains("'colorGradeBaked': bool(eq_filter or vpreset_filter or look_filter or lut_applied)"))
 
         val scriptNeutral = buildClipCutNormalizeScript(
             remotePathB64 = b64.encodeToString("/home/daytona/.adam-media/pod.mp4".toByteArray()),

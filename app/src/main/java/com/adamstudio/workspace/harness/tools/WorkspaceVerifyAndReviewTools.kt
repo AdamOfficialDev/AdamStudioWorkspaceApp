@@ -1,6 +1,7 @@
 package com.adamstudio.workspace.harness.tools
 
 import com.adamstudio.workspace.data.model.BuilderMode
+import com.adamstudio.workspace.domain.ReanimateEditorialGuard
 import com.adamstudio.workspace.domain.WorkspaceEngine
 import com.adamstudio.workspace.domain.WorkspaceSelfReviewEngine
 import com.adamstudio.workspace.domain.WorkspaceToolHelpers
@@ -58,7 +59,11 @@ internal object WorkspaceVerifyProjectTool : HarnessTool {
                 allowGradients = allowGradients,
                 forbidGradients = forbidGradients,
             )
-            return AgentToolResult(report.ok, report.toJson())
+            val json = report.toJson()
+            if (ctx.builderMode == BuilderMode.REANIMATE && ws.files.keys.any { it == "src/remotion/edl.ts" || it.endsWith("/src/remotion/edl.ts") }) {
+                json.put("editorialAudit", ReanimateEditorialGuard.auditWorkspace(ws.files).toJson())
+            }
+            return AgentToolResult(report.ok, json)
         }
 
         val checkType = args.optString("checkType", "all").trim().lowercase().ifBlank { "all" }
@@ -71,7 +76,11 @@ internal object WorkspaceVerifyProjectTool : HarnessTool {
                 allowGradients = allowGradients,
                 forbidGradients = forbidGradients,
             )
-            return AgentToolResult(report.ok, report.toJson())
+            val json = report.toJson()
+            if (ctx.builderMode == BuilderMode.REANIMATE && ws.files.keys.any { it == "src/remotion/edl.ts" || it.endsWith("/src/remotion/edl.ts") }) {
+                json.put("editorialAudit", ReanimateEditorialGuard.auditWorkspace(ws.files).toJson())
+            }
+            return AgentToolResult(report.ok, json)
         }
         if (checkType in setOf("typecheck", "lint", "build", "test") || rawSubdir.isNotBlank() || customCmd.isNotBlank()) {
             var latestWs = ws
@@ -274,6 +283,12 @@ internal object WorkspaceVerifyProjectTool : HarnessTool {
         reportJson.put("selfReview", selfReview.toJson())
         reportJson.put("hasSelfReviewBlockers", !selfReview.ok)
         reportJson.put("selfReviewBlockers", JSONArray(selfReviewBlockers))
+        if (ctx.builderMode == BuilderMode.REANIMATE &&
+            workingWs.files.keys.any { it == "src/remotion/edl.ts" || it.endsWith("/src/remotion/edl.ts") }
+        ) {
+            val editorialAudit = ReanimateEditorialGuard.auditWorkspace(workingWs.files)
+            reportJson.put("editorialAudit", editorialAudit.toJson())
+        }
         if (fullyVerified) {
             ctx.checkpointStore?.saveCheckpoint("verified-green", workingWs, autoCreated = true)
         }

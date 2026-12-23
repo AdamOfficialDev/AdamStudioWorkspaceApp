@@ -18,6 +18,8 @@ import {
   fitTextToWidth,
   getActiveCaptionPage,
   resolveEffectiveDirectorProfile,
+  resolveSurfacePalette,
+  type ResolvedSurfacePalette,
 } from './director';
 import { getGenreFontFamily } from './fonts';
 import {
@@ -35,9 +37,11 @@ import {
   resolveEdlCaptionTimeMs,
   resolveEdlReframeFocus,
   resolveEdlReframeObjectFit,
+  resolveEdlSegmentPlaybackRateAtFrame,
   resolveEdlVideoEffectsState,
   resolveEdlWideShotFaces,
   resolveEdlWideShotLayout,
+  resolveSegmentAudioWindow,
   resolveSegmentTransitionVisual,
 } from './edl';
 import {
@@ -55,6 +59,7 @@ import {
   KineticTitleOverlay,
   OutroCtaOverlay,
   VideoEffectOverlay,
+  buildLiquidGlassStyle,
   type CustomCutawayProps,
 } from './MotionCutaways';
 import { getSceneStageStyle, getVideoLayoutMetrics } from './layout';
@@ -90,6 +95,7 @@ interface CalloutCardProps {
   damping: number;
   stiffness: number;
   mass: number;
+  surfacePalette?: ResolvedSurfacePalette;
 }
 
 const CalloutCard: React.FC<CalloutCardProps> = ({
@@ -102,6 +108,7 @@ const CalloutCard: React.FC<CalloutCardProps> = ({
   damping,
   stiffness,
   mass,
+  surfacePalette,
 }) => {
   const localFrame = useCurrentFrame();
   const { fps } = useVideoConfig();
@@ -140,16 +147,26 @@ const CalloutCard: React.FC<CalloutCardProps> = ({
   });
   const badgeFontSize = Math.max(18, Math.round(baseUnit * 0.025));
   const borderColor = callout.accentHex?.trim() || accentHex;
+  const isGlass = callout.surfaceStyle === 'liquid-glass';
+  const isLightTheme = Boolean(surfacePalette?.isLight);
+  const radiusPx = Math.max(14, Math.round(baseUnit * 0.022));
 
   return (
     <div
       style={{
         maxWidth: cardMaxWidth,
-        backgroundColor: 'rgba(11, 15, 28, 0.94)',
-        border: `2px solid ${borderColor}`,
-        borderRadius: Math.max(14, Math.round(baseUnit * 0.022)),
+        ...(isGlass
+          ? {
+              ...buildLiquidGlassStyle(radiusPx, isLightTheme),
+              border: `2px solid ${borderColor}`,
+            }
+          : {
+              backgroundColor: surfacePalette?.cardBg || 'rgba(11, 15, 28, 0.94)',
+              border: `2px solid ${borderColor}`,
+              borderRadius: radiusPx,
+              boxShadow: '0 8px 20px rgba(0, 0, 0, 0.35)',
+            }),
         padding: `${padY}px ${padX}px`,
-        boxShadow: '0 8px 20px rgba(0, 0, 0, 0.35)',
         opacity,
         transform: `translateY(${translateY.toFixed(1)}px) scale(${scaleVal.toFixed(3)})`,
         display: 'flex',
@@ -178,7 +195,7 @@ const CalloutCard: React.FC<CalloutCardProps> = ({
           fontSize: textFontSize,
           fontWeight: 800,
           lineHeight: 1.2,
-          color: '#f8fafc',
+          color: surfacePalette?.textPrimary || '#f8fafc',
         }}
       >
         {callout.text}
@@ -256,6 +273,10 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
   const profile = useMemo(
     () => resolveEffectiveDirectorProfile(effectiveGenre, clip?.directorOverride),
     [effectiveGenre, clip?.directorOverride],
+  );
+  const surfacePalette = useMemo(
+    () => resolveSurfacePalette(clip?.surfaceTheme ?? profile.defaultSurfaceTheme, effectiveGenre),
+    [clip?.surfaceTheme, profile.defaultSurfaceTheme, effectiveGenre],
   );
   const resolvedFontFamily = useMemo(() => {
     if (fontFamily && fontFamily !== DEFAULT_VIDEO_FONT_FAMILY) {
@@ -389,6 +410,9 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
   const hasAnyForegroundMask = timeline.some((item) =>
     Boolean(item.segment.foregroundMaskPath && item.segment.foregroundMaskPath.trim().length > 0),
   );
+  const hasAnyAudioOverlap = timeline.some(
+    (item) => (item.segment.audioPreRollSec ?? 0) > 0.01 || (item.segment.audioPostRollSec ?? 0) > 0.01,
+  );
   const beatEffects = clip.beatEffects ?? [];
   const videoEffects = clip.videoEffects ?? [];
   const zoomEvents = clip.zoomEvents ?? [];
@@ -454,8 +478,12 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
               fps,
               seg.transitionDurationSec,
             );
+            const segEffectiveRate = resolveEdlSegmentPlaybackRateAtFrame(
+              item,
+              Math.max(0, localFrame),
+            );
             const segVol =
-              muted || seg.muted || videoFxState.isFrozen
+              muted || seg.muted || videoFxState.isFrozen || hasAnyAudioOverlap
                 ? 0
                 : Math.max(0, Math.min(1, (seg.volume ?? 1) * safeMasterVol));
             const srcUrl = resolveEdlMediaSrc(mediaPath);
@@ -475,14 +503,14 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
                 style={{
                   position: 'relative',
                   overflow: 'hidden',
-                  backgroundColor: '#070b14',
+                  backgroundColor: surfacePalette.tileBg,
                   ...tileStyle,
                 }}
               >
                 <OffthreadVideo
                   src={srcUrl}
                   trimBefore={item.trimBeforeFrames}
-                  playbackRate={item.playbackRate}
+                  playbackRate={segEffectiveRate}
                   volume={panelIdx === 0 ? segVol : 0}
                   muted={panelIdx > 0 || segVol <= 0}
                   style={computeSpeakerPanelStyle(face, combinedVideoFilter, extraZoomCap)}
@@ -593,7 +621,7 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
                     </div>
                   ) : useBrandedContain ? (
                     <DottedCanvasBackdrop
-                      bgHex="#0b1020"
+                      bgHex={surfacePalette.backdropBg}
                       accentHex={accentHex}
                       backdropStyle={profile.backdropStyle}
                     >
@@ -619,13 +647,13 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
                             justifyContent: 'center',
                             borderTop: `3px solid ${accentHex}`,
                             borderBottom: `3px solid ${secondaryHex}`,
-                            backgroundColor: '#05070d',
+                            backgroundColor: surfacePalette.tileBg,
                           }}
                         >
                           <OffthreadVideo
                             src={srcUrl}
                             trimBefore={item.trimBeforeFrames}
-                            playbackRate={item.playbackRate}
+                            playbackRate={segEffectiveRate}
                             volume={segVol}
                             muted={segVol <= 0}
                             style={{
@@ -645,7 +673,7 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
                     <OffthreadVideo
                       src={srcUrl}
                       trimBefore={item.trimBeforeFrames}
-                      playbackRate={item.playbackRate}
+                      playbackRate={segEffectiveRate}
                       volume={segVol}
                       muted={segVol <= 0}
                       style={{
@@ -680,6 +708,7 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
                   damping={profile.springConfig.damping}
                   stiffness={profile.springConfig.stiffness}
                   mass={profile.springConfig.mass}
+                  surfacePalette={surfacePalette}
                 />
               </Sequence>
             );
@@ -697,8 +726,18 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
                 const localTimeSec =
                   Math.max(0, localFrame / Math.max(1, fps)) * item.playbackRate +
                   Math.max(0, seg.trimBeforeSec || 0);
+                const segEffectiveRate = resolveEdlSegmentPlaybackRateAtFrame(
+                  item,
+                  Math.max(0, localFrame),
+                );
                 const { focusX, focusY } = resolveEdlReframeFocus(seg.reframe, localTimeSec);
                 const segObjectFit = resolveEdlReframeObjectFit(seg.reframe, localTimeSec);
+                const segWideLayout = resolveEdlWideShotLayout(seg.reframe, localTimeSec);
+                const segWideFaces = resolveEdlWideShotFaces(seg.reframe, localTimeSec);
+                const maskUseGrid3 = segWideLayout === 'grid-3' && segWideFaces.length >= 3;
+                const maskUseGrid2 =
+                  !maskUseGrid3 && (segWideLayout === 'grid-2' || segWideLayout === 'grid-3') && segWideFaces.length >= 2;
+                const maskUseContain = !maskUseGrid3 && !maskUseGrid2 && (segWideLayout === 'contain' || segObjectFit === 'contain');
                 const segObjectPosition =
                   segObjectFit === 'contain'
                     ? '50% 50%'
@@ -709,6 +748,33 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
                   item.durationInFrames,
                   fps,
                   seg.transitionDurationSec,
+                );
+                const maskSrcUrl = resolveEdlMediaSrc(maskPath);
+                const maskTileGap = Math.max(4, Math.round(layout.baseUnit * 0.006));
+                const renderMaskTile = (
+                  face: EdlFaceBox,
+                  panelIdx: number,
+                  tileStyle: React.CSSProperties,
+                  extraZoomCap = 1.22,
+                ) => (
+                  <div
+                    key={`mask-tile-${item.index}-${panelIdx}`}
+                    style={{
+                      position: 'relative',
+                      overflow: 'hidden',
+                      ...tileStyle,
+                    }}
+                  >
+                    <OffthreadVideo
+                      src={maskSrcUrl}
+                      trimBefore={item.trimBeforeFrames}
+                      playbackRate={segEffectiveRate}
+                      volume={0}
+                      muted
+                      transparent
+                      style={computeSpeakerPanelStyle(face, combinedVideoFilter, extraZoomCap)}
+                    />
+                  </div>
                 );
                 return (
                   <Sequence
@@ -725,21 +791,105 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
                         pointerEvents: 'none',
                       }}
                     >
-                      <OffthreadVideo
-                        src={resolveEdlMediaSrc(maskPath)}
-                        trimBefore={item.trimBeforeFrames}
-                        playbackRate={item.playbackRate}
-                        volume={0}
-                        muted
-                        transparent
-                        style={{
-                          width: '100%',
-                          height: '100%',
-                          objectFit: segObjectFit,
-                          objectPosition: segObjectPosition,
-                          ...(combinedVideoFilter ? { filter: combinedVideoFilter } : {}),
-                        }}
-                      />
+                      {maskUseGrid3 ? (
+                        <div
+                          style={{
+                            width: '100%',
+                            height: '100%',
+                            display: 'flex',
+                            flexDirection: layout.isPortrait ? 'column' : 'row',
+                            gap: maskTileGap,
+                            padding: maskTileGap,
+                            boxSizing: 'border-box',
+                          }}
+                        >
+                          {layout.isPortrait ? (
+                            <>
+                              {renderMaskTile(segWideFaces[0], 0, {
+                                flex: 1.05,
+                                width: '100%',
+                                borderRadius: Math.round(layout.baseUnit * 0.016),
+                              })}
+                              <div style={{ flex: 1, width: '100%', display: 'flex', flexDirection: 'row', gap: maskTileGap }}>
+                                {renderMaskTile(segWideFaces[1], 1, { flex: 1, height: '100%', borderRadius: Math.round(layout.baseUnit * 0.016) }, 1.0)}
+                                {renderMaskTile(segWideFaces[2], 2, { flex: 1, height: '100%', borderRadius: Math.round(layout.baseUnit * 0.016) }, 1.0)}
+                              </div>
+                            </>
+                          ) : (
+                            segWideFaces.slice(0, 3).map((face, panelIdx) =>
+                              renderMaskTile(face, panelIdx, { flex: 1, height: '100%', borderRadius: Math.round(layout.baseUnit * 0.016) }),
+                            )
+                          )}
+                        </div>
+                      ) : maskUseGrid2 ? (
+                        <div
+                          style={{
+                            width: '100%',
+                            height: '100%',
+                            display: 'flex',
+                            flexDirection: layout.isPortrait ? 'column' : 'row',
+                            gap: maskTileGap,
+                            padding: maskTileGap,
+                            boxSizing: 'border-box',
+                          }}
+                        >
+                          {segWideFaces.slice(0, 2).map((face, panelIdx) =>
+                            renderMaskTile(face, panelIdx, {
+                              flex: 1,
+                              width: layout.isPortrait ? '100%' : undefined,
+                              height: layout.isPortrait ? undefined : '100%',
+                              borderRadius: Math.round(layout.baseUnit * 0.016),
+                            }),
+                          )}
+                        </div>
+                      ) : maskUseContain ? (
+                        <div
+                          style={{
+                            position: 'absolute',
+                            inset: 0,
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            paddingLeft: Math.round(layout.baseUnit * 0.02),
+                            paddingRight: Math.round(layout.baseUnit * 0.02),
+                            boxSizing: 'border-box',
+                          }}
+                        >
+                          <OffthreadVideo
+                            src={maskSrcUrl}
+                            trimBefore={item.trimBeforeFrames}
+                            playbackRate={segEffectiveRate}
+                            volume={0}
+                            muted
+                            transparent
+                            style={{
+                              width: '100%',
+                              height: 'auto',
+                              maxHeight: '100%',
+                              display: 'block',
+                              objectFit: 'contain',
+                              objectPosition: '50% 50%',
+                              ...(combinedVideoFilter ? { filter: combinedVideoFilter } : {}),
+                            }}
+                          />
+                        </div>
+                      ) : (
+                        <OffthreadVideo
+                          src={maskSrcUrl}
+                          trimBefore={item.trimBeforeFrames}
+                          playbackRate={segEffectiveRate}
+                          volume={0}
+                          muted
+                          transparent
+                          style={{
+                            width: '100%',
+                            height: '100%',
+                            objectFit: segObjectFit,
+                            objectPosition: segObjectPosition,
+                            ...(combinedVideoFilter ? { filter: combinedVideoFilter } : {}),
+                          }}
+                        />
+                      )}
                     </AbsoluteFill>
                   </Sequence>
                 );
@@ -850,6 +1000,7 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
               stiffness={profile.springConfig.stiffness}
               mass={profile.springConfig.mass}
               customCutaways={customCutaways}
+              surfacePalette={surfacePalette}
             />
           </Sequence>
         );
@@ -889,6 +1040,7 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
             damping={profile.springConfig.damping}
             stiffness={profile.springConfig.stiffness}
             mass={profile.springConfig.mass}
+            surfacePalette={surfacePalette}
           />
         </Sequence>
       ) : null}
@@ -930,6 +1082,7 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
               damping={profile.springConfig.damping}
               stiffness={profile.springConfig.stiffness}
               mass={profile.springConfig.mass}
+              surfacePalette={surfacePalette}
             />
           </Sequence>
         );
@@ -954,6 +1107,7 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
                 baseUnit={layout.baseUnit}
                 accentHex={accentHex}
                 fontFamily={fontFamily}
+                surfacePalette={surfacePalette}
               />
             </AbsoluteFill>
           </Sequence>
@@ -982,6 +1136,7 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
                 damping={profile.springConfig.damping}
                 stiffness={profile.springConfig.stiffness}
                 mass={profile.springConfig.mass}
+                surfacePalette={surfacePalette}
               />
             </AbsoluteFill>
           </Sequence>
@@ -1020,6 +1175,7 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
                 damping={profile.springConfig.damping}
                 stiffness={profile.springConfig.stiffness}
                 mass={profile.springConfig.mass}
+                surfacePalette={surfacePalette}
               />
             </AbsoluteFill>
           </Sequence>
@@ -1057,8 +1213,8 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
           isGridSeamMode
             ? {
                 maxWidth: Math.min(layout.contentMaxWidth, Math.round(width * 0.9)),
-                backgroundColor: 'rgba(9, 13, 24, 0.94)',
-                border: '1.5px solid rgba(255, 255, 255, 0.2)',
+                backgroundColor: surfacePalette.captionBg,
+                border: `1.5px solid ${surfacePalette.captionBorder}`,
                 borderRadius: Math.max(12, Math.round(layout.captionRadius * 0.9)),
                 padding: `${Math.max(8, Math.round(layout.captionPaddingY * 0.8))}px ${Math.round(layout.captionPaddingX * 1.05)}px`,
                 boxShadow: '0 8px 24px rgba(0, 0, 0, 0.5)',
@@ -1066,8 +1222,8 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
             : capStyle === 'meme-pop'
               ? {
                   maxWidth: layout.contentMaxWidth,
-                  backgroundColor: 'rgba(9, 13, 24, 0.52)',
-                  border: '1px solid rgba(255, 255, 255, 0.08)',
+                  backgroundColor: surfacePalette.isLight ? 'rgba(255, 255, 255, 0.72)' : 'rgba(9, 13, 24, 0.52)',
+                  border: `1px solid ${surfacePalette.captionBorder}`,
                   borderRadius: Math.max(12, Math.round(layout.captionRadius * 0.85)),
                   padding: `${Math.round(layout.captionPaddingY * 0.65)}px ${Math.round(layout.captionPaddingX * 0.9)}px`,
                 }
@@ -1075,10 +1231,10 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
                 ? {
                     width: '100%',
                     maxWidth: layout.contentMaxWidth,
-                    backgroundColor: '#090d16',
-                    borderTop: '1px solid rgba(255,255,255,0.18)',
-                    borderRight: '1px solid rgba(255,255,255,0.18)',
-                    borderBottom: '1px solid rgba(255,255,255,0.18)',
+                    backgroundColor: surfacePalette.cardBg,
+                    borderTop: `1px solid ${surfacePalette.cardBorder}`,
+                    borderRight: `1px solid ${surfacePalette.cardBorder}`,
+                    borderBottom: `1px solid ${surfacePalette.cardBorder}`,
                     borderLeft: `6px solid ${accentHex}`,
                     borderRadius: 6,
                     padding: `${layout.captionPaddingY}px ${Math.round(layout.captionPaddingX * 1.15)}px`,
@@ -1086,7 +1242,7 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
                 : capStyle === 'cinematic-minimal'
                   ? {
                       maxWidth: layout.contentMaxWidth,
-                      backgroundColor: 'rgba(6, 8, 14, 0.68)',
+                      backgroundColor: surfacePalette.captionBg,
                       border: 'none',
                       borderBottom: `1.5px solid ${activeColor}66`,
                       borderRadius: 4,
@@ -1094,13 +1250,13 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
                     }
                   : {
                       maxWidth: layout.contentMaxWidth,
-                      backgroundColor: profile.captionBg,
+                      backgroundColor: surfacePalette.captionBg,
                       borderRadius: layout.captionRadius,
                       padding: `${layout.captionPaddingY}px ${layout.captionPaddingX}px`,
                       border:
                         capStyle === 'edu-pill'
                           ? `2px solid ${accentHex}aa`
-                          : '1.5px solid rgba(255, 255, 255, 0.16)',
+                          : `1.5px solid ${surfacePalette.captionBorder}`,
                     };
 
         return (
@@ -1187,8 +1343,8 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
                         : isActive
                           ? activeColor
                           : capStyle === 'cinematic-minimal'
-                            ? 'rgba(248, 250, 252, 0.72)'
-                            : '#ffffff',
+                            ? surfacePalette.captionInactiveText
+                            : surfacePalette.textPrimary,
                       backgroundColor: eduPillHighlight ? activeColor : 'transparent',
                       padding: eduPillHighlight ? '2px 10px' : '0px',
                       borderRadius: eduPillHighlight ? 8 : 0,
@@ -1249,6 +1405,48 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
             );
           })
         : null}
+      {!muted && hasAnyAudioOverlap && !videoFxState.isFrozen
+        ? timeline.map((item) => {
+            const seg = item.segment;
+            if (seg.muted) return null;
+            const win = resolveSegmentAudioWindow(item, fps, contentFrames);
+            const segBaseVol = Math.max(0, Math.min(1, (seg.volume ?? 1) * safeMasterVol));
+            if (segBaseVol <= 0.001) return null;
+            const audioMediaPath =
+              useProxy && seg.proxyPath && seg.proxyPath.trim().length > 0
+                ? seg.proxyPath
+                : seg.sourcePath;
+            return (
+              <Sequence
+                key={`${seg.id || `seg-${item.index}`}-jl-audio`}
+                from={win.fromFrame}
+                durationInFrames={win.durationInFrames}
+                premountFor={Math.round(fps)}
+              >
+                <Audio
+                  src={resolveEdlMediaSrc(audioMediaPath)}
+                  trimBefore={win.trimBeforeFrames}
+                  playbackRate={item.playbackRate}
+                  volume={(f) => {
+                    const fadeInFrames = Math.max(2, win.preRollFrames || 3);
+                    const fadeOutFrames = Math.max(2, win.postRollFrames || 3);
+                    const fadeIn = interpolate(f, [0, fadeInFrames], [0, 1], {
+                      extrapolateLeft: 'clamp',
+                      extrapolateRight: 'clamp',
+                    });
+                    const fadeOut = interpolate(
+                      f,
+                      [Math.max(1, win.durationInFrames - fadeOutFrames), win.durationInFrames],
+                      [1, 0],
+                      { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' },
+                    );
+                    return segBaseVol * fadeIn * fadeOut;
+                  }}
+                />
+              </Sequence>
+            );
+          })
+        : null}
       {/* Layer 5 — Adaptive Official AI Outro CTA Card */}
       {outroTiming.enabled && clip.outroCta ? (
         <Sequence
@@ -1266,6 +1464,7 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
             damping={profile.springConfig.damping}
             stiffness={profile.springConfig.stiffness}
             mass={profile.springConfig.mass}
+            surfacePalette={surfacePalette}
           />
           {!muted && safeSfxVol > 0 && clip.outroCta.sfxSrc?.trim() ? (
             <Audio
