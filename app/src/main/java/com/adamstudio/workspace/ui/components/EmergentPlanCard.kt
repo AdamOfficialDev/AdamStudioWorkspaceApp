@@ -30,6 +30,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -141,7 +142,7 @@ fun EmergentPlanCard(
                 ),
             ),
         ),
-        shadowElevation = 8.dp,
+        shadowElevation = if (colors.isDark) 8.dp else 2.dp,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Box(
@@ -169,54 +170,54 @@ fun EmergentPlanCard(
                     modifier = Modifier.padding(density.cardPadding + 1.dp),
                     verticalArrangement = Arrangement.spacedBy(density.itemSpacing),
                 ) {
-                    // 1. Hero Header
+                    // 1. Full-Width Hero Header (never squeezed by action buttons)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.Top,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(11.dp),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Box(modifier = Modifier.size(40.dp)) {
+                        Box(modifier = Modifier.size(42.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(
+                                        Brush.linearGradient(
+                                            listOf(
+                                                statusAccent.copy(alpha = 0.24f),
+                                                statusAccent.copy(alpha = 0.08f),
+                                            ),
+                                        ),
+                                        RoundedCornerShape(13.dp),
+                                    )
+                                    .border(1.dp, statusAccent.copy(alpha = 0.42f), RoundedCornerShape(13.dp)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = if (plan.status == "ready") Icons.Filled.CheckCircle else Icons.Filled.RocketLaunch,
+                                    contentDescription = null,
+                                    tint = statusAccent,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                            if (isLivePhase) {
                                 Box(
                                     modifier = Modifier
-                                        .fillMaxSize()
-                                        .background(
-                                            Brush.linearGradient(
-                                                listOf(
-                                                    statusAccent.copy(alpha = 0.24f),
-                                                    statusAccent.copy(alpha = 0.08f),
-                                                ),
-                                            ),
-                                            RoundedCornerShape(13.dp),
-                                        )
-                                        .border(1.dp, statusAccent.copy(alpha = 0.42f), RoundedCornerShape(13.dp)),
-                                    contentAlignment = Alignment.Center,
+                                        .align(Alignment.TopEnd)
+                                        .padding(3.dp),
                                 ) {
-                                    Icon(
-                                        imageVector = if (plan.status == "ready") Icons.Filled.CheckCircle else Icons.Filled.RocketLaunch,
-                                        contentDescription = null,
-                                        tint = statusAccent,
-                                        modifier = Modifier.size(19.dp),
-                                    )
-                                }
-                                if (isLivePhase) {
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .padding(3.dp),
-                                    ) {
-                                        PulsingStatusDot(color = statusAccent, active = true, size = 7.dp)
-                                    }
+                                    PulsingStatusDot(color = statusAccent, active = true, size = 7.dp)
                                 }
                             }
+                        }
 
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -227,13 +228,16 @@ fun EmergentPlanCard(
                                         style = MaterialTheme.typography.labelSmall,
                                         fontFamily = JetBrainsMonoFontFamily,
                                         fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
                                         letterSpacing = 0.8.sp,
                                         color = statusAccent,
+                                        maxLines = 1,
+                                        softWrap = false,
                                     )
                                     Surface(
                                         shape = RoundedCornerShape(50),
                                         color = statusAccent.copy(alpha = 0.14f),
-                                        border = BorderStroke(1.dp, statusAccent.copy(alpha = 0.36f)),
+                                        border = BorderStroke(0.85.dp, statusAccent.copy(alpha = 0.36f)),
                                     ) {
                                         Row(
                                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.5.dp),
@@ -248,63 +252,78 @@ fun EmergentPlanCard(
                                                 style = MaterialTheme.typography.labelSmall,
                                                 fontFamily = JetBrainsMonoFontFamily,
                                                 fontSize = 9.sp,
-                                                fontWeight = FontWeight.SemiBold,
+                                                fontWeight = FontWeight.Bold,
                                                 color = statusAccent,
+                                                maxLines = 1,
+                                                softWrap = false,
                                             )
                                         }
                                     }
-                                    if (!updatedLabel.isNullOrBlank()) {
-                                        Text(
-                                            text = updatedLabel,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontFamily = JetBrainsMonoFontFamily,
-                                            fontSize = 9.sp,
-                                            color = colors.mutedForeground.copy(alpha = 0.85f),
-                                            maxLines = 1,
-                                        )
-                                    }
                                 }
-                                Text(
-                                    text = plan.title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = colors.foreground,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                if (!updatedLabel.isNullOrBlank()) {
+                                    Text(
+                                        text = updatedLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontSize = 9.5.sp,
+                                        color = colors.mutedForeground.copy(alpha = 0.85f),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
                             }
+                            Text(
+                                text = plan.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontSize = 15.sp,
+                                lineHeight = 20.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.foreground,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
+                    }
 
+                    // 1b. Dedicated Full-Width Action Bar (no title truncation on narrow viewports)
+                    val showContinue = isPausedPhase && onContinuePlan != null
+                    if (showContinue || hasWorkspaceFiles) {
                         Row(
+                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            if (isPausedPhase && onContinuePlan != null) {
-                                Spacer(Modifier.width(4.dp))
+                            if (showContinue && onContinuePlan != null) {
                                 StudioInteractiveSurface(
                                     onClick = onContinuePlan,
                                     shape = RoundedCornerShape(11.dp),
-                                    color = colors.emerald.copy(alpha = 0.16f),
-                                    borderColor = colors.emerald.copy(alpha = 0.55f),
-                                    pressedScale = 0.94f,
-                                    modifier = Modifier.testTag("plan_card_continue_button"),
+                                    color = colors.emerald.copy(alpha = 0.15f),
+                                    borderColor = colors.emerald.copy(alpha = 0.52f),
+                                    pressedScale = 0.96f,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("plan_card_continue_button"),
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 9.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                                     ) {
                                         Icon(
                                             imageVector = Icons.Filled.PlayArrow,
                                             contentDescription = "Lanjutkan tahap build plan",
                                             tint = colors.emerald,
-                                            modifier = Modifier.size(14.dp),
+                                            modifier = Modifier.size(15.dp),
                                         )
                                         Text(
                                             text = "Lanjutkan",
-                                            style = MaterialTheme.typography.labelSmall,
+                                            style = MaterialTheme.typography.labelMedium,
                                             fontWeight = FontWeight.Bold,
                                             color = colors.emerald,
+                                            maxLines = 1,
                                         )
                                     }
                                 }
@@ -318,9 +337,11 @@ fun EmergentPlanCard(
                                     onClick = onOpenIde,
                                     shape = RoundedCornerShape(11.dp),
                                     color = Color.Transparent,
-                                    borderColor = colors.emerald.copy(alpha = 0.7f),
-                                    pressedScale = 0.94f,
+                                    borderColor = colors.emerald.copy(alpha = 0.68f),
+                                    pressedScale = 0.96f,
                                     modifier = Modifier
+                                        .weight(1f)
+                                        .minimumInteractiveComponentSize()
                                         .background(
                                             Brush.horizontalGradient(listOf(colors.emerald, ideGradientEnd)),
                                             RoundedCornerShape(11.dp),
@@ -328,21 +349,24 @@ fun EmergentPlanCard(
                                         .testTag("plan_card_open_ide_button"),
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 9.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                                     ) {
                                         Icon(
                                             imageVector = Icons.Filled.Code,
                                             contentDescription = null,
                                             tint = colors.primaryForeground,
-                                            modifier = Modifier.size(14.dp),
+                                            modifier = Modifier.size(15.dp),
                                         )
                                         Text(
                                             text = "Buka IDE",
-                                            style = MaterialTheme.typography.labelSmall,
+                                            style = MaterialTheme.typography.labelMedium,
                                             fontWeight = FontWeight.Bold,
                                             color = colors.primaryForeground,
+                                            maxLines = 1,
                                         )
                                     }
                                 }

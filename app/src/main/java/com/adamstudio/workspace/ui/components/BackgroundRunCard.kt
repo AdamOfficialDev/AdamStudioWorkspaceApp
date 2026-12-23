@@ -257,7 +257,7 @@ fun BackgroundRunCard(
         StudioInteractiveSurface(
             onClick = onOpenInspector,
             shape = RoundedCornerShape(16.dp),
-            color = colors.cardElevated.copy(alpha = 0.92f),
+            color = if (colors.isDark) colors.cardElevated.copy(alpha = 0.92f) else colors.cardElevated,
             borderColor = accentColor.copy(alpha = 0.36f),
             pressedBorderColor = accentColor.copy(alpha = 0.78f),
             pressedScale = 0.985f,

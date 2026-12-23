@@ -33,6 +33,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -47,11 +48,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.adamstudio.workspace.data.model.ActiveStreamState
 import com.adamstudio.workspace.data.model.ArtifactItem
 import com.adamstudio.workspace.data.model.Attachment
@@ -199,7 +203,15 @@ fun ChatMessageList(
         }
     }
 
-    Box(modifier = modifier.fillMaxSize()) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .studioVerticalEdgeFade(
+                edgeColor = colors.background,
+                topHeight = 12.dp,
+                bottomHeight = 16.dp,
+            ),
+    ) {
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
@@ -398,31 +410,27 @@ fun ChatMessageList(
             }
         }
 
-        // Floating Scroll-to-Bottom Pill Button matching Web Studio UI
+        // Floating Glassy Scroll-to-Bottom Capsule (48dp touch target, live pulsing indicator when streaming)
         AnimatedVisibility(
             visible = showScrollToBottom,
-            enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.78f, animationSpec = spring(stiffness = Spring.StiffnessMedium)),
-            exit = fadeOut(tween(150)) + scaleOut(targetScale = 0.78f),
+            enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.82f, animationSpec = spring(stiffness = Spring.StiffnessMedium)),
+            exit = fadeOut(tween(150)) + scaleOut(targetScale = 0.82f),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 10.dp),
+                .padding(bottom = 8.dp),
         ) {
             val scrollInteraction = remember { MutableInteractionSource() }
             val scrollPressed by scrollInteraction.collectIsPressedAsState()
             val scrollScale by animateFloatAsState(
-                targetValue = if (scrollPressed) 0.88f else 1f,
+                targetValue = if (scrollPressed) 0.90f else 1f,
                 animationSpec = spring(stiffness = Spring.StiffnessMedium),
                 label = "scroll_btn_scale",
             )
-            Surface(
-                shape = CircleShape,
-                color = colors.cardElevated,
-                border = BorderStroke(1.dp, colors.border),
-                shadowElevation = 10.dp,
+            Box(
                 modifier = Modifier
+                    .minimumInteractiveComponentSize()
                     .scale(scrollScale)
-                    .size(38.dp)
-                    .clip(CircleShape)
+                    .clip(RoundedCornerShape(50))
                     .clickable(
                         interactionSource = scrollInteraction,
                         indication = null,
@@ -435,14 +443,60 @@ fun ChatMessageList(
                         }
                     }
                     .testTag("scroll_to_bottom_button"),
+                contentAlignment = Alignment.Center,
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Filled.ArrowDownward,
-                        contentDescription = "Gulir ke bawah",
-                        tint = colors.foreground,
-                        modifier = Modifier.size(18.dp),
-                    )
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = colors.cardElevated,
+                    border = BorderStroke(
+                        width = if (scopedStream.isStreaming) 1.1.dp else 1.dp,
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                if (scopedStream.isStreaming) {
+                                    colors.primary.copy(alpha = 0.72f)
+                                } else {
+                                    if (colors.isDark) Color.White.copy(alpha = 0.16f) else colors.border
+                                },
+                                if (scopedStream.isStreaming) {
+                                    colors.primary.copy(alpha = 0.35f)
+                                } else {
+                                    colors.border
+                                },
+                            ),
+                        ),
+                    ),
+                    shadowElevation = if (colors.isDark) 8.dp else 3.dp,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (scopedStream.isStreaming) {
+                            PulsingStatusDot(color = colors.primary, active = true, size = 6.dp)
+                            Text(
+                                text = "Streaming",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.primary,
+                            )
+                        } else {
+                            Text(
+                                text = "Terbaru",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = colors.foreground.copy(alpha = 0.88f),
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Filled.ArrowDownward,
+                            contentDescription = "Gulir ke bawah",
+                            tint = if (scopedStream.isStreaming) colors.primary else colors.foreground,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
                 }
             }
         }

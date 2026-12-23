@@ -753,6 +753,8 @@ fun StudioAnimatedCopyPill(
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = if (copied) FontWeight.SemiBold else FontWeight.Medium,
                 color = fg,
+                maxLines = 1,
+                softWrap = false,
             )
         }
     }

@@ -90,6 +90,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -211,6 +212,8 @@ fun ChatComposer(
     val estimatedDraftTokens = remember(draft) {
         if (draft.isBlank()) 0 else StudioFormatUtils.estimateTokens(draft)
     }
+    val hasActiveQuickConfig = settings.enableGoogleSearch || settings.enableUrlContext || settings.demoMode
+    val isLiveSteerMode = isStreaming && draft.isNotBlank() && attachments.isEmpty() && visualTarget == null
 
     // Animated focus & mode border/glow micro-interactions
     val targetAccent = when (builderMode) {
@@ -220,22 +223,22 @@ fun ChatComposer(
     }
     val borderColor by animateColorAsState(
         targetValue = when {
-            isRecordingAudio -> colors.destructive.copy(alpha = 0.75f)
-            isFocused -> targetAccent.copy(alpha = 0.65f)
-            builderMode == BuilderMode.EMERGENT -> colors.emerald.copy(alpha = 0.42f)
-            builderMode == BuilderMode.REANIMATE -> colors.violet.copy(alpha = 0.45f)
-            else -> colors.border
+            isRecordingAudio -> colors.destructive.copy(alpha = 0.65f)
+            isFocused -> targetAccent.copy(alpha = 0.60f)
+            builderMode == BuilderMode.EMERGENT -> colors.emerald.copy(alpha = 0.36f)
+            builderMode == BuilderMode.REANIMATE -> colors.violet.copy(alpha = 0.38f)
+            else -> colors.border.copy(alpha = 0.58f)
         },
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "composer_border",
     )
     val borderWidth by animateDpAsState(
-        targetValue = if (isFocused || isRecordingAudio) 1.4.dp else 1.dp,
+        targetValue = if (isFocused || isRecordingAudio) 1.25.dp else 1.dp,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "composer_border_w",
     )
     val cardElevation by animateDpAsState(
-        targetValue = if (isFocused) 12.dp else 6.dp,
+        targetValue = if (isFocused) 8.dp else 3.dp,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "composer_elevation",
     )
@@ -266,7 +269,7 @@ fun ChatComposer(
                         verticalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         Text(
-                            text = "SLASH PROMPT TEMPLATES",
+                            text = "TEMPLAT PERINTAH SLASH",
                             style = MaterialTheme.typography.labelSmall,
                             letterSpacing = 0.8.sp,
                             color = colors.mutedForeground,
@@ -313,12 +316,24 @@ fun ChatComposer(
             }
         }
 
-        // Main Floating Composer Dock Card
+        // Main Floating Command Dock Card
+        val dockSurfaceColor = if (colors.isDark) colors.cardElevated else colors.card
+        val dockTopRimColor = when {
+            isRecordingAudio -> colors.destructive.copy(alpha = 0.72f)
+            isFocused -> targetAccent.copy(alpha = 0.78f)
+            builderMode.usesEmergentHarness -> targetAccent.copy(alpha = 0.48f)
+            else -> if (colors.isDark) Color.White.copy(alpha = 0.14f) else colors.border
+        }
         Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = colors.card,
-            border = BorderStroke(borderWidth, borderColor),
-            shadowElevation = cardElevation,
+            shape = RoundedCornerShape(24.dp),
+            color = dockSurfaceColor,
+            border = BorderStroke(
+                width = borderWidth,
+                brush = Brush.verticalGradient(
+                    colors = listOf(dockTopRimColor, borderColor),
+                ),
+            ),
+            shadowElevation = if (colors.isDark) cardElevation else (if (isFocused) 6.dp else 2.dp),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(
@@ -333,12 +348,12 @@ fun ChatComposer(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(1.5.dp)
+                            .height(1.8.dp)
                             .background(
                                 Brush.horizontalGradient(
                                     listOf(
                                         Color.Transparent,
-                                        targetAccent.copy(alpha = if (isFocused) 0.75f else 0.4f),
+                                        targetAccent.copy(alpha = if (isFocused) 0.90f else 0.55f),
                                         Color.Transparent,
                                     )
                                 )
@@ -347,8 +362,13 @@ fun ChatComposer(
                 }
 
                 Column(
-                    modifier = Modifier.padding(horizontal = density.cardPadding - 1.dp, vertical = density.compactPadding),
-                    verticalArrangement = Arrangement.spacedBy(density.compactPadding * 0.8f),
+                    modifier = Modifier.padding(
+                        start = density.cardPadding,
+                        end = density.cardPadding,
+                        top = (density.compactPadding + 1.dp).coerceAtLeast(8.dp),
+                        bottom = 2.dp,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
                     // Animated Recording / Transcribing Banner
                     AnimatedVisibility(
@@ -397,14 +417,15 @@ fun ChatComposer(
                                             onClick = onCancelRecording,
                                             shape = RoundedCornerShape(9.dp),
                                             color = colors.background.copy(alpha = 0.72f),
-                                            borderColor = colors.border,
-                                            pressedScale = 0.93f,
+                                            borderColor = colors.border.copy(alpha = 0.65f),
+                                            pressedScale = 0.94f,
+                                            modifier = Modifier.minimumInteractiveComponentSize(),
                                         ) {
                                             Text(
                                                 text = "Batal",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = colors.mutedForeground,
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                                             )
                                         }
                                         StudioInteractiveSurface(
@@ -412,10 +433,11 @@ fun ChatComposer(
                                             shape = RoundedCornerShape(9.dp),
                                             color = colors.primary,
                                             borderColor = Color.White.copy(alpha = 0.16f),
-                                            pressedScale = 0.93f,
+                                            pressedScale = 0.94f,
+                                            modifier = Modifier.minimumInteractiveComponentSize(),
                                         ) {
                                             Row(
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                                             ) {
@@ -462,8 +484,14 @@ fun ChatComposer(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     }
-                                    IconButton(onClick = onClearVisualTarget, modifier = Modifier.size(28.dp)) {
-                                        Icon(Icons.Filled.Close, "Clear visual target", tint = colors.mutedForeground, modifier = Modifier.size(14.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .clip(CircleShape)
+                                            .clickable { onClearVisualTarget() },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(Icons.Filled.Close, "Hapus target visual", tint = colors.mutedForeground, modifier = Modifier.size(15.dp))
                                     }
                                 }
                             }
@@ -565,11 +593,14 @@ fun ChatComposer(
                                                 color = if (att.tokenExact) colors.emerald else colors.mutedForeground,
                                             )
                                         }
-                                        IconButton(
-                                            onClick = { onRemoveAttachment(att.id) },
-                                            modifier = Modifier.size(24.dp),
+                                        Box(
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .clip(CircleShape)
+                                                .clickable { onRemoveAttachment(att.id) },
+                                            contentAlignment = Alignment.Center,
                                         ) {
-                                            Icon(Icons.Filled.Close, "Remove attachment", tint = colors.mutedForeground, modifier = Modifier.size(14.dp))
+                                            Icon(Icons.Filled.Close, "Hapus lampiran", tint = colors.mutedForeground, modifier = Modifier.size(14.dp))
                                         }
                                     }
                                 }
@@ -586,38 +617,42 @@ fun ChatComposer(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(colors.primary.copy(alpha = 0.09f), RoundedCornerShape(10.dp))
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                                .background(colors.primary.copy(alpha = 0.08f), RoundedCornerShape(10.dp))
+                                .padding(start = 10.dp, end = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Text("Prompt disempurnakan oleh AI", style = MaterialTheme.typography.labelSmall, color = colors.primary)
+                            Text("Prompt disempurnakan", style = MaterialTheme.typography.labelSmall, color = colors.primary)
                             Row(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(8.dp))
                                     .clickable { onUndoEnhance() }
-                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                Icon(Icons.AutoMirrored.Filled.Undo, null, tint = colors.primary, modifier = Modifier.size(13.dp))
-                                Text("Undo", style = MaterialTheme.typography.labelSmall, color = colors.primary)
+                                Icon(Icons.AutoMirrored.Filled.Undo, null, tint = colors.primary, modifier = Modifier.size(14.dp))
+                                Text("Urung", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = colors.primary)
                             }
                         }
                     }
 
-                    // Prompt Input Area with scrollable multi-line & focus tracking
+                    // Prompt Input Area — fixed min height 48.dp so inline Enhance/Clear appear with zero layout shift
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.Top,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .heightIn(min = 36.dp, max = 140.dp)
+                                .heightIn(min = 40.dp, max = 140.dp)
                                 .verticalScroll(rememberScrollState())
-                                .padding(horizontal = 2.dp, vertical = 4.dp),
+                                .padding(start = 4.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
+                            contentAlignment = Alignment.CenterStart,
                         ) {
                             if (draft.isEmpty()) {
                                 Text(
@@ -628,8 +663,8 @@ fun ChatComposer(
                                         else -> "Tanya $modelId…"
                                     },
                                     style = MaterialTheme.typography.bodyLarge,
-                                    color = colors.mutedForeground,
-                                    maxLines = 1,
+                                    color = colors.mutedForeground.copy(alpha = 0.82f),
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
@@ -645,321 +680,336 @@ fun ChatComposer(
                             )
                         }
 
-                        // Quick clear button when draft is non-empty
+                        // Inline Enhance trigger (zero vertical layout shift, always reachable on 360dp phones)
                         AnimatedVisibility(
-                            visible = draft.isNotEmpty() && !isStreaming,
-                            enter = fadeIn() + scaleIn(initialScale = 0.7f),
-                            exit = fadeOut() + scaleOut(targetScale = 0.7f),
+                            visible = draft.trim().length >= 3 && !isStreaming,
+                            enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.82f),
+                            exit = fadeOut(tween(110)) + scaleOut(targetScale = 0.82f),
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .padding(top = 4.dp)
-                                    .size(24.dp)
+                                    .minimumInteractiveComponentSize()
                                     .clip(CircleShape)
-                                    .background(colors.secondary)
+                                    .clickable(enabled = !isEnhancingPrompt) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onEnhancePrompt()
+                                    }
+                                    .testTag("composer_enhance_button"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .background(colors.primary.copy(alpha = 0.12f), RoundedCornerShape(9.dp)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (isEnhancingPrompt) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(13.dp),
+                                            strokeWidth = 1.8.dp,
+                                            color = colors.primary,
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Filled.AutoFixHigh,
+                                            contentDescription = "Perkuat prompt",
+                                            tint = colors.primary,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Quick clear button when draft is non-empty
+                        AnimatedVisibility(
+                            visible = draft.isNotEmpty() && !isStreaming,
+                            enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.8f),
+                            exit = fadeOut(tween(110)) + scaleOut(targetScale = 0.8f),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(CircleShape)
                                     .clickable {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onDraftChange("")
                                     },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Close,
-                                    contentDescription = "Bersihkan teks",
-                                    tint = colors.mutedForeground,
-                                    modifier = Modifier.size(13.dp),
-                                )
-                            }
-                        }
-                    }
-
-                    // Smooth Context-Aware Draft Utility Strip (Token estimate + AI Enhance)
-                    AnimatedVisibility(
-                        visible = draft.isNotBlank() && !isStreaming,
-                        enter = fadeIn(tween(140)) + expandVertically(spring(stiffness = Spring.StiffnessMediumLow)),
-                        exit = fadeOut(tween(110)) + shrinkVertically(),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = colors.background.copy(alpha = 0.6f),
-                                    border = BorderStroke(1.dp, colors.border.copy(alpha = 0.7f)),
+                                Box(
+                                    modifier = Modifier
+                                        .size(24.dp)
+                                        .background(colors.secondary.copy(alpha = 0.85f), CircleShape),
+                                    contentAlignment = Alignment.Center,
                                 ) {
-                                    Text(
-                                        text = "~${StudioFormatUtils.formatCompactTokens(estimatedDraftTokens)} tok",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontFamily = JetBrainsMonoFontFamily,
-                                        fontSize = 10.5.sp,
-                                        color = colors.mutedForeground,
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = "Bersihkan teks",
+                                        tint = colors.mutedForeground,
+                                        modifier = Modifier.size(13.dp),
                                     )
                                 }
-                                if (settings.enableGoogleSearch) {
-                                    Surface(
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = colors.primary.copy(alpha = 0.10f),
-                                    ) {
-                                        Text(
-                                            text = "Web",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontSize = 10.sp,
-                                            color = colors.primary,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
-                                        )
-                                    }
-                                }
-                            }
-
-                            AnimatedVisibility(
-                                visible = draft.trim().length >= 3,
-                                enter = fadeIn() + scaleIn(initialScale = 0.85f),
-                                exit = fadeOut() + scaleOut(targetScale = 0.85f),
-                            ) {
-                                val enhanceInteraction = remember { MutableInteractionSource() }
-                                val enhancePressed by enhanceInteraction.collectIsPressedAsState()
-                                val enhanceScale by animateFloatAsState(
-                                    targetValue = if (enhancePressed) 0.94f else 1f,
-                                    animationSpec = spring(stiffness = Spring.StiffnessMedium),
-                                    label = "enhance_scale",
-                                )
-                                Surface(
-                                    shape = RoundedCornerShape(9.dp),
-                                    color = colors.primary.copy(alpha = 0.12f),
-                                    border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.35f)),
-                                    modifier = Modifier
-                                        .scale(enhanceScale)
-                                        .height(26.dp)
-                                        .clip(RoundedCornerShape(9.dp))
-                                        .clickable(
-                                            interactionSource = enhanceInteraction,
-                                            indication = null,
-                                            enabled = !isEnhancingPrompt,
-                                        ) {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            onEnhancePrompt()
-                                        }
-                                        .testTag("composer_enhance_button"),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        if (isEnhancingPrompt) {
-                                            CircularProgressIndicator(modifier = Modifier.size(11.dp), strokeWidth = 1.8.dp, color = colors.primary)
-                                        } else {
-                                            Icon(Icons.Filled.AutoFixHigh, null, tint = colors.primary, modifier = Modifier.size(13.dp))
-                                        }
-                                        Text(
-                                            text = if (isEnhancingPrompt) "Enhancing…" else "Enhance",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontSize = 11.sp,
-                                            color = colors.primary,
-                                        )
-                                    }
-                                }
                             }
                         }
                     }
 
-                    // Bottom Toolbar Row with spring micro-interactions
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .horizontalScroll(rememberScrollState()),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            // Mode Pill: [💬 Chat v] or [🚀 E1 v]
-                            val modeInteraction = remember { MutableInteractionSource() }
-                            val modePressed by modeInteraction.collectIsPressedAsState()
-                            val modeScale by animateFloatAsState(
-                                targetValue = if (modePressed) 0.94f else 1f,
-                                animationSpec = spring(stiffness = Spring.StiffnessMedium),
-                                label = "mode_scale",
-                            )
-                            val modeArrowRot by animateFloatAsState(
-                                targetValue = if (showModeMenu) 180f else 0f,
-                                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                                label = "mode_arrow",
-                            )
+                    // Subtle hairline separator anchoring the two-tier command dock
+                    androidx.compose.material3.HorizontalDivider(
+                        color = colors.border.copy(alpha = if (colors.isDark) 0.42f else 0.72f),
+                        thickness = 0.75.dp,
+                    )
 
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = when (builderMode) {
-                                    BuilderMode.EMERGENT -> colors.emerald.copy(alpha = 0.14f)
-                                    BuilderMode.REANIMATE -> colors.violet.copy(alpha = 0.15f)
-                                    BuilderMode.CHAT -> colors.secondary.copy(alpha = 0.85f)
-                                },
-                                border = BorderStroke(
-                                    1.dp,
-                                    when (builderMode) {
-                                        BuilderMode.EMERGENT -> colors.emerald.copy(alpha = 0.55f)
-                                        BuilderMode.REANIMATE -> colors.violet.copy(alpha = 0.55f)
-                                        BuilderMode.CHAT -> colors.border
-                                    },
-                                ),
-                                modifier = Modifier
-                                    .scale(modeScale)
-                                    .height(36.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable(
-                                        interactionSource = modeInteraction,
-                                        indication = null,
-                                        enabled = !isStreaming,
-                                    ) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        showModeMenu = true
-                                    }
-                                    .testTag("composer_mode_toggle_button"),
+                    // Bottom Toolbar Row — collapses disabled secondary left pills during live steering
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 1.dp, bottom = 1.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = !isLiveSteerMode,
+                                enter = fadeIn(tween(150)),
+                                exit = fadeOut(tween(110)),
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .studioHorizontalEndFade(dockSurfaceColor)
+                                        .horizontalScroll(rememberScrollState()),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(1.dp),
+                                ) {
+                                    // Mode Pill: [💬 Chat v] or [🚀 E1 v]
+                                    val modeInteraction = remember { MutableInteractionSource() }
+                                    val modePressed by modeInteraction.collectIsPressedAsState()
+                                    val modeScale by animateFloatAsState(
+                                        targetValue = if (modePressed) 0.94f else 1f,
+                                        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                                        label = "mode_scale",
+                                    )
+                                    val modeArrowRot by animateFloatAsState(
+                                        targetValue = if (showModeMenu) 180f else 0f,
+                                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                        label = "mode_arrow",
+                                    )
+
+                                    Box(
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable(
+                                                interactionSource = modeInteraction,
+                                                indication = null,
+                                                enabled = !isStreaming,
+                                            ) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                showModeMenu = true
+                                            }
+                                            .testTag("composer_mode_toggle_button"),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(11.dp),
+                                            color = when (builderMode) {
+                                                BuilderMode.EMERGENT -> colors.emerald.copy(alpha = 0.14f)
+                                                BuilderMode.REANIMATE -> colors.violet.copy(alpha = 0.15f)
+                                                BuilderMode.CHAT -> colors.secondary.copy(alpha = 0.78f)
+                                            },
+                                            border = BorderStroke(
+                                                0.9.dp,
+                                                when (builderMode) {
+                                                    BuilderMode.EMERGENT -> Brush.verticalGradient(
+                                                        listOf(colors.emerald.copy(alpha = 0.65f), colors.emerald.copy(alpha = 0.35f)),
+                                                    )
+                                                    BuilderMode.REANIMATE -> Brush.verticalGradient(
+                                                        listOf(colors.violet.copy(alpha = 0.65f), colors.violet.copy(alpha = 0.35f)),
+                                                    )
+                                                    BuilderMode.CHAT -> Brush.verticalGradient(
+                                                        listOf(
+                                                            if (colors.isDark) Color.White.copy(alpha = 0.14f) else colors.border,
+                                                            colors.border.copy(alpha = if (colors.isDark) 0.55f else 1f),
+                                                        ),
+                                                    )
+                                                },
+                                            ),
+                                            modifier = Modifier
+                                                .scale(modeScale)
+                                                .height(36.dp),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                AnimatedContent(
+                                                    targetState = builderMode,
+                                                    transitionSpec = {
+                                                        (fadeIn(tween(150)) + scaleIn(initialScale = 0.85f))
+                                                            .togetherWith(fadeOut(tween(100)) + scaleOut(targetScale = 0.85f))
+                                                    },
+                                                    label = "composer_mode_content",
+                                                ) { mode ->
+                                                    val modeTint = when (mode) {
+                                                        BuilderMode.EMERGENT -> colors.emerald
+                                                        BuilderMode.REANIMATE -> colors.violet
+                                                        BuilderMode.CHAT -> colors.foreground
+                                                    }
+                                                    val modeIcon = when (mode) {
+                                                        BuilderMode.EMERGENT -> Icons.Filled.RocketLaunch
+                                                        BuilderMode.REANIMATE -> Icons.Filled.MovieCreation
+                                                        BuilderMode.CHAT -> Icons.Filled.ChatBubbleOutline
+                                                    }
+                                                    val modeLabel = when (mode) {
+                                                        BuilderMode.EMERGENT -> "E1"
+                                                        BuilderMode.REANIMATE -> "Reanimate"
+                                                        BuilderMode.CHAT -> "Chat"
+                                                    }
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = modeIcon,
+                                                            contentDescription = "Ganti mode",
+                                                            tint = modeTint,
+                                                            modifier = Modifier.size(15.dp),
+                                                        )
+                                                        Text(
+                                                            text = modeLabel,
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = modeTint,
+                                                            maxLines = 1,
+                                                        )
+                                                    }
+                                                }
+                                                Icon(
+                                                    imageVector = Icons.Filled.KeyboardArrowDown,
+                                                    contentDescription = null,
+                                                    tint = colors.mutedForeground,
+                                                    modifier = Modifier
+                                                        .size(14.dp)
+                                                        .rotate(modeArrowRot),
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    // Attach Picker
+                                    ComposerIconPill(
+                                        icon = Icons.Filled.AttachFile,
+                                        contentDescription = stringResource(R.string.action_attach),
+                                        active = attachments.isNotEmpty() || showAttachMenu,
+                                        tint = if (attachments.isNotEmpty() || showAttachMenu) colors.primary else colors.mutedForeground,
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            showAttachMenu = true
+                                        },
+                                        testTag = "composer_attach_button",
+                                    )
+
+                                    // Glowing Brain Thinking Quick Toggle Button
+                                    ComposerIconPill(
+                                        icon = Icons.Filled.Psychology,
+                                        contentDescription = "Mode penalaran",
+                                        active = thinkingActive,
+                                        tint = if (thinkingActive) colors.primary else colors.mutedForeground,
+                                        enabled = thinkingCaps.supported,
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            if (thinkingCaps.canDisable) {
+                                                val nextInclude = !settings.includeThoughts
+                                                val nextLevel = if (nextInclude && validThinking == ThinkingLevel.OFF) {
+                                                    thinkingCaps.defaultLevel
+                                                } else if (!nextInclude) {
+                                                    ThinkingLevel.OFF
+                                                } else {
+                                                    validThinking
+                                                }
+                                                onUpdateSettings(settings.copy(includeThoughts = nextInclude, thinkingLevel = nextLevel))
+                                            } else {
+                                                showQuickConfig = true
+                                            }
+                                        },
+                                        testTag = "composer_thinking_button",
+                                    )
+
+                                    // Quick Config Popover Trigger (Studio Cepat) with active indicator dot
+                                    ComposerIconPill(
+                                        icon = Icons.Filled.Tune,
+                                        contentDescription = "Studio Cepat & Model",
+                                        active = showQuickConfig,
+                                        badgeDotColor = if (hasActiveQuickConfig && !showQuickConfig) {
+                                            if (settings.demoMode) colors.amber else colors.primary
+                                        } else {
+                                            null
+                                        },
+                                        tint = if (showQuickConfig) colors.foreground else colors.mutedForeground,
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            showQuickConfig = true
+                                        },
+                                        testTag = "composer_quick_config_button",
+                                    )
+
+                                    if (settings.demoMode) {
+                                        Box(
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .clip(RoundedCornerShape(9.dp))
+                                                .clickable { showQuickConfig = true }
+                                                .testTag("composer_demo_badge"),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = colors.amber.copy(alpha = 0.14f),
+                                                border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.36f)),
+                                            ) {
+                                                Text(
+                                                    text = "DEMO",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontFamily = JetBrainsMonoFontFamily,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 10.sp,
+                                                    color = colors.amber,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    // Compact inline token estimate inside toolbar — zero vertical layout shift
+                                    if (draft.isNotBlank() && !isStreaming) {
+                                        Text(
+                                            text = "~${StudioFormatUtils.formatCompactTokens(estimatedDraftTokens)} tok",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            fontSize = 10.sp,
+                                            color = colors.mutedForeground.copy(alpha = 0.72f),
+                                            maxLines = 1,
+                                            modifier = Modifier.padding(horizontal = 6.dp),
+                                        )
+                                    }
+                                }
+                            }
+                            if (isLiveSteerMode) {
+                                Row(
+                                    modifier = Modifier.padding(start = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 ) {
-                                    AnimatedContent(
-                                        targetState = builderMode,
-                                        transitionSpec = {
-                                            (fadeIn(tween(150)) + scaleIn(initialScale = 0.85f))
-                                                .togetherWith(fadeOut(tween(100)) + scaleOut(targetScale = 0.85f))
-                                        },
-                                        label = "composer_mode_content",
-                                    ) { mode ->
-                                        val modeTint = when (mode) {
-                                            BuilderMode.EMERGENT -> colors.emerald
-                                            BuilderMode.REANIMATE -> colors.violet
-                                            BuilderMode.CHAT -> colors.foreground
-                                        }
-                                        val modeIcon = when (mode) {
-                                            BuilderMode.EMERGENT -> Icons.Filled.RocketLaunch
-                                            BuilderMode.REANIMATE -> Icons.Filled.MovieCreation
-                                            BuilderMode.CHAT -> Icons.Filled.ChatBubbleOutline
-                                        }
-                                        val modeLabel = when (mode) {
-                                            BuilderMode.EMERGENT -> "E1"
-                                            BuilderMode.REANIMATE -> "Reanimate"
-                                            BuilderMode.CHAT -> "Chat"
-                                        }
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                        ) {
-                                            Icon(
-                                                imageVector = modeIcon,
-                                                contentDescription = "Switch mode",
-                                                tint = modeTint,
-                                                modifier = Modifier.size(15.dp),
-                                            )
-                                            Text(
-                                                text = modeLabel,
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = modeTint,
-                                                maxLines = 1,
-                                            )
-                                        }
-                                    }
-                                    Icon(
-                                        imageVector = Icons.Filled.KeyboardArrowDown,
-                                        contentDescription = null,
-                                        tint = colors.mutedForeground,
-                                        modifier = Modifier
-                                            .size(14.dp)
-                                            .rotate(modeArrowRot),
+                                    PulsingStatusDot(color = targetAccent, active = true, size = 6.dp)
+                                    Text(
+                                        text = "Mode arahan langsung",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.mutedForeground,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
-                                }
-                            }
-
-                            // Attach Picker
-                            ComposerIconPill(
-                                icon = Icons.Filled.AttachFile,
-                                contentDescription = stringResource(R.string.action_attach),
-                                active = attachments.isNotEmpty() || showAttachMenu,
-                                tint = if (attachments.isNotEmpty() || showAttachMenu) colors.primary else colors.mutedForeground,
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    showAttachMenu = true
-                                },
-                                testTag = "composer_attach_button",
-                            )
-
-                            // Glowing Brain Thinking Quick Toggle Button
-                            ComposerIconPill(
-                                icon = Icons.Filled.Psychology,
-                                contentDescription = "Thinking mode",
-                                active = thinkingActive,
-                                tint = if (thinkingActive) colors.primary else colors.mutedForeground,
-                                enabled = thinkingCaps.supported,
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    if (thinkingCaps.canDisable) {
-                                        val nextInclude = !settings.includeThoughts
-                                        val nextLevel = if (nextInclude && validThinking == ThinkingLevel.OFF) {
-                                            thinkingCaps.defaultLevel
-                                        } else if (!nextInclude) {
-                                            ThinkingLevel.OFF
-                                        } else {
-                                            validThinking
-                                        }
-                                        onUpdateSettings(settings.copy(includeThoughts = nextInclude, thinkingLevel = nextLevel))
-                                    } else {
-                                        showQuickConfig = true
-                                    }
-                                },
-                                testTag = "composer_thinking_button",
-                            )
-
-                            // Quick Config Popover Trigger (Alat Cepat)
-                            ComposerIconPill(
-                                icon = Icons.Filled.Tune,
-                                contentDescription = "Alat Cepat & Model",
-                                active = showQuickConfig,
-                                tint = if (showQuickConfig) colors.foreground else colors.mutedForeground,
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    showQuickConfig = true
-                                },
-                                testTag = "composer_quick_config_button",
-                            )
-
-                            if (settings.demoMode) {
-                                Surface(
-                                    shape = RoundedCornerShape(9.dp),
-                                    color = colors.amber.copy(alpha = 0.15f),
-                                    border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.4f)),
-                                    modifier = Modifier
-                                        .height(32.dp)
-                                        .clip(RoundedCornerShape(9.dp))
-                                        .clickable { showQuickConfig = true }
-                                        .testTag("composer_demo_badge"),
-                                ) {
-                                    Box(
-                                        modifier = Modifier.padding(horizontal = 8.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(
-                                            text = "DEMO",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontFamily = JetBrainsMonoFontFamily,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 10.sp,
-                                            color = colors.amber,
-                                        )
-                                    }
                                 }
                             }
                         }
@@ -967,7 +1017,7 @@ fun ChatComposer(
                         // Right Action Group: Mic + Morphing Send / Streaming Stop Capsule
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             ComposerIconPill(
                                 icon = Icons.Filled.Mic,
@@ -983,7 +1033,7 @@ fun ChatComposer(
                             )
 
                             AnimatedVisibility(
-                                visible = isStreaming && draft.isNotBlank() && attachments.isEmpty() && visualTarget == null,
+                                visible = isLiveSteerMode,
                                 enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.85f),
                                 exit = fadeOut(tween(110)) + scaleOut(targetScale = 0.85f),
                             ) {

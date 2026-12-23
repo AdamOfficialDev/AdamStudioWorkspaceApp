@@ -72,6 +72,7 @@ internal fun ComposerIconPill(
     tint: Color,
     enabled: Boolean = true,
     activeColor: Color? = null,
+    badgeDotColor: Color? = null,
     onClick: () -> Unit,
     testTag: String,
 ) {
@@ -80,29 +81,29 @@ internal fun ComposerIconPill(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.88f else 1f,
+        targetValue = if (pressed) 0.90f else 1f,
         animationSpec = spring(stiffness = Spring.StiffnessMedium),
         label = "pill_scale",
     )
     val bg by animateColorAsState(
-        targetValue = if (active) highlight.copy(alpha = 0.14f) else Color.Transparent,
+        targetValue = when {
+            active -> highlight.copy(alpha = 0.14f)
+            pressed -> colors.secondary.copy(alpha = 0.72f)
+            else -> Color.Transparent
+        },
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "pill_bg",
     )
     val border by animateColorAsState(
-        targetValue = if (active) highlight.copy(alpha = 0.72f) else Color.Transparent,
+        targetValue = if (active) highlight.copy(alpha = 0.46f) else Color.Transparent,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "pill_border",
     )
 
-    Surface(
-        shape = RoundedCornerShape(11.dp),
-        color = bg,
-        border = BorderStroke(1.2.dp, border),
+    Box(
         modifier = Modifier
-            .scale(scale)
-            .size(36.dp)
-            .clip(RoundedCornerShape(11.dp))
+            .minimumInteractiveComponentSize()
+            .clip(CircleShape)
             .clickable(
                 interactionSource = interaction,
                 indication = null,
@@ -110,14 +111,41 @@ internal fun ComposerIconPill(
                 onClick = onClick,
             )
             .testTag(testTag),
+        contentAlignment = Alignment.Center,
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = icon,
-                contentDescription = contentDescription,
-                tint = tint,
-                modifier = Modifier.size(19.dp),
-            )
+        Surface(
+            shape = RoundedCornerShape(11.dp),
+            color = bg,
+            border = if (active) {
+                BorderStroke(
+                    0.9.dp,
+                    Brush.verticalGradient(listOf(highlight.copy(alpha = 0.65f), border)),
+                )
+            } else {
+                null
+            },
+            modifier = Modifier
+                .scale(scale)
+                .size(36.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = contentDescription,
+                    tint = if (enabled) tint else tint.copy(alpha = 0.42f),
+                    modifier = Modifier.size(19.dp),
+                )
+                if (badgeDotColor != null) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 6.dp, end = 6.dp)
+                            .size(6.5.dp)
+                            .background(badgeDotColor, CircleShape)
+                            .border(1.dp, colors.card, CircleShape),
+                    )
+                }
+            }
         }
     }
 }
@@ -168,9 +196,9 @@ internal fun ComposerSendStopButton(
     )
     val scale by animateFloatAsState(
         targetValue = when {
-            pressed && (isStreaming || canSend) -> 0.91f
+            pressed && (isStreaming || canSend) -> 0.92f
             canSend || isStreaming -> 1f
-            else -> 0.96f
+            else -> 0.97f
         },
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
@@ -179,7 +207,7 @@ internal fun ComposerSendStopButton(
         label = "send_stop_scale",
     )
     val arrowLift by animateFloatAsState(
-        targetValue = if (pressed && canSend && !isStreaming) -3f else 0f,
+        targetValue = if (pressed && canSend && !isStreaming) -2.5f else 0f,
         animationSpec = spring(stiffness = Spring.StiffnessMedium),
         label = "send_arrow_lift",
     )
@@ -192,45 +220,49 @@ internal fun ComposerSendStopButton(
         label = "stop_ring_spin",
     )
     val pulseBorder by inf.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 0.90f,
+        initialValue = 0.40f,
+        targetValue = 0.78f,
         animationSpec = infiniteRepeatable(tween(800, easing = FastOutSlowInEasing), RepeatMode.Reverse),
         label = "stop_border_pulse",
     )
 
     val shape = RoundedCornerShape(50)
-    val gradientEnd = remember(accent, colors.violet) { lerp(accent, colors.violet, 0.28f) }
+    val gradientEnd = remember(accent, colors.violet) { lerp(accent, colors.violet, 0.24f) }
 
     val backgroundBrush = when {
         isStreaming -> Brush.horizontalGradient(
             listOf(
-                lerp(colors.card, colors.destructive, 0.28f),
-                lerp(colors.card, colors.destructive, 0.16f),
+                lerp(colors.card, colors.destructive, 0.26f),
+                lerp(colors.card, colors.destructive, 0.14f),
             ),
         )
         canSend -> Brush.linearGradient(listOf(accent, gradientEnd))
         else -> Brush.horizontalGradient(
             listOf(
-                colors.background.copy(alpha = 0.72f),
                 colors.secondary.copy(alpha = 0.65f),
+                colors.secondary.copy(alpha = 0.50f),
             ),
         )
     }
 
     val borderStroke = when {
-        isStreaming -> BorderStroke(1.2.dp, colors.destructive.copy(alpha = pulseBorder))
-        canSend -> BorderStroke(1.dp, Color.White.copy(alpha = 0.24f))
-        else -> BorderStroke(1.dp, colors.border.copy(alpha = 0.85f))
+        isStreaming -> BorderStroke(1.dp, colors.destructive.copy(alpha = pulseBorder))
+        canSend -> BorderStroke(
+            0.9.dp,
+            Brush.verticalGradient(
+                listOf(
+                    Color.White.copy(alpha = if (colors.isDark) 0.34f else 0.60f),
+                    accent.copy(alpha = 0.45f),
+                ),
+            ),
+        )
+        else -> BorderStroke(0.85.dp, colors.border.copy(alpha = 0.55f))
     }
 
     Box(
         modifier = Modifier
-            .scale(scale)
-            .width(buttonWidth)
-            .height(38.dp)
+            .minimumInteractiveComponentSize()
             .clip(shape)
-            .background(backgroundBrush, shape)
-            .border(borderStroke, shape)
             .clickable(
                 interactionSource = interaction,
                 indication = null,
@@ -241,63 +273,74 @@ internal fun ComposerSendStopButton(
             .testTag(if (isStreaming) "stop_stream_button" else "send_message_button"),
         contentAlignment = Alignment.Center,
     ) {
-        AnimatedContent(
-            targetState = isStreaming,
-            transitionSpec = {
-                (fadeIn(tween(150)) + scaleIn(initialScale = 0.82f))
-                    .togetherWith(fadeOut(tween(100)) + scaleOut(targetScale = 0.82f))
-            },
-            label = "send_stop_content",
-        ) { streaming ->
-            if (streaming) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Box(
-                        modifier = Modifier.size(20.dp),
-                        contentAlignment = Alignment.Center,
+        Box(
+            modifier = Modifier
+                .scale(scale)
+                .width(buttonWidth)
+                .height(38.dp)
+                .clip(shape)
+                .background(backgroundBrush, shape)
+                .border(borderStroke, shape),
+            contentAlignment = Alignment.Center,
+        ) {
+            AnimatedContent(
+                targetState = isStreaming,
+                transitionSpec = {
+                    (fadeIn(tween(150)) + scaleIn(initialScale = 0.84f))
+                        .togetherWith(fadeOut(tween(100)) + scaleOut(targetScale = 0.84f))
+                },
+                label = "send_stop_content",
+            ) { streaming ->
+                if (streaming) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Canvas(modifier = Modifier.fillMaxSize()) {
-                            drawArc(
-                                color = colors.destructive.copy(alpha = 0.28f),
-                                startAngle = 0f,
-                                sweepAngle = 360f,
-                                useCenter = false,
-                                style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round),
-                            )
-                            drawArc(
-                                color = colors.destructive,
-                                startAngle = spinDeg,
-                                sweepAngle = 110f,
-                                useCenter = false,
-                                style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round),
+                        Box(
+                            modifier = Modifier.size(18.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                drawArc(
+                                    color = colors.destructive.copy(alpha = 0.28f),
+                                    startAngle = 0f,
+                                    sweepAngle = 360f,
+                                    useCenter = false,
+                                    style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round),
+                                )
+                                drawArc(
+                                    color = colors.destructive,
+                                    startAngle = spinDeg,
+                                    sweepAngle = 110f,
+                                    useCenter = false,
+                                    style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round),
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .background(Color.White, RoundedCornerShape(2.dp)),
                             )
                         }
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .background(Color.White, RoundedCornerShape(2.dp)),
+                        Text(
+                            text = "Henti",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                            maxLines = 1,
                         )
                     }
-                    Text(
-                        text = "Stop",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color.White,
-                        maxLines = 1,
+                } else {
+                    Icon(
+                        imageVector = Icons.Filled.ArrowUpward,
+                        contentDescription = stringResource(R.string.action_send),
+                        tint = if (canSend) colors.primaryForeground else colors.mutedForeground.copy(alpha = 0.6f),
+                        modifier = Modifier
+                            .size(19.dp)
+                            .graphicsLayer { translationY = arrowLift },
                     )
                 }
-            } else {
-                Icon(
-                    imageVector = Icons.Filled.ArrowUpward,
-                    contentDescription = stringResource(R.string.action_send),
-                    tint = if (canSend) colors.primaryForeground else colors.mutedForeground.copy(alpha = 0.65f),
-                    modifier = Modifier
-                        .size(19.dp)
-                        .graphicsLayer { translationY = arrowLift },
-                )
             }
         }
     }
@@ -312,7 +355,7 @@ internal fun ComposerSteerButton(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.90f else 1f,
+        targetValue = if (pressed) 0.92f else 1f,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
             stiffness = Spring.StiffnessMedium,
@@ -320,16 +363,12 @@ internal fun ComposerSteerButton(
         label = "steer_scale",
     )
     val shape = RoundedCornerShape(50)
-    val gradientEnd = remember(accent, colors.violet) { lerp(accent, colors.violet, 0.28f) }
+    val gradientEnd = remember(accent, colors.violet) { lerp(accent, colors.violet, 0.24f) }
 
     Box(
         modifier = Modifier
             .minimumInteractiveComponentSize()
-            .scale(scale)
-            .height(38.dp)
             .clip(shape)
-            .background(Brush.linearGradient(listOf(accent, gradientEnd)), shape)
-            .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)), shape)
             .clickable(
                 interactionSource = interaction,
                 indication = null,
@@ -338,24 +377,45 @@ internal fun ComposerSteerButton(
             .testTag("steer_agent_button"),
         contentAlignment = Alignment.Center,
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 11.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        Box(
+            modifier = Modifier
+                .scale(scale)
+                .height(38.dp)
+                .clip(shape)
+                .background(Brush.linearGradient(listOf(accent, gradientEnd)), shape)
+                .border(
+                    BorderStroke(
+                        0.9.dp,
+                        Brush.verticalGradient(
+                            listOf(
+                                Color.White.copy(alpha = if (colors.isDark) 0.34f else 0.60f),
+                                accent.copy(alpha = 0.45f),
+                            ),
+                        ),
+                    ),
+                    shape,
+                ),
+            contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                imageVector = Icons.Filled.Bolt,
-                contentDescription = "Kirim arahan langsung ke agen",
-                tint = colors.primaryForeground,
-                modifier = Modifier.size(16.dp),
-            )
-            Text(
-                text = "Steer",
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = colors.primaryForeground,
-                maxLines = 1,
-            )
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Bolt,
+                    contentDescription = "Kirim arahan langsung ke agen",
+                    tint = colors.primaryForeground,
+                    modifier = Modifier.size(15.dp),
+                )
+                Text(
+                    text = "Arahkan",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.primaryForeground,
+                    maxLines = 1,
+                )
+            }
         }
     }
 }
@@ -373,7 +433,7 @@ internal fun CompactCapsuleSwitch(
         label = "compact_switch_track",
     )
     val trackBorder by animateColorAsState(
-        targetValue = if (checked) accent.copy(alpha = 0.8f) else colors.border,
+        targetValue = if (checked) accent.copy(alpha = 0.72f) else colors.border.copy(alpha = 0.75f),
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "compact_switch_border",
     )
@@ -387,19 +447,26 @@ internal fun CompactCapsuleSwitch(
     )
     Box(
         modifier = Modifier
-            .width(40.dp)
-            .height(23.dp)
+            .minimumInteractiveComponentSize()
             .clip(CircleShape)
-            .background(trackColor)
-            .border(1.dp, trackBorder, CircleShape)
             .clickable { onCheckedChange(!checked) },
-        contentAlignment = Alignment.CenterStart,
+        contentAlignment = Alignment.Center,
     ) {
         Box(
             modifier = Modifier
-                .padding(start = thumbOffset)
-                .size(17.dp)
-                .background(Color.White, CircleShape),
-        )
+                .width(40.dp)
+                .height(23.dp)
+                .clip(CircleShape)
+                .background(trackColor)
+                .border(1.dp, trackBorder, CircleShape),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            Box(
+                modifier = Modifier
+                    .padding(start = thumbOffset)
+                    .size(17.dp)
+                    .background(Color.White, CircleShape),
+            )
+        }
     }
 }

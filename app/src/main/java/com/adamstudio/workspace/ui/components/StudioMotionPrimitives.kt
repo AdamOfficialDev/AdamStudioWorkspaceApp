@@ -112,3 +112,63 @@ fun Modifier.studioLazyVerticalScrollbar(
         cornerRadius = radius,
     )
 }
+
+/**
+ * Subtle vertical edge fade overlays for message streams so scrolling content tucks smoothly
+ * beneath top headers and floating bottom composers without hard clipping lines.
+ */
+fun Modifier.studioVerticalEdgeFade(
+    edgeColor: Color,
+    topHeight: Dp = 14.dp,
+    bottomHeight: Dp = 18.dp,
+): Modifier = drawWithContent {
+    drawContent()
+    if (topHeight > 0.dp) {
+        val topPx = topHeight.toPx().coerceAtMost(size.height * 0.25f)
+        drawRect(
+            brush = androidx.compose.ui.graphics.Brush.verticalGradient(
+                colors = listOf(edgeColor.copy(alpha = 0.85f), Color.Transparent),
+                startY = 0f,
+                endY = topPx,
+            ),
+            size = Size(size.width, topPx),
+        )
+    }
+    if (bottomHeight > 0.dp) {
+        val bottomPx = bottomHeight.toPx().coerceAtMost(size.height * 0.25f)
+        val startY = (size.height - bottomPx).coerceAtLeast(0f)
+        drawRect(
+            brush = androidx.compose.ui.graphics.Brush.verticalGradient(
+                colors = listOf(Color.Transparent, edgeColor.copy(alpha = 0.85f)),
+                startY = startY,
+                endY = size.height,
+            ),
+            topLeft = Offset(0f, startY),
+            size = Size(size.width, bottomPx),
+        )
+    }
+}
+
+/**
+ * Subtle right-edge fade hint indicating horizontally scrollable filter/tab rows have more items.
+ */
+fun Modifier.studioHorizontalEndFade(
+    edgeColor: Color,
+    fadeWidth: Dp = 24.dp,
+): Modifier = drawWithContent {
+    drawContent()
+    val fadePx = fadeWidth.toPx().coerceAtMost(size.width * 0.3f)
+    if (fadePx > 0f) {
+        val startX = (size.width - fadePx).coerceAtLeast(0f)
+        drawRect(
+            brush = androidx.compose.ui.graphics.Brush.horizontalGradient(
+                colors = listOf(Color.Transparent, edgeColor),
+                startX = startX,
+                endX = size.width,
+            ),
+            topLeft = Offset(startX, 0f),
+            size = Size(fadePx, size.height),
+        )
+    }
+}
+

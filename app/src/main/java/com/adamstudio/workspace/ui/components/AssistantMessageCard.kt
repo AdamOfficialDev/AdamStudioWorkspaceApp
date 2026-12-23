@@ -15,10 +15,12 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -33,7 +35,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -53,16 +54,14 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.FormatQuote
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Link
-import androidx.compose.material.icons.filled.Memory
-import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.ShowChart
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.ZoomIn
@@ -72,6 +71,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -82,8 +82,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
@@ -156,6 +161,7 @@ internal fun AssistantMessageCard(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     var copied by remember { mutableStateOf(false) }
+    var telemetryExpanded by remember { mutableStateOf(false) }
 
     LaunchedEffect(copied) {
         if (copied) {
@@ -165,89 +171,93 @@ internal fun AssistantMessageCard(
     }
 
     val modelLabel = remember(message.model) {
-        message.model?.takeIf { it.isNotBlank() } ?: "gemini-4-hydrogen"
+        val raw = message.model?.takeIf { it.isNotBlank() } ?: "gemini-4-hydrogen"
+        ModelCatalog.getModelInfo(raw).name
     }
+
+    // Soft highlight background only when jumped to from search/bookmarks
+    val highlightBg by animateColorAsState(
+        targetValue = if (isHighlighted) colors.primary.copy(alpha = 0.08f) else Color.Transparent,
+        animationSpec = tween(250),
+        label = "assistant_highlight_bg",
+    )
+    val spineColor by animateColorAsState(
+        targetValue = when {
+            isStreaming -> colors.primary.copy(alpha = 0.72f)
+            isHighlighted -> colors.primary.copy(alpha = 0.50f)
+            else -> colors.border.copy(alpha = if (colors.isDark) 0.34f else 0.42f)
+        },
+        animationSpec = tween(260),
+        label = "assistant_spine_color",
+    )
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 2.dp),
-        verticalArrangement = Arrangement.spacedBy(density.compactPadding),
+            .clip(RoundedCornerShape(16.dp))
+            .background(highlightBg)
+            .padding(
+                horizontal = if (isHighlighted) 10.dp else 2.dp,
+                vertical = if (isHighlighted) 8.dp else 2.dp,
+            ),
+        verticalArrangement = Arrangement.spacedBy(density.compactPadding * 0.75f),
     ) {
-        // Top Header Row: Circular [A✦] + [CPU icon + model-id pill] + streaming status
+        // Editorial Studio Header: 26dp A✦ + model name + DEMO + live status capsule pill
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             AdamStudioBrandMark(
-                size = 30.dp,
-                cornerRadius = 15.dp,
+                size = 26.dp,
+                cornerRadius = 9.dp,
                 showGlow = isStreaming,
             )
-
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = colors.card,
-                border = BorderStroke(1.dp, if (isStreaming) colors.primary.copy(alpha = 0.45f) else colors.border),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Memory,
-                        contentDescription = null,
-                        tint = colors.primary,
-                        modifier = Modifier.size(13.dp),
-                    )
-                    Text(
-                        text = modelLabel,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontFamily = JetBrainsMonoFontFamily,
-                        fontSize = 11.5.sp,
-                        color = colors.foreground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-
+            Text(
+                text = modelLabel,
+                style = MaterialTheme.typography.titleSmall,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.foreground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
             if (message.isDemo) {
                 Surface(
                     shape = RoundedCornerShape(50),
                     color = colors.amber.copy(alpha = 0.14f),
-                    border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.38f)),
+                    border = BorderStroke(0.75.dp, colors.amber.copy(alpha = 0.32f)),
                 ) {
                     Text(
                         text = "DEMO",
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = JetBrainsMonoFontFamily,
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
                         color = colors.amber,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                     )
                 }
             }
-
             if (isStreaming && statusText.isNotBlank()) {
                 Surface(
                     shape = RoundedCornerShape(50),
-                    color = colors.primary.copy(alpha = 0.11f),
-                    border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.3f)),
+                    color = colors.primary.copy(alpha = 0.12f),
+                    border = BorderStroke(0.75.dp, colors.primary.copy(alpha = 0.32f)),
                     modifier = Modifier.weight(1f, fill = false),
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
-                        PulsingStatusDot(color = colors.primary, active = true, size = 6.dp)
+                        PulsingStatusDot(color = colors.primary, active = true, size = 5.5.dp)
                         Text(
                             text = statusText,
                             style = MaterialTheme.typography.labelSmall,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Medium,
                             color = colors.primary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -259,11 +269,27 @@ internal fun AssistantMessageCard(
 
         val useBackgroundRunPresentation = isBackgroundRun || attemptLogs.isNotEmpty()
 
-        // Indented Process & Neat Response Bubble aligned cleanly under the header
+        // Architectural Thread Spine + Editorial Content Column (aligned directly beneath 26dp brand mark)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 4.dp),
+                .drawBehind {
+                    val x = 13.dp.toPx()
+                    val strokeW = if (isStreaming || isHighlighted) 2.dp.toPx() else 1.1.dp.toPx()
+                    drawLine(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                spineColor,
+                                spineColor.copy(alpha = if (isStreaming) 0.25f else 0.14f),
+                            ),
+                        ),
+                        start = Offset(x, 2.dp.toPx()),
+                        end = Offset(x, (size.height - 6.dp.toPx()).coerceAtLeast(4.dp.toPx())),
+                        strokeWidth = strokeW,
+                        cap = StrokeCap.Round,
+                    )
+                }
+                .padding(start = 24.dp),
             verticalArrangement = Arrangement.spacedBy(density.compactPadding),
         ) {
             if (useBackgroundRunPresentation) {
@@ -319,8 +345,8 @@ internal fun AssistantMessageCard(
             } else if (planSupersededNotice) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = colors.cardElevated.copy(alpha = 0.72f),
-                    border = BorderStroke(1.dp, colors.border.copy(alpha = 0.75f)),
+                    color = colors.cardElevated.copy(alpha = 0.65f),
+                    border = BorderStroke(0.75.dp, colors.border.copy(alpha = 0.55f)),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
@@ -335,7 +361,7 @@ internal fun AssistantMessageCard(
                             modifier = Modifier.size(14.dp),
                         )
                         Text(
-                            text = "Emergent Build Plan dilanjutkan pada kartu progres di bawah.",
+                            text = "Rencana Build Emergent dilanjutkan pada kartu progres di bawah.",
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.mutedForeground,
                         )
@@ -350,405 +376,283 @@ internal fun AssistantMessageCard(
                 thought.isBlank() &&
                 toolEvents.isEmpty()
             val showInterruptedNotice = !isStreaming && !planSupersededNotice && message.stopped && message.error.isNullOrBlank()
-            val showResponseBubble = content.isNotBlank() ||
-                attachments.isNotEmpty() ||
-                showTypingPlaceholder ||
-                grounding != null ||
-                !message.error.isNullOrBlank() ||
-                showInterruptedNotice
 
-            if (showResponseBubble) {
-                val assistantBubbleShape = RoundedCornerShape(
-                    topStart = 6.dp,
-                    topEnd = 18.dp,
-                    bottomEnd = 18.dp,
-                    bottomStart = 18.dp,
+            if (content.isNotBlank()) {
+                MarkdownRenderer(
+                    markdown = content,
+                    messageId = message.id,
+                    onOpenArtifact = onOpenArtifact,
                 )
-                val assistantHighlightColor by animateColorAsState(
-                    targetValue = when {
-                        isHighlighted -> colors.primary
-                        isStreaming -> colors.primary.copy(alpha = 0.34f)
-                        showInterruptedNotice -> colors.amber.copy(alpha = 0.42f)
-                        else -> colors.border
-                    },
-                    animationSpec = tween(250),
-                    label = "assistant_highlight_border",
-                )
-                Surface(
-                    shape = assistantBubbleShape,
-                    color = colors.card,
-                    border = BorderStroke(
-                        width = if (isHighlighted) 2.dp else 1.dp,
-                        color = assistantHighlightColor,
-                    ),
-                    shadowElevation = 2.dp,
-                    modifier = Modifier.fillMaxWidth(),
+            } else if (showTypingPlaceholder) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(9.dp),
+                    modifier = Modifier.padding(vertical = 6.dp),
                 ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        StudioGradientHairline(
-                            accent = when {
-                                isHighlighted || isStreaming -> colors.primary
-                                showInterruptedNotice -> colors.amber
-                                else -> colors.border
+                    StreamingTypingDots(color = colors.primary)
+                    Text(
+                        text = statusText.ifBlank { "Menghubungkan ke aliran respons…" },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.mutedForeground,
+                    )
+                }
+            }
+
+            if (attachments.isNotEmpty()) {
+                val qaImages = remember(attachments) {
+                    attachments.filter { VisualQaOrganizer.isVisualQaScreenshot(it) }
+                }
+                val regularImages = remember(attachments) {
+                    attachments.filter {
+                        it.kind == "image" &&
+                            (!it.data.isNullOrBlank() || !it.previewUri.isNullOrBlank()) &&
+                            !VisualQaOrganizer.isVisualQaScreenshot(it)
+                    }
+                }
+                val otherMedia = remember(attachments) {
+                    attachments.filter { att ->
+                        val isImg = att.kind == "image" && (!att.data.isNullOrBlank() || !att.previewUri.isNullOrBlank())
+                        !isImg && (
+                            att.kind.equals("audio", ignoreCase = true) ||
+                                att.mimeType.startsWith("audio/", ignoreCase = true) ||
+                                att.kind.equals("video", ignoreCase = true) ||
+                                att.mimeType.startsWith("video/", ignoreCase = true)
+                            )
+                    }
+                }
+                val regularGallery = remember(regularImages) {
+                    VisualQaOrganizer.toGalleryItems(regularImages, includeSaveAttachment = true)
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (qaImages.isNotEmpty()) {
+                        VisualQaStudioCard(
+                            attachments = qaImages,
+                            onOpenGallery = { gallery, initialIdx ->
+                                val active = gallery.getOrNull(initialIdx) ?: gallery.firstOrNull()
+                                if (active != null) {
+                                    onOpenDialog(
+                                        StudioDialog.ImagePreview(
+                                            dataBase64 = active.dataBase64,
+                                            mimeType = active.mimeType,
+                                            title = active.title,
+                                            filePath = active.filePath,
+                                            galleryItems = gallery,
+                                            initialIndex = initialIdx,
+                                            canSaveToWorkspace = true,
+                                            attachment = active.attachment,
+                                        ),
+                                    )
+                                }
                             },
-                            alpha = if (isHighlighted || isStreaming || showInterruptedNotice) 0.55f else 0.25f,
-                            height = 1.dp,
                         )
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = density.bubblePaddingH, vertical = density.bubblePaddingV),
-                            verticalArrangement = Arrangement.spacedBy(density.compactPadding),
+                    }
+
+                    regularImages.forEachIndexed { idx, att ->
+                        val isWebp = att.mimeType.equals("image/webp", ignoreCase = true)
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = colors.card.copy(alpha = 0.8f),
+                            border = BorderStroke(0.75.dp, colors.border.copy(alpha = 0.65f)),
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
-                            if (content.isNotBlank()) {
-                                MarkdownRenderer(
-                                    markdown = content,
-                                    messageId = message.id,
-                                    onOpenArtifact = onOpenArtifact,
-                                )
-                            } else if (showTypingPlaceholder) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(9.dp),
-                                    modifier = Modifier.padding(vertical = 4.dp),
-                                ) {
-                                    StreamingTypingDots(color = colors.primary)
-                                    Text(
-                                        text = statusText.ifBlank { "Menghubungkan ke Gemini SSE…" },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.mutedForeground,
-                                    )
-                                }
-                            }
-
-                            if (attachments.isNotEmpty()) {
-                                val qaImages = remember(attachments) {
-                                    attachments.filter { VisualQaOrganizer.isVisualQaScreenshot(it) }
-                                }
-                                val regularImages = remember(attachments) {
-                                    attachments.filter {
-                                        it.kind == "image" &&
-                                            (!it.data.isNullOrBlank() || !it.previewUri.isNullOrBlank()) &&
-                                            !VisualQaOrganizer.isVisualQaScreenshot(it)
-                                    }
-                                }
-                                val otherMedia = remember(attachments) {
-                                    attachments.filter { att ->
-                                        val isImg = att.kind == "image" && (!att.data.isNullOrBlank() || !att.previewUri.isNullOrBlank())
-                                        !isImg && (
-                                            att.kind.equals("audio", ignoreCase = true) ||
-                                                att.mimeType.startsWith("audio/", ignoreCase = true) ||
-                                                att.kind.equals("video", ignoreCase = true) ||
-                                                att.mimeType.startsWith("video/", ignoreCase = true)
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 140.dp, max = 280.dp)
+                                        .clickable {
+                                            onOpenDialog(
+                                                StudioDialog.ImagePreview(
+                                                    dataBase64 = att.data.orEmpty(),
+                                                    mimeType = att.mimeType,
+                                                    title = att.name,
+                                                    filePath = att.previewUri,
+                                                    galleryItems = regularGallery,
+                                                    initialIndex = idx,
+                                                    canSaveToWorkspace = true,
+                                                    attachment = att,
+                                                ),
                                             )
-                                    }
-                                }
-                                val regularGallery = remember(regularImages) {
-                                    VisualQaOrganizer.toGalleryItems(regularImages, includeSaveAttachment = true)
-                                }
-
-                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    if (qaImages.isNotEmpty()) {
-                                        VisualQaStudioCard(
-                                            attachments = qaImages,
-                                            onOpenGallery = { gallery, initialIdx ->
-                                                val active = gallery.getOrNull(initialIdx) ?: gallery.firstOrNull()
-                                                if (active != null) {
-                                                    onOpenDialog(
-                                                        StudioDialog.ImagePreview(
-                                                            dataBase64 = active.dataBase64,
-                                                            mimeType = active.mimeType,
-                                                            title = active.title,
-                                                            filePath = active.filePath,
-                                                            galleryItems = gallery,
-                                                            initialIndex = initialIdx,
-                                                            canSaveToWorkspace = true,
-                                                            attachment = active.attachment,
-                                                        ),
-                                                    )
-                                                }
-                                            },
-                                        )
-                                    }
-
-                                    regularImages.forEachIndexed { idx, att ->
-                                        val isWebp = att.mimeType.equals("image/webp", ignoreCase = true)
-                                        Surface(
-                                            shape = RoundedCornerShape(14.dp),
-                                            color = colors.secondary.copy(alpha = 0.55f),
-                                            border = BorderStroke(1.dp, colors.border),
-                                            modifier = Modifier.fillMaxWidth(),
+                                        },
+                                ) {
+                                    StudioCoilAttachmentImage(
+                                        attachment = att,
+                                        contentDescription = att.name,
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = Color.Black.copy(alpha = 0.62f),
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(8.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                                         ) {
-                                            Column(modifier = Modifier.fillMaxWidth()) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .heightIn(min = 140.dp, max = 280.dp)
-                                                        .clickable {
-                                                            onOpenDialog(
-                                                                StudioDialog.ImagePreview(
-                                                                    dataBase64 = att.data.orEmpty(),
-                                                                    mimeType = att.mimeType,
-                                                                    title = att.name,
-                                                                    filePath = att.previewUri,
-                                                                    galleryItems = regularGallery,
-                                                                    initialIndex = idx,
-                                                                    canSaveToWorkspace = true,
-                                                                    attachment = att,
-                                                                ),
-                                                            )
-                                                        },
+                                            Icon(
+                                                imageVector = Icons.Filled.ZoomIn,
+                                                contentDescription = "Perbesar gambar",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(13.dp),
+                                            )
+                                            Text(
+                                                text = "Perbesar",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontSize = 10.sp,
+                                                color = Color.White,
+                                            )
+                                        }
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = att.name,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                text = StudioFormatUtils.formatBytes(att.size),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontSize = 10.sp,
+                                                color = colors.mutedForeground,
+                                            )
+                                            if (isWebp) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(4.dp),
+                                                    color = colors.emerald.copy(alpha = 0.14f),
                                                 ) {
-                                                    StudioCoilAttachmentImage(
-                                                        attachment = att,
-                                                        contentDescription = att.name,
-                                                        contentScale = ContentScale.Fit,
-                                                        modifier = Modifier.fillMaxSize(),
+                                                    Text(
+                                                        text = "WEBP",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontFamily = JetBrainsMonoFontFamily,
+                                                        fontSize = 8.5.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = colors.emerald,
+                                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
                                                     )
-                                                    Surface(
-                                                        shape = RoundedCornerShape(8.dp),
-                                                        color = Color.Black.copy(alpha = 0.62f),
-                                                        modifier = Modifier
-                                                            .align(Alignment.TopEnd)
-                                                            .padding(8.dp),
-                                                    ) {
-                                                        Row(
-                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
-                                                            verticalAlignment = Alignment.CenterVertically,
-                                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                                        ) {
-                                                            Icon(
-                                                                imageVector = Icons.Filled.ZoomIn,
-                                                                contentDescription = "Perbesar gambar",
-                                                                tint = Color.White,
-                                                                modifier = Modifier.size(13.dp),
-                                                            )
-                                                            Text(
-                                                                text = "Zoom",
-                                                                style = MaterialTheme.typography.labelSmall,
-                                                                fontSize = 10.sp,
-                                                                color = Color.White,
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                                Row(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                                ) {
-                                                    Column(modifier = Modifier.weight(1f)) {
-                                                        Text(
-                                                            text = att.name,
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            fontFamily = JetBrainsMonoFontFamily,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                        )
-                                                        Row(
-                                                            verticalAlignment = Alignment.CenterVertically,
-                                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                        ) {
-                                                            Text(
-                                                                text = StudioFormatUtils.formatBytes(att.size),
-                                                                style = MaterialTheme.typography.labelSmall,
-                                                                fontSize = 10.sp,
-                                                                color = colors.mutedForeground,
-                                                            )
-                                                            if (isWebp) {
-                                                                Surface(
-                                                                    shape = RoundedCornerShape(4.dp),
-                                                                    color = colors.emerald.copy(alpha = 0.14f),
-                                                                    border = BorderStroke(0.8.dp, colors.emerald.copy(alpha = 0.35f)),
-                                                                ) {
-                                                                    Text(
-                                                                        text = "WEBP",
-                                                                        style = MaterialTheme.typography.labelSmall,
-                                                                        fontFamily = JetBrainsMonoFontFamily,
-                                                                        fontSize = 8.5.sp,
-                                                                        fontWeight = FontWeight.Bold,
-                                                                        color = colors.emerald,
-                                                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
-                                                                    )
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                    Spacer(Modifier.width(8.dp))
-                                                    StudioInteractiveSurface(
-                                                        onClick = { onSaveImageToWorkspace(att) },
-                                                        shape = RoundedCornerShape(10.dp),
-                                                        color = colors.primary.copy(alpha = 0.14f),
-                                                        borderColor = colors.primary.copy(alpha = 0.42f),
-                                                        pressedScale = 0.96f,
-                                                        modifier = Modifier.testTag("save_generated_image_${att.id}"),
-                                                    ) {
-                                                        Row(
-                                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                                            verticalAlignment = Alignment.CenterVertically,
-                                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                                        ) {
-                                                            Icon(
-                                                                imageVector = Icons.Filled.Save,
-                                                                contentDescription = "Simpan ke public/assets/",
-                                                                tint = colors.primary,
-                                                                modifier = Modifier.size(14.dp),
-                                                            )
-                                                            Text(
-                                                                text = "Simpan ke public/assets/",
-                                                                style = MaterialTheme.typography.labelSmall,
-                                                                fontWeight = FontWeight.SemiBold,
-                                                                color = colors.primary,
-                                                            )
-                                                        }
-                                                    }
                                                 }
                                             }
                                         }
                                     }
-
-                                    otherMedia.forEach { att ->
-                                        val isVideo = att.kind.equals("video", ignoreCase = true) || att.mimeType.startsWith("video/", ignoreCase = true)
-                                        val isAudio = !isVideo && (att.kind.equals("audio", ignoreCase = true) || att.mimeType.startsWith("audio/", ignoreCase = true))
+                                    Spacer(Modifier.width(8.dp))
+                                    StudioInteractiveSurface(
+                                        onClick = { onSaveImageToWorkspace(att) },
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = colors.primary.copy(alpha = 0.14f),
+                                        borderColor = colors.primary.copy(alpha = 0.36f),
+                                        pressedScale = 0.96f,
+                                        modifier = Modifier.testTag("save_generated_image_${att.id}"),
+                                    ) {
                                         Row(
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                                             verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
                                         ) {
-                                            StudioInteractiveSurface(
-                                                onClick = {
-                                                    onOpenDialog(
-                                                        StudioDialog.MediaPreview(
-                                                            dataBase64 = att.data.orEmpty(),
-                                                            mimeType = att.mimeType,
-                                                            title = att.name,
-                                                            filePath = att.previewUri,
-                                                            isVideo = isVideo,
-                                                        ),
-                                                    )
-                                                },
-                                                shape = RoundedCornerShape(12.dp),
-                                                color = colors.primary.copy(alpha = 0.1f),
-                                                borderColor = colors.primary.copy(alpha = 0.35f),
-                                                pressedScale = 0.97f,
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                ) {
-                                                    Icon(
-                                                        imageVector = if (isVideo) Icons.Filled.Videocam else Icons.Filled.Audiotrack,
-                                                        contentDescription = "Putar media",
-                                                        tint = colors.primary,
-                                                        modifier = Modifier.size(16.dp),
-                                                    )
-                                                    Text(
-                                                        text = "${att.name} • Putar",
-                                                        style = MaterialTheme.typography.labelMedium,
-                                                        color = colors.foreground,
-                                                    )
-                                                }
-                                            }
-                                            if (isAudio) {
-                                                StudioInteractiveSurface(
-                                                    onClick = { onSaveImageToWorkspace(att) },
-                                                    shape = RoundedCornerShape(12.dp),
-                                                    color = colors.emerald.copy(alpha = 0.12f),
-                                                    borderColor = colors.emerald.copy(alpha = 0.36f),
-                                                    pressedScale = 0.96f,
-                                                    modifier = Modifier.testTag("save_audio_${att.id}"),
-                                                ) {
-                                                    Row(
-                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                                    ) {
-                                                        Icon(
-                                                            imageVector = Icons.Filled.Save,
-                                                            contentDescription = "Simpan ke public/audio/",
-                                                            tint = colors.emerald,
-                                                            modifier = Modifier.size(15.dp),
-                                                        )
-                                                        Text(
-                                                            text = "Simpan ke public/audio/",
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            fontWeight = FontWeight.SemiBold,
-                                                            color = colors.emerald,
-                                                        )
-                                                    }
-                                                }
-                                            }
+                                            Icon(
+                                                imageVector = Icons.Filled.Save,
+                                                contentDescription = "Simpan ke public/assets/",
+                                                tint = colors.primary,
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                            Text(
+                                                text = "Simpan ke assets",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = colors.primary,
+                                            )
                                         }
                                     }
                                 }
                             }
+                        }
+                    }
 
-                            if (grounding != null) {
-                                if (content.isNotBlank() || attachments.isNotEmpty()) {
-                                    HorizontalDivider(
-                                        color = colors.border.copy(alpha = 0.55f),
+                    otherMedia.forEach { att ->
+                        val isVideo = att.kind.equals("video", ignoreCase = true) || att.mimeType.startsWith("video/", ignoreCase = true)
+                        val isAudio = !isVideo && (att.kind.equals("audio", ignoreCase = true) || att.mimeType.startsWith("audio/", ignoreCase = true))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            StudioInteractiveSurface(
+                                onClick = {
+                                    onOpenDialog(
+                                        StudioDialog.MediaPreview(
+                                            dataBase64 = att.data.orEmpty(),
+                                            mimeType = att.mimeType,
+                                            title = att.name,
+                                            filePath = att.previewUri,
+                                            isVideo = isVideo,
+                                        ),
+                                    )
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                color = colors.primary.copy(alpha = 0.1f),
+                                borderColor = colors.primary.copy(alpha = 0.32f),
+                                pressedScale = 0.97f,
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (isVideo) Icons.Filled.Videocam else Icons.Filled.Audiotrack,
+                                        contentDescription = "Putar media",
+                                        tint = colors.primary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = "${att.name} · Putar",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = colors.foreground,
                                     )
                                 }
-                                GroundingSourcesBlock(grounding = grounding)
                             }
-
-                            if (!message.error.isNullOrBlank()) {
-                                Surface(
+                            if (isAudio) {
+                                StudioInteractiveSurface(
+                                    onClick = { onSaveImageToWorkspace(att) },
                                     shape = RoundedCornerShape(12.dp),
-                                    color = colors.destructive.copy(alpha = 0.11f),
-                                    border = BorderStroke(1.dp, colors.destructive.copy(alpha = 0.42f)),
-                                    modifier = Modifier.fillMaxWidth(),
+                                    color = colors.emerald.copy(alpha = 0.12f),
+                                    borderColor = colors.emerald.copy(alpha = 0.34f),
+                                    pressedScale = 0.96f,
+                                    modifier = Modifier.testTag("save_audio_${att.id}"),
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(11.dp),
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    ) {
-                                        Icon(Icons.Filled.Error, null, tint = colors.destructive, modifier = Modifier.size(18.dp))
-                                        Text(
-                                            text = message.error,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = colors.destructive,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        TextButton(onClick = onContinue) {
-                                            Text("Lanjutkan")
-                                        }
-                                    }
-                                }
-                            } else if (showInterruptedNotice) {
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = colors.amber.copy(alpha = 0.10f),
-                                    border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.36f)),
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Filled.Schedule,
-                                            contentDescription = null,
-                                            tint = colors.amber,
-                                            modifier = Modifier.size(17.dp),
+                                            imageVector = Icons.Filled.Save,
+                                            contentDescription = "Simpan ke public/audio/",
+                                            tint = colors.emerald,
+                                            modifier = Modifier.size(15.dp),
                                         )
                                         Text(
-                                            text = message.statusText?.takeIf { it.isNotBlank() }
-                                                ?: "Progres & respons tersimpan lokal — siap dilanjutkan dari titik terakhir.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = colors.foreground.copy(alpha = 0.9f),
-                                            modifier = Modifier.weight(1f),
+                                            text = "Simpan audio",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colors.emerald,
                                         )
-                                        TextButton(
-                                            onClick = onContinue,
-                                            modifier = Modifier.testTag("assistant_banner_continue_button_${message.id}"),
-                                        ) {
-                                            Text("Lanjutkan", color = colors.emerald, fontWeight = FontWeight.SemiBold)
-                                        }
                                     }
                                 }
                             }
@@ -757,28 +661,129 @@ internal fun AssistantMessageCard(
                 }
             }
 
-            // Footer Action Bar + Telemetry Chips matching Web Screenshot 2
+            if (grounding != null) {
+                GroundingSourcesBlock(grounding = grounding)
+            }
+
+            if (!message.error.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.destructive.copy(alpha = 0.10f),
+                    border = BorderStroke(0.9.dp, colors.destructive.copy(alpha = 0.38f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(Icons.Filled.Error, null, tint = colors.destructive, modifier = Modifier.size(18.dp))
+                        Text(
+                            text = message.error,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.destructive,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = onContinue) {
+                            Text("Lanjutkan")
+                        }
+                    }
+                }
+            } else if (showInterruptedNotice) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.amber.copy(alpha = 0.09f),
+                    border = BorderStroke(0.9.dp, colors.amber.copy(alpha = 0.34f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Schedule,
+                            contentDescription = null,
+                            tint = colors.amber,
+                            modifier = Modifier.size(17.dp),
+                        )
+                        Text(
+                            text = message.statusText?.takeIf { it.isNotBlank() }
+                                ?: "Progres & respons tersimpan lokal — siap dilanjutkan dari titik terakhir.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.foreground.copy(alpha = 0.9f),
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = onContinue,
+                            modifier = Modifier.testTag("assistant_banner_continue_button_${message.id}"),
+                        ) {
+                            Text("Lanjutkan", color = colors.emerald, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+
+            // Unified 1-Row Editorial Footer: icon-first action rail + collapsible telemetry pill
             AnimatedVisibility(
                 visible = !isStreaming,
                 enter = fadeIn(tween(220)),
                 exit = fadeOut(tween(120)),
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    // Unified Action Pill Container: [Copy] [Read] [Star] [Regen] [Quote] [Resume]
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = colors.card,
-                        border = BorderStroke(1.dp, colors.border),
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                val durationMs = metrics?.durationMs
+                val tps = metrics?.tokensPerSec
+                val costStr = ModelCatalog.estimateCostUsd(message.model.orEmpty(), usage)
+                val tokenLabel = remember(usage) {
+                    val p = usage?.promptTokenCount
+                    val c = usage?.candidatesTokenCount
+                    val cached = usage?.cachedContentTokenCount?.takeIf { it > 0 }
+                    val cacheSuffix = cached?.let { " (${StudioFormatUtils.formatCompactTokens(it)} cache)" }.orEmpty()
+                    when {
+                        p != null && c != null -> "$p/$c$cacheSuffix"
+                        usage?.totalTokenCount != null -> "${StudioFormatUtils.formatCompactTokens(usage.totalTokenCount)} tok$cacheSuffix"
+                        else -> null
+                    }
+                }
+                val hasTelemetry = (durationMs != null && durationMs > 0L) ||
+                    (tps != null && tps > 0.0) ||
+                    !tokenLabel.isNullOrBlank() ||
+                    !costStr.isNullOrBlank()
+
+                val compactTelemetry = remember(durationMs, tps, costStr) {
+                    buildList {
+                        if (durationMs != null && durationMs > 0L) {
+                            add(
+                                if (durationMs >= 1000L) String.format(Locale.US, "%.1fs", durationMs / 1000.0)
+                                else "${durationMs}ms",
+                            )
+                        }
+                        if (tps != null && tps > 0.0) {
+                            add(String.format(Locale.US, "%.0f t/s", tps))
+                        }
+                    }.ifEmpty { listOfNotNull(costStr) }.joinToString(" · ")
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    HorizontalDivider(
+                        color = colors.border.copy(alpha = 0.24f),
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 3.dp),
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .horizontalScroll(rememberScrollState()),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(0.dp),
                         ) {
-                            BubbleActionPillItem(
+                            BubbleIconActionItem(
                                 icon = if (copied) Icons.Filled.Check else Icons.Filled.ContentCopy,
-                                label = if (copied) "Copied" else "Copy",
+                                contentDescription = if (copied) "Tersalin" else "Salin",
+                                activeLabel = if (copied) "Tersalin" else null,
                                 active = copied,
                                 activeColor = colors.emerald,
                                 onClick = {
@@ -789,10 +794,10 @@ internal fun AssistantMessageCard(
                                 },
                                 testTag = "assistant_copy_button_${message.id}",
                             )
-
-                            BubbleActionPillItem(
+                            BubbleIconActionItem(
                                 icon = if (isSpeaking) Icons.Filled.Stop else Icons.AutoMirrored.Filled.VolumeUp,
-                                label = if (isSpeaking) "Stop" else "Read",
+                                contentDescription = if (isSpeaking) "Henti" else "Baca",
+                                activeLabel = if (isSpeaking) "Henti" else null,
                                 active = isSpeaking,
                                 activeColor = colors.primary,
                                 onClick = {
@@ -801,10 +806,10 @@ internal fun AssistantMessageCard(
                                 },
                                 testTag = "assistant_read_button_${message.id}",
                             )
-
-                            BubbleActionPillItem(
+                            BubbleIconActionItem(
                                 icon = if (message.starred) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
-                                label = if (message.starred) "Starred" else "Star",
+                                contentDescription = if (message.starred) "Tersimpan" else "Simpan",
+                                activeLabel = null,
                                 active = message.starred,
                                 activeColor = colors.amber,
                                 onClick = {
@@ -813,10 +818,10 @@ internal fun AssistantMessageCard(
                                 },
                                 testTag = "assistant_star_button_${message.id}",
                             )
-
-                            BubbleActionPillItem(
+                            BubbleIconActionItem(
                                 icon = Icons.Filled.Refresh,
-                                label = "Regen",
+                                contentDescription = "Ulang",
+                                activeLabel = null,
                                 active = false,
                                 onClick = {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -824,10 +829,10 @@ internal fun AssistantMessageCard(
                                 },
                                 testTag = "assistant_regen_button_${message.id}",
                             )
-
-                            BubbleActionPillItem(
+                            BubbleIconActionItem(
                                 icon = Icons.Filled.FormatQuote,
-                                label = "Quote",
+                                contentDescription = "Kutip",
+                                activeLabel = null,
                                 active = false,
                                 onClick = {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -835,11 +840,11 @@ internal fun AssistantMessageCard(
                                 },
                                 testTag = "assistant_quote_button_${message.id}",
                             )
-
                             if (message.stopped) {
-                                BubbleActionPillItem(
+                                BubbleIconActionItem(
                                     icon = Icons.Filled.PlayArrow,
-                                    label = "Lanjut",
+                                    contentDescription = "Lanjut",
+                                    activeLabel = "Lanjut",
                                     active = true,
                                     activeColor = colors.emerald,
                                     onClick = {
@@ -850,29 +855,71 @@ internal fun AssistantMessageCard(
                                 )
                             }
                         }
-                    }
 
-                    // Separate Telemetry Pill Badges: [⚡ 30911ms] [📈 199.1 tok/s] [41927/994 • $0.0703]
-                    val durationMs = metrics?.durationMs
-                    val tps = metrics?.tokensPerSec
-                    val costStr = ModelCatalog.estimateCostUsd(message.model.orEmpty(), usage)
-                    val tokenLabel = remember(usage) {
-                        val p = usage?.promptTokenCount
-                        val c = usage?.candidatesTokenCount
-                        val cached = usage?.cachedContentTokenCount?.takeIf { it > 0 }
-                        val cacheSuffix = cached?.let { " (${StudioFormatUtils.formatCompactTokens(it)} cache)" }.orEmpty()
-                        when {
-                            p != null && c != null -> "$p/$c$cacheSuffix"
-                            usage?.totalTokenCount != null -> "${StudioFormatUtils.formatCompactTokens(usage.totalTokenCount)} tok$cacheSuffix"
-                            else -> null
+                        if (hasTelemetry && compactTelemetry.isNotBlank()) {
+                            val chevronRot by animateFloatAsState(
+                                targetValue = if (telemetryExpanded) 180f else 0f,
+                                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                label = "telemetry_chevron",
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        telemetryExpanded = !telemetryExpanded
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = if (telemetryExpanded) colors.secondary else colors.cardElevated.copy(alpha = 0.55f),
+                                    border = BorderStroke(
+                                        0.75.dp,
+                                        if (telemetryExpanded) colors.primary.copy(alpha = 0.32f) else colors.border.copy(alpha = 0.42f),
+                                    ),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    ) {
+                                        Text(
+                                            text = compactTelemetry,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            fontSize = 9.5.sp,
+                                            color = if (telemetryExpanded) colors.foreground else colors.mutedForeground.copy(alpha = 0.85f),
+                                            maxLines = 1,
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Filled.KeyboardArrowDown,
+                                            contentDescription = "Detail telemetri",
+                                            tint = if (telemetryExpanded) colors.primary else colors.mutedForeground.copy(alpha = 0.75f),
+                                            modifier = Modifier
+                                                .size(13.dp)
+                                                .rotate(chevronRot),
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
-                    val tokenAndCost = listOfNotNull(tokenLabel, costStr).joinToString(" • ")
 
-                    if ((durationMs != null && durationMs > 0L) || (tps != null && tps > 0.0) || tokenAndCost.isNotBlank()) {
+                    // Expanded detailed telemetry chips (progressive disclosure)
+                    AnimatedVisibility(
+                        visible = telemetryExpanded && hasTelemetry,
+                        enter = expandVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeIn(),
+                        exit = shrinkVertically() + fadeOut(),
+                    ) {
+                        val tokenAndCost = listOfNotNull(tokenLabel, costStr).joinToString(" · ")
                         Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(bottom = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             if (durationMs != null && durationMs > 0L) {
@@ -883,7 +930,6 @@ internal fun AssistantMessageCard(
                                     textColor = colors.mutedForeground,
                                 )
                             }
-
                             if (tps != null && tps > 0.0) {
                                 TelemetryBadgePill(
                                     icon = Icons.AutoMirrored.Filled.ShowChart,
@@ -892,7 +938,6 @@ internal fun AssistantMessageCard(
                                     textColor = colors.emerald,
                                 )
                             }
-
                             if (tokenAndCost.isNotBlank()) {
                                 TelemetryBadgePill(
                                     icon = null,
@@ -904,6 +949,89 @@ internal fun AssistantMessageCard(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BubbleIconActionItem(
+    icon: ImageVector,
+    contentDescription: String,
+    activeLabel: String?,
+    active: Boolean,
+    activeColor: Color? = null,
+    onClick: () -> Unit,
+    testTag: String,
+) {
+    val colors = LocalStudioColors.current
+    val highlight = activeColor ?: colors.primary
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.90f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        label = "action_icon_scale",
+    )
+    val fg by animateColorAsState(
+        targetValue = if (active) highlight else colors.mutedForeground,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "action_icon_fg",
+    )
+    val bg by animateColorAsState(
+        targetValue = when {
+            active -> highlight.copy(alpha = 0.13f)
+            pressed -> colors.secondary.copy(alpha = 0.7f)
+            else -> Color.Transparent
+        },
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "action_icon_bg",
+    )
+
+    Box(
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .scale(scale)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick,
+            )
+            .testTag(testTag),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            modifier = Modifier
+                .background(bg, RoundedCornerShape(10.dp))
+                .padding(horizontal = if (activeLabel != null) 9.dp else 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            AnimatedContent(
+                targetState = icon,
+                transitionSpec = {
+                    (fadeIn(tween(120)) + scaleIn(initialScale = 0.78f))
+                        .togetherWith(fadeOut(tween(100)) + scaleOut(targetScale = 0.78f))
+                },
+                label = "action_icon_anim",
+            ) { targetIcon ->
+                Icon(
+                    imageVector = targetIcon,
+                    contentDescription = contentDescription,
+                    tint = fg,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            if (activeLabel != null) {
+                Text(
+                    text = activeLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = fg,
+                    maxLines = 1,
+                )
             }
         }
     }
@@ -928,7 +1056,11 @@ internal fun BubbleActionPillItem(
         label = "action_pill_scale",
     )
     val bg by animateColorAsState(
-        targetValue = if (active) highlight.copy(alpha = 0.13f) else Color.Transparent,
+        targetValue = when {
+            active -> highlight.copy(alpha = 0.13f)
+            pressed -> colors.secondary.copy(alpha = 0.7f)
+            else -> Color.Transparent
+        },
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "action_pill_bg",
     )
@@ -938,43 +1070,50 @@ internal fun BubbleActionPillItem(
         label = "action_pill_fg",
     )
 
-    Row(
+    Box(
         modifier = Modifier
+            .minimumInteractiveComponentSize()
             .scale(scale)
             .clip(RoundedCornerShape(10.dp))
-            .background(bg)
             .clickable(
                 interactionSource = interaction,
                 indication = null,
                 onClick = onClick,
             )
-            .padding(horizontal = 9.dp, vertical = 6.dp)
             .testTag(testTag),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        AnimatedContent(
-            targetState = icon,
-            transitionSpec = {
-                (fadeIn(tween(120)) + scaleIn(initialScale = 0.78f))
-                    .togetherWith(fadeOut(tween(100)) + scaleOut(targetScale = 0.78f))
-            },
-            label = "action_icon_anim",
-        ) { targetIcon ->
-            Icon(
-                imageVector = targetIcon,
-                contentDescription = label,
-                tint = fg,
-                modifier = Modifier.size(14.dp),
+        Row(
+            modifier = Modifier
+                .background(bg, RoundedCornerShape(10.dp))
+                .padding(horizontal = 8.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            AnimatedContent(
+                targetState = icon,
+                transitionSpec = {
+                    (fadeIn(tween(120)) + scaleIn(initialScale = 0.78f))
+                        .togetherWith(fadeOut(tween(100)) + scaleOut(targetScale = 0.78f))
+                },
+                label = "pill_icon_anim",
+            ) { targetIcon ->
+                Icon(
+                    imageVector = targetIcon,
+                    contentDescription = label,
+                    tint = fg,
+                    modifier = Modifier.size(13.5.dp),
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontSize = 11.sp,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (active) fg else colors.mutedForeground,
+                maxLines = 1,
             )
         }
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-            color = if (active) fg else colors.foreground.copy(alpha = 0.85f),
-            maxLines = 1,
-        )
     }
 }
 
@@ -988,11 +1127,11 @@ private fun TelemetryBadgePill(
     val colors = LocalStudioColors.current
     Surface(
         shape = RoundedCornerShape(50),
-        color = colors.card,
-        border = BorderStroke(1.dp, colors.border),
+        color = if (colors.isDark) colors.card.copy(alpha = 0.75f) else colors.card,
+        border = BorderStroke(0.85.dp, colors.border),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
@@ -1001,14 +1140,14 @@ private fun TelemetryBadgePill(
                     imageVector = icon,
                     contentDescription = null,
                     tint = iconTint,
-                    modifier = Modifier.size(12.dp),
+                    modifier = Modifier.size(11.dp),
                 )
             }
             Text(
                 text = text,
                 style = MaterialTheme.typography.labelSmall,
                 fontFamily = JetBrainsMonoFontFamily,
-                fontSize = 10.5.sp,
+                fontSize = 10.sp,
                 color = textColor,
                 maxLines = 1,
             )
@@ -1044,6 +1183,7 @@ private fun GroundingSourcesBlock(grounding: GroundingMetadataInfo) {
     val uriHandler = LocalUriHandler.current
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        HorizontalDivider(color = colors.border.copy(alpha = 0.4f))
         if (grounding.webSearchQueries.isNotEmpty()) {
             Row(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -1052,8 +1192,7 @@ private fun GroundingSourcesBlock(grounding: GroundingMetadataInfo) {
                 grounding.webSearchQueries.forEach { q ->
                     Surface(
                         shape = RoundedCornerShape(50),
-                        color = colors.secondary,
-                        border = BorderStroke(1.dp, colors.border),
+                        color = colors.secondary.copy(alpha = 0.72f),
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
@@ -1077,12 +1216,13 @@ private fun GroundingSourcesBlock(grounding: GroundingMetadataInfo) {
                     StudioInteractiveSurface(
                         onClick = { runCatching { uriHandler.openUri(src.uri) } },
                         shape = RoundedCornerShape(10.dp),
-                        color = colors.cardElevated,
-                        borderColor = colors.border,
+                        color = colors.card.copy(alpha = 0.8f),
+                        borderColor = colors.border.copy(alpha = 0.6f),
                         pressedScale = 0.95f,
+                        modifier = Modifier.minimumInteractiveComponentSize(),
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
@@ -1102,4 +1242,3 @@ private fun GroundingSourcesBlock(grounding: GroundingMetadataInfo) {
         }
     }
 }
-

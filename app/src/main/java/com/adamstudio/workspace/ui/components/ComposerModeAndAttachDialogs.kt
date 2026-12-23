@@ -14,10 +14,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -60,11 +62,6 @@ internal fun ComposerModeSelectorDialog(
     onSelectMode: (BuilderMode) -> Unit,
 ) {
     val colors = LocalStudioColors.current
-    val accent = when (currentMode) {
-        BuilderMode.EMERGENT -> colors.emerald
-        BuilderMode.REANIMATE -> colors.violet
-        BuilderMode.CHAT -> colors.primary
-    }
     val enterAnim = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
         enterAnim.animateTo(
@@ -84,7 +81,7 @@ internal fun ComposerModeSelectorDialog(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.48f * p.coerceIn(0f, 1f)))
+                .background(Color.Black.copy(alpha = 0.44f * p.coerceIn(0f, 1f)))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -92,24 +89,32 @@ internal fun ComposerModeSelectorDialog(
                 )
                 .navigationBarsPadding()
                 .imePadding()
-                .padding(horizontal = 14.dp, vertical = 74.dp),
-            contentAlignment = Alignment.BottomStart,
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+            contentAlignment = Alignment.BottomCenter,
         ) {
+            val modeAccent = when (currentMode) {
+                BuilderMode.EMERGENT -> colors.emerald
+                BuilderMode.REANIMATE -> colors.violet
+                BuilderMode.CHAT -> colors.primary
+            }
             Surface(
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(24.dp),
                 color = colors.popover,
                 border = BorderStroke(
-                    1.dp,
-                    Brush.verticalGradient(listOf(accent.copy(alpha = 0.36f), colors.border)),
+                    width = 0.9.dp,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = if (colors.isDark) 0.16f else 0.80f),
+                            colors.border.copy(alpha = 0.65f),
+                        ),
+                    ),
                 ),
-                shadowElevation = 26.dp,
+                shadowElevation = 18.dp,
                 modifier = Modifier
-                    .widthIn(max = 390.dp)
+                    .widthIn(max = 420.dp)
                     .fillMaxWidth()
                     .graphicsLayer {
-                        val s = 0.94f + (0.06f * p)
-                        scaleX = s
-                        scaleY = s
+                        translationY = (1f - p) * 32f
                         alpha = p.coerceIn(0f, 1f)
                     }
                     .clickable(
@@ -118,65 +123,65 @@ internal fun ComposerModeSelectorDialog(
                         onClick = {},
                     ),
             ) {
-                Box(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .drawBehind {
                             drawCircle(
                                 brush = Brush.radialGradient(
-                                    colors = listOf(accent.copy(alpha = 0.13f), Color.Transparent),
-                                    center = Offset(size.width * 0.25f, 0f),
-                                    radius = size.width * 0.7f,
+                                    colors = listOf(
+                                        modeAccent.copy(alpha = if (colors.isDark) 0.11f else 0.07f),
+                                        Color.Transparent,
+                                    ),
+                                    center = Offset(size.width * 0.5f, 0f),
+                                    radius = size.width * 0.85f,
                                 ),
-                                radius = size.width * 0.7f,
-                                center = Offset(size.width * 0.25f, 0f),
-                            )
-                        },
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        StudioGradientHairline(accent = accent, alpha = 0.8f)
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Text(
-                                text = "PILIH MODE WORKSPACE",
-                                style = MaterialTheme.typography.labelSmall,
-                                letterSpacing = 0.9.sp,
-                                color = colors.mutedForeground,
-                            )
-
-                            ComposerOptionCard(
-                                icon = Icons.Filled.ChatBubbleOutline,
-                                title = "AI Chat",
-                                badge = "SSE & Canvas",
-                                description = "Diskusi langsung, riset web, analisis file, dan pratinjau HTML Canvas.",
-                                accent = colors.primary,
-                                selected = currentMode == BuilderMode.CHAT,
-                                onClick = { onSelectMode(BuilderMode.CHAT) },
-                            )
-
-                            ComposerOptionCard(
-                                icon = Icons.Filled.RocketLaunch,
-                                title = "Emergent E1",
-                                badge = "Multi-File IDE",
-                                description = "Agen arsitektur multi-file, timeline build, GitHub sync & Daytona Cloud VM.",
-                                accent = colors.emerald,
-                                selected = currentMode == BuilderMode.EMERGENT,
-                                onClick = { onSelectMode(BuilderMode.EMERGENT) },
-                            )
-
-                            ComposerOptionCard(
-                                icon = Icons.Filled.MovieCreation,
-                                title = "Reanimate",
-                                badge = "Remotion Video",
-                                description = "Buat & edit video animasi TikTok, Reels, & kinetic motion berbasis Remotion TSX.",
-                                accent = colors.violet,
-                                selected = currentMode == BuilderMode.REANIMATE,
-                                onClick = { onSelectMode(BuilderMode.REANIMATE) },
+                                radius = size.width * 0.85f,
+                                center = Offset(size.width * 0.5f, 0f),
                             )
                         }
-                    }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    SheetDragHandle()
+                    Text(
+                        text = "PILIH MODE KERJA",
+                        style = MaterialTheme.typography.labelSmall,
+                        letterSpacing = 0.9.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.mutedForeground,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+
+                    ComposerOptionCard(
+                        icon = Icons.Filled.ChatBubbleOutline,
+                        title = "AI Chat",
+                        badge = "SSE & Canvas",
+                        description = "Diskusi langsung, riset web, analisis file, dan pratinjau HTML Canvas.",
+                        accent = colors.primary,
+                        selected = currentMode == BuilderMode.CHAT,
+                        onClick = { onSelectMode(BuilderMode.CHAT) },
+                    )
+
+                    ComposerOptionCard(
+                        icon = Icons.Filled.RocketLaunch,
+                        title = "Emergent E1",
+                        badge = "Multi-File IDE",
+                        description = "Agen arsitektur multi-file, timeline build, GitHub sync & Daytona Cloud VM.",
+                        accent = colors.emerald,
+                        selected = currentMode == BuilderMode.EMERGENT,
+                        onClick = { onSelectMode(BuilderMode.EMERGENT) },
+                    )
+
+                    ComposerOptionCard(
+                        icon = Icons.Filled.MovieCreation,
+                        title = "Reanimate",
+                        badge = "Remotion Video",
+                        description = "Buat & edit video animasi TikTok, Reels, & kinetic motion berbasis Remotion TSX.",
+                        accent = colors.violet,
+                        selected = currentMode == BuilderMode.REANIMATE,
+                        onClick = { onSelectMode(BuilderMode.REANIMATE) },
+                    )
                 }
             }
         }
@@ -209,7 +214,7 @@ internal fun ComposerAttachDialog(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.48f * p.coerceIn(0f, 1f)))
+                .background(Color.Black.copy(alpha = 0.44f * p.coerceIn(0f, 1f)))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -217,24 +222,27 @@ internal fun ComposerAttachDialog(
                 )
                 .navigationBarsPadding()
                 .imePadding()
-                .padding(horizontal = 14.dp, vertical = 74.dp),
-            contentAlignment = Alignment.BottomStart,
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+            contentAlignment = Alignment.BottomCenter,
         ) {
             Surface(
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(24.dp),
                 color = colors.popover,
                 border = BorderStroke(
-                    1.dp,
-                    Brush.verticalGradient(listOf(colors.primary.copy(alpha = 0.35f), colors.border)),
+                    width = 0.9.dp,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = if (colors.isDark) 0.16f else 0.80f),
+                            colors.border.copy(alpha = 0.65f),
+                        ),
+                    ),
                 ),
-                shadowElevation = 26.dp,
+                shadowElevation = 18.dp,
                 modifier = Modifier
-                    .widthIn(max = 380.dp)
+                    .widthIn(max = 420.dp)
                     .fillMaxWidth()
                     .graphicsLayer {
-                        val s = 0.94f + (0.06f * p)
-                        scaleX = s
-                        scaleY = s
+                        translationY = (1f - p) * 32f
                         alpha = p.coerceIn(0f, 1f)
                     }
                     .clickable(
@@ -243,40 +251,72 @@ internal fun ComposerAttachDialog(
                         onClick = {},
                     ),
             ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    StudioGradientHairline(accent = colors.primary, alpha = 0.8f)
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text(
-                            text = "LAMPIRKAN KONTEKS",
-                            style = MaterialTheme.typography.labelSmall,
-                            letterSpacing = 0.9.sp,
-                            color = colors.mutedForeground,
-                        )
-                        ComposerOptionCard(
-                            icon = Icons.Filled.Image,
-                            title = "Gambar / Video",
-                            badge = "WebP Auto",
-                            description = "Photo Picker zero-permission • gambar otomatis dikompresi ke WebP ringan.",
-                            accent = colors.primary,
-                            selected = false,
-                            onClick = onPickVisualMedia,
-                        )
-                        ComposerOptionCard(
-                            icon = Icons.Filled.Description,
-                            title = "PDF, Audio & File Kode",
-                            badge = "Dokumen",
-                            description = "Lampirkan PDF, rekaman suara, JSON, Kotlin/TS, atau file konfigurasi.",
-                            accent = colors.violet,
-                            selected = false,
-                            onClick = onPickDocuments,
-                        )
-                    }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .drawBehind {
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(
+                                        colors.primary.copy(alpha = if (colors.isDark) 0.10f else 0.06f),
+                                        Color.Transparent,
+                                    ),
+                                    center = Offset(size.width * 0.5f, 0f),
+                                    radius = size.width * 0.85f,
+                                ),
+                                radius = size.width * 0.85f,
+                                center = Offset(size.width * 0.5f, 0f),
+                            )
+                        }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    SheetDragHandle()
+                    Text(
+                        text = "LAMPIRKAN FILE",
+                        style = MaterialTheme.typography.labelSmall,
+                        letterSpacing = 0.9.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.mutedForeground,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                    ComposerOptionCard(
+                        icon = Icons.Filled.Image,
+                        title = "Gambar / Video",
+                        badge = "WebP Otomatis",
+                        description = "Pemilih foto tanpa izin khusus • gambar dikompresi ke WebP ringan.",
+                        accent = colors.primary,
+                        selected = false,
+                        onClick = onPickVisualMedia,
+                    )
+                    ComposerOptionCard(
+                        icon = Icons.Filled.Description,
+                        title = "PDF, Audio & File Kode",
+                        badge = "Dokumen",
+                        description = "Lampirkan PDF, rekaman suara, JSON, Kotlin/TS, atau file konfigurasi.",
+                        accent = colors.violet,
+                        selected = false,
+                        onClick = onPickDocuments,
+                    )
                 }
             }
         }
+    }
+}
+
+@Composable
+internal fun SheetDragHandle() {
+    val colors = LocalStudioColors.current
+    Box(
+        modifier = Modifier.fillMaxWidth(),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .width(36.dp)
+                .height(4.dp)
+                .background(colors.mutedForeground.copy(alpha = 0.28f), CircleShape),
+        )
     }
 }
 
@@ -293,28 +333,29 @@ private fun ComposerOptionCard(
     val colors = LocalStudioColors.current
     StudioInteractiveSurface(
         onClick = onClick,
-        shape = RoundedCornerShape(15.dp),
-        color = if (selected) accent.copy(alpha = 0.13f) else colors.background.copy(alpha = 0.68f),
-        borderColor = if (selected) accent.copy(alpha = 0.65f) else colors.border,
-        borderWidth = if (selected) 1.4.dp else 1.dp,
-        pressedScale = 0.97f,
+        shape = RoundedCornerShape(16.dp),
+        color = if (selected) accent.copy(alpha = 0.11f) else colors.background.copy(alpha = 0.56f),
+        borderColor = if (selected) accent.copy(alpha = 0.48f) else colors.border.copy(alpha = 0.55f),
+        borderWidth = if (selected) 1.2.dp else 1.dp,
+        pressedScale = 0.98f,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 11.dp),
+                .padding(horizontal = 12.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(11.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .background(accent.copy(alpha = 0.15f), RoundedCornerShape(11.dp))
-                    .border(1.dp, accent.copy(alpha = 0.30f), RoundedCornerShape(11.dp)),
-                contentAlignment = Alignment.Center,
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = accent.copy(alpha = if (selected) 0.18f else 0.12f),
+                border = BorderStroke(0.75.dp, accent.copy(alpha = if (selected) 0.42f else 0.25f)),
+                modifier = Modifier.size(40.dp),
             ) {
-                Icon(icon, null, tint = accent, modifier = Modifier.size(19.dp))
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(icon, null, tint = accent, modifier = Modifier.size(19.dp))
+                }
             }
             Column(
                 modifier = Modifier.weight(1f),
@@ -332,8 +373,7 @@ private fun ComposerOptionCard(
                     )
                     Surface(
                         shape = RoundedCornerShape(50),
-                        color = accent.copy(alpha = 0.14f),
-                        border = BorderStroke(1.dp, accent.copy(alpha = 0.32f)),
+                        color = accent.copy(alpha = 0.12f),
                     ) {
                         Text(
                             text = badge,

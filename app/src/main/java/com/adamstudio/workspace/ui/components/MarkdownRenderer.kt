@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
@@ -14,7 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -22,6 +23,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -31,8 +33,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.adamstudio.workspace.data.model.ArtifactItem
@@ -50,6 +56,7 @@ fun MarkdownRenderer(
     modifier: Modifier = Modifier,
     compact: Boolean = false,
     baseColor: Color? = null,
+    fillMaxWidth: Boolean = true,
 ) {
     val colors = LocalStudioColors.current
     val textColor = baseColor ?: colors.foreground
@@ -85,8 +92,10 @@ fun MarkdownRenderer(
         MaterialTheme.typography.bodyMedium.copy(fontSize = 14.5.sp, lineHeight = 22.sp)
     }
 
+    val widthModifier = if (fillMaxWidth) Modifier.fillMaxWidth() else Modifier.wrapContentWidth(Alignment.Start)
+
     Column(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier.then(widthModifier),
         verticalArrangement = Arrangement.spacedBy(blockSpacing),
     ) {
         chunks.forEach { chunk ->
@@ -113,7 +122,7 @@ fun MarkdownRenderer(
                     // Wrap non-code blocks in SelectionContainer without nesting inside IdeCodeBlockCard
                     SelectionContainer {
                         Column(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = widthModifier,
                             verticalArrangement = Arrangement.spacedBy(blockSpacing),
                         ) {
                             chunk.blocks.forEach { (idx, block) ->
@@ -158,8 +167,7 @@ fun MarkdownRenderer(
                                         val baseStart = if (compact) 4.dp else 6.dp
                                         val nestedStart = baseStart + (block.indentLevel * 14).dp
                                         Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
+                                            modifier = (if (fillMaxWidth) Modifier.fillMaxWidth() else Modifier)
                                                 .padding(start = nestedStart),
                                             horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp),
                                             verticalAlignment = Alignment.Top,
@@ -174,7 +182,7 @@ fun MarkdownRenderer(
                                                 text = block.text,
                                                 style = bodyStyle,
                                                 color = textColor,
-                                                modifier = Modifier.weight(1f),
+                                                modifier = Modifier.weight(1f, fill = fillMaxWidth),
                                             )
                                         }
                                     }
@@ -220,54 +228,161 @@ fun MarkdownRenderer(
                                     }
 
                                     is MdBlock.Table -> {
-                                        Surface(
-                                            shape = RoundedCornerShape(11.dp),
-                                            color = colors.cardElevated,
-                                            border = BorderStroke(1.dp, colors.border),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .horizontalScroll(rememberScrollState()),
-                                        ) {
-                                            Column {
-                                                Row(
-                                                    modifier = Modifier
-                                                        .background(colors.secondary)
-                                                        .padding(horizontal = 11.dp, vertical = 8.dp),
-                                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                                                ) {
-                                                    block.headers.forEach { h ->
-                                                        MarkdownInlineText(
-                                                            text = h,
-                                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                                            color = colors.foreground,
-                                                            modifier = Modifier.widthIn(min = 96.dp, max = 210.dp),
-                                                        )
-                                                    }
-                                                }
-                                                block.rows.forEachIndexed { rowIdx, row ->
-                                                    HorizontalDivider(color = colors.border.copy(alpha = 0.55f))
-                                                    Row(
-                                                        modifier = Modifier
-                                                            .background(if (rowIdx % 2 == 1) colors.background.copy(alpha = 0.35f) else Color.Transparent)
-                                                            .padding(horizontal = 11.dp, vertical = 7.dp),
-                                                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                                                    ) {
-                                                        block.headers.indices.forEach { colIdx ->
-                                                            MarkdownInlineText(
-                                                                text = row.getOrElse(colIdx) { "" },
-                                                                style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
-                                                                color = colors.foreground,
-                                                                modifier = Modifier.widthIn(min = 96.dp, max = 210.dp),
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
+                                        MarkdownTableBlock(block = block, compact = compact)
                                     }
 
                                     is MdBlock.CodeFence, is MdBlock.MathBlock -> Unit
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun stripTableMarkdownMarkers(raw: String): String {
+    return raw
+        .replace(Regex("`([^`]*)`"), "$1")
+        .replace(Regex("\\*\\*([^*]*)\\*\\*"), "$1")
+        .replace(Regex("__([^_]*)__"), "$1")
+        .replace(Regex("\\*([^*]*)\\*"), "$1")
+        .replace(Regex("\\[([^\\]]+)]\\([^)]*\\)"), "$1")
+        .trim()
+}
+
+@Composable
+private fun MarkdownTableBlock(
+    block: MdBlock.Table,
+    compact: Boolean,
+) {
+    val colors = LocalStudioColors.current
+    val density = LocalDensity.current
+    val textMeasurer = rememberTextMeasurer()
+    val headerStyle = MaterialTheme.typography.labelMedium.copy(
+        fontWeight = FontWeight.SemiBold,
+        fontSize = if (compact) 11.5.sp else 12.5.sp,
+    )
+    val cellStyle = MaterialTheme.typography.bodySmall.copy(
+        fontSize = if (compact) 11.5.sp else 12.5.sp,
+        lineHeight = if (compact) 17.sp else 18.5.sp,
+    )
+
+    val naturalColWidths: List<Dp> = remember(block, density, headerStyle, cellStyle) {
+        val hPadPx = with(density) { 24.dp.toPx() }
+        val minColDp = 72.dp
+        val maxColDp = 210.dp
+        block.headers.mapIndexed { colIdx, header ->
+            val headerW = textMeasurer.measure(stripTableMarkdownMarkers(header), style = headerStyle).size.width
+            val maxRowW = block.rows.maxOfOrNull { row ->
+                textMeasurer.measure(stripTableMarkdownMarkers(row.getOrElse(colIdx) { "" }), style = cellStyle).size.width
+            } ?: 0
+            val rawDp = with(density) { (maxOf(headerW, maxRowW) + hPadPx).toDp() }
+            rawDp.coerceIn(minColDp, maxColDp)
+        }
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val viewportWidth = maxWidth
+        val colCount = naturalColWidths.size.coerceAtLeast(1)
+        val dividerAllowance = 1.dp * (colCount - 1).coerceAtLeast(0)
+        val naturalSum = naturalColWidths.fold(0.dp) { acc, w -> acc + w } + dividerAllowance
+        val effectiveColWidths = remember(naturalColWidths, viewportWidth, naturalSum) {
+            if (viewportWidth > 0.dp && naturalSum > 0.dp && naturalSum < viewportWidth) {
+                val extraPerCol = (viewportWidth - naturalSum) / colCount
+                naturalColWidths.map { it + extraPerCol }
+            } else {
+                naturalColWidths
+            }
+        }
+
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = colors.cardElevated,
+            border = BorderStroke(
+                width = 0.85.dp,
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = if (colors.isDark) 0.12f else 0.72f),
+                        colors.border.copy(alpha = 0.65f),
+                    ),
+                ),
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+            ) {
+                // Header Row
+                Row(
+                    modifier = Modifier
+                        .height(IntrinsicSize.Min)
+                        .background(colors.secondary.copy(alpha = 0.88f)),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    block.headers.forEachIndexed { colIdx, h ->
+                        val w = effectiveColWidths.getOrElse(colIdx) { 120.dp }
+                        Box(
+                            modifier = Modifier
+                                .width(w)
+                                .padding(horizontal = 11.dp, vertical = 9.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            MarkdownInlineText(
+                                text = h,
+                                style = headerStyle,
+                                color = colors.foreground,
+                            )
+                        }
+                        if (colIdx < block.headers.lastIndex) {
+                            VerticalDivider(
+                                thickness = 0.75.dp,
+                                color = colors.border.copy(alpha = 0.38f),
+                            )
+                        }
+                    }
+                }
+
+                // Data Rows
+                block.rows.forEachIndexed { rowIdx, row ->
+                    HorizontalDivider(
+                        thickness = 0.75.dp,
+                        color = colors.border.copy(alpha = 0.45f),
+                    )
+                    Row(
+                        modifier = Modifier
+                            .height(IntrinsicSize.Min)
+                            .background(
+                                if (rowIdx % 2 == 1) {
+                                    colors.background.copy(alpha = if (colors.isDark) 0.32f else 0.50f)
+                                } else {
+                                    Color.Transparent
+                                },
+                            ),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        block.headers.indices.forEach { colIdx ->
+                            val w = effectiveColWidths.getOrElse(colIdx) { 120.dp }
+                            Box(
+                                modifier = Modifier
+                                    .width(w)
+                                    .padding(horizontal = 11.dp, vertical = 8.dp),
+                                contentAlignment = Alignment.TopStart,
+                            ) {
+                                MarkdownInlineText(
+                                    text = row.getOrElse(colIdx) { "" },
+                                    style = cellStyle,
+                                    color = colors.foreground.copy(alpha = 0.92f),
+                                )
+                            }
+                            if (colIdx < block.headers.lastIndex) {
+                                VerticalDivider(
+                                    thickness = 0.75.dp,
+                                    color = colors.border.copy(alpha = 0.24f),
+                                )
                             }
                         }
                     }

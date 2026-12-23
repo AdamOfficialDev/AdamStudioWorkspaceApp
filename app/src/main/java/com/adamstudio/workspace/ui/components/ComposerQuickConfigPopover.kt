@@ -49,6 +49,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -130,26 +131,27 @@ internal fun QuickConfigPopoverDialog(
                 )
                 .navigationBarsPadding()
                 .imePadding()
-                .padding(horizontal = 14.dp, vertical = 68.dp),
+                .padding(horizontal = 12.dp, vertical = 12.dp),
             contentAlignment = Alignment.BottomCenter,
         ) {
             Surface(
                 shape = RoundedCornerShape(24.dp),
                 color = colors.popover,
                 border = BorderStroke(
-                    1.dp,
-                    Brush.verticalGradient(
-                        listOf(colors.primary.copy(alpha = 0.36f), colors.border),
+                    width = 0.9.dp,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = if (colors.isDark) 0.16f else 0.80f),
+                            colors.border.copy(alpha = 0.65f),
+                        ),
                     ),
                 ),
-                shadowElevation = 28.dp,
+                shadowElevation = 18.dp,
                 modifier = Modifier
                     .widthIn(max = 420.dp)
                     .fillMaxWidth()
                     .graphicsLayer {
-                        val s = 0.94f + (0.06f * p)
-                        scaleX = s
-                        scaleY = s
+                        translationY = (1f - p) * 32f
                         alpha = p.coerceIn(0f, 1f)
                     }
                     .clickable(
@@ -158,104 +160,111 @@ internal fun QuickConfigPopoverDialog(
                         onClick = {},
                     ),
             ) {
-                Box(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .drawBehind {
                             drawCircle(
                                 brush = Brush.radialGradient(
-                                    colors = listOf(colors.primary.copy(alpha = 0.13f), Color.Transparent),
+                                    colors = listOf(
+                                        colors.primary.copy(alpha = if (colors.isDark) 0.11f else 0.06f),
+                                        Color.Transparent,
+                                    ),
                                     center = Offset(size.width * 0.5f, 0f),
-                                    radius = size.width * 0.72f,
+                                    radius = size.width * 0.85f,
                                 ),
-                                radius = size.width * 0.72f,
+                                radius = size.width * 0.85f,
                                 center = Offset(size.width * 0.5f, 0f),
                             )
                         },
                 ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        StudioGradientHairline(accent = colors.primary, alpha = 0.85f)
+                    Box(modifier = Modifier.padding(top = 10.dp)) {
+                        SheetDragHandle()
+                    }
 
-                        // Header Bar
+                    // Header Bar
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f),
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(9.dp),
-                                modifier = Modifier.weight(1f),
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .background(colors.primary.copy(alpha = 0.12f), RoundedCornerShape(10.dp)),
+                                contentAlignment = Alignment.Center,
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(30.dp)
-                                        .background(colors.primary.copy(alpha = 0.14f), RoundedCornerShape(9.dp))
-                                        .border(1.dp, colors.primary.copy(alpha = 0.30f), RoundedCornerShape(9.dp)),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(Icons.Filled.Tune, null, tint = colors.primary, modifier = Modifier.size(16.dp))
-                                }
-                                Column {
-                                    Text(
-                                        text = "Quick Studio",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = colors.foreground,
-                                    )
-                                    val statusSummary = buildList {
-                                        if (settings.enableGoogleSearch) add("Web")
-                                        if (settings.enableUrlContext) add("URL")
-                                        if (thinkingSwitchOn) add(ModelCatalog.THINKING_LEVEL_META[validThinking]?.label ?: "Think")
-                                        if (settings.demoMode) add("Demo")
-                                    }.ifEmpty { listOf("Standard") }.joinToString(" • ")
-                                    Text(
-                                        text = statusSummary,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontSize = 10.5.sp,
-                                        color = colors.mutedForeground,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
+                                Icon(Icons.Filled.Tune, null, tint = colors.primary, modifier = Modifier.size(16.dp))
                             }
-                            StudioInteractiveSurface(
-                                onClick = onDismiss,
-                                shape = CircleShape,
-                                color = colors.secondary.copy(alpha = 0.85f),
-                                borderColor = colors.border,
-                                pressedScale = 0.9f,
-                                modifier = Modifier.size(30.dp),
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Close,
-                                        contentDescription = "Tutup Quick Studio",
-                                        tint = colors.mutedForeground,
-                                        modifier = Modifier.size(15.dp),
-                                    )
-                                }
+                            Column {
+                                Text(
+                                    text = "Studio Cepat",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.foreground,
+                                )
+                                val statusSummary = buildList {
+                                    if (settings.enableGoogleSearch) add("Web")
+                                    if (settings.enableUrlContext) add("URL")
+                                    if (thinkingSwitchOn) add(ModelCatalog.THINKING_LEVEL_META[validThinking]?.label ?: "Nalar")
+                                    if (settings.demoMode) add("Demo")
+                                }.ifEmpty { listOf("Standar") }.joinToString(" • ")
+                                Text(
+                                    text = statusSummary,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontSize = 10.5.sp,
+                                    color = colors.mutedForeground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
-
-                        HorizontalDivider(color = colors.border.copy(alpha = 0.55f))
-
-                        val scrollState = rememberScrollState()
-                        Column(
+                        Box(
                             modifier = Modifier
-                                .heightIn(max = 560.dp)
-                                .studioVerticalScrollbar(
-                                    scrollState = scrollState,
-                                    thumbColor = colors.primary.copy(alpha = 0.65f),
-                                    width = 2.5.dp,
-                                    alwaysVisibleWhenScrollable = false,
-                                )
-                                .verticalScroll(scrollState)
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                                .minimumInteractiveComponentSize()
+                                .clip(CircleShape)
+                                .clickable { onDismiss() },
+                            contentAlignment = Alignment.Center,
                         ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .background(colors.secondary.copy(alpha = 0.72f), CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "Tutup Studio Cepat",
+                                    tint = colors.mutedForeground,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = colors.border.copy(alpha = 0.40f))
+
+                    val scrollState = rememberScrollState()
+                    Column(
+                        modifier = Modifier
+                            .heightIn(max = 560.dp)
+                            .studioVerticalScrollbar(
+                                scrollState = scrollState,
+                                thumbColor = colors.primary.copy(alpha = 0.55f),
+                                width = 2.5.dp,
+                                alwaysVisibleWhenScrollable = false,
+                            )
+                            .verticalScroll(scrollState)
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
                             // 1. Model AI Selector Card
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
@@ -267,8 +276,8 @@ internal fun QuickConfigPopoverDialog(
                                 StudioInteractiveSurface(
                                     onClick = onOpenModelSelector,
                                     shape = RoundedCornerShape(15.dp),
-                                    color = colors.background.copy(alpha = 0.72f),
-                                    borderColor = colors.primary.copy(alpha = 0.28f),
+                                    color = colors.background.copy(alpha = if (colors.isDark) 0.78f else 0.88f),
+                                    borderColor = colors.primary.copy(alpha = 0.36f),
                                     pressedScale = 0.975f,
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -314,7 +323,7 @@ internal fun QuickConfigPopoverDialog(
                                                         border = BorderStroke(1.dp, colors.emerald.copy(alpha = 0.35f)),
                                                     ) {
                                                         Text(
-                                                            text = "NEW",
+                                                            text = "BARU",
                                                             style = MaterialTheme.typography.labelSmall,
                                                             fontSize = 9.sp,
                                                             fontWeight = FontWeight.Bold,
@@ -325,7 +334,7 @@ internal fun QuickConfigPopoverDialog(
                                                 }
                                             }
                                             Text(
-                                                text = "${modelInfo.contextLabel} • Ketuk untuk ganti",
+                                                text = "${modelInfo.contextLabel} • Ketuk untuk ubah",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 fontSize = 10.5.sp,
                                                 color = colors.mutedForeground,
@@ -352,7 +361,7 @@ internal fun QuickConfigPopoverDialog(
                                 ) {
                                     QuickGroundingToggleCard(
                                         icon = Icons.Filled.Public,
-                                        label = "Search Web",
+                                        label = "Pencarian Web",
                                         active = settings.enableGoogleSearch,
                                         onClick = {
                                             onUpdateSettings(settings.copy(enableGoogleSearch = !settings.enableGoogleSearch))
@@ -361,7 +370,7 @@ internal fun QuickConfigPopoverDialog(
                                     )
                                     QuickGroundingToggleCard(
                                         icon = Icons.Filled.Link,
-                                        label = "URL Context",
+                                        label = "Konteks URL",
                                         active = settings.enableUrlContext,
                                         onClick = {
                                             onUpdateSettings(settings.copy(enableUrlContext = !settings.enableUrlContext))
@@ -375,7 +384,7 @@ internal fun QuickConfigPopoverDialog(
                                 ) {
                                     QuickActionPillButton(
                                         icon = Icons.Filled.Edit,
-                                        label = "Templates",
+                                        label = "Templat",
                                         hint = "Slash",
                                         enabled = true,
                                         accent = colors.foreground,
@@ -385,7 +394,7 @@ internal fun QuickConfigPopoverDialog(
                                     val canEnhance = draft.trim().length >= 3 && !isEnhancingPrompt
                                     QuickActionPillButton(
                                         icon = Icons.Filled.AutoFixHigh,
-                                        label = if (isEnhancingPrompt) "Enhancing…" else "Enhance",
+                                        label = if (isEnhancingPrompt) "Memperkuat…" else "Perkuat",
                                         hint = if (canEnhance) "AI" else "≥3 huruf",
                                         enabled = canEnhance,
                                         accent = colors.primary,
@@ -418,18 +427,19 @@ internal fun QuickConfigPopoverDialog(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .studioHorizontalEndFade(colors.popover)
                                         .horizontalScroll(rememberScrollState()),
                                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                                 ) {
                                     PersonaCatalog.PRESETS.forEach { preset ->
                                         val selected = settings.activePersonaId == preset.id
                                         val bg by animateColorAsState(
-                                            targetValue = if (selected) colors.primary.copy(alpha = 0.16f) else colors.background.copy(alpha = 0.7f),
+                                            targetValue = if (selected) colors.primary.copy(alpha = 0.14f) else colors.background.copy(alpha = 0.56f),
                                             animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                                             label = "persona_bg",
                                         )
                                         val border by animateColorAsState(
-                                            targetValue = if (selected) colors.primary else colors.border,
+                                            targetValue = if (selected) colors.primary.copy(alpha = 0.55f) else colors.border.copy(alpha = 0.55f),
                                             animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                                             label = "persona_border",
                                         )
@@ -438,11 +448,12 @@ internal fun QuickConfigPopoverDialog(
                                             shape = RoundedCornerShape(50),
                                             color = bg,
                                             borderColor = border,
-                                            borderWidth = if (selected) 1.3.dp else 1.dp,
-                                            pressedScale = 0.95f,
+                                            borderWidth = if (selected) 1.2.dp else 1.dp,
+                                            pressedScale = 0.96f,
+                                            modifier = Modifier.minimumInteractiveComponentSize(),
                                         ) {
                                             Row(
-                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                                             ) {
@@ -463,8 +474,7 @@ internal fun QuickConfigPopoverDialog(
                                 }
                                 Surface(
                                     shape = RoundedCornerShape(11.dp),
-                                    color = colors.primary.copy(alpha = 0.08f),
-                                    border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.18f)),
+                                    color = colors.primary.copy(alpha = 0.07f),
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
                                     Text(
@@ -522,7 +532,7 @@ internal fun QuickConfigPopoverDialog(
                                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                                 ) {
                                                     Text(
-                                                        text = "Thinking Mode",
+                                                        text = "Mode Penalaran",
                                                         style = MaterialTheme.typography.bodyMedium,
                                                         fontWeight = FontWeight.SemiBold,
                                                         color = colors.foreground,
@@ -546,7 +556,7 @@ internal fun QuickConfigPopoverDialog(
                                                     text = if (thinkingSwitchOn) {
                                                         ModelCatalog.THINKING_LEVEL_META[validThinking]?.shortDesc ?: "Penalaran mendalam aktif"
                                                     } else {
-                                                        "Respon langsung cepat tanpa jejak thoughts"
+                                                        "Respon langsung cepat tanpa jejak penalaran"
                                                     },
                                                     style = MaterialTheme.typography.bodySmall,
                                                     fontSize = 11.sp,
@@ -582,9 +592,9 @@ internal fun QuickConfigPopoverDialog(
                                             exit = fadeOut(tween(110)) + shrinkVertically(),
                                         ) {
                                             Surface(
-                                                shape = RoundedCornerShape(11.dp),
-                                                color = colors.secondary.copy(alpha = 0.65f),
-                                                border = BorderStroke(1.dp, colors.border.copy(alpha = 0.7f)),
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = colors.secondary.copy(alpha = 0.56f),
+                                                border = BorderStroke(1.dp, colors.border.copy(alpha = 0.48f)),
                                                 modifier = Modifier.fillMaxWidth(),
                                             ) {
                                                 Row(
@@ -597,12 +607,12 @@ internal fun QuickConfigPopoverDialog(
                                                         val sel = validThinking == lvl && settings.includeThoughts
                                                         val metaLabel = ModelCatalog.THINKING_LEVEL_META[lvl]?.label ?: lvl.id
                                                         val segBg by animateColorAsState(
-                                                            targetValue = if (sel) colors.primary.copy(alpha = 0.22f) else Color.Transparent,
+                                                            targetValue = if (sel) colors.primary.copy(alpha = 0.18f) else Color.Transparent,
                                                             animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                                                             label = "think_seg_bg",
                                                         )
                                                         val segBorder by animateColorAsState(
-                                                            targetValue = if (sel) colors.primary.copy(alpha = 0.65f) else Color.Transparent,
+                                                            targetValue = if (sel) colors.primary.copy(alpha = 0.48f) else Color.Transparent,
                                                             animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                                                             label = "think_seg_border",
                                                         )
@@ -612,6 +622,7 @@ internal fun QuickConfigPopoverDialog(
                                                             border = if (sel) BorderStroke(1.dp, segBorder) else null,
                                                             modifier = Modifier
                                                                 .weight(1f)
+                                                                .minimumInteractiveComponentSize()
                                                                 .clip(RoundedCornerShape(9.dp))
                                                                 .clickable {
                                                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -624,7 +635,7 @@ internal fun QuickConfigPopoverDialog(
                                                                 },
                                                         ) {
                                                             Box(
-                                                                modifier = Modifier.padding(vertical = 8.dp),
+                                                                modifier = Modifier.padding(vertical = 10.dp),
                                                                 contentAlignment = Alignment.Center,
                                                             ) {
                                                                 Text(
@@ -646,13 +657,13 @@ internal fun QuickConfigPopoverDialog(
                                 }
                             }
 
-                            // 5. Demo SSE Mode Toggle Card
+                            // 5. Mode Demo SSE Toggle Card
                             Surface(
                                 shape = RoundedCornerShape(15.dp),
-                                color = colors.background.copy(alpha = 0.72f),
+                                color = colors.background.copy(alpha = 0.56f),
                                 border = BorderStroke(
                                     1.dp,
-                                    if (settings.demoMode) colors.amber.copy(alpha = 0.5f) else colors.border,
+                                    if (settings.demoMode) colors.amber.copy(alpha = 0.44f) else colors.border.copy(alpha = 0.55f),
                                 ),
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -687,7 +698,7 @@ internal fun QuickConfigPopoverDialog(
                                     }
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = "Demo SSE Mode",
+                                            text = "Mode Demo SSE",
                                             style = MaterialTheme.typography.bodyMedium,
                                             fontWeight = FontWeight.SemiBold,
                                             color = colors.foreground,
@@ -715,7 +726,6 @@ internal fun QuickConfigPopoverDialog(
             }
         }
     }
-}
 
 @Composable
 private fun QuickGroundingToggleCard(
@@ -741,14 +751,14 @@ private fun QuickGroundingToggleCard(
         shape = RoundedCornerShape(14.dp),
         color = bg,
         borderColor = border,
-        borderWidth = if (active) 1.3.dp else 1.dp,
-        pressedScale = 0.96f,
-        modifier = modifier,
+        borderWidth = if (active) 1.2.dp else 1.dp,
+        pressedScale = 0.97f,
+        modifier = modifier.minimumInteractiveComponentSize(),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 11.dp, vertical = 10.dp),
+                .padding(horizontal = 11.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -774,7 +784,7 @@ private fun QuickGroundingToggleCard(
             }
             Surface(
                 shape = RoundedCornerShape(50),
-                color = if (active) colors.primary.copy(alpha = 0.2f) else colors.secondary.copy(alpha = 0.9f),
+                color = if (active) colors.primary.copy(alpha = 0.18f) else colors.secondary.copy(alpha = 0.85f),
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
@@ -785,7 +795,7 @@ private fun QuickGroundingToggleCard(
                         PulsingStatusDot(color = colors.primary, active = true, size = 5.dp)
                     }
                     Text(
-                        text = if (active) "ON" else "OFF",
+                        text = if (active) "AKTIF" else "MATI",
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = JetBrainsMonoFontFamily,
                         fontSize = 8.5.sp,
@@ -814,10 +824,10 @@ private fun QuickActionPillButton(
         onClick = onClick,
         enabled = enabled,
         shape = RoundedCornerShape(13.dp),
-        color = if (enabled && accent != colors.foreground) accent.copy(alpha = 0.12f) else colors.background.copy(alpha = 0.72f),
-        borderColor = if (enabled && accent != colors.foreground) accent.copy(alpha = 0.45f) else colors.border,
-        pressedScale = 0.96f,
-        modifier = modifier,
+        color = if (enabled && accent != colors.foreground) accent.copy(alpha = 0.11f) else colors.background.copy(alpha = 0.56f),
+        borderColor = if (enabled && accent != colors.foreground) accent.copy(alpha = 0.42f) else colors.border.copy(alpha = 0.55f),
+        pressedScale = 0.97f,
+        modifier = modifier.minimumInteractiveComponentSize(),
     ) {
         Row(
             modifier = Modifier

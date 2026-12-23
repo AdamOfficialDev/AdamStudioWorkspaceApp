@@ -3,7 +3,6 @@ package com.adamstudio.workspace.ui.components
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandVertically
@@ -32,7 +31,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -46,17 +44,12 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Code
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardCommandKey
-import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Memory
-import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material.icons.filled.PushPin
-import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Storage
@@ -66,6 +59,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -84,16 +78,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.adamstudio.workspace.R
@@ -106,7 +96,6 @@ import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
 import com.adamstudio.workspace.ui.theme.LocalStudioDensity
-import com.adamstudio.workspace.ui.theme.paletteForSkin
 import com.adamstudio.workspace.ui.viewmodel.SidebarGroup
 import com.adamstudio.workspace.ui.viewmodel.WorkspaceTelemetrySummary
 import java.text.NumberFormat
@@ -144,10 +133,14 @@ fun SidebarContent(
     val haptic = LocalHapticFeedback.current
     var renamingConv by remember { mutableStateOf<Conversation?>(null) }
     var renameText by remember { mutableStateOf("") }
-    var telemetryExpanded by remember { mutableStateOf(true) }
+    // List-first default: keep telemetry bento collapsed so many more sessions fit above the fold
+    var telemetryExpanded by remember { mutableStateOf(false) }
     var searchFocused by remember { mutableStateOf(false) }
     val collapsedBuckets = remember { mutableStateMapOf<String, Boolean>() }
     val listState = rememberLazyListState()
+
+    val readyKeys = keyPoolSummary?.ready ?: activeKeyCount
+    val totalKeys = keyPoolSummary?.total ?: activeKeyCount
 
     Column(
         modifier = modifier
@@ -157,29 +150,28 @@ fun SidebarContent(
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            colors.primary.copy(alpha = 0.09f),
+                            colors.primary.copy(alpha = if (colors.isDark) 0.08f else 0.05f),
                             Color.Transparent,
                         ),
-                        center = Offset(size.width * 0.25f, 0f),
+                        center = Offset(size.width * 0.2f, 0f),
                         radius = size.width * 0.85f,
                     ),
                     radius = size.width * 0.85f,
-                    center = Offset(size.width * 0.25f, 0f),
+                    center = Offset(size.width * 0.2f, 0f),
                 )
             }
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        StudioGradientHairline(accent = colors.primary, alpha = 0.55f, height = 1.dp)
-        // Top Brand Row: A✦ + Adam Studio [IDE] + session count + X close button
+        // Streamlined Brand Header Row
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(
                     start = density.listPaddingH,
-                    end = density.listPaddingH - 4.dp,
-                    top = density.listPaddingV,
-                    bottom = density.compactPadding,
+                    end = 4.dp,
+                    top = (density.listPaddingV - 2.dp).coerceAtLeast(6.dp),
+                    bottom = 4.dp,
                 ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -189,8 +181,8 @@ fun SidebarContent(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.weight(1f),
             ) {
-                AdamStudioBrandMark(size = 38.dp, cornerRadius = 11.dp, showGlow = true)
-                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                AdamStudioBrandMark(size = 34.dp, cornerRadius = 11.dp, showGlow = false)
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -200,58 +192,72 @@ fun SidebarContent(
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = colors.foreground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         Surface(
-                            shape = RoundedCornerShape(6.dp),
+                            shape = RoundedCornerShape(5.dp),
                             color = colors.primary.copy(alpha = 0.14f),
-                            border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.35f)),
+                            border = BorderStroke(0.75.dp, colors.primary.copy(alpha = 0.32f)),
                         ) {
                             Text(
-                                text = "IDE",
+                                text = "STUDIO",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontFamily = JetBrainsMonoFontFamily,
-                                fontSize = 10.sp,
+                                fontSize = 8.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.6.sp,
                                 color = colors.primary,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp),
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp),
                             )
                         }
                     }
                     Text(
-                        text = "${telemetrySummary.totalSessions} sesi • ${telemetrySummary.totalMessages} pesan",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontSize = 11.5.sp,
+                        text = "${telemetrySummary.totalSessions} sesi · ${telemetrySummary.totalMessages} pesan",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 10.5.sp,
                         color = colors.mutedForeground,
+                        maxLines = 1,
                     )
                 }
             }
 
             if (onCloseDrawer != null) {
-                StudioInteractiveSurface(
-                    onClick = onCloseDrawer,
-                    shape = CircleShape,
-                    color = colors.secondary,
-                    borderColor = colors.border,
-                    pressedScale = 0.88f,
-                    modifier = Modifier.size(36.dp),
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(CircleShape)
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onCloseDrawer()
+                        },
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Filled.Close,
-                            contentDescription = "Tutup drawer",
-                            tint = colors.mutedForeground,
-                            modifier = Modifier.size(18.dp),
-                        )
+                    Surface(
+                        shape = CircleShape,
+                        color = colors.secondary.copy(alpha = 0.72f),
+                        border = BorderStroke(0.75.dp, colors.border.copy(alpha = 0.55f)),
+                        modifier = Modifier.size(32.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = "Tutup panel",
+                                tint = colors.mutedForeground,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // Primary Action Row: [+ New Chat] + [Import] + [⌘ Command]
+        // Primary Action Row: [+ Sesi Baru] + [Impor] + [Command]
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(horizontal = density.listPaddingH),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val newChatInteraction = remember { MutableInteractionSource() }
@@ -264,15 +270,16 @@ fun SidebarContent(
                 ),
                 label = "new_chat_scale",
             )
-            val newChatShape = RoundedCornerShape(13.dp)
+            val newChatShape = RoundedCornerShape(12.dp)
             val newChatGradientEnd = remember(colors.primary, colors.violet) {
                 lerp(colors.primary, colors.violet, 0.22f)
             }
             Box(
                 modifier = Modifier
                     .weight(1f)
+                    .minimumInteractiveComponentSize()
                     .scale(newChatScale)
-                    .height(42.dp)
+                    .height(40.dp)
                     .clip(newChatShape)
                     .background(
                         Brush.horizontalGradient(
@@ -280,8 +287,13 @@ fun SidebarContent(
                         ),
                     )
                     .border(
-                        width = 1.dp,
-                        color = Color.White.copy(alpha = 0.16f),
+                        width = 0.85.dp,
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = if (colors.isDark) 0.30f else 0.55f),
+                                colors.primary.copy(alpha = 0.45f),
+                            ),
+                        ),
                         shape = newChatShape,
                     )
                     .clickable(
@@ -295,9 +307,9 @@ fun SidebarContent(
                 contentAlignment = Alignment.Center,
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 14.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally),
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Add,
@@ -306,51 +318,55 @@ fun SidebarContent(
                         modifier = Modifier.size(18.dp),
                     )
                     Text(
-                        text = "New Chat",
+                        text = "Sesi Baru",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
                         color = colors.primaryForeground,
+                        maxLines = 1,
                     )
                 }
             }
 
             SidebarSquareAction(
                 icon = Icons.Filled.UploadFile,
-                contentDescription = "Impor Chat",
+                contentDescription = "Impor Sesi",
                 tint = colors.primary,
                 onClick = onOpenImport,
                 testTag = "sidebar_import_button",
             )
             SidebarSquareAction(
                 icon = Icons.Filled.KeyboardCommandKey,
-                contentDescription = "Command Palette",
+                contentDescription = "Perintah Cepat",
                 tint = colors.foreground,
                 onClick = onOpenCommandPalette,
                 testTag = "sidebar_command_button",
             )
         }
 
-        Spacer(Modifier.height(density.compactPadding))
+        Spacer(Modifier.height(if (isCompact) 6.dp else 8.dp))
 
-        // Focus-Reactive Search Bar
+        // Focus-Reactive Tonal Search Bar
         val searchBorder by animateColorAsState(
-            targetValue = if (searchFocused || searchQuery.isNotEmpty()) colors.primary.copy(alpha = 0.6f) else colors.border,
+            targetValue = when {
+                searchFocused || searchQuery.isNotEmpty() -> colors.primary.copy(alpha = 0.62f)
+                else -> colors.border.copy(alpha = 0.36f)
+            },
             animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
             label = "sidebar_search_border",
         )
         Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = colors.background.copy(alpha = 0.78f),
-            border = BorderStroke(if (searchFocused) 1.3.dp else 1.dp, searchBorder),
+            shape = RoundedCornerShape(11.dp),
+            color = colors.background.copy(alpha = if (colors.isDark) 0.78f else 0.88f),
+            border = BorderStroke(0.9.dp, searchBorder),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = density.listPaddingH)
-                .height(if (isCompact) 36.dp else 40.dp),
+                .height(if (isCompact) 38.dp else 40.dp),
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp),
+                    .padding(start = 11.dp, end = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -358,15 +374,16 @@ fun SidebarContent(
                     imageVector = Icons.Filled.Search,
                     contentDescription = null,
                     tint = if (searchFocused || searchQuery.isNotEmpty()) colors.primary else colors.mutedForeground,
-                    modifier = Modifier.size(17.dp),
+                    modifier = Modifier.size(16.dp),
                 )
                 Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                     if (searchQuery.isEmpty()) {
                         Text(
-                            text = "Cari judul, isi, repo…",
+                            text = "Cari sesi, isi, atau repo…",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.mutedForeground,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     BasicTextField(
@@ -388,148 +405,157 @@ fun SidebarContent(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(20.dp)
+                            .minimumInteractiveComponentSize()
                             .clip(CircleShape)
-                            .background(colors.secondary)
                             .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onSearchChange("")
                             },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.Close,
-                            contentDescription = "Bersihkan pencarian",
-                            tint = colors.mutedForeground,
-                            modifier = Modifier.size(13.dp),
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(20.dp)
+                                .background(colors.secondary, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = "Bersihkan pencarian",
+                                tint = colors.mutedForeground,
+                                modifier = Modifier.size(12.dp),
+                            )
+                        }
                     }
                 }
             }
         }
 
-        Spacer(Modifier.height(density.compactPadding))
+        Spacer(Modifier.height(if (isCompact) 2.dp else 3.dp))
 
-        // Filter Pills with animated states & live counts
-        Row(
+        // Crisp Tonal Filter Pills with subtle right-edge scroll fade & tightened vertical rhythm
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = density.listPaddingH),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .studioHorizontalEndFade(edgeColor = colors.card, fadeWidth = 28.dp),
         ) {
-            SidebarFilter.entries.forEach { filter ->
-                val count = when (filter) {
-                    SidebarFilter.ALL -> telemetrySummary.totalSessions
-                    SidebarFilter.PINNED -> telemetrySummary.pinnedCount
-                    SidebarFilter.EMERGENT -> telemetrySummary.emergentCount
-                    SidebarFilter.REANIMATE -> telemetrySummary.reanimateCount
-                    SidebarFilter.GITHUB -> telemetrySummary.githubCount
-                    SidebarFilter.CANVAS -> telemetrySummary.canvasCount
-                }
-                val selected = activeFilter == filter
-                val pillBg by animateColorAsState(
-                    targetValue = if (selected) colors.primary else colors.background.copy(alpha = 0.55f),
-                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                    label = "filter_bg",
-                )
-                val pillBorder by animateColorAsState(
-                    targetValue = if (selected) colors.primary else colors.border,
-                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                    label = "filter_border",
-                )
-                val pillInteraction = remember { MutableInteractionSource() }
-                val pillPressed by pillInteraction.collectIsPressedAsState()
-                val pillScale by animateFloatAsState(
-                    targetValue = if (pillPressed) 0.93f else 1f,
-                    animationSpec = spring(stiffness = Spring.StiffnessMedium),
-                    label = "filter_scale",
-                )
-
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = pillBg,
-                    border = BorderStroke(1.dp, pillBorder),
-                    modifier = Modifier
-                        .scale(pillScale)
-                        .height(30.dp)
-                        .clip(RoundedCornerShape(50))
-                        .clickable(
-                            interactionSource = pillInteraction,
-                            indication = null,
-                        ) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onFilterChange(filter)
-                        }
-                        .testTag("sidebar_filter_${filter.id}"),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Text(
-                            text = filter.label,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (selected) colors.primaryForeground else colors.foreground.copy(alpha = 0.85f),
-                        )
-                        if (count > 0) {
-                            Surface(
-                                shape = RoundedCornerShape(50),
-                                color = if (selected) colors.primaryForeground.copy(alpha = 0.18f) else colors.secondary,
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = density.listPaddingH, vertical = 0.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SidebarFilter.entries.forEach { filter ->
+                    val count = when (filter) {
+                        SidebarFilter.ALL -> telemetrySummary.totalSessions
+                        SidebarFilter.PINNED -> telemetrySummary.pinnedCount
+                        SidebarFilter.EMERGENT -> telemetrySummary.emergentCount
+                        SidebarFilter.REANIMATE -> telemetrySummary.reanimateCount
+                        SidebarFilter.GITHUB -> telemetrySummary.githubCount
+                        SidebarFilter.CANVAS -> telemetrySummary.canvasCount
+                    }
+                    val selected = activeFilter == filter
+                    val pillBg by animateColorAsState(
+                        targetValue = if (selected) colors.primary.copy(alpha = 0.16f) else Color.Transparent,
+                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                        label = "filter_bg",
+                    )
+                    val pillBorder by animateColorAsState(
+                        targetValue = if (selected) colors.primary.copy(alpha = 0.36f) else Color.Transparent,
+                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                        label = "filter_border",
+                    )
+                    val pillInteraction = remember { MutableInteractionSource() }
+                    val pillPressed by pillInteraction.collectIsPressedAsState()
+                    val pillScale by animateFloatAsState(
+                        targetValue = if (pillPressed) 0.94f else 1f,
+                        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                        label = "filter_scale",
+                    )
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .scale(pillScale)
+                            .clip(RoundedCornerShape(50))
+                            .clickable(
+                                interactionSource = pillInteraction,
+                                indication = null,
                             ) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onFilterChange(filter)
+                            }
+                            .testTag("sidebar_filter_${filter.id}"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .background(pillBg, RoundedCornerShape(50))
+                                .border(0.75.dp, pillBorder, RoundedCornerShape(50))
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = filter.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontSize = 11.5.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (selected) colors.primary else colors.mutedForeground,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                            if (count > 0) {
                                 Text(
                                     text = "$count",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontFamily = JetBrainsMonoFontFamily,
                                     fontSize = 9.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (selected) colors.primaryForeground else colors.mutedForeground,
-                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 0.5.dp),
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (selected) colors.primary.copy(alpha = 0.9f) else colors.mutedForeground.copy(alpha = 0.65f),
+                                    maxLines = 1,
                                 )
                             }
                         }
                     }
                 }
+                Spacer(Modifier.size(16.dp))
             }
         }
 
-        Spacer(Modifier.height(9.dp))
-        HorizontalDivider(color = colors.border.copy(alpha = 0.55f))
+        HorizontalDivider(color = colors.border.copy(alpha = 0.4f))
 
-        // Grouped Session List with visible scrollbar
+        // Grouped Session List (maximized vertical space)
         LazyColumn(
             state = listState,
             modifier = Modifier
                 .weight(1f)
                 .studioLazyVerticalScrollbar(
                     listState = listState,
-                    thumbColor = colors.primary.copy(alpha = 0.65f),
+                    thumbColor = colors.primary.copy(alpha = 0.55f),
                 ),
             contentPadding = PaddingValues(
-                start = density.listPaddingH - 4.dp,
-                end = density.listPaddingH - 2.dp,
-                top = density.listPaddingV - 2.dp,
-                bottom = density.listPaddingV,
+                start = (density.listPaddingH - 6.dp).coerceAtLeast(6.dp),
+                end = (density.listPaddingH - 6.dp).coerceAtLeast(6.dp),
+                top = 8.dp,
+                bottom = 12.dp,
             ),
-            verticalArrangement = Arrangement.spacedBy(if (isCompact) 3.dp else 5.dp),
+            verticalArrangement = Arrangement.spacedBy(if (isCompact) 1.dp else 2.dp),
         ) {
             if (groups.isEmpty()) {
                 item {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 40.dp, horizontal = 16.dp),
+                            .padding(vertical = 44.dp, horizontal = 16.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Box(
                             modifier = Modifier
                                 .size(40.dp)
-                                .background(colors.secondary, CircleShape)
-                                .border(1.dp, colors.border, CircleShape),
+                                .background(colors.secondary.copy(alpha = 0.7f), CircleShape),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
@@ -560,48 +586,34 @@ fun SidebarContent(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable { collapsedBuckets[group.bucket.name] = !isCollapsed }
-                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                                .padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.KeyboardArrowDown,
-                                    contentDescription = null,
-                                    tint = colors.mutedForeground,
-                                    modifier = Modifier
-                                        .size(14.dp)
-                                        .rotate(chevronRot),
-                                )
-                                Text(
-                                    text = group.bucket.label.uppercase(),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    letterSpacing = 0.85.sp,
-                                    color = colors.mutedForeground,
-                                )
-                            }
-                            HorizontalDivider(
-                                modifier = Modifier.weight(1f),
-                                color = colors.border.copy(alpha = 0.45f),
+                            Icon(
+                                imageVector = Icons.Filled.KeyboardArrowDown,
+                                contentDescription = null,
+                                tint = colors.mutedForeground.copy(alpha = 0.7f),
+                                modifier = Modifier
+                                    .size(13.dp)
+                                    .rotate(chevronRot),
                             )
-                            Surface(
-                                shape = RoundedCornerShape(50),
-                                color = colors.background.copy(alpha = 0.7f),
-                                border = BorderStroke(1.dp, colors.border.copy(alpha = 0.7f)),
-                            ) {
-                                Text(
-                                    text = "${group.items.size}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    fontSize = 9.5.sp,
-                                    color = colors.mutedForeground,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
-                                )
-                            }
+                            Text(
+                                text = group.bucket.label.uppercase(),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 0.8.sp,
+                                color = colors.mutedForeground.copy(alpha = 0.8f),
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = "${group.items.size}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontSize = 10.sp,
+                                color = colors.mutedForeground.copy(alpha = 0.65f),
+                            )
                         }
                     }
                     if (!isCollapsed) {
@@ -626,12 +638,10 @@ fun SidebarContent(
             }
         }
 
-        // Collapsible Telemetry Bento Dock + Compact Footer Bar
-        HorizontalDivider(color = colors.border.copy(alpha = 0.7f))
-
+        // Collapsible Telemetry Bento Dock (collapsed by default to maximize list space)
         AnimatedVisibility(
             visible = telemetryExpanded,
-            enter = expandVertically() + fadeIn(),
+            enter = expandVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeIn(),
             exit = shrinkVertically() + fadeOut(),
         ) {
             val formattedTokens = remember(telemetrySummary.totalTokens) {
@@ -642,71 +652,75 @@ fun SidebarContent(
             } else {
                 "$${"%.4f".format(Locale.US, telemetrySummary.totalCostUsd)}"
             }
-            val readyKeys = keyPoolSummary?.ready ?: activeKeyCount
-            val totalKeys = keyPoolSummary?.total ?: activeKeyCount
-            val keyStatusLabel = if (totalKeys > 0) "$readyKeys/$totalKeys Ready" else "Belum Diisi"
+            val keyStatusLabel = if (totalKeys > 0) "$readyKeys/$totalKeys Siap" else "Belum Diisi"
 
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = density.cardPadding - 2.dp, vertical = density.compactPadding),
-                verticalArrangement = Arrangement.spacedBy(if (isCompact) 5.dp else 6.dp),
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                HorizontalDivider(color = colors.border.copy(alpha = 0.45f))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = density.cardPadding - 2.dp, vertical = density.compactPadding),
+                    verticalArrangement = Arrangement.spacedBy(if (isCompact) 5.dp else 6.dp),
                 ) {
-                    TelemetryBentoCard(
-                        icon = Icons.Filled.Memory,
-                        iconTint = colors.primary,
-                        label = "Total Token",
-                        value = "$formattedTokens tok",
-                        valueColor = colors.foreground,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TelemetryBentoCard(
-                        icon = Icons.Filled.AutoAwesome,
-                        iconTint = colors.emerald,
-                        label = "Est. Biaya",
-                        value = costFormatted,
-                        valueColor = colors.emerald,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    TelemetryBentoCard(
-                        icon = Icons.Filled.Key,
-                        iconTint = colors.amber,
-                        label = "Key Pool",
-                        value = keyStatusLabel,
-                        valueColor = if (readyKeys > 0) colors.emerald else colors.amber,
-                        liveActive = readyKeys > 0,
-                        modifier = Modifier.weight(1f),
-                        onClick = onOpenSettings,
-                    )
-                    TelemetryBentoCard(
-                        icon = Icons.Filled.Storage,
-                        iconTint = colors.primary,
-                        label = "Storage · Skin",
-                        value = "Room · ${skin.label}",
-                        valueColor = colors.foreground,
-                        skinPreview = skin,
-                        modifier = Modifier.weight(1f),
-                        onClick = onCycleSkin,
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        TelemetryBentoCard(
+                            icon = Icons.Filled.Memory,
+                            iconTint = colors.primary,
+                            label = "Total Token",
+                            value = "$formattedTokens tok",
+                            valueColor = colors.foreground,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TelemetryBentoCard(
+                            icon = Icons.Filled.AutoAwesome,
+                            iconTint = colors.emerald,
+                            label = "Est. Biaya",
+                            value = costFormatted,
+                            valueColor = colors.emerald,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        TelemetryBentoCard(
+                            icon = Icons.Filled.Key,
+                            iconTint = colors.amber,
+                            label = "Pool Kunci",
+                            value = keyStatusLabel,
+                            valueColor = if (readyKeys > 0) colors.emerald else colors.amber,
+                            liveActive = readyKeys > 0,
+                            modifier = Modifier.weight(1f),
+                            onClick = onOpenSettings,
+                        )
+                        TelemetryBentoCard(
+                            icon = Icons.Filled.Storage,
+                            iconTint = colors.primary,
+                            label = "Lokal · Tema",
+                            value = "Room · ${skin.label}",
+                            valueColor = colors.foreground,
+                            skinPreview = skin,
+                            modifier = Modifier.weight(1f),
+                            onClick = onCycleSkin,
+                        )
+                    }
                 }
             }
         }
 
-        // Bottom Footer Bar
-        HorizontalDivider(color = colors.border.copy(alpha = 0.55f))
+        // Sleek Recessed Telemetry & Action Footer Dock
+        HorizontalDivider(color = colors.border.copy(alpha = 0.42f))
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = if (isCompact) 4.dp else 6.dp),
+                .background(colors.background.copy(alpha = if (colors.isDark) 0.35f else 0.45f))
+                .padding(start = 8.dp, end = 4.dp, top = 1.dp, bottom = 1.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -720,47 +734,75 @@ fun SidebarContent(
                 animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                 label = "footer_telemetry_chevron",
             )
-            Row(
+            Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
+                    .weight(1f)
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(10.dp))
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         telemetryExpanded = !telemetryExpanded
-                    }
-                    .padding(horizontal = 6.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    },
+                contentAlignment = Alignment.CenterStart,
             ) {
-                Icon(
-                    imageVector = Icons.Filled.KeyboardArrowDown,
-                    contentDescription = "Toggle telemetry",
-                    tint = colors.mutedForeground,
-                    modifier = Modifier
-                        .size(16.dp)
-                        .rotate(chevronRotation),
-                )
-                Text(
-                    text = "${StudioFormatUtils.formatCompactTokens(telemetrySummary.totalTokens)} tok",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontFamily = JetBrainsMonoFontFamily,
-                    color = colors.mutedForeground,
-                )
-                Text("•", color = colors.mutedForeground, style = MaterialTheme.typography.labelSmall)
-                Text(
-                    text = summaryCost,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontFamily = JetBrainsMonoFontFamily,
-                    color = colors.emerald,
-                )
+                Surface(
+                    shape = RoundedCornerShape(9.dp),
+                    color = if (telemetryExpanded) colors.primary.copy(alpha = 0.10f) else colors.cardElevated.copy(alpha = 0.55f),
+                    border = BorderStroke(
+                        0.75.dp,
+                        if (telemetryExpanded) colors.primary.copy(alpha = 0.32f) else colors.border.copy(alpha = 0.45f),
+                    ),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.KeyboardArrowDown,
+                            contentDescription = "Tampilkan statistik",
+                            tint = if (telemetryExpanded) colors.primary else colors.mutedForeground,
+                            modifier = Modifier
+                                .size(14.dp)
+                                .rotate(chevronRotation),
+                        )
+                        Text(
+                            text = "${StudioFormatUtils.formatCompactTokens(telemetrySummary.totalTokens)} tok",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 10.sp,
+                            color = colors.foreground.copy(alpha = 0.85f),
+                            maxLines = 1,
+                        )
+                        Text("·", color = colors.mutedForeground.copy(alpha = 0.55f), style = MaterialTheme.typography.labelSmall)
+                        Text(
+                            text = summaryCost,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.emerald,
+                            maxLines = 1,
+                        )
+                        if (totalKeys > 0) {
+                            Text("·", color = colors.mutedForeground.copy(alpha = 0.55f), style = MaterialTheme.typography.labelSmall)
+                            Box(
+                                modifier = Modifier
+                                    .size(5.5.dp)
+                                    .background(if (readyKeys > 0) colors.emerald else colors.amber, CircleShape),
+                            )
+                        }
+                    }
+                }
             }
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(0.dp),
             ) {
                 SidebarFooterIconBtn(
                     icon = Icons.Filled.BookmarkBorder,
-                    contentDescription = "Bookmarks",
+                    contentDescription = "Markah",
                     onClick = onOpenBookmarks,
                     testTag = "sidebar_bookmarks_button",
                 )
@@ -832,4 +874,3 @@ fun SidebarContent(
         }
     }
 }
-

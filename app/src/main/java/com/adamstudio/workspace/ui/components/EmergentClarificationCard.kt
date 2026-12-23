@@ -122,7 +122,7 @@ fun EmergentClarificationCard(
                 ),
             ),
         ),
-        shadowElevation = 8.dp,
+        shadowElevation = if (colors.isDark) 8.dp else 2.dp,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Box(

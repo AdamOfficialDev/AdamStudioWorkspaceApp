@@ -22,6 +22,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -29,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -59,12 +61,10 @@ internal fun SidebarFooterIconBtn(
         animationSpec = spring(stiffness = Spring.StiffnessMedium),
         label = "sb_footer_scale",
     )
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = if (pressed) colors.secondary else Color.Transparent,
+    Box(
         modifier = Modifier
+            .minimumInteractiveComponentSize()
             .scale(scale)
-            .size(36.dp)
             .clip(RoundedCornerShape(10.dp))
             .clickable(
                 interactionSource = interaction,
@@ -74,13 +74,20 @@ internal fun SidebarFooterIconBtn(
                 onClick()
             }
             .testTag(testTag),
+        contentAlignment = Alignment.Center,
     ) {
-        Box(contentAlignment = Alignment.Center) {
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(if (pressed) colors.secondary else Color.Transparent),
+            contentAlignment = Alignment.Center,
+        ) {
             Icon(
                 imageVector = icon,
                 contentDescription = contentDescription,
                 tint = colors.mutedForeground,
-                modifier = Modifier.size(18.dp),
+                modifier = Modifier.size(17.dp),
             )
         }
     }
@@ -106,19 +113,21 @@ internal fun SidebarSquareAction(
         ),
         label = "sb_sq_scale",
     )
+    val bg by animateColorAsState(
+        targetValue = if (pressed) colors.secondary else colors.background.copy(alpha = if (colors.isDark) 0.72f else 0.85f),
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "sb_sq_bg",
+    )
     val border by animateColorAsState(
-        targetValue = if (pressed) tint.copy(alpha = 0.55f) else colors.border,
+        targetValue = if (pressed) tint.copy(alpha = 0.55f) else colors.border.copy(alpha = 0.65f),
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "sb_sq_border",
     )
-    Surface(
-        shape = RoundedCornerShape(13.dp),
-        color = colors.background.copy(alpha = 0.72f),
-        border = BorderStroke(1.dp, border),
+    Box(
         modifier = Modifier
+            .minimumInteractiveComponentSize()
             .scale(scale)
-            .size(42.dp)
-            .clip(RoundedCornerShape(13.dp))
+            .clip(RoundedCornerShape(12.dp))
             .clickable(
                 interactionSource = interaction,
                 indication = null,
@@ -127,14 +136,30 @@ internal fun SidebarSquareAction(
                 onClick()
             }
             .testTag(testTag),
+        contentAlignment = Alignment.Center,
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = icon,
-                contentDescription = contentDescription,
-                tint = tint,
-                modifier = Modifier.size(19.dp),
-            )
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = bg,
+            border = BorderStroke(
+                width = 0.85.dp,
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        if (pressed) border else Color.White.copy(alpha = if (colors.isDark) 0.14f else 0.75f),
+                        border,
+                    ),
+                ),
+            ),
+            modifier = Modifier.size(40.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = contentDescription,
+                    tint = tint,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
         }
     }
 }
@@ -160,15 +185,23 @@ internal fun TelemetryBentoCard(
         animationSpec = spring(stiffness = Spring.StiffnessMedium),
         label = "bento_scale",
     )
-    val border by animateColorAsState(
-        targetValue = if (pressed && onClick != null) iconTint.copy(alpha = 0.5f) else colors.border.copy(alpha = 0.85f),
+    val bg by animateColorAsState(
+        targetValue = if (pressed && onClick != null) colors.secondary else colors.background.copy(alpha = if (colors.isDark) 0.65f else 0.80f),
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-        label = "bento_border",
+        label = "bento_bg",
     )
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = colors.background.copy(alpha = 0.72f),
-        border = BorderStroke(1.dp, border),
+        color = bg,
+        border = BorderStroke(
+            width = 0.8.dp,
+            brush = Brush.verticalGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = if (colors.isDark) 0.11f else 0.72f),
+                    colors.border.copy(alpha = 0.55f),
+                ),
+            ),
+        ),
         modifier = modifier
             .scale(scale)
             .clip(RoundedCornerShape(12.dp))
@@ -201,7 +234,7 @@ internal fun TelemetryBentoCard(
                     Text(
                         text = label,
                         style = MaterialTheme.typography.labelSmall,
-                        fontSize = 10.5.sp,
+                        fontSize = 10.sp,
                         color = colors.mutedForeground,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,

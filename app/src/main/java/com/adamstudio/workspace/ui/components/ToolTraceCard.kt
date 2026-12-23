@@ -116,10 +116,10 @@ fun ToolTraceCard(
     }
     val borderTint by animateColorAsState(
         targetValue = when {
-            hasRunning -> cardAccent.copy(alpha = 0.58f)
-            errorCount > 0 -> colors.destructive.copy(alpha = 0.45f)
-            expanded -> cardAccent.copy(alpha = 0.36f)
-            else -> colors.border
+            hasRunning -> cardAccent.copy(alpha = 0.48f)
+            errorCount > 0 -> colors.destructive.copy(alpha = 0.38f)
+            expanded -> cardAccent.copy(alpha = 0.28f)
+            else -> colors.border.copy(alpha = 0.52f)
         },
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "tool_border",
@@ -164,21 +164,23 @@ fun ToolTraceCard(
     }
 
     Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = colors.card,
-        border = BorderStroke(1.dp, borderTint),
-        shadowElevation = if (hasRunning) 4.dp else 1.dp,
+        shape = RoundedCornerShape(14.dp),
+        color = if (colors.isDark) colors.card.copy(alpha = 0.68f) else colors.card,
+        border = BorderStroke(if (colors.isDark) 0.75.dp else 1.dp, borderTint),
+        shadowElevation = 0.dp,
         modifier = Modifier
             .fillMaxWidth()
             .scale(cardScale)
-            .clip(RoundedCornerShape(16.dp)),
+            .clip(RoundedCornerShape(14.dp)),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            StudioGradientHairline(
-                accent = cardAccent,
-                alpha = if (hasRunning) 0.72f else 0.35f,
-                height = 1.2.dp,
-            )
+            if (hasRunning) {
+                StudioGradientHairline(
+                    accent = cardAccent,
+                    alpha = 0.6f,
+                    height = 1.dp,
+                )
+            }
 
             // Header clickable row
             Row(
