@@ -73,6 +73,10 @@ Write or update real behavioral tests under `app/src/test/java/com/adamstudio/wo
   5. **Edge cases & backward compatibility:** missing optional fields, boundary sizes, path normalization, variant/subset asymmetry, and serialization round-trips including **legacy persisted JSON** without newly added fields.
   6. **False-positive / regression guards:** cases that must **not** trigger a warning, block, or side effect.
   7. **Cross-layer wiring:** prompt/schema exposure, sub-agent tool permissions/scope isolation, staging/merge flow, and static/self-review checks.
+- **For Generated Executable Scripts & Templates (Bash / Python / FFmpeg / Node / SQL / `.tpl`):** Never treat `bash -n` or `assertTrue(script.contains(...))` alone as a sufficient final test when the target runtime is available on the test machine:
+  1. Probe available runtimes (e.g., `python3`, `ffmpeg`/`ffprobe`, `node`) and **execute the emitted script/logic** against real synthetic inputs (skip via `assumeTrue` only if the runtime is genuinely absent).
+  2. Cover relevant flag and input-shape combinations (e.g., `mono` vs `stereo`, slow/fast/default speeds, presets, invalid/minimum inputs, unclamped interior coordinates so border clamping cannot mask drift).
+  3. Feed real emitted output from the producer directly into the consumer for cross-language contracts (e.g., `face_track` boxes → `face_crop_expr` / FFmpeg pixel assertions; TS formula checks in `node`).
 
 ### 4.3 Mandatory Pre-Handoff Adversarial Audit (Before Final Test Run)
 Before running your final verification build, switch into **adversarial QA mode**:

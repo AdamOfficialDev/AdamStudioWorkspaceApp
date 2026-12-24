@@ -700,8 +700,8 @@ class ReanimateAdaptiveOverhaulTest {
             "useGrid2",
             "useBrandedContain",
             "<DottedCanvasBackdrop",
-            "volume={panelIdx === 0 ? segVol : 0}",
-            "muted={panelIdx > 0 || segVol <= 0}",
+            "volume={panelIdx === 0 ? effectiveVol : 0}",
+            "muted={isOutgoingHold || panelIdx > 0 || effectiveVol <= 0}",
             "paddingTop={layout.safeTop}",
         ).forEach { token ->
             assertTrue("Expected '$token' in ClipCompositor.tsx", compositorTsx.contains(token))

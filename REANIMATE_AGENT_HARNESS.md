@@ -551,7 +551,7 @@ npx remotion render <bundleOrEntry> <compId> <outFile> \
   --gl=swangle \
   --enable-multi-process-on-linux \
   --image-format=jpeg \
-  --jpeg-quality=95 \
+  --jpeg-quality=85 \
   --overwrite \
   [--x264-preset=veryfast --crf=18] \
   [--muted]

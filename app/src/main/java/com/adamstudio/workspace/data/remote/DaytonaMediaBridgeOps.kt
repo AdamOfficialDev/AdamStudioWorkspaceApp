@@ -1051,14 +1051,15 @@ else:
         v_in, a_in = '[vc]', ''
 
 scale_expr = f"scale='trunc(min({max_width},iw)/2)*2':-2" if max_width > 0 else "scale=trunc(iw/2)*2:trunc(ih/2)*2"
-v_filters = [f for f in (speed_v_filter, vpreset_filter, look_filter, lut_filter, eq_filter) if f]
+pre_fps_part = f"{speed_v_filter}," if speed_v_filter else ""
+v_filters = [f for f in (vpreset_filter, look_filter, lut_filter, eq_filter) if f]
 eq_part = ("," + ",".join(v_filters)) if v_filters else ""
-fc_lines.append(f'{v_in}fps={fps},{scale_expr}{eq_part},format=yuv420p[vout]')
+fc_lines.append(f'{v_in}{pre_fps_part}fps={fps},{scale_expr}{eq_part},format=yuv420p[vout]')
 if has_audio:
     a_filters = [f for f in (voice_cleanup_filter, afx_filter, speed_a_filter) if f]
     if norm_loud:
         a_filters.append(f'loudnorm=I={target_lufs}:TP=-1.5:LRA=11')
-    a_filters.append('aresample=48000')
+    a_filters.append('aresample=48000,aformat=channel_layouts=stereo|mono')
     fc_lines.append(f'{a_in}' + ','.join(a_filters) + '[aout]')
 
 fd, fc_path = tempfile.mkstemp(prefix='adam_fc_', suffix='.txt')
@@ -1854,7 +1855,7 @@ internal fun buildGridPrecompositeScript(
 
     return """
 set -e
-export PATH="/usr/local/bin:${'$'}HOME/.local/bin:${'$'}PATH"
+${buildEnsureFfmpegSnippet(requirePython = true)}
 python3 - <<'PYEOF'
 import base64, json, os, subprocess, sys, tempfile
 

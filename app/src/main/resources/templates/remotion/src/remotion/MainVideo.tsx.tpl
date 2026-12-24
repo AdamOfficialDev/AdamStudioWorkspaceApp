@@ -488,6 +488,7 @@ const EdlClipMainVideo: React.FC<MainVideoProps & { clip: EdlClipSpec }> = ({ cl
         genreProfile={props.genreProfile ?? clip.genreProfile}
         accentHex={props.accentHex}
         secondaryHex={props.secondaryHex}
+        videoVolume={voVol}
         muted={Boolean(props.muted)}
         sfxVolume={props.sfxVolume}
         captions={effectiveCaptions}

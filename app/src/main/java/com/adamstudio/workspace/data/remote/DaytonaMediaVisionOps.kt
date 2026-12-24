@@ -717,10 +717,20 @@ def detect_faces_norm(rgb):
             score = float(det.categories[0].score) if det.categories else min_conf
             cx = (bb.origin_x + bb.width * 0.5) / float(w)
             cy = (bb.origin_y + bb.height * 0.42) / float(h)
+            ox = bb.origin_x / float(w)
+            oy = bb.origin_y / float(h)
             wn = bb.width / float(w)
             hn = bb.height / float(h)
             if wn > 0.01 and hn > 0.01:
-                found.append((max(0.0, min(1.0, cx)), max(0.0, min(1.0, cy)), wn, hn, score))
+                found.append((
+                    max(0.0, min(1.0, cx)),
+                    max(0.0, min(1.0, cy)),
+                    wn,
+                    hn,
+                    score,
+                    max(0.0, min(1.0, ox)),
+                    max(0.0, min(1.0, oy)),
+                ))
     elif legacy_detector is not None:
         res = legacy_detector.process(rgb)
         for det in (res.detections or []):
@@ -728,10 +738,20 @@ def detect_faces_norm(rgb):
             score = float(det.score[0]) if det.score else min_conf
             cx = rbb.xmin + rbb.width * 0.5
             cy = rbb.ymin + rbb.height * 0.42
+            ox = rbb.xmin
+            oy = rbb.ymin
             wn = rbb.width
             hn = rbb.height
             if wn > 0.01 and hn > 0.01:
-                found.append((max(0.0, min(1.0, cx)), max(0.0, min(1.0, cy)), wn, hn, score))
+                found.append((
+                    max(0.0, min(1.0, cx)),
+                    max(0.0, min(1.0, cy)),
+                    wn,
+                    hn,
+                    score,
+                    max(0.0, min(1.0, ox)),
+                    max(0.0, min(1.0, oy)),
+                ))
     return found
 
 try:
@@ -761,25 +781,25 @@ try:
         faces = detect_faces_norm(rgb)
         if faces:
             def rank_face(item):
-                cx, cy, wn, hn, sc = item
+                cx, cy, wn, hn, sc, _, _ = item
                 area = wn * hn
                 stick = 1.0
                 if prev_cx is not None and abs(cx - prev_cx) < 0.14:
                     stick = 1.25
                 return area * (0.5 + 0.5 * sc) * stick
             best = max(faces, key=rank_face)
-            cx, cy, wn, _, sc = best
+            cx, cy, wn, _, sc, _, _ = best
             prev_cx = cx
             sorted_faces = sorted(faces, key=lambda item: item[0])[:4]
             face_boxes = [
                 {
-                    'x': round(fx, 3),
-                    'y': round(fy, 3),
+                    'x': round(fox, 3),
+                    'y': round(foy, 3),
                     'w': round(fw_n, 3),
                     'h': round(fh_n, 3),
                     'c': round(fsc, 2),
                 }
-                for (fx, fy, fw_n, fh_n, fsc) in sorted_faces
+                for (_, _, fw_n, fh_n, fsc, fox, foy) in sorted_faces
             ]
             samples.append({
                 'timeSec': round(t_sec, 3),
