@@ -178,6 +178,39 @@ Mode khusus beraksen **Amber (`HRN`)** dengan roleplay **Principal Agent Systems
 - **Audit Statis Deterministik (`HarnessSpecAuditGuard`)**: Dijalankan otomatis pada `workspace_verify_project(checkType="static" | "all")` untuk memeriksa 9 kontrak: keberadaan & kelengkapan `AGENT_HARNESS.md`, advisory `README.md` siap-GitHub, batas iterasi loop (`maxRounds`), registry & pemisahan R/W + skema, larangan `catch {}`/`except: pass` kosong, bebas API key hardcoded, bebas `TODO`/`FIXME`/`...`, adanya skrip dry-run/test, dan paritas nama tool.
 - **Isolasi Gate Headless vs Web Dashboard**: Untuk harness CLI/SDK tanpa UI web, gate browser screenshot dan `sandbox_e2e_verify` otomatis dilewati sehingga fokus penuh pada `harnessAudit` + uji `checkType="test"` / dry-run 5 skenario (`happy path`, `validation error`, `read_only/approval denial`, `doom_loop`, `max_rounds`) di Daytona VM; jika harness meminta dashboard web, audit UI aktif otomatis.
 
+#### 📖 Panduan Awam: Pilih Format / Mode Agent Harness Mana?
+
+Singkatnya, **agent harness** adalah **"Buku SOP + Sistem Kerja"** agar AI bekerja rapi, terarah, aman, dan nggak ngarang. Saat memakai Mode **Harness Builder**, ada **3 pilihan format utama**:
+
+| Format / Mode | Bahasa Gampangnya | Cocok Untuk Siapa? | Contoh Pemakaian Nyata | Isi File Utama |
+| :--- | :--- | :--- | :--- | :--- |
+| **`spec-only-harness`** *(Spec-Only / Dokumen Saja)* | **Buku SOP + aturan lengkap tanpa kode server.** Ringan, rapi, dan langsung bisa dibaca AI mana pun. | **Orang awam, non-coder, atau pengguna chat AI** yang mau langsung pakai hasilnya di **Claude AI (`claude.ai`)**, Gemini, ChatGPT, atau Cursor. | *"Bikin SOP & standar AI Website Builder buat toko UMKM"*, *"Bikin aturan AI copywriter iklan yang konsisten"*, atau *"Bikin standar review artikel SEO"*. | `AGENT_HARNESS.md`, `README.md`, `harness.schema.json`, `tools.manifest.json`, `eval-scenarios.json` |
+| **`ts-agent-harness`** *(TypeScript / Node.js)* | **Buku SOP + mesin kode siap jalan (JavaScript/TypeScript)** untuk aplikasi web, API, atau bot Node.js. | Developer web/Node.js atau tim yang mau menjalankan agen otomatis di website, dashboard, bot Telegram/WhatsApp, atau server. | Agen pembuat laporan otomatis di backend Next.js/Express, bot triage GitHub issue, atau worker yang memanggil tool eksternal. | `AGENT_HARNESS.md`, `README.md`, `package.json`, `src/contracts.ts`, `src/guards.ts`, `src/tools.ts`, `src/transport.ts`, `src/loop.ts`, `src/dry-run.ts`, `.env.example` |
+| **`python-agent-harness`** *(Python 3.10+)* | **Buku SOP + mesin kode siap jalan (Python)** untuk otomasi data, riset, AI workflow, atau backend Python. | Pengguna Python, tim data/AI, atau yang mau integrasi ke FastAPI, script otomasi, atau pipeline AI/ML. | Agen riset dokumen PDF otomatis, agen analisis spreadsheet & email harian, atau pipeline evaluasi prompt di server Python. | `AGENT_HARNESS.md`, `README.md`, `pyproject.toml`, `requirements.txt`, `harness/*.py`, `tests/test_dry_run.py`, `.env.example` |
+
+> **Tips memilih cepat:** Kalau tujuan utamamu cuma mau **dipakai langsung di chat Claude AI (`claude.ai`), Gemini, atau ChatGPT tanpa ngoding**, pilih **`spec-only-harness`**. Kalau mau sekalian dibikinkan **mesin kode yang bisa dipasang ke server/aplikasi**, pilih **`ts-agent-harness`** atau **`python-agent-harness`**.
+
+#### 🔐 Arti 3 Profil Otonomi (Seberapa Bebas AI Boleh Bertindak?)
+
+- **`read_only` (Cuma Boleh Baca)** — AI hanya boleh membaca, mencari, dan menganalisis; dilarang mengubah/menghapus apa pun. Cocok untuk riset, audit, atau review aman.
+- **`workspace_tools` (Boleh Bekerja di Area Proyek)** — AI boleh membaca sekaligus membuat/mengubah file di dalam ruang kerjanya tanpa bolak-balik minta izin tiap langkah. Cocok untuk workflow harian & prototyping.
+- **`sandbox_with_approval` (Wajib Minta Izin Sebelum Mengubah)** — Untuk tindakan yang mengubah data/sistem, AI wajib meminta persetujuan manusia dulu; jika ditolak, AI bisa lanjut mencari cara lain (`continue`) atau langsung berhenti aman (`stop`). Cocok untuk tugas berisiko atau lingkungan produksi.
+
+#### 🚀 Cara Memakai Hasil Agent Harness (Setelah Di-push ke GitHub)
+
+1. **Dipakai di Claude AI (`claude.ai`) — Paling Gampang, Tanpa Ngoding**
+   - Buka repo GitHub hasil build → cari file **`AGENT_HARNESS.md`**.
+   - Buka **`claude.ai`** → buat **Project** baru (misal: *"Website Builder Gua"*).
+   - **Upload** file `AGENT_HARNESS.md` ke **Project Knowledge** (atau copy-paste isinya ke **Project Instructions**). Jika ada `harness.schema.json` dan `tools.manifest.json`, boleh ikut di-upload.
+   - Mulai chat biasa di dalam Project itu — Claude langsung bekerja mengikuti alur, aturan, dan standar kualitas dari harness kamu.
+   - *(Catatan jujur: di chat `claude.ai` biasa, file kode TypeScript/Python tidak otomatis berjalan sendiri — Claude membaca aturan di `AGENT_HARNESS.md`.)*
+2. **Dipakai di Gemini, ChatGPT, atau AI Chat Lain**
+   - Pola yang sama: masukkan **`AGENT_HARNESS.md`** ke **Gems** (Gemini), **Custom GPT / Projects** (ChatGPT), atau instruksi sistem/awal chat.
+3. **Dipakai sebagai Mesin Otomatis / Live App (TypeScript atau Python)**
+   - Kode template sudah menyertakan **`DryRunStubTransport`** (`isDryRunStub = true`) khusus untuk tes/simulasi offline tanpa biaya API.
+   - Untuk tersambung live ke Gemini / Claude / OpenAI API, tinggal hubungkan interface **`ModelTransport`** (`src/transport.ts` atau `harness/transport.py`) ke SDK provider pilihan dan isi **`MODEL_API_KEY`** lewat environment variable. Setelah itu mesin `runAgentLoop` / `run_agent_loop` bebas dijalankan di **CLI**, **backend API**, **Cloud Run / serverless**, **GitHub Actions**, maupun **web dashboard**.
+   - Jika repo dibuka di **Claude Code** atau coding agent serupa, agen tersebut dapat membaca `AGENT_HARNESS.md` sekaligus menjalankan skrip & tes di dalam repo.
+
 ---
 
 ### 5. 🎬 Reanimate Studio — Remotion Motion Graphics & AI Video Clipper
@@ -518,9 +551,9 @@ Jalankan **seluruh suite** (67 suite, JVM Unit + Robolectric SDK 35 Compose UI t
 ```
 
 Status terverifikasi terakhir:
-- ✅ **`543 / 543` test lulus** (`0 failed`, `0 errors`, `0 skipped`)
+- ✅ **`563 / 563` test lulus** (`0 failed`, `0 errors`, `0 skipped`)
 - ✅ Build & kompilasi Kotlin/Compose hijau (`compile_applet` sukses)
-- Termasuk cakupan untuk **Harness Builder** (`HarnessBuilderModeTest` & `HarnessBuilderUiRobolectricTest` — termasuk eksekusi nyata Python `unittest`, Node dry-run, dan regresi non-interferensi lintas mode), **MCP Connectors** (`McpStreamableHttpAndAdapterTest` & `McpConnectorsStoreAndUiRobolectricTest`), **Emergent Harness**, **Reanimate & AI Video Clipper**, **Daytona Hosting & Relay**, **GitHub Smart Push**, **Security/Redaction**, **Sticky Key Failover**, dan **Session Isolation**.
+- Termasuk cakupan untuk **Harness Builder** (`HarnessBuilderModeTest`, `HarnessBuilderHardeningTest`, `HarnessBuilderFinalE2eTest`, & `HarnessBuilderUiRobolectricTest` — termasuk eksekusi nyata Python `unittest` & `ThreadPoolExecutor`, Node 22 dry-run/resilience, audit statis, dan regresi non-interferensi lintas mode), **MCP Connectors** (`McpStreamableHttpAndAdapterTest` & `McpConnectorsStoreAndUiRobolectricTest`), **Emergent Harness**, **Reanimate & AI Video Clipper**, **Daytona Hosting & Relay**, **GitHub Smart Push**, **Security/Redaction**, **Sticky Key Failover**, dan **Session Isolation**.
 
 ---
 
