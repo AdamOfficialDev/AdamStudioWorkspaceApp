@@ -167,10 +167,19 @@ internal suspend fun runSandboxCheckProjectImpl(
                 .put("summary", msg.take(80)),
         )
     }
-    val filesToSync = if (ws.files.isNotEmpty()) {
-        WorkspaceEngine.scaffoldRunnableProjectFiles(ws.files, ws.plan?.title, port = ws.selectedPort)
-    } else {
-        emptyList()
+    val hasRunnableOrWebFiles = ws.files.keys.any { p ->
+        val norm = p.lowercase()
+        norm == "package.json" || norm.endsWith("/package.json") ||
+            norm == "requirements.txt" || norm.endsWith("/requirements.txt") ||
+            norm == "pyproject.toml" || norm.endsWith("/pyproject.toml") ||
+            norm.endsWith(".tsx") || norm.endsWith(".jsx") ||
+            norm.endsWith(".html") || norm.endsWith(".htm") ||
+            norm.endsWith(".py")
+    }
+    val filesToSync = when {
+        ws.files.isEmpty() -> emptyList()
+        hasRunnableOrWebFiles -> WorkspaceEngine.scaffoldRunnableProjectFiles(ws.files, ws.plan?.title, port = ws.selectedPort)
+        else -> ws.files.values.map { it.path to it.content }
     }
     val tb = try {
         if (filesToSync.isNotEmpty() || ws.deletedPaths.isNotEmpty()) {

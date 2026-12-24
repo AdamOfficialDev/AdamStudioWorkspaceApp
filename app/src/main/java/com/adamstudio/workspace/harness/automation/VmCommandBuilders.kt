@@ -121,7 +121,18 @@ internal fun buildPolyglotVmCheckCommand(
                 appendLine("  if [ -n \"${'$'}PY_BIN\" ]; then \"${'$'}PY_BIN\" -m compileall -q -x '(^|/)(\\.venv|venv|env|node_modules|__pycache__|\\.git)(/|$)' . 2>&1 || exit 2; fi")
             }
             if (runTest) {
-                appendLine("  if [ -x .venv/bin/pytest ]; then .venv/bin/pytest -q 2>&1 || exit 5; elif command -v pytest >/dev/null 2>&1; then pytest -q 2>&1 || exit 5; else echo 'NO_PYTEST'; fi")
+                appendLine(
+                    "  if [ -x .venv/bin/pytest ]; then .venv/bin/pytest -q 2>&1 || exit 5; " +
+                        "elif command -v pytest >/dev/null 2>&1; then pytest -q 2>&1 || exit 5; " +
+                        "elif [ -d tests ] || find . -maxdepth 3 \\( -name 'test_*.py' -o -name '*_test.py' \\) ! -path './.venv/*' ! -path './venv/*' -print -quit 2>/dev/null | grep -q .; then " +
+                        "if [ -z \"${'$'}PY_BIN\" ]; then echo 'NO_PYTHON_TEST_RUNNER' 2>&1; exit 5; fi; " +
+                        "UNIT_DIR=\".\"; if [ -d tests ] && find tests -maxdepth 2 \\( -name 'test_*.py' -o -name '*_test.py' \\) -print -quit 2>/dev/null | grep -q .; then UNIT_DIR=\"tests\"; fi; " +
+                        "UNIT_OUT=\"${'$'}(\"${'$'}PY_BIN\" -m unittest discover -s \"${'$'}UNIT_DIR\" -v 2>&1)\"; UNIT_RC=${'$'}?; " +
+                        "printf '%s\\n' \"${'$'}UNIT_OUT\"; " +
+                        "if [ \"${'$'}UNIT_RC\" -ne 0 ] || printf '%s' \"${'$'}UNIT_OUT\" | grep -q 'Ran 0 tests'; then exit 5; fi; " +
+                        "elif [ -f pytest.ini ]; then echo 'NO_PYTEST' 2>&1; exit 5; " +
+                        "else echo 'NO_PYTHON_TESTS'; fi",
+                )
             }
             appendLine(") || exit ${'$'}?; fi")
         }

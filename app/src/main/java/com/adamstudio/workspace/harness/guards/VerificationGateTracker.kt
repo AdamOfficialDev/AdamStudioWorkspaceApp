@@ -126,8 +126,16 @@ internal class BehavioralVerificationTracker(
     private val allowMultiStopGradients: Boolean = false,
     private val isReanimateMode: Boolean = false,
     private val isHarnessBuilderMode: Boolean = false,
-    private val harnessHasWebUi: Boolean = false,
+    harnessHasWebUi: Boolean = false,
 ) {
+    var harnessHasWebUi: Boolean = harnessHasWebUi
+        private set
+
+    fun refreshHarnessWebUi(detectedWebUi: Boolean) {
+        if (isHarnessBuilderMode && detectedWebUi) {
+            harnessHasWebUi = true
+        }
+    }
     var wroteFilesInRun: Boolean = false
         private set
     var wroteUiFilesInRun: Boolean = false
@@ -212,6 +220,9 @@ internal class BehavioralVerificationTracker(
         remotionRenderedInRun = journal.remotionRenderedInRun
         clipperCutInRun = journal.clipperCutInRun
         remotionRenderedVideoInRun = journal.remotionRenderedVideoInRun
+        if (isHarnessBuilderMode && journal.harnessHasWebUiInRun) {
+            harnessHasWebUi = true
+        }
         touchedUiPathsInRun.clear()
         touchedUiPathsInRun.addAll(journal.touchedUiPathsInRun.take(64))
         _selfReviewBlockersInRun.clear()
@@ -310,6 +321,7 @@ internal class BehavioralVerificationTracker(
                     maxMetricCounts = b.maxMetricCounts,
                 )
             },
+            harnessHasWebUiInRun = harnessHasWebUi,
             updatedAt = System.currentTimeMillis(),
         )
     }

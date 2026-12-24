@@ -11,6 +11,7 @@ import com.adamstudio.workspace.data.model.ToolTraceItem
 import com.adamstudio.workspace.data.model.VirtualWorkspace
 import com.adamstudio.workspace.harness.tools.McpToolBinding
 import com.adamstudio.workspace.data.remote.GeminiStreamCallbacks
+import com.adamstudio.workspace.domain.HarnessSpecAuditGuard
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.domain.WorkspaceCheckpointStore
 import com.adamstudio.workspace.domain.WorkspaceEngine
@@ -505,6 +506,15 @@ internal suspend fun executeSegmentedToolCalls(
                 }
 
                 scratchpad.recordToolOutcome(fc.name, fc.args, execOutput, mergedWs)
+                if (builderMode == BuilderMode.HARNESS_BUILDER) {
+                    verificationTracker.refreshHarnessWebUi(
+                        HarnessSpecAuditGuard.hasDetectedWebUi(
+                            files = mergedWs?.files.orEmpty(),
+                            vmFileTree = mergedWs?.vmFileTree.orEmpty(),
+                            userPrompt = latestUserPrompt,
+                        ),
+                    )
+                }
                 verificationTracker.recordToolOutcome(fc.name, fc.args, execOutput, DEFAULT_MUTATING_TOOLS)
                 emitRunJournal(round)
 
@@ -760,6 +770,16 @@ internal suspend fun executeSegmentedToolCalls(
             }
 
             scratchpad.recordToolOutcome(fc.name, fc.args, execOutput, state.currentWorkspace)
+            if (builderMode == BuilderMode.HARNESS_BUILDER) {
+                val wsNow = state.currentWorkspace
+                verificationTracker.refreshHarnessWebUi(
+                    HarnessSpecAuditGuard.hasDetectedWebUi(
+                        files = wsNow?.files.orEmpty(),
+                        vmFileTree = wsNow?.vmFileTree.orEmpty(),
+                        userPrompt = latestUserPrompt,
+                    ),
+                )
+            }
             verificationTracker.recordToolOutcome(fc.name, fc.args, execOutput, DEFAULT_MUTATING_TOOLS)
             updateVerifyFailureHintAfterTool(state, fc.name, fc.args, execOutput, verificationTracker)
             emitRunJournal(round)

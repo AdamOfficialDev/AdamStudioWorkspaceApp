@@ -395,6 +395,15 @@ internal object HarnessOrchestrator {
                 seenSteeringHints.append(dir)
             }
         }
+        if (isHarnessBuilder) {
+            verificationTracker.refreshHarnessWebUi(
+                harnessHasWebUi || HarnessSpecAuditGuard.hasDetectedWebUi(
+                    files = execState.currentWorkspace?.files.orEmpty(),
+                    vmFileTree = execState.currentWorkspace?.vmFileTree.orEmpty(),
+                    userPrompt = latestUserPrompt,
+                ),
+            )
+        }
 
         fun emitRunJournal(roundIdx: Int) {
             callbacks.onRunJournalUpdated(
@@ -478,10 +487,20 @@ internal object HarnessOrchestrator {
             }
             val scratchpadBlock = scratchpad.renderCompactBlock(cpSummary)
 
+            val wsForRound = execState.currentWorkspace
+            if (isHarnessBuilder) {
+                verificationTracker.refreshHarnessWebUi(
+                    harnessHasWebUi || HarnessSpecAuditGuard.hasDetectedWebUi(
+                        files = wsForRound?.files.orEmpty(),
+                        vmFileTree = wsForRound?.vmFileTree.orEmpty(),
+                        userPrompt = latestUserPrompt,
+                    ),
+                )
+            }
             val roundTools = if (execState.clarificationEmitted || !declarationsEnabled) {
                 null
             } else {
-                computeActiveDeclarations(execState.currentWorkspace, seenSteeringHints.toString()).takeIf { it.length() > 0 }
+                computeActiveDeclarations(wsForRound, seenSteeringHints.toString()).takeIf { it.length() > 0 }
             }
             val roundToolsSchemaChars = roundTools?.toString()?.length ?: 0
 
@@ -613,7 +632,7 @@ internal object HarnessOrchestrator {
                             when {
                                 isReanimate ->
                                     append(" serta `sandbox_render_remotion` untuk memastikan render komposisi Remotion berhasil")
-                                isHarnessBuilder && !harnessHasWebUi ->
+                                isHarnessBuilder && !verificationTracker.harnessHasWebUi ->
                                     append(" serta dry-run/test harness (`workspace_verify_project(checkType=\"test\")`) hingga lolos")
                                 else ->
                                     append(" serta check test/E2E/visual QA terkait")

@@ -494,10 +494,23 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
 """
             }
         } else if (!isAstro && !isPythonProject && !isNodeBackendOnly && !pkgExists) {
-            resultMap["package.json"] = """{"name":"$slug","private":true,"version":"0.1.0","scripts":{"dev":"npx -y serve -l tcp://0.0.0.0:$safePort .","build":"echo 'Static HTML ready'"}}""" + "\n"
+            val hasStaticHtml = keys.any {
+                it.endsWith(".html", ignoreCase = true) || it.endsWith(".htm", ignoreCase = true)
+            }
+            if (hasStaticHtml) {
+                resultMap["package.json"] = """{"name":"$slug","private":true,"version":"0.1.0","scripts":{"dev":"npx -y serve -l tcp://0.0.0.0:$safePort .","build":"echo 'Static HTML ready'"}}""" + "\n"
+            }
         }
 
-        if (!resultMap.containsKey("README.md")) {
+        val isSpecOnlyHarness = !pkgExists && !hasSubfolderPkg && !hasReact && !isNextJs && !isAstro &&
+            !isPythonProject && !isNodeBackendOnly &&
+            keys.none { it.endsWith(".html", ignoreCase = true) || it.endsWith(".htm", ignoreCase = true) } &&
+            (resultMap.containsKey("AGENT_HARNESS.md") ||
+                resultMap.containsKey("harness.schema.json") ||
+                resultMap.containsKey("tools.manifest.json") ||
+                resultMap.containsKey("eval-scenarios.json"))
+
+        if (!resultMap.containsKey("README.md") && !isSpecOnlyHarness) {
             val runCmd = if (isPythonProject) {
                 "pip install -r requirements.txt\nuvicorn app.main:app --host 0.0.0.0 --port $safePort --reload"
             } else {

@@ -231,6 +231,7 @@ data class PersistedAgentRunJournal(
     val touchedUiPathsInRun: List<String> = emptyList(),
     val softVisualPolishNotesInRun: List<String> = emptyList(),
     val beforeVisualBaseline: PersistedVisualBaseline? = null,
+    val harnessHasWebUiInRun: Boolean = false,
     val updatedAt: Long = System.currentTimeMillis(),
 )
 

@@ -8,6 +8,7 @@ import com.adamstudio.workspace.data.model.EmergentClarification
 import com.adamstudio.workspace.data.model.EmergentPlan
 import com.adamstudio.workspace.data.model.GroundingMetadataInfo
 import com.adamstudio.workspace.data.model.PersonaCatalog
+import com.adamstudio.workspace.data.model.PersistedAgentRunJournal
 import com.adamstudio.workspace.data.model.TokenUsage
 import com.adamstudio.workspace.data.model.ToolTraceItem
 import com.adamstudio.workspace.data.model.VirtualWorkspace
@@ -15,6 +16,7 @@ import com.adamstudio.workspace.data.model.WorkspaceFile
 import com.adamstudio.workspace.data.remote.AgentSkillDomain
 import com.adamstudio.workspace.data.remote.AgentSkillRouter
 import com.adamstudio.workspace.data.remote.DaytonaClient
+import com.adamstudio.workspace.data.remote.GeminiEngine
 import com.adamstudio.workspace.data.remote.GeminiStreamCallbacks
 import com.adamstudio.workspace.data.remote.GeminiSystemPrompts
 import com.adamstudio.workspace.data.remote.GitHubClient
@@ -25,6 +27,7 @@ import com.adamstudio.workspace.domain.HarnessStarterTemplates
 import com.adamstudio.workspace.domain.SidebarFilter
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.domain.WorkspaceEngine
+import com.adamstudio.workspace.harness.automation.buildPolyglotVmCheckCommand
 import com.adamstudio.workspace.harness.core.AgentToolResult
 import com.adamstudio.workspace.harness.core.HarnessCapabilities
 import com.adamstudio.workspace.harness.core.HarnessRuntime
@@ -36,10 +39,18 @@ import com.adamstudio.workspace.harness.tools.SandboxCaptureScreenshotTool
 import com.adamstudio.workspace.harness.tools.SandboxE2eVerifyTool
 import com.adamstudio.workspace.harness.tools.WorkspaceInitProjectTool
 import com.adamstudio.workspace.harness.tools.WorkspaceVerifyProjectTool
+import com.adamstudio.workspace.harness.tools.runSandboxCheckProjectImpl
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -50,9 +61,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.TimeUnit
+import java.util.zip.ZipInputStream
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -782,5 +795,635 @@ class HarnessBuilderModeTest {
             ),
         )
         assertTrue(reanimateMissingKey.json.optString("error").contains("Mode Reanimate"))
+    }
+
+    @Test
+    fun polyglotVmPythonCheck_executesUnittestWhenPytestAbsentAndFailsHonestlyOnFailuresOrZeroTests() {
+        assumeTrue("python3 and bash required", isCommandAvailable("python3") && isCommandAvailable("bash"))
+        val python3Path = ProcessBuilder("which", "python3").start().inputStream.bufferedReader().readText().trim()
+        assumeTrue("absolute python3 path required", python3Path.isNotBlank())
+
+        val (pyWs, _) = WorkspaceEngine.initProjectTemplate(
+            ws = WorkspaceEngine.createEmptyWorkspace(),
+            template = "python-agent-harness",
+            projectTitle = "Py Unittest E2E",
+            overwrite = true,
+        )
+        val tmpHome = Files.createTempDirectory("adam_vm_py_check").toFile()
+        try {
+            val fakeBin = File(tmpHome, "bin").apply { mkdirs() }
+            Files.createSymbolicLink(File(fakeBin, "python3").toPath(), File(python3Path).toPath())
+
+            val appDir = File(tmpHome, "adam-app").apply { mkdirs() }
+            pyWs.files.forEach { (rel, wf) ->
+                val out = File(appDir, rel)
+                out.parentFile?.mkdirs()
+                out.writeText(wf.content)
+            }
+
+            val checkCmd = buildPolyglotVmCheckCommand(
+                nodeRoots = emptyList(),
+                pythonRoots = listOf("."),
+                checkType = "test",
+                okMarker = "__ADAM_CHECK_OK__",
+            )
+            // 1. Validate bash syntax first
+            val syntaxProc = ProcessBuilder("bash", "-n").redirectErrorStream(true).start()
+            syntaxProc.outputStream.bufferedWriter().use { it.write(checkCmd) }
+            val syntaxOut = syntaxProc.inputStream.bufferedReader().readText()
+            assertEquals("bash -n failed:\n$syntaxOut\n$checkCmd", 0, syntaxProc.waitFor())
+
+            fun runEmittedScript(targetDir: File): Pair<Int, String> {
+                val fakeHome = targetDir.parentFile!!
+                val pb = ProcessBuilder("bash", "-c", checkCmd)
+                pb.environment()["HOME"] = fakeHome.absolutePath
+                pb.environment()["PATH"] = "${fakeBin.absolutePath}:/bin:/usr/bin"
+                pb.redirectErrorStream(true)
+                val p = pb.start()
+                val out = p.inputStream.bufferedReader().readText()
+                assertTrue("Check command timed out:\n$out", p.waitFor(20, TimeUnit.SECONDS))
+                return p.exitValue() to out
+            }
+
+            // 2. Happy path: pytest absent (isolated PATH without pytest) -> unittest runs all 5 tests and succeeds
+            val (okExit, okOut) = runEmittedScript(appDir)
+            assertEquals("Expected unittest fallback exit 0, got:\n$okOut", 0, okExit)
+            assertTrue("Expected Ran 5 tests in output:\n$okOut", okOut.contains("Ran 5 tests"))
+            assertTrue("Expected __ADAM_CHECK_OK__:\n$okOut", okOut.contains("__ADAM_CHECK_OK__"))
+
+            // 3. Real test failure must exit 5 and NEVER emit __ADAM_CHECK_OK__
+            val brokenTest = File(appDir, "tests/test_fail.py")
+            brokenTest.writeText(
+                """
+                import unittest
+                class TestFail(unittest.TestCase):
+                    def test_broken(self):
+                        self.assertEqual(1, 2)
+                """.trimIndent(),
+            )
+            val (failExit, failOut) = runEmittedScript(appDir)
+            assertEquals("Failing unittest must exit 5:\n$failOut", 5, failExit)
+            assertFalse("Failing test must NOT emit __ADAM_CHECK_OK__:\n$failOut", failOut.contains("__ADAM_CHECK_OK__"))
+
+            // 4. Pytest-only style test without pytest installed (Ran 0 tests) must exit 5 (zero false pass)
+            File(appDir, "tests").deleteRecursively()
+            File(appDir, "tests").mkdirs()
+            File(appDir, "tests/test_pytest_style.py").writeText("def test_only_pytest():\n    assert True\n")
+            val (zeroExit, zeroOut) = runEmittedScript(appDir)
+            assertEquals("0-test unittest run without pytest must exit 5:\n$zeroOut", 5, zeroExit)
+            assertFalse("0-test run must NOT emit __ADAM_CHECK_OK__:\n$zeroOut", zeroOut.contains("__ADAM_CHECK_OK__"))
+
+            // 5. Root-level test_root.py with non-test tests/fixtures/ subdir -> must discover root test_root.py via UNIT_DIR='.'
+            File(appDir, "tests").deleteRecursively()
+            File(appDir, "tests/fixtures").mkdirs()
+            File(appDir, "tests/fixtures/helper.py").writeText("VALUE = 42\n")
+            File(appDir, "test_root.py").writeText(
+                """
+                import unittest
+                from tests.fixtures.helper import VALUE
+                class TestRoot(unittest.TestCase):
+                    def test_value(self):
+                        self.assertEqual(VALUE, 42)
+                """.trimIndent(),
+            )
+            val (rootExit, rootOut) = runEmittedScript(appDir)
+            assertEquals("Root unittest with fixture-only tests/ dir must exit 0:\n$rootOut", 0, rootExit)
+            assertTrue(rootOut.contains("Ran 1 test") && rootOut.contains("__ADAM_CHECK_OK__"))
+
+            // 6. pytest.ini without pytest installed and without unittest files must fail honestly (exit 5 + NO_PYTEST)
+            File(appDir, "test_root.py").delete()
+            File(appDir, "tests").deleteRecursively()
+            File(appDir, "pytest.ini").writeText("[pytest]\ntestpaths = tests\n")
+            val (iniExit, iniOut) = runEmittedScript(appDir)
+            assertEquals("pytest.ini without pytest must exit 5:\n$iniOut", 5, iniExit)
+            assertTrue(iniOut.contains("NO_PYTEST"))
+            assertFalse(iniOut.contains("__ADAM_CHECK_OK__"))
+
+            // 7. Polyglot FastAPI dir without any tests prints NO_PYTHON_TESTS and passes cleanly
+            File(appDir, "pytest.ini").delete()
+            val (noTestsExit, noTestsOut) = runEmittedScript(appDir)
+            assertEquals("Python dir with no test files must exit 0:\n$noTestsOut", 0, noTestsExit)
+            assertTrue(noTestsOut.contains("NO_PYTHON_TESTS"))
+            assertTrue(noTestsOut.contains("__ADAM_CHECK_OK__"))
+        } finally {
+            tmpHome.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun harnessBuilder_midRunWebUiCreation_activatesBrowserToolsAndEnforcesVisualGate() = runBlocking {
+        val capturedRequestBodies = mutableListOf<String>()
+        var roundNo = 0
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                if (url.contains("daytona")) {
+                    val body = when {
+                        url.endsWith("/toolbox-proxy-url") -> """{"url":"https://tb.daytona.example/sb-hrn"}"""
+                        url.endsWith("/process/execute") -> JSONObject().put("exitCode", 0).put("result", "__ALIVE__").toString()
+                        else -> """{"id":"sb-hrn","state":"started"}"""
+                    }
+                    return@addInterceptor Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(body.toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+                val buf = Buffer()
+                req.body?.writeTo(buf)
+                capturedRequestBodies.add(buf.readUtf8())
+                val sse = when (roundNo++) {
+                    0 -> {
+                        val fcArgs = JSONObject().put(
+                            "files",
+                            JSONArray()
+                                .put(
+                                    JSONObject()
+                                        .put("path", "index.html")
+                                        .put("content", "<!doctype html><html><body><div id='root'></div></body></html>"),
+                                )
+                                .put(
+                                    JSONObject()
+                                        .put("path", "src/App.tsx")
+                                        .put("content", "export default function App() { return <main>Monitor</main>; }"),
+                                ),
+                        )
+                        val candidate = JSONObject().put(
+                            "candidates",
+                            JSONArray().put(
+                                JSONObject().put(
+                                    "content",
+                                    JSONObject().put(
+                                        "parts",
+                                        JSONArray().put(
+                                            JSONObject().put(
+                                                "functionCall",
+                                                JSONObject()
+                                                    .put("name", "workspace_write_files")
+                                                    .put("args", fcArgs),
+                                            ),
+                                        ),
+                                    ),
+                                ),
+                            ),
+                        )
+                        "data: $candidate\n\n"
+                    }
+                    else -> {
+                        """data: {"candidates":[{"content":{"parts":[{"text":"UI monitoring siap."}]},"finishReason":"STOP"}]}""" + "\n\n"
+                    }
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(sse.toResponseBody("text/event-stream".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val engine = GeminiEngine(
+            keyPoolManager = KeyPoolCooldownManager({ null }, {}, mockHttp),
+            gitHubClient = GitHubClient(mockHttp),
+            daytonaClient = DaytonaClient(mockHttp),
+            streamClient = mockHttp,
+            quickClient = mockHttp,
+        )
+        val journals = mutableListOf<PersistedAgentRunJournal>()
+        var incompleteReason: String? = null
+        engine.runChatStream(
+            model = "gemini-2.5-flash",
+            messages = listOf(ChatMessage(id = "u1", role = "user", content = "Buat agent harness untuk monitor antrian tugas")),
+            settings = AppSettings(apiKey = "AIzaHarnessDynamicUiTest", daytonaApiKey = "dt-test"),
+            builderMode = BuilderMode.HARNESS_BUILDER,
+            workspaceInitial = VirtualWorkspace(projectId = "hrn-dyn-ui"),
+            githubProject = null,
+            sessionSystemInstruction = null,
+            continueFrom = null,
+            callbacks = object : GeminiStreamCallbacks {
+                override fun onDelta(text: String) {}
+                override fun onThought(text: String) {}
+                override fun onStatus(message: String) {}
+                override fun onToolEvent(event: ToolTraceItem) {}
+                override fun onClarification(clarification: EmergentClarification) {}
+                override fun onPlan(plan: EmergentPlan) {}
+                override fun onWorkspaceChanged(workspace: VirtualWorkspace) {}
+                override fun onGrounding(grounding: GroundingMetadataInfo) {}
+                override fun onUsage(usage: TokenUsage) {}
+                override fun onIncomplete(reason: String, retryable: Boolean) { incompleteReason = reason }
+                override fun onRunJournalUpdated(journal: PersistedAgentRunJournal) { journals.add(journal) }
+                override fun onFinish(usedModel: String, finishReason: String?) {}
+                override fun onError(message: String, retryable: Boolean) { incompleteReason = message }
+            },
+        )
+
+        // Round 0 started headless (no screenshot tool); Round 1+ MUST expose screenshot tool & enforce browser QA gate
+        assertTrue("Expected >= 2 LLM requests (round 0 + gate retries)", capturedRequestBodies.size >= 2)
+        assertFalse("Round 0 headless prompt should hide sandbox_capture_screenshot", capturedRequestBodies[0].contains("sandbox_capture_screenshot"))
+        assertTrue("Round 1 after writing index.html & App.tsx MUST expose sandbox_capture_screenshot", capturedRequestBodies[1].contains("sandbox_capture_screenshot"))
+        assertTrue("Round 1 verification gate must detect UI files & demand real-browser audit", journals.last().wroteUiFilesInRun)
+        assertTrue("Persisted journal must record harnessHasWebUiInRun=true", journals.last().harnessHasWebUiInRun)
+        assertTrue("Gate prompt must mention browser QA or screenshot when UI created mid-run", capturedRequestBodies.drop(2).any { it.contains("sandbox_capture_screenshot") || it.contains("sandbox_e2e_verify") })
+        assertNotNull("Ending without verification must report incomplete", incompleteReason)
+
+        // Backward compatibility: legacy PersistedAgentRunJournal JSON without harnessHasWebUiInRun deserializes cleanly
+        val legacyJournal = json.decodeFromString<PersistedAgentRunJournal>("""{"lastCompletedRound":2,"wroteFilesInRun":true}""")
+        assertFalse(legacyJournal.harnessHasWebUiInRun)
+
+        // Hydrating a resumed journal with harnessHasWebUiInRun=true restores dynamic Web UI enforcement
+        val hydratedUiTracker = BehavioralVerificationTracker(isHarnessBuilderMode = true, harnessHasWebUi = false)
+        hydratedUiTracker.hydrateFromJournal(
+            PersistedAgentRunJournal(
+                wroteFilesInRun = true,
+                wroteUiFilesInRun = true,
+                staticOrBuildVerified = true,
+                vmBuildPassedInRun = true,
+                harnessHasWebUiInRun = true,
+            ),
+        )
+        assertTrue(hydratedUiTracker.harnessHasWebUi)
+        val resumedReqs = hydratedUiTracker.missingGateRequirements(daytonaActive = true, workspace = null)
+        assertTrue("Resumed harness with Web UI must require browser QA", resumedReqs.any { it.contains("sandbox_capture_screenshot") || it.contains("sandbox_e2e_verify") })
+    }
+
+    @Test
+    fun specOnlyHarness_exportZipAndVmCheckSync_neverInjectBogusPackageJson() = runBlocking {
+        val (specWs, _) = WorkspaceEngine.initProjectTemplate(
+            ws = WorkspaceEngine.createEmptyWorkspace(),
+            template = "spec-only-harness",
+            projectTitle = "Portable Spec Harness",
+            overwrite = true,
+        )
+
+        // 1. scaffoldRunnableProjectFiles & buildProjectZipBytes must NOT fabricate package.json
+        val scaffolded = WorkspaceEngine.scaffoldRunnableProjectFiles(specWs.files, "Portable Spec Harness").toMap()
+        assertFalse("spec-only-harness must NOT fabricate package.json", scaffolded.containsKey("package.json"))
+
+        val zipBytes = WorkspaceEngine.buildProjectZipBytes(specWs.files, "Portable Spec Harness")
+        val zipPaths = linkedSetOf<String>()
+        ZipInputStream(ByteArrayInputStream(zipBytes)).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                zipPaths.add(entry.name)
+                entry = zis.nextEntry
+            }
+        }
+        assertFalse("Exported ZIP of spec-only-harness must NOT contain package.json", zipPaths.contains("package.json"))
+        assertTrue(zipPaths.contains("AGENT_HARNESS.md"))
+        assertTrue(zipPaths.contains("harness.schema.json"))
+
+        // 2. Custom spec-only workspace without README.md must also stay clean of npm README & package.json
+        val minimalSpecFiles = specWs.files.filterKeys { it != "README.md" }
+        val minimalScaffolded = WorkspaceEngine.scaffoldRunnableProjectFiles(minimalSpecFiles, "Minimal Spec").toMap()
+        assertFalse(minimalScaffolded.containsKey("package.json"))
+        assertFalse(minimalScaffolded.containsKey("README.md"))
+
+        // 3. runSandboxCheckProjectImpl(checkType="build") on spec-only-harness must NOT sync a bogus package.json to Daytona
+        val syncedPathsToVm = mutableListOf<String>()
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                val buf = Buffer()
+                req.body?.writeTo(buf)
+                val reqBody = buf.readUtf8()
+                if (url.contains("/files/upload") || url.contains("toolbox")) {
+                    // Daytona file sync passes path in query or multipart/json body
+                    req.url.queryParameter("path")?.let { syncedPathsToVm.add(it) }
+                    Regex("\"destination\":\"([^\"]+)\"").findAll(reqBody).forEach { m ->
+                        syncedPathsToVm.add(m.groupValues[1])
+                    }
+                }
+                val body = when {
+                    url.endsWith("/toolbox-proxy-url") -> """{"url":"https://tb.daytona.example/sb-spec"}"""
+                    url.endsWith("/process/execute") -> JSONObject().put("exitCode", 0).put("result", "__ADAM_CHECK_OK__").toString()
+                    else -> """{"id":"sb-spec","state":"started"}"""
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+        val runtime = HarnessRuntime(
+            keyPoolManager = KeyPoolCooldownManager({ null }, {}, mockHttp),
+            gitHubClient = GitHubClient(mockHttp),
+            daytonaClient = DaytonaClient(mockHttp),
+            streamClient = mockHttp,
+            quickClient = mockHttp,
+            activeCalls = mutableSetOf(),
+        )
+        var updatedWs = specWs
+        val checkRes = runSandboxCheckProjectImpl(
+            runtime = runtime,
+            args = JSONObject().put("checkType", "build"),
+            ws = specWs,
+            settings = AppSettings(daytonaApiKey = "dt-test"),
+            onWorkspaceUpdate = { updatedWs = it },
+            onStatus = {},
+        )
+        assertTrue("Expected spec-only build check to succeed: ${checkRes.json}", checkRes.ok)
+        assertFalse("Daytona VM sync must NOT upload a fabricated package.json for spec-only-harness", syncedPathsToVm.any { it.endsWith("package.json") })
+
+        // 4. Regression guard: static-html (with index.html) STILL receives static-serve package.json when missing
+        val htmlOnly = mapOf(
+            "index.html" to WorkspaceFile("index.html", "<!doctype html><html><body>Hi</body></html>", "html"),
+        )
+        val htmlScaffold = WorkspaceEngine.scaffoldRunnableProjectFiles(htmlOnly, "Static Site").toMap()
+        assertTrue("static-html must still receive static-serve package.json", htmlScaffold.containsKey("package.json"))
+    }
+
+    @Test
+    fun pythonHarness_workspaceVerifyTest_surfacesUnittestFailureAndClearsOnPass() = runBlocking {
+        val (pyWs, _) = WorkspaceEngine.initProjectTemplate(
+            ws = WorkspaceEngine.createEmptyWorkspace(),
+            template = "python-agent-harness",
+            projectTitle = "Py Verify E2E",
+            overwrite = true,
+        )
+        var simulatedExitCode = 5
+        var simulatedOutput = "FAIL: test_broken\nFAILED (failures=1)\n"
+        val executedCommands = mutableListOf<String>()
+
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                val buf = Buffer()
+                req.body?.writeTo(buf)
+                val bodyText = buf.readUtf8()
+                val body = when {
+                    url.endsWith("/toolbox-proxy-url") -> """{"url":"https://tb.daytona.example/sb-py"}"""
+                    url.endsWith("/process/execute") -> {
+                        val cmd = JSONObject(bodyText).optString("command")
+                        val unquoted = cmd.replace("'\\''", "'")
+                        if (unquoted.contains("__ADAM_CHECK_OK__")) {
+                            executedCommands.add(unquoted)
+                            JSONObject()
+                                .put("exitCode", simulatedExitCode)
+                                .put("result", simulatedOutput)
+                                .toString()
+                        } else {
+                            // syncFiles / directory prep must succeed before VM check command runs
+                            JSONObject()
+                                .put("exitCode", 0)
+                                .put("result", "ok")
+                                .toString()
+                        }
+                    }
+                    else -> """{"id":"sb-py","state":"started"}"""
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val runtime = HarnessRuntime(
+            keyPoolManager = KeyPoolCooldownManager({ null }, {}, mockHttp),
+            gitHubClient = GitHubClient(mockHttp),
+            daytonaClient = DaytonaClient(mockHttp),
+            streamClient = mockHttp,
+            quickClient = mockHttp,
+            activeCalls = mutableSetOf(),
+        )
+        val tracker = BehavioralVerificationTracker(
+            isHarnessBuilderMode = true,
+            harnessHasWebUi = false,
+        )
+        // Mark workspace mutated in run
+        tracker.recordToolOutcome(
+            toolName = "workspace_init_project",
+            args = JSONObject().put("template", "python-agent-harness"),
+            result = AgentToolResult(true, JSONObject().put("ok", true)),
+        )
+
+        // 1. Failing Python unittest (exit 5) -> tool returns ok=false and gate keeps requiring test pass
+        val failRes = WorkspaceVerifyProjectTool.execute(
+            toolName = "workspace_verify_project",
+            args = JSONObject().put("checkType", "test"),
+            ctx = HarnessToolContext(
+                runtime = runtime,
+                workspace = pyWs,
+                githubProject = null,
+                attachmentFiles = emptyMap(),
+                settings = AppSettings(daytonaApiKey = "dt-test"),
+                builderMode = BuilderMode.HARNESS_BUILDER,
+            ),
+        )
+        assertFalse("Expected checkType='test' failure to return ok=false", failRes.ok)
+        assertEquals("Expected unittest failure exit code 5", 5, failRes.json.optInt("exitCode"))
+        assertTrue(
+            "Executed VM command must include unittest discover fallback",
+            executedCommands.lastOrNull()?.contains("-m unittest discover") == true,
+        )
+        tracker.recordToolOutcome("workspace_verify_project", JSONObject().put("checkType", "test"), failRes)
+        assertFalse(tracker.testPassedInRun)
+        assertTrue(tracker.missingGateRequirements(daytonaActive = true, workspace = pyWs).any { it.contains("test") })
+
+        // 2. Passing Python unittest (exit 0 + __ADAM_CHECK_OK__) -> clears test requirement
+        simulatedExitCode = 0
+        simulatedOutput = "Ran 5 tests in 0.01s\nOK\n__ADAM_CHECK_OK__\n"
+        val passRes = WorkspaceVerifyProjectTool.execute(
+            toolName = "workspace_verify_project",
+            args = JSONObject().put("checkType", "test"),
+            ctx = HarnessToolContext(
+                runtime = runtime,
+                workspace = pyWs,
+                githubProject = null,
+                attachmentFiles = emptyMap(),
+                settings = AppSettings(daytonaApiKey = "dt-test"),
+                builderMode = BuilderMode.HARNESS_BUILDER,
+            ),
+        )
+        assertTrue("Expected checkType='test' pass to return ok=true: ${passRes.json}", passRes.ok)
+        tracker.recordToolOutcome("workspace_verify_project", JSONObject().put("checkType", "test"), passRes)
+        assertTrue(tracker.testPassedInRun)
+    }
+
+    @Test
+    fun harnessBuilder_workerParallelWebUiCreation_refreshesTrackerAndEnforcesBrowserQa() = runBlocking {
+        val capturedMainRequests = mutableListOf<String>()
+        var mainCallIdx = 0
+
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                if (url.contains("daytona")) {
+                    val body = when {
+                        url.endsWith("/toolbox-proxy-url") -> """{"url":"https://tb.daytona.example/sb-wp"}"""
+                        url.endsWith("/process/execute") -> JSONObject().put("exitCode", 0).put("result", "__ALIVE__").toString()
+                        else -> """{"id":"sb-wp","state":"started"}"""
+                    }
+                    return@addInterceptor Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(body.toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+                val buf = Buffer()
+                req.body?.writeTo(buf)
+                val bodyStr = buf.readUtf8()
+
+                val sysText = JSONObject(bodyStr).optJSONObject("systemInstruction")?.toString().orEmpty()
+                val isSubAgent = sysText.contains("Sub-Agent Specialist")
+                val sse = if (isSubAgent) {
+                    val alreadyExecutedTool = bodyStr.contains("functionResponse")
+                    if (alreadyExecutedTool) {
+                        """data: {"candidates":[{"content":{"parts":[{"text":"Worker selesai."}]},"finishReason":"STOP"}]}""" + "\n\n"
+                    } else if (bodyStr.contains("App.tsx")) {
+                        val call = JSONObject()
+                            .put("name", "workspace_write_file")
+                            .put(
+                                "args",
+                                JSONObject()
+                                    .put("path", "src/App.tsx")
+                                    .put("content", "export default function App() { return <section>Worker UI</section>; }"),
+                            )
+                        val cand = JSONObject().put(
+                            "candidates",
+                            JSONArray().put(
+                                JSONObject().put(
+                                    "content",
+                                    JSONObject().put("parts", JSONArray().put(JSONObject().put("functionCall", call))),
+                                ),
+                            ),
+                        )
+                        "data: $cand\n\n"
+                    } else {
+                        val call = JSONObject()
+                            .put("name", "workspace_write_file")
+                            .put(
+                                "args",
+                                JSONObject()
+                                    .put("path", "src/loop.ts")
+                                    .put("content", "export const MAX_ROUNDS = 4;"),
+                            )
+                        val cand = JSONObject().put(
+                            "candidates",
+                            JSONArray().put(
+                                JSONObject().put(
+                                    "content",
+                                    JSONObject().put("parts", JSONArray().put(JSONObject().put("functionCall", call))),
+                                ),
+                            ),
+                        )
+                        "data: $cand\n\n"
+                    }
+                } else {
+                    val idx = synchronized(capturedMainRequests) {
+                        capturedMainRequests.add(bodyStr)
+                        mainCallIdx++
+                    }
+                    if (idx == 0) {
+                        // Emit 2 parallel worker_implementer delegations with disjoint scopes
+                        val worker1 = JSONObject().put(
+                            "functionCall",
+                            JSONObject()
+                                .put("name", "delegate_subagent")
+                                .put(
+                                    "args",
+                                    JSONObject()
+                                        .put("role", "worker_implementer")
+                                        .put("goal", "Tulis src/loop.ts")
+                                        .put("scopePaths", JSONArray().put("src/loop.ts")),
+                                ),
+                        )
+                        val worker2 = JSONObject().put(
+                            "functionCall",
+                            JSONObject()
+                                .put("name", "delegate_subagent")
+                                .put(
+                                    "args",
+                                    JSONObject()
+                                        .put("role", "worker_implementer")
+                                        .put("goal", "Tulis src/App.tsx")
+                                        .put("scopePaths", JSONArray().put("src/App.tsx")),
+                                ),
+                        )
+                        val cand = JSONObject().put(
+                            "candidates",
+                            JSONArray().put(
+                                JSONObject().put(
+                                    "content",
+                                    JSONObject().put("parts", JSONArray().put(worker1).put(worker2)),
+                                ),
+                            ),
+                        )
+                        "data: $cand\n\n"
+                    } else {
+                        """data: {"candidates":[{"content":{"parts":[{"text":"Semua worker selesai."}]},"finishReason":"STOP"}]}""" + "\n\n"
+                    }
+                }
+
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(sse.toResponseBody("text/event-stream".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val engine = GeminiEngine(
+            keyPoolManager = KeyPoolCooldownManager({ null }, {}, mockHttp),
+            gitHubClient = GitHubClient(mockHttp),
+            daytonaClient = DaytonaClient(mockHttp),
+            streamClient = mockHttp,
+            quickClient = mockHttp,
+        )
+        val journals = mutableListOf<PersistedAgentRunJournal>()
+        var latestWs: VirtualWorkspace? = null
+        var incompleteReason: String? = null
+        engine.runChatStream(
+            model = "gemini-2.5-flash",
+            messages = listOf(ChatMessage(id = "u1", role = "user", content = "Buat agent harness pemroses data")),
+            settings = AppSettings(apiKey = "AIzaWorkerParallelUiTest", daytonaApiKey = "dt-test"),
+            builderMode = BuilderMode.HARNESS_BUILDER,
+            workspaceInitial = VirtualWorkspace(projectId = "hrn-worker-ui"),
+            githubProject = null,
+            sessionSystemInstruction = null,
+            continueFrom = null,
+            callbacks = object : GeminiStreamCallbacks {
+                override fun onDelta(text: String) {}
+                override fun onThought(text: String) {}
+                override fun onStatus(message: String) {}
+                override fun onToolEvent(event: ToolTraceItem) {}
+                override fun onClarification(clarification: EmergentClarification) {}
+                override fun onPlan(plan: EmergentPlan) {}
+                override fun onWorkspaceChanged(workspace: VirtualWorkspace) { latestWs = workspace }
+                override fun onGrounding(grounding: GroundingMetadataInfo) {}
+                override fun onUsage(usage: TokenUsage) {}
+                override fun onIncomplete(reason: String, retryable: Boolean) { incompleteReason = reason }
+                override fun onRunJournalUpdated(journal: PersistedAgentRunJournal) { journals.add(journal) }
+                override fun onFinish(usedModel: String, finishReason: String?) {}
+                override fun onError(message: String, retryable: Boolean) { incompleteReason = message }
+            },
+        )
+
+        val mergedFiles = requireNotNull(latestWs).files
+        assertTrue("Expected src/loop.ts merged from parallel worker 1", mergedFiles.containsKey("src/loop.ts"))
+        assertTrue("Expected src/App.tsx merged from parallel worker 2", mergedFiles.containsKey("src/App.tsx"))
+        assertTrue(capturedMainRequests.size >= 2)
+        assertFalse("Round 0 headless should hide screenshot tool", capturedMainRequests[0].contains("sandbox_capture_screenshot"))
+        assertTrue("Round 1 after parallel worker wrote App.tsx MUST expose screenshot tool", capturedMainRequests[1].contains("sandbox_capture_screenshot"))
+        assertTrue("WORKER_PARALLEL path must record wroteUiFilesInRun=true", journals.last().wroteUiFilesInRun)
+        assertTrue("WORKER_PARALLEL path must persist harnessHasWebUiInRun=true", journals.last().harnessHasWebUiInRun)
+        assertNotNull("Must block completion until browser/build verification passes", incompleteReason)
     }
 }
