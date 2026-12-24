@@ -24,9 +24,10 @@ Kamu adalah agen otonom yang beroperasi di dalam bounded tool-calling loop.
 [Round 1..maxRounds]
       ├─ Panggil ModelTransport.generateTurn(...)
       ├─ Jika tidak ada toolCalls ──► Return stopReason = "completed"
-      ├─ Cek DoomLoopGuard (pengulangan identik >= threshold) ──► "doom_loop"
-      ├─ Jalankan tool readOnly secara paralel
-      ├─ Jalankan tool mutating secara berurutan (+ approval gate bila aktif)
+      ├─ Cek DoomLoopGuard (duplikat berurutan & sliding-window ping-pong) ──► "doom_loop"
+      ├─ Catat pesan assistant (berisi toolCalls) sebelum hasil role:"tool"
+      ├─ Segmentasi berurutan: readOnly run paralel, mutating run sekuensial
+      ├─ Jika approval ditolak & onApprovalDenied="stop" ──► "approval_denied"
       └─ Lampirkan hasil JSON jujur ke messages -> lanjut round berikutnya
       │
       ▼
@@ -47,9 +48,9 @@ Kamu adalah agen otonom yang beroperasi di dalam bounded tool-calling loop.
 ## 3. Guardrails & Penanganan Error
 
 - **Bounded Loop**: Setiap eksekusi dibatasi `maxRounds`.
-- **Doom-Loop Guard**: Pemanggilan tool identik berulang dihentikan otomatis (`doom_loop`).
-- **Validasi Skema**: Argumen dicek terhadap `required` dan tipe data sebelum `execute()`.
-- **Error Honesty**: Error validasi, penolakan approval, maupun exception dikembalikan sebagai `{ ok: false, error: "..." }`.
+- **Doom-Loop Guard**: Deteksi duplikat berurutan & ping-pong (`A→B→A→B`) dengan serialisasi kanonis aman terhadap circular ref & `bigint`.
+- **Validasi Skema**: Argumen dicek terhadap `required`, tipe data, dan `enum` sebelum `execute()`.
+- **Error Honesty**: Error validasi, penolakan/exception approval callback, maupun exception tool dikembalikan sebagai `{ ok: false, error: "..." }`.
 - **Security**: Jangan hardcode API key. Gunakan environment variable (`MODEL_API_KEY`).
 
 ---
@@ -61,8 +62,8 @@ Jalankan:
 npm run dry-run
 ```
 Skenario yang diuji (menggunakan `DryRunStubTransport`, bukan panggilan LLM live):
-1. Happy path (`inspect_status` paralel + `save_note` + isolasi state per-registry + `durationMs` trace)
+1. Happy path (urutan pesan `assistant`→`tool`, write-before-read `save_note`→`inspect_status`, isolasi state per-registry, `durationMs` trace)
 2. Validasi input gagal (argumen `value` hilang → error jujur)
-3. Tata kelola otonomi (`read_only` memblokir mutasi & `sandbox_with_approval` memblokir bila approval ditolak)
-4. Pemicu `doom_loop` (pengulangan tool identik mencapai ambang)
+3. Tata kelola otonomi (`read_only`, penolakan approval, exception callback approval, dan `onApprovalDenied: "stop"` → `stopReason = "approval_denied"`)
+4. Pemicu `doom_loop` (pengulangan identik, ping-pong `A→B→A→B`, serta argumen circular/`bigint`)
 5. Batas iterasi (`maxRounds` tercapai → `stopReason = "max_rounds"`)

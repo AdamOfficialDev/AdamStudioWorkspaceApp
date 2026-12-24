@@ -440,8 +440,14 @@ internal suspend fun runIsolatedSubAgent(
             p.designContract?.takeIf { it.isNotBlank() }?.let { appendLine("Design Contract: ${it.take(500)}") }
             p.apiContract?.takeIf { it.isNotBlank() }?.let { appendLine("API Contract: ${it.take(500)}") }
         }
+        val harnessSubHasUi = builderMode != BuilderMode.HARNESS_BUILDER ||
+            com.adamstudio.workspace.domain.HarnessSpecAuditGuard.hasDetectedWebUi(
+                files = subWorkingWs.files,
+                vmFileTree = subWorkingWs.vmFileTree,
+                userPrompt = "$latestUserPrompt\n$cleanGoal",
+            )
         val touchesUi = cleanScope.any { AgentSkillRouter.isFrontendScopePath(it) } ||
-            !subWorkingWs.plan?.designContract.isNullOrBlank() ||
+            (harnessSubHasUi && !subWorkingWs.plan?.designContract.isNullOrBlank()) ||
             AgentSkillDomain.UI_DESIGN in AgentSkillRouter.route(
                 builderMode = builderMode,
                 latestUserPrompt = "$latestUserPrompt\n$cleanGoal",

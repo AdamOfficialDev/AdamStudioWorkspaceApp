@@ -79,7 +79,12 @@ internal object WorkspaceInitProjectTool : HarnessTool {
         }
         val installDeps = args.optBoolean("installDeps", true)
         val overwrite = args.optBoolean("overwrite", false)
-        val alreadyInitialized = ws.files.containsKey("package.json") || ws.files.containsKey("requirements.txt")
+        val alreadyInitialized = ws.files.keys.any { k ->
+            k == "package.json" || k.endsWith("/package.json") ||
+                k == "requirements.txt" || k.endsWith("/requirements.txt") ||
+                k == "pyproject.toml" || k.endsWith("/pyproject.toml") ||
+                k == "harness.schema.json" || k.endsWith("/harness.schema.json")
+        }
         if (settings.daytonaApiKey.isBlank()) {
             val modeLabel = when (ctx.builderMode) {
                 BuilderMode.HARNESS_BUILDER -> "Mode Harness Builder (Daytona VM)"
@@ -229,16 +234,75 @@ internal object WorkspaceInitProjectTool : HarnessTool {
             )
         }
         ctx.onWorkspaceUpdate(syncedInitWs)
+        val supportsDepsInstall = template == "ts-agent-harness" || template == "python-agent-harness"
+        var depsInstalled = false
+        var installAttempted = false
+        if (supportsDepsInstall && installDeps && extraDeps.isNotEmpty()) {
+            installAttempted = true
+            val installCmd = if (template == "ts-agent-harness") {
+                "NODE_ENV=development npm install --include=dev --no-audit --no-fund --no-progress"
+            } else {
+                "PY_BIN=\"\$([ -x .venv/bin/python ] && echo .venv/bin/python || command -v python3 || command -v python)\"; " +
+                    "if [ -z \"\$PY_BIN\" ]; then echo 'Python binary tidak ditemukan di VM'; exit 127; fi; " +
+                    "\"\$PY_BIN\" -m pip install -r requirements.txt"
+            }
+            ctx.onStatus("Memasang ${extraDeps.size} dependensi untuk $template di Daytona VM…")
+            val installRes = runCatching {
+                ctx.runtime.daytonaClient.execCommandResilient(
+                    sandboxId = syncedInitWs.daytonaSandboxId.orEmpty(),
+                    command = installCmd,
+                    cwd = "\$HOME/adam-app",
+                    timeoutSec = 240,
+                    apiKey = settings.daytonaApiKey,
+                    apiUrl = settings.daytonaApiUrl,
+                )
+            }
+            val execOut = installRes.getOrNull()
+            if (installRes.isFailure || execOut == null || execOut.exitCode != 0) {
+                val errOutput = execOut?.output ?: installRes.exceptionOrNull()?.message.orEmpty()
+                val errMsg = if (execOut != null) {
+                    "Instalasi extraDependencies gagal (exit ${execOut.exitCode})"
+                } else {
+                    "Gagal menjalankan instalasi extraDependencies: ${errOutput.take(180)}"
+                }
+                return AgentToolResult(
+                    false,
+                    JSONObject()
+                        .put("ok", false)
+                        .put("mode", "daytona-vm-sync")
+                        .put("template", template)
+                        .put("vmSynced", true)
+                        .put("installDeps", false)
+                        .put("installAttempted", true)
+                        .put("addedDependencies", JSONArray(extraDeps))
+                        .put("files", JSONArray(addedPaths))
+                        .put("error", errMsg)
+                        .put("output", errOutput.takeLast(1800))
+                        .put("summary", errMsg),
+                )
+            }
+            depsInstalled = true
+        }
         ctx.checkpointStore?.saveCheckpoint("init-$template", syncedInitWs, autoCreated = true)
         val resp = JSONObject()
             .put("ok", true)
             .put("mode", "daytona-vm-sync")
             .put("template", template)
-            .put("installDeps", false)
+            .put("installDeps", depsInstalled)
+            .put("installAttempted", installAttempted)
             .put("overwrite", overwrite)
             .put("vmSynced", true)
             .put("files", JSONArray(addedPaths))
             .put("summary", "Init $template di Daytona VM (${addedPaths.size} file)")
+        if (supportsDepsInstall && extraDeps.isNotEmpty()) {
+            resp.put("addedDependencies", JSONArray(extraDeps))
+            if (!depsInstalled) {
+                resp.put("hint", "extraDependencies ditambahkan ke manifest tetapi belum di-install (installDeps=false).")
+            }
+        } else if (!supportsDepsInstall && extraDeps.isNotEmpty()) {
+            resp.put("ignoredDependencies", JSONArray(extraDeps))
+            resp.put("hint", "Template '$template' tidak memiliki package manager runtime; extraDependencies diabaikan.")
+        }
         if (!overwrite && alreadyInitialized) {
             resp.put("alreadyInitialized", true)
         }

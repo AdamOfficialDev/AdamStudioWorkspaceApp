@@ -80,10 +80,20 @@ class ToolRegistry:
                 error=f"Tool '{tool.name}' blocked under read_only autonomy profile.",
             )
         if tool.is_mutating and ctx.autonomy_profile == "sandbox_with_approval":
-            approved = bool(ctx.request_approval and ctx.request_approval(tool.name, args))
+            approved = False
+            if ctx.request_approval is not None:
+                try:
+                    approved = ctx.request_approval(tool.name, args) is True
+                except Exception as exc:
+                    return ToolResult(
+                        ok=False,
+                        approval_denied=True,
+                        error=f"Approval callback failed for tool '{tool.name}': {exc}",
+                    )
             if not approved:
                 return ToolResult(
                     ok=False,
+                    approval_denied=True,
                     error=f"Approval denied for mutating tool '{tool.name}'.",
                 )
         try:

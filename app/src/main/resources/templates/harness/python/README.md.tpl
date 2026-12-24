@@ -15,12 +15,12 @@ Bounded, modular **Python 3.10+ Agent Harness** berbasis pure standard library u
 ├── harness/
 │   ├── __init__.py
 │   ├── contracts.py      # Dataclass & Protocol kontrak harness
-│   ├── guards.py         # Validasi argumen (required/type/enum/integer) & DoomLoopGuard
-│   ├── tools.py          # ToolRegistry dengan isolasi state & approval gate
+│   ├── guards.py         # Validasi argumen, canonical_json & DoomLoopGuard (ping-pong)
+│   ├── tools.py          # ToolRegistry dengan isolasi state & fail-closed approval gate
 │   ├── transport.py      # DryRunStubTransport + guard API key live
-│   └── loop.py           # Bounded agent loop + trace durasi per langkah
+│   └── loop.py           # Bounded agent loop, assistant-turn ordering & segmen read_only paralel
 └── tests/
-    └── test_dry_run.py   # Suite unittest 5 skenario kontrak
+    └── test_dry_run.py   # Suite unittest verifikasi deterministik lengkap
 ```
 
 ## Quickstart

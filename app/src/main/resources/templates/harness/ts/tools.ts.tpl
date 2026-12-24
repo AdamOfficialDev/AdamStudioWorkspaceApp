@@ -99,13 +99,25 @@ export class ToolRegistry {
       };
     }
     if (tool.isMutating && ctx.autonomyProfile === "sandbox_with_approval") {
-      const approved = ctx.requestApproval
-        ? await ctx.requestApproval(tool.name, args)
-        : false;
+      let approved = false;
+      if (ctx.requestApproval) {
+        try {
+          approved = (await ctx.requestApproval(tool.name, args)) === true;
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          return {
+            ok: false,
+            output: {},
+            approvalDenied: true,
+            error: `Approval callback failed for tool '${tool.name}': ${message}`,
+          };
+        }
+      }
       if (!approved) {
         return {
           ok: false,
           output: {},
+          approvalDenied: true,
           error: `Approval denied for mutating tool '${tool.name}'.`,
         };
       }

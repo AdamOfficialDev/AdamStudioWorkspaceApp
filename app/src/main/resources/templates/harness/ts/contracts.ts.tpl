@@ -17,6 +17,7 @@ export interface ToolResult {
   ok: boolean;
   output: Record<string, unknown>;
   error?: string;
+  approvalDenied?: boolean;
 }
 
 export interface ToolContext {
@@ -44,6 +45,7 @@ export interface HarnessTool {
 export interface AgentMessage {
   role: "system" | "user" | "assistant" | "tool";
   content: string;
+  toolCalls?: ToolCall[];
   toolName?: string;
   toolCallId?: string;
 }
@@ -89,5 +91,6 @@ export interface LoopOptions {
   maxRounds: number;
   doomLoopThreshold: number;
   autonomyProfile: AutonomyProfile;
+  onApprovalDenied?: "continue" | "stop";
   requestApproval?: (toolName: string, args: Record<string, unknown>) => Promise<boolean>;
 }

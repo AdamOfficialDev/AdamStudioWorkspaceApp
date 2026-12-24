@@ -17,6 +17,7 @@ class ToolResult:
     ok: bool
     output: Dict[str, Any] = field(default_factory=dict)
     error: Optional[str] = None
+    approval_denied: bool = False
 
 
 @dataclass

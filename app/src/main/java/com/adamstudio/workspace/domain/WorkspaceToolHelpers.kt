@@ -6,6 +6,13 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 
+/**
+ * Shared token prefix regex used by both WorkspaceToolHelpers (quoted literals)
+ * and HarnessSpecAuditGuard (unquoted config/env/source scanning).
+ */
+internal const val SECRET_TOKEN_PATTERN: String =
+    """AIza[0-9A-Za-z\-_]{30,}|ghp_[0-9A-Za-z]{24,}|github_pat_[0-9A-Za-z_]{20,}|AKIA[0-9A-Z]{16}|sk-(?:proj-|live-|ant-)?[0-9A-Za-z_\-]{20,}|(?:sk|rk)_live_[0-9A-Za-z_\-]{20,}|xox[baprs]-[0-9A-Za-z\-]{20,}"""
+
 data class CodeSymbolSpan(
     val path: String,
     val name: String,
@@ -2040,7 +2047,7 @@ object WorkspaceToolHelpers {
         }
 
         val todoRegex = Regex("""(?:^|[\s;{])(?://|/\*)\s*(?:TODO|FIXME)\b|\.\.\.\s*rest of code""", RegexOption.IGNORE_CASE)
-        val secretLiteralRegex = Regex("""(["'`])(?:AIza[0-9A-Za-z_-]{30,}|ghp_[0-9A-Za-z]{24,}|github_pat_[0-9A-Za-z_]{20,}|AKIA[0-9A-Z]{16}|sk-(?:proj-|live-)?[0-9A-Za-z_-]{20,}|(?:sk|rk)_live_[0-9A-Za-z_-]{20,})\1""")
+        val secretLiteralRegex = Regex("""(["'`])(?:${SECRET_TOKEN_PATTERN})\1""")
         val emptyOnClickRegex = Regex("""onClick\s*=\s*\{\s*\(\s*\)\s*=>\s*\{\s*\}\s*\}""")
         val deadHrefRegex = Regex("""href\s*=\s*["']#["']""")
         val declaredPkgDeps = mutableSetOf<String>()

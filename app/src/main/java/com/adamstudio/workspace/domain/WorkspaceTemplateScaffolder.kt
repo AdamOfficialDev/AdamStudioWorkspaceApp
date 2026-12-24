@@ -803,6 +803,49 @@ __pycache__/
                     slug = slug,
                 ),
             )
+            if (extraDependencies.isNotEmpty()) {
+                val cleanedExtra = extraDependencies.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+                when (normTemplate) {
+                    "ts-agent-harness" -> templateFiles["package.json"]?.let { rawPkg ->
+                        runCatching {
+                            val pkgObj = org.json.JSONObject(rawPkg)
+                            val depsObj = pkgObj.optJSONObject("dependencies") ?: org.json.JSONObject()
+                            cleanedExtra.forEach { raw ->
+                                val (name, ver) = WorkspaceEngine.parseNpmPackageSpec(raw)
+                                if (name.isNotBlank()) depsObj.put(name, ver)
+                            }
+                            if (depsObj.length() > 0) {
+                                pkgObj.put("dependencies", depsObj)
+                                templateFiles["package.json"] = pkgObj.toString(2) + "\n"
+                            }
+                        }
+                    }
+                    "python-agent-harness" -> {
+                        val existingReq = templateFiles["requirements.txt"].orEmpty().trimEnd()
+                        val existingLines = existingReq.lines()
+                            .map { it.trim() }
+                            .filter { it.isNotBlank() && !it.startsWith("#") }
+                            .toSet()
+                        val toAdd = cleanedExtra.filterNot { it in existingLines }
+                        if (toAdd.isNotEmpty()) {
+                            templateFiles["requirements.txt"] = buildString {
+                                if (existingReq.isNotBlank()) appendLine(existingReq)
+                                toAdd.forEach { appendLine(it) }
+                            }
+                        }
+                        templateFiles["pyproject.toml"]?.let { rawPyProject ->
+                            if (!Regex("""(?m)^\s*dependencies\s*=""").containsMatchIn(rawPyProject)) {
+                                val depListLiteral = cleanedExtra.joinToString(", ") { "\"$it\"" }
+                                val updated = rawPyProject.replace(
+                                    Regex("""(?m)^(requires-python\s*=\s*"[^"]*"\s*)$"""),
+                                    "$1\ndependencies = [$depListLiteral]",
+                                )
+                                templateFiles["pyproject.toml"] = updated
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         "remotion" -> {

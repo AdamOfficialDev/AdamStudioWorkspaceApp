@@ -182,7 +182,7 @@ class HarnessBuilderModeTest {
             val finished = proc.waitFor(15, TimeUnit.SECONDS)
             assertTrue("python3 unittest timed out: $output", finished)
             assertEquals("python3 unittest failed:\n$output", 0, proc.exitValue())
-            assertTrue("Expected 5 passing tests:\n$output", output.contains("Ran 5 tests") && output.contains("OK"))
+            assertTrue("Expected 6 passing tests:\n$output", output.contains("Ran 6 tests") && output.contains("OK"))
         } finally {
             tmpDir.deleteRecursively()
         }
@@ -848,7 +848,7 @@ class HarnessBuilderModeTest {
             // 2. Happy path: pytest absent (isolated PATH without pytest) -> unittest runs all 5 tests and succeeds
             val (okExit, okOut) = runEmittedScript(appDir)
             assertEquals("Expected unittest fallback exit 0, got:\n$okOut", 0, okExit)
-            assertTrue("Expected Ran 5 tests in output:\n$okOut", okOut.contains("Ran 5 tests"))
+            assertTrue("Expected Ran 6 tests in output:\n$okOut", okOut.contains("Ran 6 tests"))
             assertTrue("Expected __ADAM_CHECK_OK__:\n$okOut", okOut.contains("__ADAM_CHECK_OK__"))
 
             // 3. Real test failure must exit 5 and NEVER emit __ADAM_CHECK_OK__

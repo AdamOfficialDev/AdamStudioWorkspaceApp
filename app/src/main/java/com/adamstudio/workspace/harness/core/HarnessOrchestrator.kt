@@ -242,13 +242,11 @@ internal object HarnessOrchestrator {
                 extraPromptHint = extraPromptHint,
                 isReanimate = isReanimate,
                 isHarnessBuilder = isHarnessBuilder,
-                harnessHasWebUi = isHarnessBuilder && (
-                    harnessHasWebUi || HarnessSpecAuditGuard.hasDetectedWebUi(
-                        files = wsNow?.files.orEmpty(),
-                        vmFileTree = wsNow?.vmFileTree.orEmpty(),
-                        userPrompt = latestUserPrompt,
-                    )
-                    ),
+                harnessHasWebUi = isHarnessBuilder && HarnessSpecAuditGuard.hasDetectedWebUi(
+                    files = wsNow?.files.orEmpty(),
+                    vmFileTree = wsNow?.vmFileTree.orEmpty(),
+                    userPrompt = latestUserPrompt,
+                ),
                 allowReanimateShellOverride = allowReanimateShellOverride,
                 touchedNonRemotionWebUi = verificationTracker.touchedNonRemotionWebUiInRun,
                 mcpConnectors = mcpConnectors,
@@ -305,22 +303,32 @@ internal object HarnessOrchestrator {
         } else {
             ""
         }
-        val sysPrompt = (
-            primaryModeSkills + listOfNotNull(
-                skillRouting.systemSection.ifBlank { null },
-                projectMemorySection.ifBlank { null },
-                activePlanHint.ifBlank { null },
-                codeIntelHint.ifBlank { null },
-                daytonaHint.ifBlank { null },
-                rawVideoHint.ifBlank { null },
-                emergentGithubCloneHint.ifBlank { null },
-                preTurnVmFailureHint.ifBlank { null },
-                sessionSystemInstruction?.takeIf { it.isNotBlank() } ?: settings.systemInstruction.takeIf { it.isNotBlank() },
-                runtime.gitHubClient.buildProjectSystemSection(githubProject).ifBlank { null },
-                mcpPromptSection.ifBlank { null },
-                preFlightHints.ifBlank { null },
+        val extraSysSections = listOfNotNull(
+            skillRouting.systemSection.ifBlank { null },
+            projectMemorySection.ifBlank { null },
+            activePlanHint.ifBlank { null },
+            codeIntelHint.ifBlank { null },
+            daytonaHint.ifBlank { null },
+            rawVideoHint.ifBlank { null },
+            emergentGithubCloneHint.ifBlank { null },
+            preTurnVmFailureHint.ifBlank { null },
+            sessionSystemInstruction?.takeIf { it.isNotBlank() } ?: settings.systemInstruction.takeIf { it.isNotBlank() },
+            runtime.gitHubClient.buildProjectSystemSection(githubProject).ifBlank { null },
+            mcpPromptSection.ifBlank { null },
+            preFlightHints.ifBlank { null },
+        )
+        fun buildRoundSystemPrompt(currentHarnessHasWebUi: Boolean): String {
+            val modeSkills = GeminiSystemPrompts.buildModePrimarySkills(
+                isEmergent = isEmergent,
+                isReanimate = isReanimate,
+                includeUiPrompts = includeUiPrompts,
+                isPureQuestionOnlyTurn = isPureQuestionOnlyTurn,
+                isHarnessBuilder = isHarnessBuilder,
+                harnessHasWebUi = currentHarnessHasWebUi,
             )
-            ).joinToString("\n\n")
+            return (modeSkills + extraSysSections).joinToString("\n\n")
+        }
+        val sysPrompt = buildRoundSystemPrompt(harnessHasWebUi)
 
         val workingContents = buildGeminiContents(
             messages = messages,
@@ -397,7 +405,7 @@ internal object HarnessOrchestrator {
         }
         if (isHarnessBuilder) {
             verificationTracker.refreshHarnessWebUi(
-                harnessHasWebUi || HarnessSpecAuditGuard.hasDetectedWebUi(
+                HarnessSpecAuditGuard.hasDetectedWebUi(
                     files = execState.currentWorkspace?.files.orEmpty(),
                     vmFileTree = execState.currentWorkspace?.vmFileTree.orEmpty(),
                     userPrompt = latestUserPrompt,
@@ -490,12 +498,17 @@ internal object HarnessOrchestrator {
             val wsForRound = execState.currentWorkspace
             if (isHarnessBuilder) {
                 verificationTracker.refreshHarnessWebUi(
-                    harnessHasWebUi || HarnessSpecAuditGuard.hasDetectedWebUi(
+                    HarnessSpecAuditGuard.hasDetectedWebUi(
                         files = wsForRound?.files.orEmpty(),
                         vmFileTree = wsForRound?.vmFileTree.orEmpty(),
                         userPrompt = latestUserPrompt,
                     ),
                 )
+            }
+            val roundSysPrompt = if (isHarnessBuilder && verificationTracker.harnessHasWebUi != harnessHasWebUi) {
+                buildRoundSystemPrompt(verificationTracker.harnessHasWebUi)
+            } else {
+                sysPrompt
             }
             val roundTools = if (execState.clarificationEmitted || !declarationsEnabled) {
                 null
@@ -507,7 +520,7 @@ internal object HarnessOrchestrator {
             GeminiContextCompactor.compactToolTurnsWithBudget(
                 workingContents = workingContents,
                 toolTurnIndexPairs = toolTurnIndexPairs,
-                systemInstruction = sysPrompt,
+                systemInstruction = roundSysPrompt,
                 keepRecentToolRounds = 4,
                 keepRecentInlineDataRounds = 3,
                 keepRecentCodeReadRounds = 8,
@@ -546,7 +559,7 @@ internal object HarnessOrchestrator {
                 targetModel = activeModel,
                 apiKeys = apiKeys,
                 contents = roundContents,
-                systemInstruction = sysPrompt,
+                systemInstruction = roundSysPrompt,
                 maxOutputTokens = settings.maxOutputTokens,
                 includeThoughts = settings.includeThoughts,
                 thinkingLevel = roundThinking,
@@ -629,11 +642,18 @@ internal object HarnessOrchestrator {
                         if (lastErrHint.isNotBlank()) append(lastErrHint)
                         append(" DILARANG mengakhiri respons sebelum verifikasi (`workspace_verify_project`")
                         if (daytonaActive) {
+                            val gateWs = execState.currentWorkspace
+                            val hasRunnableHarnessRoots = gateWs != null && (
+                                WorkspaceEngine.detectAllNodeRootDirs(gateWs.files, gateWs.vmFileTree).isNotEmpty() ||
+                                    WorkspaceEngine.detectAllPythonRootDirs(gateWs.files, gateWs.vmFileTree).isNotEmpty()
+                                )
                             when {
                                 isReanimate ->
                                     append(" serta `sandbox_render_remotion` untuk memastikan render komposisi Remotion berhasil")
-                                isHarnessBuilder && !verificationTracker.harnessHasWebUi ->
+                                isHarnessBuilder && !verificationTracker.harnessHasWebUi && hasRunnableHarnessRoots ->
                                     append(" serta dry-run/test harness (`workspace_verify_project(checkType=\"test\")`) hingga lolos")
+                                isHarnessBuilder && !verificationTracker.harnessHasWebUi ->
+                                    append(" dengan `checkType=\"all\"` / `workspace_self_review` untuk memastikan `harnessAudit` lolos")
                                 else ->
                                     append(" serta check test/E2E/visual QA terkait")
                             }

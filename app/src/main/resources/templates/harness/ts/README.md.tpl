@@ -14,11 +14,11 @@ Bounded, modular **TypeScript / Node.js Agent Harness** siap pakai dengan pemisa
 ├── tsconfig.json
 └── src/
     ├── contracts.ts      # Tipe AutonomyProfile, StopReason, HarnessTool, ToolTraceEntry
-    ├── guards.ts         # Validasi skema (required/type/enum/integer) & DoomLoopGuard
-    ├── tools.ts          # ToolRegistry + state terisolasi per-instance & approval gate
+    ├── guards.ts         # Validasi skema + DoomLoopGuard (ping-pong & circular/bigint-safe)
+    ├── tools.ts          # ToolRegistry + state terisolasi per-instance & fail-closed approval gate
     ├── transport.ts      # DryRunStubTransport (isDryRunStub: true) + guard API key live
-    ├── loop.ts           # Orkestrator bounded dengan eksekusi readOnly paralel
-    └── dry-run.ts        # Suite 5 skenario verifikasi deterministik
+    ├── loop.ts           # Orkestrator bounded, assistant-turn ordering & segmen readOnly paralel
+    └── dry-run.ts        # Suite verifikasi deterministik (happy path, RW order, approval, doom-loop, maxRounds)
 ```
 
 ## Quickstart

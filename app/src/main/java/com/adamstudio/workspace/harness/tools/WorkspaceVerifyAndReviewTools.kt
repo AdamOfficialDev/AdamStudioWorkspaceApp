@@ -68,6 +68,8 @@ internal object WorkspaceVerifyProjectTool : HarnessTool {
             if (ctx.builderMode == BuilderMode.HARNESS_BUILDER) {
                 val harnessAudit = HarnessSpecAuditGuard.auditWorkspace(ws.files, ws.vmFileTree, ctx.latestUserPrompt)
                 json.put("harnessAudit", harnessAudit.toJson())
+                json.put("hasHarnessAuditBlockers", !harnessAudit.ok)
+                json.put("harnessAuditBlockers", JSONArray(harnessAudit.blockingIssues.take(8)))
                 finalOk = finalOk && harnessAudit.ok
             }
             return AgentToolResult(finalOk, json)
@@ -91,6 +93,8 @@ internal object WorkspaceVerifyProjectTool : HarnessTool {
             if (ctx.builderMode == BuilderMode.HARNESS_BUILDER) {
                 val harnessAudit = HarnessSpecAuditGuard.auditWorkspace(ws.files, ws.vmFileTree, ctx.latestUserPrompt)
                 json.put("harnessAudit", harnessAudit.toJson())
+                json.put("hasHarnessAuditBlockers", !harnessAudit.ok)
+                json.put("harnessAuditBlockers", JSONArray(harnessAudit.blockingIssues.take(8)))
                 finalOk = finalOk && harnessAudit.ok
             }
             return AgentToolResult(finalOk, json)
@@ -117,6 +121,7 @@ internal object WorkspaceVerifyProjectTool : HarnessTool {
                 )
                 checkRes.json.put("selfReview", selfReview.toJson())
             }
+            var finalOk = checkRes.ok
             if (ctx.builderMode == BuilderMode.HARNESS_BUILDER) {
                 val harnessAudit = HarnessSpecAuditGuard.auditWorkspace(
                     files = latestWs.files,
@@ -124,8 +129,24 @@ internal object WorkspaceVerifyProjectTool : HarnessTool {
                     userPrompt = ctx.latestUserPrompt,
                 )
                 checkRes.json.put("harnessAudit", harnessAudit.toJson())
+                checkRes.json.put("hasHarnessAuditBlockers", !harnessAudit.ok)
+                checkRes.json.put("harnessAuditBlockers", JSONArray(harnessAudit.blockingIssues.take(8)))
+                if (checkType == "test") {
+                    checkRes.json.put("testPassed", checkRes.ok)
+                }
+                if (!harnessAudit.ok) {
+                    val issuesArr = checkRes.json.optJSONArray("issues") ?: JSONArray().also { checkRes.json.put("issues", it) }
+                    harnessAudit.blockingIssues.forEach { msg -> issuesArr.put("[harnessAudit] $msg") }
+                    val existingSummary = checkRes.json.optString("summary").ifBlank { "Check $checkType selesai" }
+                    checkRes.json.put(
+                        "summary",
+                        "$existingSummary | harnessAudit menemukan ${harnessAudit.blockingIssues.size} blocker",
+                    )
+                    finalOk = false
+                    checkRes.json.put("ok", false)
+                }
             }
-            return checkRes
+            return AgentToolResult(finalOk, checkRes.json)
         }
         if (settings.daytonaApiKey.isBlank()) {
             return AgentToolResult(

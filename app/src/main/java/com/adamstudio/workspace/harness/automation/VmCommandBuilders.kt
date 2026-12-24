@@ -101,7 +101,7 @@ internal fun buildPolyglotVmCheckCommand(
             }
             if (runBuild) {
                 if (runTsc) {
-                    appendLine("  BUILD_TAIL=\"${'$'}(node -e \"const p=JSON.parse(require('fs').readFileSync('package.json','utf8'));const b=(p.scripts&&p.scripts.build)||'';if(!b)process.exit(1);const m=b.match(/^\\\\s*tsc(?:\\\\s+[^&;]+)?\\\\s*&&\\\\s*(.+)${'$'}/);if(m)console.log(m[1]);\" 2>/dev/null)\"; if [ ${'$'}? -eq 0 ]; then if [ -n \"${'$'}BUILD_TAIL\" ]; then PATH=\"./node_modules/.bin:${'$'}PATH\" eval \"${'$'}BUILD_TAIL\" 2>&1 || exit 3; else npm run build 2>&1 || exit 3; fi; ${buildVmBundleStatsSnippet()}; fi")
+                    appendLine("  BUILD_TAIL=\"${'$'}(node -e \"const p=JSON.parse(require('fs').readFileSync('package.json','utf8'));const b=((p.scripts&&p.scripts.build)||'').trim();if(!b)process.exit(1);if(/^tsc(?:\\\\s+[^&;]+)?${'$'}/.test(b)){console.log('__SKIP_DUP_TSC__');process.exit(0);}const m=b.match(/^tsc(?:\\\\s+[^&;]+)?\\\\s*&&\\\\s*(.+)${'$'}/);if(m)console.log(m[1]);\" 2>/dev/null)\"; if [ ${'$'}? -eq 0 ]; then if [ \"${'$'}BUILD_TAIL\" = \"__SKIP_DUP_TSC__\" ]; then :; elif [ -n \"${'$'}BUILD_TAIL\" ]; then PATH=\"./node_modules/.bin:${'$'}PATH\" eval \"${'$'}BUILD_TAIL\" 2>&1 || exit 3; else npm run build 2>&1 || exit 3; fi; ${buildVmBundleStatsSnippet()}; fi")
                 } else {
                     appendLine("  if node -e \"const p=JSON.parse(require('fs').readFileSync('package.json','utf8'));process.exit(p.scripts&&p.scripts.build?0:1)\" 2>/dev/null; then npm run build 2>&1 || exit 3; ${buildVmBundleStatsSnippet()}; fi")
                 }

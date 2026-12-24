@@ -248,15 +248,15 @@ internal object AgentSkillRouter {
     private fun buildToolSchemaContractsSkill(): String = listOf(
         "## SKILL: FAIL-CLOSED TOOL SCHEMA, AUTONOMY & PARALLEL SAFETY",
         "- Setiap tool wajib mendeklarasikan `name` snake_case, `description` presisi, `inputSchema` ketat (`required`, `type` termasuk `string`/`number`/`integer`/`boolean`/`array`/`object`, plus `enum` bila terbatas), dan klasifikasi eksklusif `isReadOnly` vs `isMutating` (dilarang keduanya `true`).",
-        "- Eksekusi paralel hanya untuk tool `isReadOnly`; jalankan tool `isMutating` secara berurutan dengan validasi input, batas path/command, serta penegakan `autonomyProfile` (`read_only` memblokir mutasi, `sandbox_with_approval` mewajibkan approval callback).",
+        "- Segmentasi berurutan: jalankan segmen `isReadOnly` berurutan secara paralel dan tool `isMutating` secara sekuensial (cegah read-after-write hazard) dengan validasi input, batas path/command, serta penegakan `autonomyProfile` (`read_only` memblokir mutasi, `sandbox_with_approval` mewajibkan approval callback).",
         "- Jaga paritas 1:1 antara nama tool di registry kode, `tools.manifest.json` (jika ada), `AGENT_HARNESS.md`, dan `README.md`.",
     ).joinToString("\n")
 
     private fun buildHarnessGuardsSecuritySkill(): String = listOf(
         "## SKILL: GUARDRAILS, REPO SECURITY & ERROR HONESTY",
-        "- Dilarang `catch {}` / `except: pass` kosong, placeholder `TODO`/`FIXME`/`...`, atau API key hardcoded di file runtime. Gunakan `.env.example` + `.gitignore` agar aman langsung di-push ke GitHub.",
-        "- Semua kegagalan validasi, penolakan approval/autonomy, timeout, atau exception harus dikembalikan secara jujur sebagai `{ ok: false, error: \"...\" }` — dilarang menyamarkan kegagalan stub/live sebagai sukses.",
-        "- Sediakan `DoomLoopGuard` dengan serialisasi argumen kanonis (aman terhadap circular ref / key order) untuk memutus pemanggilan tool identik berulang yang melewati ambang batas (`doomLoopThreshold`).",
+        "- Dilarang `catch {}` / `except: pass` kosong, placeholder `TODO`/`FIXME`/`...`, atau API key hardcoded di file runtime maupun config (`.env`, `.json`, `.yaml`, `.toml`, `.sh`, `.md`). Gunakan `.env.example` + `.gitignore` agar aman langsung di-push ke GitHub.",
+        "- Semua kegagalan validasi, penolakan/exception approval callback, timeout, atau exception tool harus dikembalikan secara jujur sebagai `{ ok: false, error: \"...\" }` — dilarang menyamarkan kegagalan stub/live sebagai sukses.",
+        "- Sediakan `DoomLoopGuard` sliding-window kanonis (aman terhadap circular ref, `bigint`/non-JSON object, dan key order) untuk memutus duplikat berurutan maupun loop ping-pong (`A→B→A→B`) saat melewati `doomLoopThreshold`.",
     ).joinToString("\n")
 
     private fun buildPortableSpecSkill(): String = listOf(

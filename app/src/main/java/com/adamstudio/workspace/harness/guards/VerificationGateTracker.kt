@@ -132,8 +132,8 @@ internal class BehavioralVerificationTracker(
         private set
 
     fun refreshHarnessWebUi(detectedWebUi: Boolean) {
-        if (isHarnessBuilderMode && detectedWebUi) {
-            harnessHasWebUi = true
+        if (isHarnessBuilderMode) {
+            harnessHasWebUi = detectedWebUi
         }
     }
     var wroteFilesInRun: Boolean = false
@@ -956,7 +956,20 @@ internal class BehavioralVerificationTracker(
                         hasSelfReviewBlockers = blockers.isNotEmpty()
                     }
                     "test" -> {
-                        testPassedInRun = ok
+                        val haObj = result.json.optJSONObject("harnessAudit")
+                        val rawTestOk = if (result.json.has("testPassed")) result.json.optBoolean("testPassed", ok) else ok
+                        testPassedInRun = rawTestOk
+                        if (isHarnessBuilderMode && haObj != null) {
+                            selfReviewRunInRun = true
+                            needsSelfReviewReverifyInRun = false
+                            val blockers = extractAuditAndReviewBlockers(
+                                selfReviewBlockers = null,
+                                harnessAuditObj = haObj,
+                            )
+                            _selfReviewBlockersInRun.clear()
+                            _selfReviewBlockersInRun.addAll(blockers)
+                            hasSelfReviewBlockers = blockers.isNotEmpty()
+                        }
                     }
                     else -> {
                         vmBuildPassedInRun = ok && (result.json.optBoolean("vmBuildRan", false) || ct == "build")
