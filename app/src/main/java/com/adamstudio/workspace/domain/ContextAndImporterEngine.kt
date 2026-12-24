@@ -65,16 +65,30 @@ object ContextManagerEngine {
         )
     }
 
+    private val codeFenceRegex = Regex("""```([\w-]*)\n([\s\S]*?)```""")
+
+    private fun countLinesFast(text: String): Int {
+        if (text.isEmpty()) return 1
+        var lines = 1
+        var idx = text.indexOf('\n')
+        while (idx >= 0) {
+            lines += 1
+            idx = text.indexOf('\n', idx + 1)
+        }
+        return lines
+    }
+
     fun applyKeepLatestCodeToMessages(
         messages: List<ChatMessage>,
         keepLatestBlocks: Int = 2,
     ): List<ChatMessage> {
         val codeBlockLocations = mutableListOf<Pair<Int, Int>>()
-        val regex = Regex("""```([\w-]*)\n([\s\S]*?)```""")
 
         messages.forEachIndexed { msgIdx, msg ->
-            for (m in regex.findAll(msg.content)) {
-                if (m.value.split('\n').size > 25) {
+            val firstFence = msg.content.indexOf("```")
+            if (firstFence < 0 || msg.content.indexOf("```", firstFence + 3) < 0) return@forEachIndexed
+            for (m in codeFenceRegex.findAll(msg.content)) {
+                if (countLinesFast(m.value) > 25) {
                     codeBlockLocations.add(msgIdx to m.range.first)
                 }
             }
@@ -87,10 +101,12 @@ object ContextManagerEngine {
             .toSet()
 
         return messages.mapIndexed { msgIdx, msg ->
+            val firstFence = msg.content.indexOf("```")
+            if (firstFence < 0 || msg.content.indexOf("```", firstFence + 3) < 0) return@mapIndexed msg
             var replaced = false
-            val nextContent = regex.replace(msg.content) { m ->
+            val nextContent = codeFenceRegex.replace(msg.content) { m ->
                 val lang = m.groupValues[1].ifBlank { "text" }
-                val lineCount = m.groupValues[2].split('\n').size
+                val lineCount = countLinesFast(m.groupValues[2])
                 if (lineCount <= 25 || preserveSet.contains("$msgIdx:${m.range.first}")) {
                     m.value
                 } else {

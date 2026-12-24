@@ -2,6 +2,7 @@ package com.adamstudio.workspace.ui.components
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.util.LruCache
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -62,7 +63,13 @@ private data class RenderedLatexBitmap(
     val bitmap: ImageBitmap,
     val widthPx: Int,
     val heightPx: Int,
+    val byteSize: Int,
 )
+
+private const val MAX_LATEX_CACHE_BYTES = 6 * 1024 * 1024
+private val latexBitmapCache = object : LruCache<String, RenderedLatexBitmap>(MAX_LATEX_CACHE_BYTES) {
+    override fun sizeOf(key: String, value: RenderedLatexBitmap): Int = value.byteSize.coerceAtLeast(1)
+}
 
 private fun renderLatexBitmap(
     tex: String,
@@ -73,6 +80,11 @@ private fun renderLatexBitmap(
 ): RenderedLatexBitmap? {
     val clean = tex.trim()
     if (clean.isBlank()) return null
+    val bucketSize = textSizePx.coerceAtLeast(12f).toInt()
+    val cacheKey = "${clean.hashCode()}|${clean.length}|$bucketSize|$colorArgb|$paddingPx|$centered|$clean"
+    latexBitmapCache.get(cacheKey)?.let { return it }
+    val maxW = if (centered) 2400 else 1600
+    val maxH = if (centered) 1200 else 600
     return runCatching {
         val drawable = JLatexMathDrawable.builder(clean)
             .textSize(textSizePx.coerceAtLeast(12f))
@@ -81,8 +93,8 @@ private fun renderLatexBitmap(
             .background(android.graphics.Color.TRANSPARENT)
             .align(if (centered) JLatexMathDrawable.ALIGN_CENTER else JLatexMathDrawable.ALIGN_LEFT)
             .build()
-        val w = drawable.intrinsicWidth.coerceIn(1, 3200)
-        val h = drawable.intrinsicHeight.coerceIn(1, 1600)
+        val w = drawable.intrinsicWidth.coerceIn(1, maxW)
+        val h = drawable.intrinsicHeight.coerceIn(1, maxH)
         val bmp = createBitmap(w, h)
         val canvas = Canvas(bmp)
         drawable.setBounds(0, 0, w, h)
@@ -91,7 +103,8 @@ private fun renderLatexBitmap(
             bitmap = bmp.asImageBitmap(),
             widthPx = w,
             heightPx = h,
-        )
+            byteSize = bmp.allocationByteCount,
+        ).also { latexBitmapCache.put(cacheKey, it) }
     }.getOrNull()
 }
 
@@ -179,6 +192,7 @@ internal fun MarkdownCodeFenceCard(
     code: String,
     index: Int,
     onOpenArtifact: (ArtifactItem) -> Unit,
+    isStreaming: Boolean = false,
 ) {
     val canOpenArtifact = remember(language, code) {
         ArtifactEngine.isArtifactCandidate(language, code)
@@ -191,6 +205,7 @@ internal fun MarkdownCodeFenceCard(
         code = code,
         canOpenArtifact = canOpenArtifact,
         previewable = previewable,
+        isStreaming = isStreaming,
         onOpenArtifact = {
             onOpenArtifact(
                 ArtifactItem(
@@ -221,6 +236,8 @@ private val CODE_TAG_INNER_REGEX = Regex("""^<code\b[^>]*>([\s\S]*?)</code>$""",
 private val PAIRED_HTML_INNER_REGEX = Regex("""^<(strong|b|em|i|u|s|del|strike)\b[^>]*>([\s\S]*?)</\1>$""", RegexOption.IGNORE_CASE)
 private val LINK_HTML_REGEX = Regex("""^<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)</a>$""", RegexOption.IGNORE_CASE)
 private val CURRENCY_ONLY_REGEX = Regex("""^[0-9,.\s+\-–—]+(?:[kmbKMB])?$""")
+private val MARKDOWN_LINK_REGEX = Regex("""^\[([^\]]+)\]\(([^)\s]+)\)$""")
+private const val MAX_INLINE_REGEX_SEGMENT_CHARS = 12_000
 
 private fun extractInlineLatex(token: String): String? {
     return when {
@@ -257,13 +274,19 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
         append(text)
         return
     }
-    if (depth > 6) {
+    if (depth > 6 || text.length > MAX_INLINE_REGEX_SEGMENT_CHARS) {
+        append(decodeHtmlEntities(text))
+        return
+    }
+
+    val matches = runCatching { INLINE_TOKEN_REGEX.findAll(text).toList() }.getOrNull()
+    if (matches == null) {
         append(decodeHtmlEntities(text))
         return
     }
 
     var cursor = 0
-    for (match in INLINE_TOKEN_REGEX.findAll(text)) {
+    for (match in matches) {
         if (match.range.first > cursor) {
             append(decodeHtmlEntities(text.substring(cursor, match.range.first)))
         }
@@ -453,7 +476,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
 
             // 13. Markdown [label](url)
             token.startsWith("[") -> {
-                val m = Regex("""^\[([^\]]+)\]\(([^)\s]+)\)$""").find(token)
+                val m = MARKDOWN_LINK_REGEX.find(token)
                 if (m != null) {
                     val label = m.groupValues[1]
                     val url = m.groupValues[2]

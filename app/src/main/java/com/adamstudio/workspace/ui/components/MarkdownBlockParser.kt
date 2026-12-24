@@ -68,6 +68,10 @@ private val PRE_LANG_CLASS_REGEX = Regex("""(?:language-|lang-)([a-zA-Z0-9_+#.-]
 private val PRE_CLOSE_REGEX = Regex("""(?:</code>\s*)?</pre>""", RegexOption.IGNORE_CASE)
 private val SINGLE_LINE_DOLLAR_MATH_REGEX = Regex("""^\$\$(.+?)\$\$$""")
 private val SINGLE_LINE_BRACKET_MATH_REGEX = Regex("""^\\\[(.+?)\\\]$""")
+private val HEADING_LINE_REGEX = Regex("""^(#{1,4})\s+(.+)$""")
+private val TABLE_SEPARATOR_REGEX = Regex("""^\|?[\s:-]+\|[\s|:-]*$""")
+private val BULLET_LINE_REGEX = Regex("""^[-*•]\s+(.+)$""")
+private val NUMBERED_LINE_REGEX = Regex("""^(\d+\.)\s+(.+)$""")
 
 private fun parseFenceHeader(trimmed: String): Pair<Char, String>? {
     if (trimmed.startsWith("```")) {
@@ -109,14 +113,18 @@ private fun sanitizeBlockHtmlLine(line: String): String {
     return parts.toString()
 }
 
+private fun nextLineBounds(raw: String, start: Int): Pair<Int, Int> {
+    val nl = raw.indexOf('\n', start)
+    val lineEnd = if (nl < 0) raw.length else nl
+    val contentEnd = if (lineEnd > start && raw[lineEnd - 1] == '\r') lineEnd - 1 else lineEnd
+    val nextStart = if (nl < 0) raw.length else nl + 1
+    return contentEnd to nextStart
+}
+
 internal fun parseMarkdownBlocks(raw: String): List<MdBlock> {
-    val lines = raw.replace("\r\n", "\n").split('\n')
+    if (raw.isEmpty()) return emptyList()
     val blocks = mutableListOf<MdBlock>()
     val paraBuf = mutableListOf<String>()
-    var inCode = false
-    var fenceChar = '`'
-    var codeLang = ""
-    val codeBuf = mutableListOf<String>()
     var fenceCounter = 0
 
     fun flushPara() {
@@ -129,36 +137,55 @@ internal fun parseMarkdownBlocks(raw: String): List<MdBlock> {
         }
     }
 
-    var i = 0
-    while (i < lines.size) {
-        val line = lines[i]
+    var pos = 0
+    val len = raw.length
+    while (pos < len) {
+        val (lineEnd, nextPos) = nextLineBounds(raw, pos)
+        val line = raw.substring(pos, lineEnd)
         val trimmed = line.trim()
 
-        // 1. Markdown code fences (``` or ~~~)
-        if (!inCode) {
-            val fence = parseFenceHeader(trimmed)
-            if (fence != null) {
-                flushPara()
-                inCode = true
-                fenceChar = fence.first
-                codeLang = fence.second
-                codeBuf.clear()
-                i++
-                continue
+        // 1. Markdown code fences (``` or ~~~) — scan closing fence by index without allocating line lists
+        val fence = parseFenceHeader(trimmed)
+        if (fence != null) {
+            flushPara()
+            val openerChar = fence.first
+            val codeLang = fence.second
+            val codeStart = nextPos
+            var scanPos = nextPos
+            var closedAt = -1
+            var afterClose = len
+            while (scanPos < len) {
+                val (cEnd, cNext) = nextLineBounds(raw, scanPos)
+                val curTrimmed = raw.substring(scanPos, cEnd).trim()
+                if (isClosingFence(curTrimmed, openerChar)) {
+                    closedAt = scanPos
+                    afterClose = cNext
+                    break
+                }
+                scanPos = cNext
             }
-        } else if (isClosingFence(trimmed, fenceChar)) {
-            fenceCounter += 1
-            blocks.add(MdBlock.CodeFence(codeLang, codeBuf.joinToString("\n"), fenceCounter))
-            inCode = false
-            codeLang = ""
-            codeBuf.clear()
-            i++
-            continue
-        }
-
-        if (inCode) {
-            codeBuf.add(line)
-            i++
+            val rawCodeSlice = when {
+                closedAt >= codeStart -> {
+                    val sliceEnd = when {
+                        closedAt > codeStart && raw[closedAt - 1] == '\n' && closedAt - 1 > codeStart && raw[closedAt - 2] == '\r' -> closedAt - 2
+                        closedAt > codeStart && raw[closedAt - 1] == '\n' -> closedAt - 1
+                        else -> closedAt
+                    }
+                    raw.substring(codeStart, sliceEnd)
+                }
+                codeStart < len -> raw.substring(codeStart)
+                else -> ""
+            }
+            val normalizedCode = if (rawCodeSlice.indexOf('\r') >= 0) {
+                rawCodeSlice.replace("\r\n", "\n")
+            } else {
+                rawCodeSlice
+            }
+            if (closedAt >= 0 || normalizedCode.isNotEmpty()) {
+                fenceCounter += 1
+                blocks.add(MdBlock.CodeFence(codeLang, normalizedCode, fenceCounter))
+            }
+            pos = afterClose
             continue
         }
 
@@ -174,21 +201,22 @@ internal fun parseMarkdownBlocks(raw: String): List<MdBlock> {
             if (sameLineClose != null) {
                 val inner = afterOpen.substring(0, sameLineClose.range.first)
                 if (inner.isNotBlank()) preLines.add(inner)
-                i++
+                pos = nextPos
             } else {
                 if (afterOpen.isNotEmpty()) preLines.add(afterOpen)
-                i++
-                while (i < lines.size) {
-                    val cur = lines[i]
+                pos = nextPos
+                while (pos < len) {
+                    val (cEnd, cNext) = nextLineBounds(raw, pos)
+                    val cur = raw.substring(pos, cEnd)
                     val closeMatch = PRE_CLOSE_REGEX.find(cur)
                     if (closeMatch != null) {
                         val tail = cur.substring(0, closeMatch.range.first)
                         if (tail.isNotEmpty()) preLines.add(tail)
-                        i++
+                        pos = cNext
                         break
                     } else {
                         preLines.add(cur)
-                        i++
+                        pos = cNext
                     }
                 }
             }
@@ -203,14 +231,14 @@ internal fun parseMarkdownBlocks(raw: String): List<MdBlock> {
         if (singleDollarMath != null) {
             flushPara()
             blocks.add(MdBlock.MathBlock(singleDollarMath.groupValues[1].trim()))
-            i++
+            pos = nextPos
             continue
         }
         val singleBracketMath = SINGLE_LINE_BRACKET_MATH_REGEX.find(trimmed)
         if (singleBracketMath != null) {
             flushPara()
             blocks.add(MdBlock.MathBlock(singleBracketMath.groupValues[1].trim()))
-            i++
+            pos = nextPos
             continue
         }
         if (trimmed.startsWith("$$") || trimmed.startsWith("\\[")) {
@@ -220,18 +248,20 @@ internal fun parseMarkdownBlocks(raw: String): List<MdBlock> {
             flushPara()
             val mathLines = mutableListOf<String>()
             if (openTail.isNotBlank()) mathLines.add(openTail)
-            i++
-            while (i < lines.size) {
-                val curTrimmed = lines[i].trim()
+            pos = nextPos
+            while (pos < len) {
+                val (cEnd, cNext) = nextLineBounds(raw, pos)
+                val curLine = raw.substring(pos, cEnd)
+                val curTrimmed = curLine.trim()
                 val closeIdx = curTrimmed.indexOf(closeDelim)
                 if (closeIdx >= 0) {
                     val beforeClose = curTrimmed.substring(0, closeIdx)
                     if (beforeClose.isNotBlank()) mathLines.add(beforeClose)
-                    i++
+                    pos = cNext
                     break
                 } else {
-                    mathLines.add(lines[i])
-                    i++
+                    mathLines.add(curLine)
+                    pos = cNext
                 }
             }
             val joinedMath = mathLines.joinToString("\n").trim()
@@ -243,22 +273,22 @@ internal fun parseMarkdownBlocks(raw: String): List<MdBlock> {
 
         if (trimmed.isEmpty()) {
             flushPara()
-            i++
+            pos = nextPos
             continue
         }
 
         if (trimmed == "---" || trimmed == "***" || trimmed == "___" || HR_TAG_REGEX.matches(trimmed)) {
             flushPara()
             blocks.add(MdBlock.Divider)
-            i++
+            pos = nextPos
             continue
         }
 
-        val hMatch = Regex("^(#{1,4})\\s+(.+)$").find(trimmed)
+        val hMatch = HEADING_LINE_REGEX.find(trimmed)
         if (hMatch != null) {
             flushPara()
             blocks.add(MdBlock.Heading(hMatch.groupValues[1].length, sanitizeBlockHtmlLine(hMatch.groupValues[2])))
-            i++
+            pos = nextPos
             continue
         }
 
@@ -267,16 +297,19 @@ internal fun parseMarkdownBlocks(raw: String): List<MdBlock> {
             flushPara()
             val lvl = htmlHMatch.groupValues[1].toIntOrNull()?.coerceIn(1, 4) ?: 2
             blocks.add(MdBlock.Heading(lvl, htmlHMatch.groupValues[2].trim()))
-            i++
+            pos = nextPos
             continue
         }
 
         if (trimmed.startsWith(">")) {
             flushPara()
             val qLines = mutableListOf<String>()
-            while (i < lines.size && lines[i].trim().startsWith(">")) {
-                qLines.add(sanitizeBlockHtmlLine(lines[i].trim().removePrefix(">").trimStart()))
-                i++
+            while (pos < len) {
+                val (cEnd, cNext) = nextLineBounds(raw, pos)
+                val curTrimmed = raw.substring(pos, cEnd).trim()
+                if (!curTrimmed.startsWith(">")) break
+                qLines.add(sanitizeBlockHtmlLine(curTrimmed.removePrefix(">").trimStart()))
+                pos = cNext
             }
             blocks.add(MdBlock.Blockquote(qLines.joinToString("\n")))
             continue
@@ -286,50 +319,57 @@ internal fun parseMarkdownBlocks(raw: String): List<MdBlock> {
         if (htmlBqMatch != null) {
             flushPara()
             blocks.add(MdBlock.Blockquote(sanitizeBlockHtmlLine(htmlBqMatch.groupValues[1])))
-            i++
+            pos = nextPos
             continue
         }
 
         // Table detection
-        if (trimmed.startsWith("|") && i + 1 < lines.size && Regex("^\\|?[\\s:-]+\\|[\\s|:-]*$").matches(lines[i + 1].trim())) {
-            flushPara()
-            val headers = trimmed.trim('|').split('|').map { sanitizeBlockHtmlLine(it.trim()) }
-            i += 2
-            val rows = mutableListOf<List<String>>()
-            while (i < lines.size && lines[i].trim().startsWith("|")) {
-                val cells = lines[i].trim().trim('|').split('|').map { sanitizeBlockHtmlLine(it.trim()) }
-                rows.add(cells)
-                i++
+        if (trimmed.startsWith("|") && nextPos < len) {
+            val (sepEnd, sepNext) = nextLineBounds(raw, nextPos)
+            val sepTrimmed = raw.substring(nextPos, sepEnd).trim()
+            if (TABLE_SEPARATOR_REGEX.matches(sepTrimmed)) {
+                flushPara()
+                val headers = trimmed.trim('|').split('|').map { sanitizeBlockHtmlLine(it.trim()) }
+                pos = sepNext
+                val rows = mutableListOf<List<String>>()
+                while (pos < len) {
+                    val (rEnd, rNext) = nextLineBounds(raw, pos)
+                    val curTrimmed = raw.substring(pos, rEnd).trim()
+                    if (!curTrimmed.startsWith("|")) break
+                    val cells = curTrimmed.trim('|').split('|').map { sanitizeBlockHtmlLine(it.trim()) }
+                    rows.add(cells)
+                    pos = rNext
+                }
+                blocks.add(MdBlock.Table(headers, rows))
+                continue
             }
-            blocks.add(MdBlock.Table(headers, rows))
-            continue
         }
 
         val htmlLiMatch = HTML_LI_LINE_REGEX.find(trimmed)
         if (htmlLiMatch != null) {
             flushPara()
             blocks.add(MdBlock.BulletItem(sanitizeBlockHtmlLine(htmlLiMatch.groupValues[1]), "•"))
-            i++
+            pos = nextPos
             continue
         }
 
         val indentSpaces = line.takeWhile { it == ' ' || it == '\t' }.sumOf { if (it == '\t') 4 else 1 }
         val indentLevel = (indentSpaces / 2).coerceIn(0, 3)
 
-        val bulletMatch = Regex("^[-*•]\\s+(.+)$").find(trimmed)
+        val bulletMatch = BULLET_LINE_REGEX.find(trimmed)
         if (bulletMatch != null) {
             flushPara()
             val marker = if (indentLevel > 0) "◦" else "•"
             blocks.add(MdBlock.BulletItem(sanitizeBlockHtmlLine(bulletMatch.groupValues[1]), marker, indentLevel))
-            i++
+            pos = nextPos
             continue
         }
 
-        val numMatch = Regex("^(\\d+\\.)\\s+(.+)$").find(trimmed)
+        val numMatch = NUMBERED_LINE_REGEX.find(trimmed)
         if (numMatch != null) {
             flushPara()
             blocks.add(MdBlock.BulletItem(sanitizeBlockHtmlLine(numMatch.groupValues[2]), numMatch.groupValues[1], indentLevel))
-            i++
+            pos = nextPos
             continue
         }
 
@@ -337,13 +377,9 @@ internal fun parseMarkdownBlocks(raw: String): List<MdBlock> {
         if (sanitizedLine.isNotBlank()) {
             paraBuf.add(sanitizedLine)
         }
-        i++
+        pos = nextPos
     }
 
-    if (inCode && codeBuf.isNotEmpty()) {
-        fenceCounter += 1
-        blocks.add(MdBlock.CodeFence(codeLang, codeBuf.joinToString("\n"), fenceCounter))
-    }
     flushPara()
     return blocks
 }

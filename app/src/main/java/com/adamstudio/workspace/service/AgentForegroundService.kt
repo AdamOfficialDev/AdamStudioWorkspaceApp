@@ -35,13 +35,23 @@ class AgentForegroundService : Service() {
             }
 
             else -> {
-                val title = intent?.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() }
-                    ?: "Adam Studio Agent Berjalan"
-                val detail = intent?.getStringExtra(EXTRA_DETAIL)?.takeIf { it.isNotBlank() }
-                    ?: "Menyinkronkan respons & file workspace ke database lokal…"
+                val title = sanitizeNotifTitle(intent?.getStringExtra(EXTRA_TITLE))
+                val detail = sanitizeNotifDetail(intent?.getStringExtra(EXTRA_DETAIL))
                 ensureChannel(this)
                 val notification = buildNotification(title, detail)
-                runCatching {
+                if (isForegroundActive && activeInstance === this) {
+                    val nm = getSystemService(NotificationManager::class.java)
+                    if (nm != null) {
+                        val notified = runCatching {
+                            nm.notify(NOTIFICATION_ID, notification)
+                            lastNotifTitle = title
+                            lastNotifDetail = detail
+                            true
+                        }.getOrDefault(false)
+                        if (notified) return START_NOT_STICKY
+                    }
+                }
+                val started = runCatching {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         startForeground(
                             NOTIFICATION_ID,
@@ -51,7 +61,15 @@ class AgentForegroundService : Service() {
                     } else {
                         startForeground(NOTIFICATION_ID, notification)
                     }
-                }.onFailure {
+                    true
+                }.getOrDefault(false)
+                if (started) {
+                    activeInstance = this
+                    isForegroundActive = true
+                    lastNotifTitle = title
+                    lastNotifDetail = detail
+                } else {
+                    clearActiveState()
                     stopSelf()
                 }
                 return START_NOT_STICKY
@@ -67,13 +85,36 @@ class AgentForegroundService : Service() {
 
     override fun onDestroy() {
         stopForegroundCompat()
+        clearActiveState()
         super.onDestroy()
+    }
+
+    private fun clearActiveState() {
+        if (activeInstance === this) activeInstance = null
+        isForegroundActive = false
+        lastNotifTitle = null
+        lastNotifDetail = null
     }
 
     private fun stopForegroundCompat() {
         runCatching {
             stopForeground(STOP_FOREGROUND_REMOVE)
         }
+        clearActiveState()
+    }
+
+    private fun updateNotificationInPlace(title: String, detail: String): Boolean {
+        if (!isForegroundActive || activeInstance !== this) return false
+        if (lastNotifTitle == title && lastNotifDetail == detail) return true
+        val nm = getSystemService(NotificationManager::class.java) ?: return false
+        ensureChannel(this)
+        val notification = buildNotification(title, detail)
+        return runCatching {
+            nm.notify(NOTIFICATION_ID, notification)
+            lastNotifTitle = title
+            lastNotifDetail = detail
+            true
+        }.getOrDefault(false)
     }
 
     private fun buildNotification(title: String, detail: String): Notification {
@@ -121,9 +162,33 @@ class AgentForegroundService : Service() {
         private const val ACTION_STOP_STREAM_FROM_NOTIF = "com.adamstudio.workspace.action.STOP_STREAM"
         private const val EXTRA_TITLE = "extra_title"
         private const val EXTRA_DETAIL = "extra_detail"
+        internal const val MAX_NOTIF_TITLE_CHARS = 80
+        internal const val MAX_NOTIF_DETAIL_CHARS = 140
+        private const val DEFAULT_TITLE = "Adam Studio Agent Berjalan"
+        private const val DEFAULT_DETAIL = "Menyinkronkan respons & file workspace ke database lokal…"
 
         @Volatile
         var stopStreamHandler: (() -> Unit)? = null
+
+        @Volatile
+        private var activeInstance: AgentForegroundService? = null
+
+        @Volatile
+        private var isForegroundActive: Boolean = false
+
+        @Volatile
+        private var lastNotifTitle: String? = null
+
+        @Volatile
+        private var lastNotifDetail: String? = null
+
+        internal fun sanitizeNotifTitle(raw: String?): String =
+            raw?.replace('\n', ' ')?.trim()?.takeIf { it.isNotBlank() }?.take(MAX_NOTIF_TITLE_CHARS)
+                ?: DEFAULT_TITLE
+
+        internal fun sanitizeNotifDetail(raw: String?): String =
+            raw?.replace('\n', ' ')?.trim()?.takeIf { it.isNotBlank() }?.take(MAX_NOTIF_DETAIL_CHARS)
+                ?: DEFAULT_DETAIL
 
         fun ensureChannel(context: Context) {
             val nm = context.getSystemService(NotificationManager::class.java) ?: return
@@ -141,11 +206,17 @@ class AgentForegroundService : Service() {
         }
 
         fun startOrUpdate(context: Context, title: String, detail: String) {
+            val safeTitle = sanitizeNotifTitle(title)
+            val safeDetail = sanitizeNotifDetail(detail)
+            val running = activeInstance
+            if (running != null && running.updateNotificationInPlace(safeTitle, safeDetail)) {
+                return
+            }
             val appCtx = context.applicationContext
             val intent = Intent(appCtx, AgentForegroundService::class.java).apply {
                 action = ACTION_START_OR_UPDATE
-                putExtra(EXTRA_TITLE, title)
-                putExtra(EXTRA_DETAIL, detail)
+                putExtra(EXTRA_TITLE, safeTitle)
+                putExtra(EXTRA_DETAIL, safeDetail)
             }
             runCatching {
                 ContextCompat.startForegroundService(appCtx, intent)
@@ -153,6 +224,7 @@ class AgentForegroundService : Service() {
         }
 
         fun stop(context: Context) {
+            activeInstance?.stopForegroundCompat()
             val appCtx = context.applicationContext
             runCatching {
                 appCtx.stopService(Intent(appCtx, AgentForegroundService::class.java))

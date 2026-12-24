@@ -65,6 +65,7 @@ import com.adamstudio.workspace.ui.theme.LocalStudioColors
 import com.adamstudio.workspace.ui.theme.LocalStudioDensity
 import com.adamstudio.workspace.ui.viewmodel.StudioDialog
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.launch
 
 @Composable
@@ -174,16 +175,20 @@ fun ChatMessageList(
                 scopedStream.thought.length,
                 scopedStream.toolEvents.size + scopedStream.attemptLogs.size,
             )
-        }.collect {
-            delay(110)
-            val totalItems = listState.layoutInfo.totalItemsCount
-            if (totalItems > 0) {
-                val lastVis = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-                if (!listState.canScrollForward || lastVis >= totalItems - 2) {
-                    listState.scrollToItem(totalItems - 1, scrollOffset = 100_000)
-                }
-            }
         }
+            .conflate()
+            .collect {
+                val totalItems = listState.layoutInfo.totalItemsCount
+                if (totalItems > 0) {
+                    val lastVis = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+                    if (!listState.canScrollForward || lastVis >= totalItems - 2) {
+                        runCatching {
+                            listState.scrollToItem(totalItems - 1, scrollOffset = 100_000)
+                        }
+                    }
+                }
+                delay(140)
+            }
     }
 
     val activeStreamMsgId = if (scopedStream.isStreaming) scopedStream.messageId else null

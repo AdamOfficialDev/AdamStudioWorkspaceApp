@@ -26,7 +26,9 @@ import com.adamstudio.workspace.domain.ContextManagerEngine
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.domain.WorkspaceGitEngine
 import com.adamstudio.workspace.harness.transport.FilesUploadRunTracker
+import com.adamstudio.workspace.ui.viewmodel.adaptiveCheckpointIntervalMs
 import com.adamstudio.workspace.ui.viewmodel.adaptiveStreamEmitIntervalMs
+import com.adamstudio.workspace.ui.viewmodel.effectiveBufferedCharsForEmit
 import com.adamstudio.workspace.ui.viewmodel.mergeStreamingWorkspaceSnapshot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -827,13 +829,28 @@ internal class StreamingRunSession(
         }
     }
 
+    private fun totalBufferedNarrativeCharsLocked(): Int {
+        var attemptChars = 0
+        for (i in attemptLogs.indices) {
+            attemptChars += attemptLogs[i].narrative.length
+        }
+        return effectiveBufferedCharsForEmit(
+            contentLength = contentBuf.length,
+            liveRoundLength = liveRoundBuf.length,
+            thoughtLength = thoughtBuf.length,
+            attemptNarrativeLength = attemptChars,
+        )
+    }
+
     private fun scheduleCheckpointSave(urgent: Boolean) {
-        val minCheckpointIntervalMs = 750L
         synchronized(streamLock) {
+            val totalChars = totalBufferedNarrativeCharsLocked()
+            val minCheckpointIntervalMs = adaptiveCheckpointIntervalMs(totalChars)
             if (urgent) {
                 pendingCheckpointJob?.cancel()
+                val urgentDelayMs = if (totalChars >= 64_000) 320L else 160L
                 pendingCheckpointJob = host.persistenceFallbackScope.launch {
-                    delay(160L)
+                    delay(urgentDelayMs)
                     synchronized(streamLock) { pendingCheckpointJob = null }
                     runCatching { persistCheckpointNow(isStreamingFlag = true, force = true) }
                 }
@@ -891,20 +908,20 @@ internal class StreamingRunSession(
         synchronized(streamLock) {
             if (stopRequested || !isStillCurrentHandle()) return
             if (status != null) latestStatusText = status
-            val bufferedChars = if (isBackgroundRunMode) liveRoundBuf.length else contentBuf.length
+            val bufferedChars = totalBufferedNarrativeCharsLocked()
             val minIntervalMs = adaptiveStreamEmitIntervalMs(bufferedChars)
             val nowMs = System.currentTimeMillis()
             if (immediate || (nowMs - lastEmitAtMs >= minIntervalMs)) {
                 pendingEmitJob?.cancel()
                 pendingEmitJob = null
-                pushSnapshotLocked()
+                runCatching { pushSnapshotLocked() }
             } else if (pendingEmitJob == null) {
                 val waitMs = (minIntervalMs - (nowMs - lastEmitAtMs)).coerceAtLeast(16L)
                 pendingEmitJob = host.scope.launch(Dispatchers.Default) {
                     delay(waitMs)
                     synchronized(streamLock) {
                         pendingEmitJob = null
-                        pushSnapshotLocked()
+                        runCatching { pushSnapshotLocked() }
                     }
                 }
             }
@@ -1009,7 +1026,7 @@ internal class StreamingRunSession(
 
     private fun updateAgentNotification(detail: String, forceNotif: Boolean = false) {
         if (stopRequested || !isStillCurrentHandle()) return
-        refreshNotification(detail, forceNotif)
+        refreshNotification(detail.replace('\n', ' ').trim().take(140), forceNotif)
     }
 }
 

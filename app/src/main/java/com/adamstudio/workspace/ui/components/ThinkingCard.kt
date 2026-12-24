@@ -84,11 +84,15 @@ private data class ReasoningStepNode(
     val body: String,
 )
 
+private val THOUGHT_PARAGRAPH_SPLIT_REGEX = Regex("\\n\\s*\\n+")
+private val THOUGHT_BOLD_REGEX = Regex("\\*\\*([^*]+)\\*\\*")
+private val THOUGHT_CODE_REGEX = Regex("`([^`]+)`")
+
 private fun parseReasoningSteps(rawThought: String): List<ReasoningStepNode> {
     val trimmed = rawThought.trim()
     if (trimmed.isBlank()) return emptyList()
     val rawBlocks = trimmed
-        .split(Regex("\\n\\s*\\n+"))
+        .split(THOUGHT_PARAGRAPH_SPLIT_REGEX)
         .map { it.trim() }
         .filter { it.isNotBlank() }
 
@@ -131,8 +135,8 @@ private fun extractThoughtPreviewSnippet(rawThought: String): String {
         .map { line ->
             line.trim()
                 .trimStart('#', '-', '*', '>', ' ')
-                .replace(Regex("\\*\\*([^*]+)\\*\\*"), "$1")
-                .replace(Regex("`([^`]+)`"), "$1")
+                .replace(THOUGHT_BOLD_REGEX, "$1")
+                .replace(THOUGHT_CODE_REGEX, "$1")
                 .trim()
         }
         .firstOrNull { it.length >= 4 }
@@ -607,6 +611,7 @@ fun ThinkingCard(
                                                     onOpenArtifact = onOpenArtifact,
                                                     compact = true,
                                                     baseColor = colors.mutedForeground,
+                                                    isStreaming = isStreaming,
                                                     modifier = Modifier.fillMaxWidth(),
                                                 )
                                             }

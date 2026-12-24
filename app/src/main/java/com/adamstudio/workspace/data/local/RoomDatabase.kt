@@ -21,6 +21,7 @@ import com.adamstudio.workspace.data.model.WorkspaceFile
 import com.adamstudio.workspace.domain.WorkspaceEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
@@ -169,6 +170,7 @@ class StudioRepository(
         decodeCache.keys.retainAll(activeIds)
         result
     }.flowOn(Dispatchers.IO)
+        .catch { emit(decodeCache.values.sortedByDescending { it.updatedAt }.map { it.conversation }) }
 
     /**
      * Recover any conversation whose assistant message was left with `isStreaming = true`
@@ -443,7 +445,14 @@ class StudioRepository(
         val fullEncoded = json.encodeToString(sanitized)
         val dataDir = conversationsDataDir
 
-        val storedPayloadJson = if (dataDir != null && fullEncoded.length >= EXTERNAL_PAYLOAD_THRESHOLD_CHARS) {
+        val shouldOffload = dataDir != null && (
+            fullEncoded.length >= EXTERNAL_PAYLOAD_THRESHOLD_CHARS ||
+                (
+                    fullEncoded.length >= EXTERNAL_PAYLOAD_UTF8_CHECK_CHARS &&
+                        fullEncoded.toByteArray(Charsets.UTF_8).size >= EXTERNAL_PAYLOAD_THRESHOLD_BYTES
+                    )
+            )
+        val storedPayloadJson = if (shouldOffload && dataDir != null) {
             val fileName = "${safeStorageId(sanitized.id)}.json"
             val written = writeAtomicPayloadFile(dataDir, fileName, fullEncoded)
             if (written) {
@@ -617,6 +626,8 @@ class StudioRepository(
 
     companion object {
         private const val EXTERNAL_PAYLOAD_THRESHOLD_CHARS = 180_000
+        private const val EXTERNAL_PAYLOAD_UTF8_CHECK_CHARS = 60_000
+        private const val EXTERNAL_PAYLOAD_THRESHOLD_BYTES = 240_000
         private val safeIdRegex = Regex("[^a-zA-Z0-9_-]")
         private val convWriteLocks = ConcurrentHashMap<String, Mutex>()
 

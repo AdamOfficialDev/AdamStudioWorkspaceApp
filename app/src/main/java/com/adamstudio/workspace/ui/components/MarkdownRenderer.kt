@@ -44,9 +44,12 @@ import androidx.compose.ui.unit.sp
 import com.adamstudio.workspace.data.model.ArtifactItem
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 private const val ASYNC_MARKDOWN_PARSE_THRESHOLD = 4_000
+private const val LARGE_STREAM_PARSE_DEBOUNCE_CHARS = 24_000
+private const val LARGE_STREAM_PARSE_DEBOUNCE_MS = 90L
 
 @Composable
 fun MarkdownRenderer(
@@ -57,6 +60,7 @@ fun MarkdownRenderer(
     compact: Boolean = false,
     baseColor: Color? = null,
     fillMaxWidth: Boolean = true,
+    isStreaming: Boolean = false,
 ) {
     val colors = LocalStudioColors.current
     val textColor = baseColor ?: colors.foreground
@@ -64,7 +68,8 @@ fun MarkdownRenderer(
     var lastChunks by remember(messageId) { mutableStateOf<List<RenderChunk>>(emptyList()) }
     val syncChunks = remember(markdown, shouldParseAsync) {
         if (!shouldParseAsync) {
-            groupBlocksIntoRenderChunks(parseMarkdownBlocks(markdown))
+            runCatching { groupBlocksIntoRenderChunks(parseMarkdownBlocks(markdown)) }
+                .getOrElse { listOf(RenderChunk.SelectableGroup(listOf(0 to MdBlock.Paragraph(markdown)))) }
         } else {
             null
         }
@@ -76,8 +81,18 @@ fun MarkdownRenderer(
         key3 = shouldParseAsync,
     ) {
         if (shouldParseAsync) {
-            value = withContext(Dispatchers.Default) {
-                groupBlocksIntoRenderChunks(parseMarkdownBlocks(markdown))
+            if (isStreaming && lastChunks.isNotEmpty() && markdown.length >= LARGE_STREAM_PARSE_DEBOUNCE_CHARS) {
+                delay(LARGE_STREAM_PARSE_DEBOUNCE_MS)
+            }
+            val parsed = runCatching {
+                withContext(Dispatchers.Default) {
+                    groupBlocksIntoRenderChunks(parseMarkdownBlocks(markdown))
+                }
+            }.getOrNull()
+            if (parsed != null) {
+                value = parsed
+            } else if (lastChunks.isEmpty()) {
+                value = listOf(RenderChunk.SelectableGroup(listOf(0 to MdBlock.Paragraph(markdown))))
             }
         }
     }
@@ -106,6 +121,7 @@ fun MarkdownRenderer(
                         language = chunk.block.language,
                         code = chunk.block.code,
                         index = chunk.block.index,
+                        isStreaming = isStreaming,
                         onOpenArtifact = onOpenArtifact,
                     )
                 }
@@ -119,8 +135,8 @@ fun MarkdownRenderer(
                 }
 
                 is RenderChunk.SelectableGroup -> {
-                    // Wrap non-code blocks in SelectionContainer without nesting inside IdeCodeBlockCard
-                    SelectionContainer {
+                    // Wrap non-code blocks in SelectionContainer only when settled to avoid layout thrash while streaming
+                    val groupContent: @Composable () -> Unit = {
                         Column(
                             modifier = widthModifier,
                             verticalArrangement = Arrangement.spacedBy(blockSpacing),
@@ -236,19 +252,30 @@ fun MarkdownRenderer(
                             }
                         }
                     }
+                    if (isStreaming) {
+                        groupContent()
+                    } else {
+                        SelectionContainer { groupContent() }
+                    }
                 }
             }
         }
     }
 }
 
+private val TABLE_CODE_REGEX = Regex("`([^`]*)`")
+private val TABLE_BOLD_REGEX = Regex("\\*\\*([^*]*)\\*\\*")
+private val TABLE_UNDER_BOLD_REGEX = Regex("__([^_]*)__")
+private val TABLE_ITALIC_REGEX = Regex("\\*([^*]*)\\*")
+private val TABLE_LINK_REGEX = Regex("\\[([^\\]]+)]\\([^)]*\\)")
+
 private fun stripTableMarkdownMarkers(raw: String): String {
     return raw
-        .replace(Regex("`([^`]*)`"), "$1")
-        .replace(Regex("\\*\\*([^*]*)\\*\\*"), "$1")
-        .replace(Regex("__([^_]*)__"), "$1")
-        .replace(Regex("\\*([^*]*)\\*"), "$1")
-        .replace(Regex("\\[([^\\]]+)]\\([^)]*\\)"), "$1")
+        .replace(TABLE_CODE_REGEX, "$1")
+        .replace(TABLE_BOLD_REGEX, "$1")
+        .replace(TABLE_UNDER_BOLD_REGEX, "$1")
+        .replace(TABLE_ITALIC_REGEX, "$1")
+        .replace(TABLE_LINK_REGEX, "$1")
         .trim()
 }
 

@@ -1241,6 +1241,7 @@ private fun LiveRoundTimelineCard(
                                     messageId = "$messageId-live-round",
                                     onOpenArtifact = onOpenArtifact,
                                     compact = true,
+                                    isStreaming = true,
                                 )
                             }
                         }
@@ -1349,9 +1350,7 @@ private fun InspectorThinkingTab(
         return
     }
 
-    val wordCount = remember(thought) {
-        thought.trim().split(Regex("\\s+")).count { it.isNotBlank() }
-    }
+    val wordCount = remember(thought) { countWordsFast(thought) }
 
     Column(
         modifier = Modifier
@@ -1430,12 +1429,27 @@ private fun InspectorThinkingTab(
                             onOpenArtifact = onOpenArtifact,
                             compact = true,
                             baseColor = colors.mutedForeground,
+                            isStreaming = isStreaming,
                         )
                     }
                 }
             }
         }
     }
+}
+
+private fun countWordsFast(text: String): Int {
+    var count = 0
+    var inWord = false
+    for (i in text.indices) {
+        if (text[i].isWhitespace()) {
+            inWord = false
+        } else if (!inWord) {
+            inWord = true
+            count += 1
+        }
+    }
+    return count
 }
 
 @Composable

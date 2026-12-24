@@ -509,6 +509,8 @@ internal fun extractFirstCodeLines(code: String, maxLines: Int): String {
  * - Pinned line-number gutter + horizontal scroll (or synchronized wrapped lines)
  * - Selectable text with syntax highlighting
  */
+internal const val MAX_WRAPPED_CODE_ROWS = 400
+
 @Composable
 fun IdeCodeBlockCard(
     language: String,
@@ -517,6 +519,7 @@ fun IdeCodeBlockCard(
     previewable: Boolean,
     onOpenArtifact: () -> Unit,
     modifier: Modifier = Modifier,
+    isStreaming: Boolean = false,
 ) {
     val colors = LocalStudioColors.current
     val syntaxTheme = rememberIdeSyntaxTheme(colors)
@@ -560,18 +563,24 @@ fun IdeCodeBlockCard(
         else -> colors.amber
     }
 
+    val sizeAnimModifier = if (isStreaming || totalLines > 140) {
+        Modifier
+    } else {
+        Modifier.animateContentSize(
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow,
+            ),
+        )
+    }
+
     Surface(
         shape = RoundedCornerShape(15.dp),
         color = colors.codeBackground,
         border = BorderStroke(1.dp, colors.border),
         modifier = modifier
             .fillMaxWidth()
-            .animateContentSize(
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = Spring.StiffnessMediumLow,
-                ),
-            ),
+            .then(sizeAnimModifier),
     ) {
         Column {
             // IDE Window Top Chrome
@@ -721,7 +730,8 @@ fun IdeCodeBlockCard(
             HorizontalDivider(color = colors.border.copy(alpha = 0.75f))
 
             // Code Body with Pinned Gutter + Syntax Highlighting
-            if (!wrapLines) {
+            val useSingleTextFallback = wrapLines && visibleLineCount > MAX_WRAPPED_CODE_ROWS
+            if (!wrapLines || useSingleTextFallback) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -756,7 +766,7 @@ fun IdeCodeBlockCard(
                             .horizontalScroll(rememberScrollState())
                             .padding(horizontal = 12.dp, vertical = 11.dp),
                     ) {
-                        SelectionContainer {
+                        if (isStreaming) {
                             Text(
                                 text = highlighted,
                                 fontFamily = JetBrainsMonoFontFamily,
@@ -765,6 +775,17 @@ fun IdeCodeBlockCard(
                                 softWrap = false,
                                 color = colors.foreground,
                             )
+                        } else {
+                            SelectionContainer {
+                                Text(
+                                    text = highlighted,
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 12.sp,
+                                    lineHeight = 19.sp,
+                                    softWrap = false,
+                                    color = colors.foreground,
+                                )
+                            }
                         }
                     }
                 }
@@ -775,7 +796,7 @@ fun IdeCodeBlockCard(
                     wrappedLineList.map { line -> highlightCode(line, language, syntaxTheme) }
                 }
                 val gutterChars = totalLines.toString().length.coerceAtLeast(2)
-                SelectionContainer {
+                val wrappedContent: @Composable () -> Unit = {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -810,6 +831,11 @@ fun IdeCodeBlockCard(
                             }
                         }
                     }
+                }
+                if (isStreaming) {
+                    wrappedContent()
+                } else {
+                    SelectionContainer { wrappedContent() }
                 }
             }
 

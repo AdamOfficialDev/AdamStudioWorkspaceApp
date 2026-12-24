@@ -382,6 +382,7 @@ internal fun AssistantMessageCard(
                     markdown = content,
                     messageId = message.id,
                     onOpenArtifact = onOpenArtifact,
+                    isStreaming = isStreaming,
                 )
             } else if (showTypingPlaceholder) {
                 Row(

@@ -11,6 +11,9 @@ object ArtifactEngine {
     private val remotionSignalPattern = Regex(
         """from\s+['"](?:remotion|@remotion/[^'"]+)['"]|useCurrentFrame\s*\(|useVideoConfig\s*\(|<AbsoluteFill\b|<Composition\b|registerRoot\s*\("""
     )
+    private val markdownCodeFenceRegex = Regex("""```([\w-]*)\n([\s\S]*?)```""")
+    private val closingHeadRegex = Regex("</head>", RegexOption.IGNORE_CASE)
+    private val closingBodyRegex = Regex("</body>", RegexOption.IGNORE_CASE)
 
     fun isRemotionCode(language: String, code: String): Boolean {
         val norm = language.lowercase()
@@ -54,14 +57,15 @@ object ArtifactEngine {
     }
 
     fun extractArtifactsFromMarkdown(messageId: String, markdown: String): List<ArtifactItem> {
-        val regex = Regex("""```([\w-]*)\n([\s\S]*?)```""")
+        val firstFence = markdown.indexOf("```")
+        if (firstFence < 0 || markdown.indexOf("```", firstFence + 3) < 0) return emptyList()
         val items = mutableListOf<ArtifactItem>()
         val htmlBlocks = mutableListOf<String>()
         val cssBlocks = mutableListOf<String>()
         val jsBlocks = mutableListOf<String>()
         var index = 0
 
-        for (match in regex.findAll(markdown)) {
+        for (match in markdownCodeFenceRegex.findAll(markdown)) {
             val language = match.groupValues[1].ifBlank { "text" }.lowercase()
             val content = match.groupValues[2].removeSuffix("\n")
 
@@ -109,16 +113,16 @@ object ArtifactEngine {
             var output = combinedHtml
             if (combinedCss.isNotBlank()) {
                 val styleTag = "<style>\n$combinedCss\n</style>"
-                output = if (Regex("</head>", RegexOption.IGNORE_CASE).containsMatchIn(output)) {
-                    output.replaceFirst(Regex("</head>", RegexOption.IGNORE_CASE), "$styleTag\n</head>")
+                output = if (closingHeadRegex.containsMatchIn(output)) {
+                    output.replaceFirst(closingHeadRegex, "$styleTag\n</head>")
                 } else {
                     "$styleTag\n$output"
                 }
             }
             if (combinedJs.isNotBlank()) {
                 val scriptTag = "<script>\n$combinedJs\n</script>"
-                output = if (Regex("</body>", RegexOption.IGNORE_CASE).containsMatchIn(output)) {
-                    output.replaceFirst(Regex("</body>", RegexOption.IGNORE_CASE), "$scriptTag\n</body>")
+                output = if (closingBodyRegex.containsMatchIn(output)) {
+                    output.replaceFirst(closingBodyRegex, "$scriptTag\n</body>")
                 } else {
                     "$output\n$scriptTag"
                 }

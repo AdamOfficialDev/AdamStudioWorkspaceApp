@@ -196,9 +196,15 @@ object StudioFormatUtils {
         else -> "${seconds}s"
     }
 
+    private val CONV_HAS_CANVAS_REGEX = Regex(
+        "```(?:html|htm|svg|mermaid|reanimate|remotion|[a-z]+\\n[\\s\\S]{150,})",
+        RegexOption.IGNORE_CASE,
+    )
+
     fun convHasCanvas(conv: Conversation): Boolean {
-        val regex = Regex("```(?:html|htm|svg|mermaid|reanimate|remotion|[a-z]+\\n[\\s\\S]{150,})", RegexOption.IGNORE_CASE)
-        return conv.messages.any { it.role == "assistant" && regex.containsMatchIn(it.content) }
+        return conv.messages.any {
+            it.role == "assistant" && it.content.contains("```") && CONV_HAS_CANVAS_REGEX.containsMatchIn(it.content)
+        }
     }
 
     fun convIsEmergent(conv: Conversation): Boolean {

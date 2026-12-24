@@ -22,6 +22,25 @@ internal fun adaptiveStreamEmitIntervalMs(bufferedChars: Int): Long = when {
     else -> 55L
 }
 
+internal fun effectiveBufferedCharsForEmit(
+    contentLength: Int,
+    liveRoundLength: Int,
+    thoughtLength: Int,
+    attemptNarrativeLength: Int,
+): Int {
+    val total = contentLength.toLong() +
+        liveRoundLength.toLong() +
+        thoughtLength.toLong() +
+        attemptNarrativeLength.toLong()
+    return total.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+}
+
+internal fun adaptiveCheckpointIntervalMs(totalPayloadChars: Int): Long = when {
+    totalPayloadChars >= 64_000 -> 2_500L
+    totalPayloadChars >= 32_000 -> 1_500L
+    else -> 750L
+}
+
 internal fun computeVmConfirmedFilesForCache(
     vmAllPaths: List<String>,
     pulledFiles: List<Pair<String, String>>,

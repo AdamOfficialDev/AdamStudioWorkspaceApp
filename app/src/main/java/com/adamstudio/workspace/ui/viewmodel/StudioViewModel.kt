@@ -62,6 +62,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.first
@@ -109,6 +110,7 @@ class StudioViewModel(
     val settings: StateFlow<AppSettings> get() = settingsFlow
 
     val conversations: StateFlow<List<Conversation>> = repository.conversationsFlow
+        .catch { emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val activeConversationId: StateFlow<String?> = sessionRegistry.activeConversationId.asStateFlow()
@@ -205,7 +207,9 @@ class StudioViewModel(
         )
         val grouped = filtered.groupBy { StudioFormatUtils.getDateBucket(it.updatedAt) }
         bucketOrder.mapNotNull { bucket -> grouped[bucket]?.takeIf { it.isNotEmpty() }?.let { SidebarGroup(bucket, it) } }
-    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    }.flowOn(Dispatchers.Default)
+        .catch { emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val contextTelemetry: StateFlow<ContextTelemetry> = combine(
         activeConversation,
@@ -232,7 +236,9 @@ class StudioViewModel(
             ContextMode.FULL -> "Full History"
         }
         ContextTelemetry(est, modelInfo.contextLimit, pct, est > 250_000, modeLabel, conv?.compactedContext != null)
-    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, ContextTelemetry())
+    }.flowOn(Dispatchers.Default)
+        .catch { emit(ContextTelemetry()) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, ContextTelemetry())
 
     private data class ConvTelemetryCacheEntry(
         val updatedAt: Long,
@@ -326,7 +332,9 @@ class StudioViewModel(
                 githubCount = githubCount,
                 canvasCount = canvasCount,
             )
-        }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, WorkspaceTelemetrySummary())
+        }.flowOn(Dispatchers.Default)
+            .catch { emit(WorkspaceTelemetrySummary()) }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, WorkspaceTelemetrySummary())
 
     private data class ArtifactCacheEntry(val contentLen: Int, val contentHash: Int, val items: List<ArtifactItem>)
     private val messageArtifactCache = ConcurrentHashMap<String, ArtifactCacheEntry>()
@@ -352,7 +360,9 @@ class StudioViewModel(
                 }
             }
             out
-        }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+        }.flowOn(Dispatchers.Default)
+            .catch { emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     private val _activeDialog = MutableStateFlow<StudioDialog?>(null)
     val activeDialog: StateFlow<StudioDialog?> = _activeDialog.asStateFlow()
