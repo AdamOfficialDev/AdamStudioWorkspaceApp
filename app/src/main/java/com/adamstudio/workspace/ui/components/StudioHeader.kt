@@ -66,6 +66,7 @@ import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PushPin
@@ -211,7 +212,7 @@ fun StudioHeader(
                 (activeConversation == null || streamState.conversationId == activeConversation.id)
             // Smart auto-shrink rules so right telemetry & actions never clip the session capsule
             val headerBuilderMode = activeConversation?.builderMode
-            val showIdeBadgeInsideCapsule = (headerBuilderMode == BuilderMode.EMERGENT || headerBuilderMode == BuilderMode.REANIMATE) &&
+            val showIdeBadgeInsideCapsule = (headerBuilderMode == BuilderMode.EMERGENT || headerBuilderMode == BuilderMode.REANIMATE || headerBuilderMode == BuilderMode.HARNESS_BUILDER) &&
                 (!isTight || (workspaceFilesCount == 0 && !isStreamActiveForHeader))
             val showContextNumber = !isTight || (!isStreamActiveForHeader && workspaceFilesCount == 0 && artifactsCount == 0)
             val showStreamTps = !isTight && workspaceFilesCount == 0 && artifactsCount == 0
@@ -247,11 +248,13 @@ fun StudioHeader(
                 ) {
                     val isEmergent = activeConversation?.builderMode == BuilderMode.EMERGENT
                     val isReanimate = activeConversation?.builderMode == BuilderMode.REANIMATE
+                    val isHarnessBuilder = activeConversation?.builderMode == BuilderMode.HARNESS_BUILDER
                     val isPinned = activeConversation?.pinned == true
                     val capsuleAccent = when {
                         isPinned -> colors.amber
                         isEmergent -> colors.emerald
                         isReanimate -> colors.violet
+                        isHarnessBuilder -> colors.amber
                         else -> colors.primary
                     }
                     val capsuleInteraction = remember { MutableInteractionSource() }
@@ -273,6 +276,7 @@ fun StudioHeader(
                         targetValue = when {
                             showSessionMenu -> capsuleAccent.copy(alpha = 0.72f)
                             isStreamActiveForHeader -> capsuleAccent.copy(alpha = 0.45f)
+                            isHarnessBuilder -> colors.amber.copy(alpha = 0.36f)
                             isEmergent -> colors.emerald.copy(alpha = 0.34f)
                             isReanimate -> colors.violet.copy(alpha = 0.36f)
                             else -> colors.border
@@ -283,6 +287,7 @@ fun StudioHeader(
                     val capsuleBg by animateColorAsState(
                         targetValue = when {
                             showSessionMenu -> lerp(colors.card, capsuleAccent, 0.12f)
+                            isHarnessBuilder -> lerp(colors.card, colors.amber, 0.07f)
                             isEmergent -> lerp(colors.card, colors.emerald, 0.06f)
                             isReanimate -> lerp(colors.card, colors.violet, 0.07f)
                             else -> colors.card
@@ -330,6 +335,7 @@ fun StudioHeader(
                                         isPinned -> Icons.Filled.PushPin
                                         isEmergent -> Icons.Filled.RocketLaunch
                                         isReanimate -> Icons.Filled.MovieCreation
+                                        isHarnessBuilder -> Icons.Filled.AccountTree
                                         else -> Icons.Filled.AutoAwesome
                                     },
                                     contentDescription = null,
@@ -373,8 +379,16 @@ fun StudioHeader(
                                 }
                             }
                             if (showIdeBadgeInsideCapsule) {
-                                val modeTagColor = if (isReanimate) colors.violet else colors.emerald
-                                val modeTagText = if (isReanimate) "REM" else "E1"
+                                val modeTagColor = when {
+                                    isReanimate -> colors.violet
+                                    isHarnessBuilder -> colors.amber
+                                    else -> colors.emerald
+                                }
+                                val modeTagText = when {
+                                    isReanimate -> "REM"
+                                    isHarnessBuilder -> "HRN"
+                                    else -> "E1"
+                                }
                                 Surface(
                                     shape = RoundedCornerShape(50),
                                     color = modeTagColor.copy(alpha = 0.15f),
@@ -601,6 +615,7 @@ fun StudioHeader(
                 accent = when (activeConversation?.builderMode) {
                     BuilderMode.EMERGENT -> colors.emerald
                     BuilderMode.REANIMATE -> colors.violet
+                    BuilderMode.HARNESS_BUILDER -> colors.amber
                     else -> colors.primary
                 },
                 trackColor = colors.border.copy(alpha = 0.45f),
@@ -717,6 +732,7 @@ fun StudioHeader(
         val accent = when (activeConversation.builderMode) {
             BuilderMode.EMERGENT -> colors.emerald
             BuilderMode.REANIMATE -> colors.violet
+            BuilderMode.HARNESS_BUILDER -> colors.amber
             BuilderMode.CHAT -> colors.primary
         }
         StudioAnimatedDialogShell(
@@ -732,6 +748,7 @@ fun StudioHeader(
                 badgeText = when (activeConversation.builderMode) {
                     BuilderMode.EMERGENT -> "E1"
                     BuilderMode.REANIMATE -> "REM"
+                    BuilderMode.HARNESS_BUILDER -> "HRN"
                     BuilderMode.CHAT -> "CHAT"
                 },
                 accent = accent,

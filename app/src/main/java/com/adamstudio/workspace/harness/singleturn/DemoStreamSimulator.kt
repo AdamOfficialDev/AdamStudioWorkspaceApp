@@ -773,6 +773,40 @@ body {
         )
         callbacks.onUsage(TokenUsage(promptTokenCount = 340, candidatesTokenCount = 580, thoughtsTokenCount = 120, totalTokenCount = 1040))
         callbacks.onFinish(activeModel, "STOP")
+    } else if (builderMode == BuilderMode.HARNESS_BUILDER) {
+        val baseWs = workspaceInitial ?: WorkspaceEngine.createEmptyWorkspace()
+        if (settings.includeThoughts && settings.thinkingLevel != ThinkingLevel.OFF) {
+            streamChunkedText(
+                "Merancang agent harness modular untuk \"$shortTopic\" dalam Mode Harness Builder (Demo): " +
+                    "scaffold template TypeScript (`ts-agent-harness`), jalankan `harnessAudit`, dan simulasikan dry-run stub.\n",
+                isThought = true,
+            )
+        }
+        val (seededWs, addedPaths) = WorkspaceEngine.initProjectTemplate(
+            ws = baseWs,
+            template = "ts-agent-harness",
+            projectTitle = shortTopic.ifBlank { "Agent Harness Demo" },
+            overwrite = false,
+        )
+        callbacks.onWorkspaceChanged(seededWs)
+        val demoReport = buildString {
+            append("### Agent Harness Demo Siap\n\n")
+            append("Mode **Harness Builder** (Demo Mode) telah menyiapkan starter runnable TypeScript (`ts-agent-harness`) beserta spesifikasi portabel **`AGENT_HARNESS.md`**.\n\n")
+            append("**File yang dibuat (${addedPaths.size}):**\n")
+            addedPaths.take(12).forEach { p -> append("- `$p`\n") }
+            append("\n**Catatan Jujur (Demo Mode):**\n")
+            append("- Eksekusi build & dry-run nyata membutuhkan **Daytona Cloud VM** (`DAYTONA_API_KEY` di *Settings > Koneksi*).\n")
+            append("- Pengujian penalaran LLM live pada harness membutuhkan API key provider pilihan Anda di environment variable `MODEL_API_KEY`.")
+        }
+        streamChunkedText(demoReport, isThought = false)
+        callbacks.onRoundCommitted(
+            roundIndex = 1,
+            roundText = demoReport,
+            isIntermediate = false,
+            reason = null,
+        )
+        callbacks.onUsage(TokenUsage(promptTokenCount = 320, candidatesTokenCount = 410, thoughtsTokenCount = 95, totalTokenCount = 825))
+        callbacks.onFinish(activeModel, "STOP")
     } else {
         if (settings.includeThoughts && settings.thinkingLevel != ThinkingLevel.OFF) {
             streamChunkedText(

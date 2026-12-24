@@ -46,6 +46,7 @@ import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.KeyboardCommandKey
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.RocketLaunch
@@ -124,6 +125,7 @@ fun WelcomeScreen(
         targetValue = when (builderMode) {
             BuilderMode.EMERGENT -> colors.emerald
             BuilderMode.REANIMATE -> colors.violet
+            BuilderMode.HARNESS_BUILDER -> colors.amber
             BuilderMode.CHAT -> colors.primary
         },
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
@@ -163,6 +165,7 @@ fun WelcomeScreen(
         when (builderMode) {
             BuilderMode.EMERGENT -> base.sortedByDescending { it.builderMode == BuilderMode.EMERGENT }
             BuilderMode.REANIMATE -> base.sortedByDescending { it.builderMode == BuilderMode.REANIMATE }
+            BuilderMode.HARNESS_BUILDER -> base.sortedByDescending { it.builderMode == BuilderMode.HARNESS_BUILDER }
             BuilderMode.CHAT -> base
         }
     }
@@ -414,6 +417,7 @@ fun WelcomeScreen(
                 BuilderMode.CHAT -> "AI CHAT & LIVE CANVAS"
                 BuilderMode.EMERGENT -> "EMERGENT E1 · ARSITEKTUR IDE"
                 BuilderMode.REANIMATE -> "REANIMATE · MOTION VIDEO"
+                BuilderMode.HARNESS_BUILDER -> "HARNESS BUILDER · AGENT SYSTEMS"
             }
             Surface(
                 shape = RoundedCornerShape(50),
@@ -558,46 +562,68 @@ fun WelcomeScreen(
                         .padding(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        WorkspaceModeCard(
-                            title = stringResource(R.string.mode_chat),
-                            subtitle = "Diskusi & Canvas",
-                            badge = "SSE",
-                            selected = builderMode == BuilderMode.CHAT,
-                            accent = colors.primary,
-                            icon = Icons.Filled.ChatBubble,
-                            onClick = { onSelectBuilderMode(BuilderMode.CHAT) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("welcome_mode_chat"),
-                        )
-                        WorkspaceModeCard(
-                            title = "E1",
-                            subtitle = "Multi-file IDE",
-                            badge = "AGEN",
-                            selected = builderMode == BuilderMode.EMERGENT,
-                            accent = colors.emerald,
-                            icon = Icons.Filled.RocketLaunch,
-                            onClick = { onSelectBuilderMode(BuilderMode.EMERGENT) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("welcome_mode_emergent"),
-                        )
-                        WorkspaceModeCard(
-                            title = stringResource(R.string.mode_reanimate),
-                            subtitle = "Video Remotion",
-                            badge = "VIDEO",
-                            selected = builderMode == BuilderMode.REANIMATE,
-                            accent = colors.violet,
-                            icon = Icons.Filled.MovieCreation,
-                            onClick = { onSelectBuilderMode(BuilderMode.REANIMATE) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("welcome_mode_reanimate"),
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            WorkspaceModeCard(
+                                title = stringResource(R.string.mode_chat),
+                                subtitle = "Diskusi & Canvas",
+                                badge = "SSE",
+                                selected = builderMode == BuilderMode.CHAT,
+                                accent = colors.primary,
+                                icon = Icons.Filled.ChatBubble,
+                                onClick = { onSelectBuilderMode(BuilderMode.CHAT) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("welcome_mode_chat"),
+                            )
+                            WorkspaceModeCard(
+                                title = "E1",
+                                subtitle = "Multi-file IDE",
+                                badge = "AGEN",
+                                selected = builderMode == BuilderMode.EMERGENT,
+                                accent = colors.emerald,
+                                icon = Icons.Filled.RocketLaunch,
+                                onClick = { onSelectBuilderMode(BuilderMode.EMERGENT) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("welcome_mode_emergent"),
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            WorkspaceModeCard(
+                                title = stringResource(R.string.mode_reanimate),
+                                subtitle = "Video Remotion",
+                                badge = "VIDEO",
+                                selected = builderMode == BuilderMode.REANIMATE,
+                                accent = colors.violet,
+                                icon = Icons.Filled.MovieCreation,
+                                onClick = { onSelectBuilderMode(BuilderMode.REANIMATE) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("welcome_mode_reanimate"),
+                            )
+                            WorkspaceModeCard(
+                                title = stringResource(R.string.mode_harness_builder),
+                                subtitle = "Agent Systems",
+                                badge = "HRN",
+                                selected = builderMode == BuilderMode.HARNESS_BUILDER,
+                                accent = colors.amber,
+                                icon = Icons.Filled.AccountTree,
+                                onClick = { onSelectBuilderMode(BuilderMode.HARNESS_BUILDER) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("welcome_mode_harness_builder"),
+                            )
+                        }
                     }
 
                     AnimatedContent(
@@ -614,6 +640,8 @@ fun WelcomeScreen(
                                 "Agen multi-file React/TS, GitHub sync & pratinjau Cloud VM." to listOf("Multi-File", "GitHub Sync", "Cloud VM")
                             BuilderMode.REANIMATE ->
                                 "Buat video animasi 9:16 TikTok, Reels & Remotion TSX." to listOf("Remotion TSX", "9:16 Reels", "Spring")
+                            BuilderMode.HARNESS_BUILDER ->
+                                "Rancang & uji agent harness runnable + spek portabel AGENT_HARNESS.md." to listOf("Audit Statis", "Dry-Run VM", "Spek Portabel")
                         }
                         Column(
                             modifier = Modifier

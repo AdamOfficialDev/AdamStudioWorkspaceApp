@@ -211,7 +211,7 @@ internal class GitAndContextCoordinator(
                         vmTotalFiles = vmCloneOut.totalFiles,
                     )
                     latest.copy(
-                        builderMode = if (latest.builderMode == BuilderMode.REANIMATE) BuilderMode.REANIMATE else BuilderMode.EMERGENT,
+                        builderMode = if (latest.builderMode.usesEmergentHarness) latest.builderMode else BuilderMode.EMERGENT,
                         workspace = mergedWs,
                         updatedAt = System.currentTimeMillis(),
                     )
@@ -260,7 +260,7 @@ internal class GitAndContextCoordinator(
                     val mergedWs = WorkspaceEngine.mergeWorkspaceFiles(oldWs, files, clearDeletedPaths = true, replaceProjectFiles = true)
                         .copy(vmBacked = false)
                     latest.copy(
-                        builderMode = if (latest.builderMode == BuilderMode.REANIMATE) BuilderMode.REANIMATE else BuilderMode.EMERGENT,
+                        builderMode = if (latest.builderMode.usesEmergentHarness) latest.builderMode else BuilderMode.EMERGENT,
                         workspace = mergedWs,
                         updatedAt = System.currentTimeMillis(),
                     )

@@ -552,6 +552,9 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
         initProjectTemplateImpl(ws, template, projectTitle, port, extraDependencies, overwrite, designArchetype, htmlLang)
 
     internal fun normalizeTemplateId(raw: String): String = when (raw.trim().lowercase()) {
+        "ts-agent-harness", "ts-harness", "node-harness", "typescript-harness", "agent-harness-ts" -> "ts-agent-harness"
+        "python-agent-harness", "py-harness", "python-harness", "agent-harness-py", "agent-harness-python" -> "python-agent-harness"
+        "spec-only-harness", "spec-harness", "harness-spec", "portable-spec" -> "spec-only-harness"
         "remotion", "remotion-video", "remotion-studio", "reanimate", "remotion-app" -> "remotion"
         "vite-vanilla-ts", "vite-ts", "vanilla-ts" -> "vite-vanilla-ts"
         "nextjs-app", "nextjs", "next", "next-app" -> "nextjs-app"
@@ -564,7 +567,13 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
     }
 
     internal fun isBackendOnlyTemplate(raw: String): Boolean =
-        normalizeTemplateId(raw) in setOf("node-express-api", "python-fastapi")
+        normalizeTemplateId(raw) in setOf(
+            "node-express-api",
+            "python-fastapi",
+            "ts-agent-harness",
+            "python-agent-harness",
+            "spec-only-harness",
+        )
 
     internal fun parseNpmPackageSpec(spec: String): Pair<String, String> {
         val trimmed = spec.trim()

@@ -4,11 +4,17 @@ import com.adamstudio.workspace.data.model.BuilderMode
 import com.adamstudio.workspace.data.model.GitHubProjectContext
 import com.adamstudio.workspace.data.model.VirtualWorkspace
 
+import com.adamstudio.workspace.domain.HarnessSpecAuditGuard
+
 internal enum class AgentSkillDomain(val label: String) {
     UI_DESIGN("UI & Design Craftsmanship"),
     FRONTEND_MODULAR("Frontend Modularity & A11y"),
     BACKEND_SECURITY("Backend, API & Security"),
     SURGICAL_DEBUG("Surgical Debug & Refactor"),
+    HARNESS_ARCHITECTURE("Agent Loop & State Architecture"),
+    TOOL_SCHEMA_CONTRACTS("Tool Schema & Parallel Safety"),
+    HARNESS_GUARDS_SECURITY("Guardrails, Security & Error Honesty"),
+    PORTABLE_SPEC("Portable Spec Authoring"),
 }
 
 internal data class SkillRoutingResult(
@@ -91,6 +97,23 @@ internal object AgentSkillRouter {
             if (asksDebug && (allPaths.isNotEmpty() || workspace?.lastBuildError != null || domains.isEmpty())) {
                 domains += AgentSkillDomain.SURGICAL_DEBUG
             }
+        } else if (builderMode == BuilderMode.HARNESS_BUILDER) {
+            val hasHarnessWebUi = HarnessSpecAuditGuard.hasDetectedWebUi(
+                files = workspace?.files.orEmpty(),
+                vmFileTree = workspace?.vmFileTree.orEmpty(),
+                userPrompt = prompt,
+            ) || hasVisualTarget
+            domains += AgentSkillDomain.HARNESS_ARCHITECTURE
+            domains += AgentSkillDomain.TOOL_SCHEMA_CONTRACTS
+            domains += AgentSkillDomain.HARNESS_GUARDS_SECURITY
+            domains += AgentSkillDomain.PORTABLE_SPEC
+            if (hasHarnessWebUi && !isPureQuestion) {
+                domains += AgentSkillDomain.UI_DESIGN
+                domains += AgentSkillDomain.FRONTEND_MODULAR
+            }
+            if (asksDebug && (allPaths.isNotEmpty() || workspace?.lastBuildError != null)) {
+                domains += AgentSkillDomain.SURGICAL_DEBUG
+            }
         } else {
             if (asksUi && !isPureQuestion) {
                 domains += AgentSkillDomain.UI_DESIGN
@@ -110,6 +133,10 @@ internal object AgentSkillRouter {
         val header = "[MODULAR ENGINEERING SKILLS AKTIF: ${domains.joinToString(" + ") { it.label }}]"
         val sections = buildList {
             add(header)
+            if (AgentSkillDomain.HARNESS_ARCHITECTURE in domains) add(buildHarnessArchitectureSkill())
+            if (AgentSkillDomain.TOOL_SCHEMA_CONTRACTS in domains) add(buildToolSchemaContractsSkill())
+            if (AgentSkillDomain.HARNESS_GUARDS_SECURITY in domains) add(buildHarnessGuardsSecuritySkill())
+            if (AgentSkillDomain.PORTABLE_SPEC in domains) add(buildPortableSpecSkill())
             if (AgentSkillDomain.UI_DESIGN in domains) add(buildUiDesignSkill(builderMode))
             if (AgentSkillDomain.FRONTEND_MODULAR in domains) add(buildFrontendModularitySkill(builderMode))
             if (AgentSkillDomain.BACKEND_SECURITY in domains) add(buildBackendSecuritySkill())
@@ -156,7 +183,7 @@ internal object AgentSkillRouter {
         val chatArtifactNote = when (builderMode) {
             BuilderMode.CHAT ->
                 "- MODE CHAT HTML ARTIFACT CANVAS: Bila diminta membuat UI/prototype di Mode Chat, bungkus solusi lengkap siap jalan dalam satu blok ```html (HTML + CSS + JS) dengan gaya visual khas domain (jangan selalu sama), custom popover dropdown, custom thin scrollbar, scroll-reveal berbasis `IntersectionObserver` atau CSS `view()` (menghormati `prefers-reduced-motion: reduce`), `touch-action: manipulation` + `-webkit-tap-highlight-color: transparent`, seluruh komponen memakai bespoke custom component ter-styling penuh (tanpa HTML mentah browser), warna Light/Dark harmonis dengan opsional gradien maksimal 2-warna halus (anti-norak), serta inline SVG tajam."
-            BuilderMode.EMERGENT, BuilderMode.REANIMATE ->
+            BuilderMode.EMERGENT, BuilderMode.REANIMATE, BuilderMode.HARNESS_BUILDER ->
                 "- ADAPTIVE FREEHAND OWNERSHIP (BEBAS BERKREASI & ANTI-KAKU): Pemilik proyek memberi hak akses penuh (freehand) agar hasil build PERTAMA kali langsung menjadi website modern kekinian yang autentik—TIDAK kaku dan TIDAK pernah terasa seragam dengan proyek lain! Kamu bebas memilih kombinasi stack/library npm & pip terbaik APA SAJA dari jutaan paket ekosistem (`workspace_init_project(extraDependencies=...)` atau `sandbox_install_packages`) ATAU merancang komponen custom handmade sendiri + Web API modern (`@starting-style`, CSS Scroll-Driven Animations, View Transitions API, Popover API) bila itu membuat produk lebih ramping dan khas. Riset API library terbaru via `web_research` atau `npm view` sebelum memakai API baru. Kustomisasi total palet Light & Dark Mode (`--bg`, `--surface`, `--surface-elevated`, `--ink`, `--ink-muted`, `--accent`, `--accent-soft`, `--border`, `--ring`), pairing Google Fonts yang unik, serta pilih ikon set yang sesuai karakter brand (`lucide-react`, `@phosphor-icons/react`, `@tabler/icons-react`, `hugeicons-react`, atau SVG custom) lalu kunci keputusan kreatifnya di `designContract` pada `emergent_plan(action=\"set\")`."
         }
         return listOf(
@@ -209,5 +236,33 @@ internal object AgentSkillRouter {
         "- Scope Bedah vs Upgrade Freehand: Untuk bug crash/logika/API murni, lakukan patch bedah atomik lintas file via `workspace_patch_files` tanpa merusak fitur yang sudah jalan. Namun bila konteksnya adalah audit/peningkatan/perombakan UI/UX atau performa pada repo yang ada, gunakan `workspace_snapshot(action=\"checkpoint\")` lalu bebas merombak komponen, micro-interaction, serta memasang library modern via `sandbox_install_packages` agar kualitas UI/UX naik kelas drastis.",
         "- Cek Dampak Pemanggil & QA Terarah: Periksa `callerUsages`, `impactedFiles`, serta `qaTargets` lalu perbarui semua pemanggilnya sekaligus.",
         "- Penambahan/Penggantian Gambar pada Repo Terkait: Jika user meminta menambah atau mengganti gambar/foto di repo yang sudah ada dan belum menyebut `raster` (foto asli AI) vs `svg` (vektor/kartun) serta belum terkunci di `designContract`, panggil `emergent_ask_clarification` 1× (`id=\"visual_asset_style\"`) terlebih dahulu sebelum membuat aset.",
+    ).joinToString("\n")
+
+    private fun buildHarnessArchitectureSkill(): String = listOf(
+        "## SKILL: PRINCIPAL AGENT LOOP, FOLDER TAXONOMY & STATE ISOLATION",
+        "- Struktur Folder Anti-Asal: Pisahkan lapisan inti secara tegas (`contracts`, `guards`, `tools`, `transport`, `loop`, `tests`, `README.md`, `.gitignore`, `.env.example`, `AGENT_HARNESS.md`). DILARANG mencampur orchestrator, tool handler, dan config ke satu file monolitik.",
+        "- Isolasi State Per-Run / Per-Registry: Simpan store/memori tool di dalam instance registry atau `ToolContext` (bukan variabel global modul yang bocor antar-run paralel), pisahkan state run sementara dari riwayat persisten agar retry/re-run selalu bersih.",
+        "- Bounded Determinism & Observability: Wajib batasi iterasi (`maxRounds`/`max_rounds`), kembalikan `stopReason` eksplisit (`completed`, `max_rounds`, `doom_loop`, `error`, `approval_denied`), dan catat `ToolTraceEntry` terstruktur (`round`, `toolName`, `isReadOnly`, `durationMs`, `ok`, `error`, `isDryRunStub`).",
+    ).joinToString("\n")
+
+    private fun buildToolSchemaContractsSkill(): String = listOf(
+        "## SKILL: FAIL-CLOSED TOOL SCHEMA, AUTONOMY & PARALLEL SAFETY",
+        "- Setiap tool wajib mendeklarasikan `name` snake_case, `description` presisi, `inputSchema` ketat (`required`, `type` termasuk `string`/`number`/`integer`/`boolean`/`array`/`object`, plus `enum` bila terbatas), dan klasifikasi eksklusif `isReadOnly` vs `isMutating` (dilarang keduanya `true`).",
+        "- Eksekusi paralel hanya untuk tool `isReadOnly`; jalankan tool `isMutating` secara berurutan dengan validasi input, batas path/command, serta penegakan `autonomyProfile` (`read_only` memblokir mutasi, `sandbox_with_approval` mewajibkan approval callback).",
+        "- Jaga paritas 1:1 antara nama tool di registry kode, `tools.manifest.json` (jika ada), `AGENT_HARNESS.md`, dan `README.md`.",
+    ).joinToString("\n")
+
+    private fun buildHarnessGuardsSecuritySkill(): String = listOf(
+        "## SKILL: GUARDRAILS, REPO SECURITY & ERROR HONESTY",
+        "- Dilarang `catch {}` / `except: pass` kosong, placeholder `TODO`/`FIXME`/`...`, atau API key hardcoded di file runtime. Gunakan `.env.example` + `.gitignore` agar aman langsung di-push ke GitHub.",
+        "- Semua kegagalan validasi, penolakan approval/autonomy, timeout, atau exception harus dikembalikan secara jujur sebagai `{ ok: false, error: \"...\" }` — dilarang menyamarkan kegagalan stub/live sebagai sukses.",
+        "- Sediakan `DoomLoopGuard` dengan serialisasi argumen kanonis (aman terhadap circular ref / key order) untuk memutus pemanggilan tool identik berulang yang melewati ambang batas (`doomLoopThreshold`).",
+    ).joinToString("\n")
+
+    private fun buildPortableSpecSkill(): String = listOf(
+        "## SKILL: GITHUB-READY REPO & PORTABLE SPEC (`README.md` + `AGENT_HARNESS.md`)",
+        "- Wajib hasilkan proyek yang siap langsung `git push` ke GitHub: sertakan `README.md` (gambaran arsitektur, pohon folder, instalasi, cara menjalankan dry-run/test, konfigurasi `MODEL_API_KEY`, cara menambah tool baru) plus `.gitignore` dan `.env.example`.",
+        "- Wajib tulis dan sinkronkan `AGENT_HARNESS.md` lengkap berisi: (0) System Prompt / Role siap copy-paste, (1) Diagram alur/loop eksekusi ASCII, (2) Tabel kontrak & skema tool beserta klasifikasi read/write, (3) Guardrails & penanganan error, dan (4) Instruksi menjalankan 5 skenario dry-run/test beserta batasan eksternal jujur (`DryRunStubTransport` vs LLM live).",
+        "- Pastikan kontrak tetap vendor-agnostic sehingga agen lain (Gemini, Claude, GPT, Cursor, OpenHands) dapat mengeksekusi pola harness yang sama.",
     ).joinToString("\n")
 }

@@ -112,6 +112,8 @@ internal data class HarnessCapabilities(
     val latestUserPrompt: String,
     val extraPromptHint: String = "",
     val isReanimate: Boolean = false,
+    val isHarnessBuilder: Boolean = false,
+    val harnessHasWebUi: Boolean = false,
     val allowReanimateShellOverride: Boolean = isReanimateShellOverrideRequested(latestUserPrompt),
     val touchedNonRemotionWebUi: Boolean = false,
     val hasVideoAttachment: Boolean = false,

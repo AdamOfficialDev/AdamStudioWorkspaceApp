@@ -24,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.NorthEast
 import androidx.compose.material.icons.filled.RocketLaunch
@@ -307,18 +308,21 @@ internal fun StarterPromptCard(
     val accent = when {
         item.builderMode == BuilderMode.EMERGENT -> colors.emerald
         item.builderMode == BuilderMode.REANIMATE || item.category == "reanimate" -> colors.violet
+        item.builderMode == BuilderMode.HARNESS_BUILDER -> colors.amber
         item.category == "agentic" -> colors.violet
         else -> colors.primary
     }
     val icon = when {
         item.builderMode == BuilderMode.EMERGENT -> Icons.Filled.RocketLaunch
         item.builderMode == BuilderMode.REANIMATE || item.category == "reanimate" -> Icons.Filled.MovieCreation
+        item.builderMode == BuilderMode.HARNESS_BUILDER -> Icons.Filled.AccountTree
         item.category == "design" -> Icons.Filled.Layers
         else -> Icons.Filled.Code
     }
     val modeLabel = when (item.builderMode) {
         BuilderMode.EMERGENT -> "E1"
         BuilderMode.REANIMATE -> "REM"
+        BuilderMode.HARNESS_BUILDER -> "HRN"
         BuilderMode.CHAT -> when (item.category) {
             "design" -> "Desain"
             "build" -> "Build"

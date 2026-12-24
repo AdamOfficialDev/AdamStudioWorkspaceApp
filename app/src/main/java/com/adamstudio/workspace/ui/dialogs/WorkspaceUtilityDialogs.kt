@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.RocketLaunch
@@ -295,6 +296,14 @@ fun CommandPaletteDialog(
             Icons.Filled.MovieCreation,
         ) {
             onToggleBuilderMode(if (builderMode == BuilderMode.REANIMATE) BuilderMode.CHAT else BuilderMode.REANIMATE)
+            onDismiss()
+        },
+        CmdAction(
+            "mode_harness_builder",
+            if (builderMode == BuilderMode.HARNESS_BUILDER) "Ganti ke Chat Mode (Keluar Harness Builder)" else "Buka Harness Builder (Agent Systems)",
+            Icons.Filled.AccountTree,
+        ) {
+            onToggleBuilderMode(if (builderMode == BuilderMode.HARNESS_BUILDER) BuilderMode.CHAT else BuilderMode.HARNESS_BUILDER)
             onDismiss()
         },
         CmdAction("model", "Pilih Model Gemini", Icons.Filled.AutoAwesome) { onOpenDialog(StudioDialog.ModelSelector) },

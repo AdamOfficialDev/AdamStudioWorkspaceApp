@@ -1,18 +1,18 @@
 # ⚡ Adam Studio Workspace
 
 <p align="center">
-  <strong>🚀 Personal All-in-One Android AI Studio, Autonomous App Builder, Motion Video Director &amp; Universal MCP Hub</strong>
+  <strong>🚀 Personal All-in-One Android AI Studio, Autonomous App Builder, Agent Harness Architect, Motion Video Director &amp; Universal MCP Hub</strong>
 </p>
 
 <p align="center">
-  Kotlin &bull; Jetpack Compose M3 &bull; Direct Gemini SSE &bull; 🔌 Remote MCP (Composio / Zapier / Custom) &bull; 🛠️ Emergent E1 &bull; 🎬 Reanimate &amp; Video Clipper &bull; ☁️ Daytona Cloud VM &bull; 🐙 GitHub &amp; JGit &bull; 🔐 Tink AES-256-GCM
+  Kotlin &bull; Jetpack Compose M3 &bull; Direct Gemini SSE &bull; 🔌 Remote MCP (Composio / Zapier / Custom) &bull; 🛠️ Emergent E1 &bull; 🧩 Harness Builder &bull; 🎬 Reanimate &amp; Video Clipper &bull; ☁️ Daytona Cloud VM &bull; 🐙 GitHub &amp; JGit &bull; 🔐 Tink AES-256-GCM
 </p>
 
 <p align="center">
   <img alt="Platform" src="https://img.shields.io/badge/Android-API%2026%E2%80%9336-3DDC84?style=flat-square&logo=android&logoColor=white" />
   <img alt="Kotlin" src="https://img.shields.io/badge/Kotlin-2.3.20-7F52FF?style=flat-square&logo=kotlin&logoColor=white" />
   <img alt="Compose" src="https://img.shields.io/badge/Jetpack%20Compose-BOM%202026.03.01-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white" />
-  <img alt="Tests" src="https://img.shields.io/badge/Unit%20%26%20Robolectric-505%20passed-10B981?style=flat-square" />
+  <img alt="Tests" src="https://img.shields.io/badge/Unit%20%26%20Robolectric-543%20passed-10B981?style=flat-square" />
   <img alt="Security" src="https://img.shields.io/badge/Secrets-Tink%20AES--256--GCM-F59E0B?style=flat-square" />
 </p>
 
@@ -27,19 +27,20 @@ Halo! Selamat datang di **Adam Studio Workspace** 👋 — bukan cuma aplikasi c
 ## 🗺️ Daftar Isi
 
 1. [🔑 Cheat-Sheet API Key & Kredensial (Wajib Simpan!)](#-cheat-sheet-api-key--kredensial-wajib-simpan)
-2. [🎯 3 Mode Kerja Utama](#-3-mode-kerja-utama)
+2. [🎯 4 Mode Kerja Utama](#-4-mode-kerja-utama)
 3. [✨ Fitur Lengkap dari 0 sampai 1000](#-fitur-lengkap-dari-0-sampai-1000)
    - [1. Direct Gemini SSE Engine & Multi-Key Pool](#1--direct-gemini-sse-engine--multi-key-pool)
    - [2. Connectors (Universal Remote MCP Hub)](#2--connectors-universal-remote-mcp-hub)
    - [3. Emergent E1 — Autonomous Multi-File App Builder](#3--emergent-e1--autonomous-multi-file-app-builder)
-   - [4. Reanimate Studio — Remotion Motion Graphics & AI Video Clipper](#4--reanimate-studio--remotion-motion-graphics--ai-video-clipper)
-   - [5. Sub-Agent Specialist & Parallel Harness](#5--sub-agent-specialist--parallel-harness)
-   - [6. Daytona Cloud VM Sandbox, Hosting & Cloudflare Tunnel](#6--daytona-cloud-vm-sandbox-hosting--cloudflare-tunnel)
-   - [7. GitHub Connector, Smart Push & Local JGit Snapshots](#7--github-connector-smart-push--local-jgit-snapshots)
-   - [8. Interactive Artifact Live Canvas & Visual Element Targeter](#8--interactive-artifact-live-canvas--visual-element-targeter)
-   - [9. Context Memory Manager, Backup & Universal Chat Importer](#9--context-memory-manager-backup--universal-chat-importer)
-   - [10. Multimodal Input, Voice Audio & Background Resilience](#10--multimodal-input-voice-audio--background-resilience)
-   - [11. Tema Studio, Kerapatan UI & Adaptive Layout](#11--tema-studio-kerapatan-ui--adaptive-layout)
+   - [4. Harness Builder — Principal Agent Systems Architect](#4--harness-builder--principal-agent-systems-architect)
+   - [5. Reanimate Studio — Remotion Motion Graphics & AI Video Clipper](#5--reanimate-studio--remotion-motion-graphics--ai-video-clipper)
+   - [6. Sub-Agent Specialist & Parallel Harness](#6--sub-agent-specialist--parallel-harness)
+   - [7. Daytona Cloud VM Sandbox, Hosting & Cloudflare Tunnel](#7--daytona-cloud-vm-sandbox-hosting--cloudflare-tunnel)
+   - [8. GitHub Connector, Smart Push & Local JGit Snapshots](#8--github-connector-smart-push--local-jgit-snapshots)
+   - [9. Interactive Artifact Live Canvas & Visual Element Targeter](#9--interactive-artifact-live-canvas--visual-element-targeter)
+   - [10. Context Memory Manager, Backup & Universal Chat Importer](#10--context-memory-manager-backup--universal-chat-importer)
+   - [11. Multimodal Input, Voice Audio & Background Resilience](#11--multimodal-input-voice-audio--background-resilience)
+   - [12. Tema Studio, Kerapatan UI & Adaptive Layout](#12--tema-studio-kerapatan-ui--adaptive-layout)
 4. [🔄 Alur Kerja (Workflow) End-to-End](#-alur-kerja-workflow-end-to-end)
 5. [🧠 Katalog Model, Persona & Slash Commands](#-katalog-model-persona--slash-commands)
 6. [🛡️ Keamanan, Enkripsi & Izin Android](#️-keamanan-enkripsi--izin-android)
@@ -91,14 +92,15 @@ Kalau kamu fork/push ke GitHub dan mau tanda tangan Release APK pakai keystore p
 
 ---
 
-## 🎯 3 Mode Kerja Utama
+## 🎯 4 Mode Kerja Utama
 
-Pilih mode langsung dari **Composer** sesuai misi kamu:
+Pilih mode langsung dari **Welcome Screen** (grid 2×2), **Composer**, atau **Command Palette** sesuai misi kamu:
 
 | Mode | Cocok Untuk Apa? | Cara Kerja Singkat |
 | :--- | :--- | :--- |
 | **💬 Chat** | Diskusi cepat, belajar, audit kode, diagram Mermaid, rumus LaTeX, prototype UI 1 file, & panggil tool MCP (Gmail/Sheets/Docs) | Streaming SSE langsung + Artifact Live Canvas + Grounding Google Search/URL Context + MCP tools |
 | **🛠️ Emergent (`EMERGENT`)** | Bangun website / web app multi-file dari nol, edit repo GitHub, full-stack + QA visual otomatis | Siklus otonom `Clarify → Plan → Scaffold → Multi-File Code → Verify → Visual QA (Light/Dark) → Ringkasan` |
+| **🧩 Harness Builder (`HARNESS_BUILDER`, aksen Amber · `HRN`)** | Rancang, bangun, & uji **agent harness** siap produksi & siap-push GitHub (TypeScript, Python, atau Spec-Only) | Roleplay *Principal Agent Systems Engineer*: `Clarify Stack/Otonomi → Plan → Scaffold Modular → harnessAudit Statis → Dry-Run 5 Skenario VM → AGENT_HARNESS.md & README.md` |
 | **🎬 Reanimate (`REANIMATE`)** | Bikin video motion graphics TikTok/Reels/Shorts/Launch Reel berbasis **Remotion TSX** & **AI Video Clipper** dari video mentah | Locked Player Shell + `src/remotion/*` + audio/voiceover TTS + FFmpeg/Whisper/MediaPipe + render MP4 H.264 |
 
 ---
@@ -165,7 +167,20 @@ Bikin website atau aplikasi web multi-file berkelas *flagship* langsung dari pro
 
 ---
 
-### 4. 🎬 Reanimate Studio — Remotion Motion Graphics & AI Video Clipper
+### 4. 🧩 Harness Builder — Principal Agent Systems Architect
+Mode khusus beraksen **Amber (`HRN`)** dengan roleplay **Principal Agent Systems Engineer** untuk membangun repositori *agent harness* yang bersih, modular, terdeterministik, dan siap langsung di-push ke GitHub!
+
+- **Dual Output Wajib**:
+  1. **Proyek Harness Runnable & Teruji Dry-Run** (`ts-agent-harness` TypeScript/Node.js, `python-agent-harness` Python 3.10+, atau stack lain sesuai permintaan).
+  2. **Spesifikasi Portabel Lintas Model (`AGENT_HARNESS.md`) + `README.md` Siap-GitHub** (atau paket `spec-only-harness` lengkap dengan `harness.schema.json`, `tools.manifest.json`, dan `eval-scenarios.json`).
+- **Clarify-First Target Stack & Otonomi**: Jika workspace baru belum punya manifest dan user belum menyebut stack, agent bertanya 1× (`harness_target_stack` & `harness_autonomy_profile`: `read_only`, `workspace_tools`, `sandbox_with_approval`) sebelum mulai scaffolding.
+- **No-Slop Architecture & State Isolation**: Memaksa pemisahan modul bersih (`contracts`, `guards`, `tools`, `transport`, `loop`, `tests`), isolasi state per-registry/context (tanpa mutable global state yang bocor antar-run), pemisahan eksklusif `isReadOnly` vs `isMutating`, validasi skema ketat (`required`/`type`/`integer`/`enum`), observabilitas `durationMs` di trace, dan `DryRunStubTransport` yang jujur (`isDryRunStub = true`).
+- **Audit Statis Deterministik (`HarnessSpecAuditGuard`)**: Dijalankan otomatis pada `workspace_verify_project(checkType="static" | "all")` untuk memeriksa 9 kontrak: keberadaan & kelengkapan `AGENT_HARNESS.md`, advisory `README.md` siap-GitHub, batas iterasi loop (`maxRounds`), registry & pemisahan R/W + skema, larangan `catch {}`/`except: pass` kosong, bebas API key hardcoded, bebas `TODO`/`FIXME`/`...`, adanya skrip dry-run/test, dan paritas nama tool.
+- **Isolasi Gate Headless vs Web Dashboard**: Untuk harness CLI/SDK tanpa UI web, gate browser screenshot dan `sandbox_e2e_verify` otomatis dilewati sehingga fokus penuh pada `harnessAudit` + uji `checkType="test"` / dry-run 5 skenario (`happy path`, `validation error`, `read_only/approval denial`, `doom_loop`, `max_rounds`) di Daytona VM; jika harness meminta dashboard web, audit UI aktif otomatis.
+
+---
+
+### 5. 🎬 Reanimate Studio — Remotion Motion Graphics & AI Video Clipper
 Bikin video vertikal **9:16 TikTok / Reels / Shorts**, **16:9 launch teaser**, atau **klip otomatis dari video podcast/mentah**! (Spesifikasi portabel lengkap ada di [`REANIMATE_AGENT_HARNESS.md`](REANIMATE_AGENT_HARNESS.md).)
 
 - **Clarify-First `layoutMode`**: Untuk proyek video baru yang belum menyebut format, agent tanya 1× mau **`standard`** (*dead-center simetris*) atau **`social`** (*safe-zone TikTok/Reels/Shorts*).
@@ -185,19 +200,19 @@ Bikin video vertikal **9:16 TikTok / Reels / Shorts**, **16:9 launch teaser**, a
 
 ---
 
-### 5. 🧠 Sub-Agent Specialist & Parallel Harness
+### 6. 🧠 Sub-Agent Specialist & Parallel Harness
 Arsitektur agent bukan cuma loop polos satu jalur — tapi **harness kelas produksi**:
 
 - **5 Peran Sub-Agent (`delegate_sub_agent`)**:
   - `code_explorer` — jelajah repo & codebase besar.
   - `security_auditor` — audit keamanan & potensi celah.
   - `architect_planner` — rancang arsitektur & rencana teknis.
-  - `qa_reviewer` — review kualitas kode & verifikasi proyek.
+  - `qa_reviewer` — review kualitas kode & verifikasi proyek (otomatis berperan sebagai *Principal QA Reviewer* di Mode Harness Builder).
   - `worker_implementer` — implementasi kode modular secara terisolasi.
 - **Parallel Segment Scheduler**: Tool read-only (termasuk MCP `READ`!) otomatis dijalankan paralel (`READ_PARALLEL`), delegasi worker independen bisa berjalan paralel (`WORKER_PARALLEL`), sementara operasi mutasi/VM berat tetap urut aman (`SEQUENTIAL`).
 - **Guardrails Cerdas**:
   - `DoomLoopGuard` — cegah agent muter-muter memanggil tool yang gagal sama berulang-ulang.
-  - `VerificationGateTracker` — jaga kualitas build, self-review, & screenshot QA (membedakan blocker wajib vs catatan visual ringan).
+  - `VerificationGateTracker` — jaga kualitas build, self-review/`harnessAudit`, test Python/Node, & screenshot QA (membedakan blocker wajib vs catatan visual ringan, dan melewati gate browser di harness headless).
   - `ReadCacheInvalidator` & `WorkingScratchpad` — cache pembacaan cerdas yang otomatis di-invalidate saat file berubah.
   - `PreFlightCodeAnalyzer` & `SkillRouter` — routing instruksi spesifik domain otomatis.
   - **Web Research Service (`web_research`)** — pencarian dokumentasi & fetch konten URL terstruktur.
@@ -205,7 +220,7 @@ Arsitektur agent bukan cuma loop polos satu jalur — tapi **harness kelas produ
 
 ---
 
-### 6. ☁️ Daytona Cloud VM Sandbox, Hosting & Cloudflare Tunnel
+### 7. ☁️ Daytona Cloud VM Sandbox, Hosting & Cloudflare Tunnel
 - **Provisioning & Reuse Otomatis**: Kelola sandbox VM berbasis Daytona API dengan caching toolbox proxy URL.
 - **Delta File Sync**: Cuma mengirim file yang berubah/dihapus (berbasis hash) biar hemat bandwidth & super cepat!
 - **Cloud Terminal & Fleet Control**: Jalankan `npm install`, `npm run build`, server dev, inspeksi database (`sandbox_db_inspect`), git di VM (`sandbox_git`), manajemen `.env` VM, & pantau CPU/RAM dengan grafik **Vico Compose M3**.
@@ -214,21 +229,21 @@ Arsitektur agent bukan cuma loop polos satu jalur — tapi **harness kelas produ
 
 ---
 
-### 7. 🐙 GitHub Connector, Smart Push & Local JGit Snapshots
+### 8. 🐙 GitHub Connector, Smart Push & Local JGit Snapshots
 - **Explore, Pin & Clone**: Jelajah repositori & branch, *pin* file penting langsung ke konteks chat, dan **clone hingga 1.500 file** langsung ke Virtual Workspace (plus sync otomatis ke Daytona VM).
 - **Smart Diff Push & AI Commit Message**: Bandingkan SHA-1 workspace terhadap branch GitHub, buat pesan **Conventional Commits** otomatis via Gemini, lalu push ke branch aktif atau bikin branch baru secara atomic.
 - **Local Workspace Git (Eclipse JGit)**: Simpan *snapshot commit* lokal di HP tanpa internet, lihat riwayat commit, bandingkan **Myers line-by-line diff** (`java-diff-utils`), dan *restore* workspace ke titik mana pun kapan saja!
 
 ---
 
-### 8. 🎨 Interactive Artifact Live Canvas & Visual Element Targeter
+### 9. 🎨 Interactive Artifact Live Canvas & Visual Element Targeter
 - **Render Multi-Format**: Preview langsung untuk blok kode `html`, `svg`, `mermaid`, `markdown`, dan snippet kode — lengkap dengan preset viewport (*Mobile*, *Tablet*, *Desktop*), toggle tema terang/gelap, dan zoom.
 - **Visual Element Targeter**: Aktifkan mode inspeksi, **ketuk elemen UI apa pun** di WebView Canvas → tangkap `tagName`, CSS `selector`, cuplikan teks, & `outerHtml` → kirim jadi instruksi revisi super presisi ke AI!
 - **Live Code Editor, Diff & Console**: Edit kode langsung, cek Myers diff, baca `console.error`/exception WebView, lalu lempar ke **Auto-Fix AI**.
 
 ---
 
-### 9. 🧬 Context Memory Manager, Backup & Universal Chat Importer
+### 10. 🧬 Context Memory Manager, Backup & Universal Chat Importer
 - **3 Strategi Konteks**:
   - `Full History` — kirim seluruh riwayat chat.
   - `Smart Rolling` — ringkas pesan lama otomatis oleh AI sambil menjaga N pesan terbaru utuh & dedup blok kode lama.
@@ -238,7 +253,7 @@ Arsitektur agent bukan cuma loop polos satu jalur — tapi **harness kelas produ
 
 ---
 
-### 10. 🎙️ Multimodal Input, Voice Audio & Background Resilience
+### 11. 🎙️ Multimodal Input, Voice Audio & Background Resilience
 - **Multimodal Attachments & Share Target**: Lampirkan **Gambar** (auto-kompres `image/webp` maks `1600px`), **PDF**, **Audio**, **Video** (diputar dengan **Media3 ExoPlayer**), dan **File Teks/Kode**. Bisa juga langsung **Share ke Adam Studio** dari aplikasi lain (`ACTION_SEND` / `ACTION_SEND_MULTIPLE`).
 - **Dual STT & TTS**: Rekam WAV native untuk transkripsi lewat **Gemini AI Audio**, fallback **Android SpeechRecognizer**, plus pembacaan respons lewat **Android Text-to-Speech** dengan `TranscriptNormalizer`.
 - **Rich Markdown + LaTeX + Zoomable Image**: Tabel rapi, syntax highlighting, preview gambar bisa di-cubit zoom (`zoomable`), & rumus matematika native via **jlatexmath-android**.
@@ -246,7 +261,7 @@ Arsitektur agent bukan cuma loop polos satu jalur — tapi **harness kelas produ
 
 ---
 
-### 11. 🎭 Tema Studio, Kerapatan UI & Adaptive Layout
+### 12. 🎭 Tema Studio, Kerapatan UI & Adaptive Layout
 - **4 Theme Skins**:
   - 🌑 **Obsidian** *(default)* — hitam karbon studio, fokus kode maksimal.
   - 🌇 **Claude Dusk** — abu hangat nyaman untuk baca panjang.
@@ -294,6 +309,18 @@ Prompt / Video Mentah (≤ 200 MB)
    │                            → cut_clip → detect_scenes/track_faces → isi DEFAULT_EDL
    ├─► Preview 60fps di @remotion/player + QA still frame
    └─► Render MP4 H.264 nyata & unduh langsung ke HP 🎬
+```
+
+### D. Workflow Rancang & Uji Agent Harness (Mode Harness Builder)
+```text
+Prompt Kebutuhan Agent Harness
+   │
+   ├─► Clarify-First 1× (pilih stack: ts / python / spec-only & profil otonomi)
+   ├─► Plan & Kontrak Arsitektur (emergent_plan: folder, tool schema, guardrails)
+   ├─► Scaffold Modular (.tpl siap-GitHub: contracts, guards, tools, transport, loop)
+   ├─► Audit Statis (`harnessAudit` via workspace_verify_project checkType="static")
+   ├─► Dry-Run 5 Skenario di Daytona VM (checkType="test" / npm run dry-run / unittest)
+   └─► Sinkronisasi AGENT_HARNESS.md & README.md → Push GitHub / Export ZIP 🧩
 ```
 
 ---
@@ -383,9 +410,10 @@ Aplikasi dibangun dengan **MVVM + Clean Modular Domain** dan lightweight manual 
 |  - Guards: DoomLoop, VerifyGate, Cache |   |   - McpConnectorStore (DataStore)   |
 |  - McpSchemaAdapter & DynamicBridge    |   |   - SecretVault (Tink AES-256-GCM)  |
 |  - WorkspaceEngine, Scaffolder (.tpl)  |   |  Remote (OkHttp Cancellable):       |
-|  - WorkspaceGitEngine (JGit + Diff)    |   |   - GeminiEngine + KeyPoolCooldown  |
-|  - ReanimateTemplate & SelfReview      |   |   - McpStreamableHttpClient         |
-|  - ContextAndImporter & ArtifactEngine |   |   - GitHubClient & DaytonaClient    |
+|  - HarnessSpecAuditGuard & Templates   |   |   - GeminiEngine + KeyPoolCooldown  |
+|  - WorkspaceGitEngine (JGit + Diff)    |   |   - McpStreamableHttpClient         |
+|  - ReanimateTemplate & SelfReview      |   |   - GitHubClient & DaytonaClient    |
+|  - ContextAndImporter & ArtifactEngine |   |                                     |
 +----------------------------------------+   +-------------------------------------+
 ```
 
@@ -406,7 +434,7 @@ Aplikasi dibangun dengan **MVVM + Clean Modular Domain** dan lightweight manual 
         ├── main/
         │   ├── AndroidManifest.xml            # Permissions, Share Intents, Foreground Service
         │   ├── assets/textmate/               # Grammar & theme TextMate untuk Sora Editor
-        │   ├── resources/templates/           # Template proyek statis (.tpl) dimuat via loader
+        │   ├── resources/templates/           # Template proyek statis (.tpl) & starter harness/
         │   ├── res/                           # Adaptive icons, drawables, fonts, network config
         │   └── java/com/adamstudio/workspace/
         │       ├── MainActivity.kt            # Entry point tipis (edge-to-edge + SAF + mount UI)
@@ -416,7 +444,7 @@ Aplikasi dibangun dengan **MVVM + Clean Modular Domain** dan lightweight manual 
         │       │   ├── local/                 # RoomDatabase, SettingsStore, McpConnectorStore, SecretVault
         │       │   ├── model/                 # ChatModels, McpConnectorModels, ModelCatalog, PersonaCatalog
         │       │   └── remote/                # GeminiEngine, McpStreamableHttpClient, GitHubClient, Daytona*
-        │       ├── domain/                    # Workspace*, Artifact, Context, Git, Remotion, SelfReview, Image
+        │       ├── domain/                    # Workspace*, HarnessSpecAuditGuard, HarnessStarterTemplates, Git, Remotion, SelfReview, Image
         │       ├── harness/
         │       │   ├── automation/            # PlanReconciler, PreTurnVmBootstrapper, VmWriteThrough
         │       │   ├── core/                  # HarnessContracts, Orchestrator, ParallelScheduler, ToolRegistry
@@ -435,7 +463,7 @@ Aplikasi dibangun dengan **MVVM + Clean Modular Domain** dan lightweight manual 
         │           ├── components/            # Header, Sidebar, Composer, Markdown, Sora, Cards, Popovers
         │           ├── dialogs/               # Settings, Connectors, McpApproval, GitHub, Context, Model, Remotion
         │           └── sheets/                # ArtifactPanel, AgentRunInspector & WorkspacePanel (Files/Preview/Terminal/VM)
-        └── test/java/com/adamstudio/workspace/ # 62 file JVM unit & Robolectric tests (505 tests!)
+        └── test/java/com/adamstudio/workspace/ # 67 file JVM unit & Robolectric tests (543 tests!)
 ```
 
 ---
@@ -483,16 +511,16 @@ Workflow [`.github/workflows/build-android-apk.yml`](.github/workflows/build-and
 
 ## 🧪 Testing & Verifikasi
 
-Jalankan **seluruh suite** (62 file, JVM Unit + Robolectric SDK 35 Compose UI tests — **tanpa perlu emulator!**):
+Jalankan **seluruh suite** (67 suite, JVM Unit + Robolectric SDK 35 Compose UI tests — **tanpa perlu emulator!**):
 
 ```bash
 ./gradlew :app:testDebugUnitTest
 ```
 
 Status terverifikasi terakhir:
-- ✅ **`505 / 505` test lulus** (`0 failed`, `0 errors`, `0 skipped`)
+- ✅ **`543 / 543` test lulus** (`0 failed`, `0 errors`, `0 skipped`)
 - ✅ Build & kompilasi Kotlin/Compose hijau (`compile_applet` sukses)
-- Termasuk cakupan untuk **MCP Connectors** (`McpStreamableHttpAndAdapterTest` & `McpConnectorsStoreAndUiRobolectricTest`), **Emergent Harness**, **Reanimate & AI Video Clipper**, **Daytona Hosting & Relay**, **GitHub Smart Push**, **Security/Redaction**, **Sticky Key Failover**, dan **Session Isolation**.
+- Termasuk cakupan untuk **Harness Builder** (`HarnessBuilderModeTest` & `HarnessBuilderUiRobolectricTest` — termasuk eksekusi nyata Python `unittest`, Node dry-run, dan regresi non-interferensi lintas mode), **MCP Connectors** (`McpStreamableHttpAndAdapterTest` & `McpConnectorsStoreAndUiRobolectricTest`), **Emergent Harness**, **Reanimate & AI Video Clipper**, **Daytona Hosting & Relay**, **GitHub Smart Push**, **Security/Redaction**, **Sticky Key Failover**, dan **Session Isolation**.
 
 ---
 

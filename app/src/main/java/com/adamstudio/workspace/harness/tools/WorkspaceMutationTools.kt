@@ -3,6 +3,7 @@ package com.adamstudio.workspace.harness.tools
 import com.adamstudio.workspace.data.model.BuilderMode
 import com.adamstudio.workspace.data.model.VirtualWorkspace
 import com.adamstudio.workspace.data.remote.hasRemotionProjectManifest
+import com.adamstudio.workspace.domain.HarnessStarterTemplates
 import com.adamstudio.workspace.domain.WorkspaceEngine
 import com.adamstudio.workspace.domain.WorkspaceToolHelpers
 import com.adamstudio.workspace.domain.resolveHtmlLang
@@ -25,17 +26,19 @@ internal object WorkspaceInitProjectTool : HarnessTool {
         val hasProjectManifest = caps.allKnownPaths.any {
             it == "package.json" || it.endsWith("/package.json") ||
                 it == "requirements.txt" || it.endsWith("/requirements.txt") ||
+                it == "pyproject.toml" || it.endsWith("/pyproject.toml") ||
+                it == "harness.schema.json" || it.endsWith("/harness.schema.json") ||
                 it == "index.html"
         }
         return !hasProjectManifest || Regex(
-            """\b(init|scaffold|template|reset|mulai\s+dari\s+(awal|nol)|nextjs|fastapi|sqlite|fullstack)\b""",
+            """\b(init|scaffold|template|reset|mulai\s+dari\s+(awal|nol)|nextjs|fastapi|sqlite|fullstack|harness)\b""",
             RegexOption.IGNORE_CASE,
         ).containsMatchIn(caps.effectivePrompt)
     }
 
     override fun declaration(caps: HarnessCapabilities): JSONObject {
-        val initTemplateEnum = """["vite-react-ts","vite-vanilla-ts","remotion","nextjs-app","fullstack-vite-express","fullstack-vite-sqlite","node-express-api","python-fastapi","static-html"]"""
-        val initDesc = "Scaffold proyek baru sekaligus dalam 1 langkah via CLI resmi di Daytona VM (npm/pip) atau template HTML yang disinkronkan ke Daytona VM. Mendukung SPA (`vite-react-ts`, `vite-vanilla-ts`, `static-html`), Video Motion Graphics Remotion 4 (`remotion` dengan `@remotion/cli`, `@remotion/player`, `@remotion/transitions`, & `npx remotion render`), SSR (`nextjs-app`), fullstack (`fullstack-vite-express`, `fullstack-vite-sqlite` dengan DB SQLite persisten + Vitest), dan backend API (`node-express-api`, `python-fastapi`). Gunakan ini daripada menulis package.json/vite.config/tsconfig/requirements.txt satu per satu."
+        val initTemplateEnum = """["vite-react-ts","vite-vanilla-ts","remotion","nextjs-app","fullstack-vite-express","fullstack-vite-sqlite","node-express-api","python-fastapi","static-html","ts-agent-harness","python-agent-harness","spec-only-harness"]"""
+        val initDesc = "Scaffold proyek baru sekaligus dalam 1 langkah via CLI resmi di Daytona VM (npm/pip) atau template lokal yang disinkronkan ke Daytona VM. Mendukung SPA (`vite-react-ts`, `vite-vanilla-ts`, `static-html`), Agent Harness (`ts-agent-harness`, `python-agent-harness`, `spec-only-harness` lengkap dengan dry-run stub & `AGENT_HARNESS.md`), Video Motion Graphics Remotion 4 (`remotion`), SSR (`nextjs-app`), fullstack (`fullstack-vite-express`, `fullstack-vite-sqlite`), dan backend API (`node-express-api`, `python-fastapi`)."
         return toolDecl(
             "workspace_init_project",
             initDesc,
@@ -78,17 +81,23 @@ internal object WorkspaceInitProjectTool : HarnessTool {
         val overwrite = args.optBoolean("overwrite", false)
         val alreadyInitialized = ws.files.containsKey("package.json") || ws.files.containsKey("requirements.txt")
         if (settings.daytonaApiKey.isBlank()) {
+            val modeLabel = when (ctx.builderMode) {
+                BuilderMode.HARNESS_BUILDER -> "Mode Harness Builder (Daytona VM)"
+                BuilderMode.REANIMATE -> "Mode Reanimate (Remotion VM)"
+                else -> "Mode Emergent E1 (Daytona Only)"
+            }
             return AgentToolResult(
                 false,
                 JSONObject()
                     .put("ok", false)
                     .put("template", template)
-                    .put("error", "DAYTONA_API_KEY wajib diisi di Settings > Koneksi untuk menjalankan Mode Emergent E1 (Daytona Only).")
+                    .put("error", "DAYTONA_API_KEY wajib diisi di Settings > Koneksi untuk menjalankan $modeLabel.")
                     .put("summary", "DAYTONA_API_KEY belum diisi"),
             )
         }
 
-        if (template != "static-html") {
+        val useLocalTemplateSync = template == "static-html" || HarnessStarterTemplates.isHarnessTemplate(template)
+        if (!useLocalTemplateSync) {
             ctx.onStatus("Scaffolding $template ($designArchetype) via CLI & package manager di Daytona VM…")
             val cliOut = ctx.runtime.daytonaClient.initTemplateInSandbox(
                 sandboxId = ws.daytonaSandboxId,
@@ -215,8 +224,8 @@ internal object WorkspaceInitProjectTool : HarnessTool {
                     .put("ok", false)
                     .put("mode", "daytona-vm-sync")
                     .put("template", template)
-                    .put("error", "Gagal menyinkronkan template static-html ke Daytona VM: ${initSyncWarn ?: "VM tidak aktif"}")
-                    .put("summary", "Sinkronisasi static-html ke Daytona VM gagal"),
+                    .put("error", "Gagal menyinkronkan template $template ke Daytona VM: ${initSyncWarn ?: "VM tidak aktif"}")
+                    .put("summary", "Sinkronisasi $template ke Daytona VM gagal"),
             )
         }
         ctx.onWorkspaceUpdate(syncedInitWs)

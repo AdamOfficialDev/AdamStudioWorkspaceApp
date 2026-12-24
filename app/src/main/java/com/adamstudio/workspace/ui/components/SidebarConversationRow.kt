@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.RocketLaunch
@@ -91,17 +92,21 @@ internal fun SidebarConversationRow(
     val snippet = remember(conv, searchQuery) {
         if (searchQuery.isBlank()) null else StudioFormatUtils.extractSearchSnippet(conv, searchQuery)
     }
+    val isHarnessBuilder = remember(conv) { StudioFormatUtils.convIsHarnessBuilder(conv) }
     val isEmergent = remember(conv) { StudioFormatUtils.convIsEmergent(conv) }
     val isReanimate = remember(conv) { StudioFormatUtils.convIsReanimate(conv) }
     val rowAccent = when {
+        isHarnessBuilder -> colors.amber
         isEmergent -> colors.emerald
         isReanimate -> colors.violet
         else -> colors.primary
     }
     val fileCount = conv.workspace?.files?.size ?: 0
-    val metadataLine = remember(conv, isEmergent, isReanimate, fileCount) {
+    val metadataLine = remember(conv, isHarnessBuilder, isEmergent, isReanimate, fileCount) {
         buildList {
-            if (isEmergent) {
+            if (isHarnessBuilder) {
+                add(if (fileCount > 0) "HRN·${fileCount}f" else "HRN")
+            } else if (isEmergent) {
                 add(if (fileCount > 0) "E1·${fileCount}f" else "E1")
             } else if (isReanimate) {
                 add("REM")
@@ -198,13 +203,14 @@ internal fun SidebarConversationRow(
                 ) {
                     Icon(
                         imageVector = when {
+                            isHarnessBuilder -> Icons.Filled.AccountTree
                             isEmergent -> Icons.Filled.RocketLaunch
                             isReanimate -> Icons.Filled.MovieCreation
                             conv.githubProject != null -> Icons.Filled.Code
                             else -> Icons.Filled.ChatBubbleOutline
                         },
                         contentDescription = null,
-                        tint = if (isActive || isEmergent || isReanimate) rowAccent else colors.mutedForeground,
+                        tint = if (isActive || isHarnessBuilder || isEmergent || isReanimate) rowAccent else colors.mutedForeground,
                         modifier = Modifier.size(16.dp),
                     )
                 }

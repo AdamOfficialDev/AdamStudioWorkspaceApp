@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.RocketLaunch
@@ -89,10 +90,12 @@ internal fun ActiveSessionPopoverDialog(
     val haptic = LocalHapticFeedback.current
     val isEmergent = conversation.builderMode == BuilderMode.EMERGENT
     val isReanimate = conversation.builderMode == BuilderMode.REANIMATE
+    val isHarnessBuilder = conversation.builderMode == BuilderMode.HARNESS_BUILDER
     val accent = when {
         conversation.pinned -> colors.amber
         isEmergent -> colors.emerald
         isReanimate -> colors.violet
+        isHarnessBuilder -> colors.amber
         else -> colors.primary
     }
     val totalPrompt = remember(conversation.messages) {
@@ -225,6 +228,7 @@ internal fun ActiveSessionPopoverDialog(
                                                 conversation.pinned -> Icons.Filled.PushPin
                                                 isEmergent -> Icons.Filled.RocketLaunch
                                                 isReanimate -> Icons.Filled.MovieCreation
+                                                isHarnessBuilder -> Icons.Filled.AccountTree
                                                 else -> Icons.Filled.AutoAwesome
                                             },
                                             contentDescription = null,
@@ -257,6 +261,7 @@ internal fun ActiveSessionPopoverDialog(
                                                     text = when {
                                                         isEmergent -> "EMERGENT E1"
                                                         isReanimate -> "REANIMATE"
+                                                        isHarnessBuilder -> "HARNESS BUILDER"
                                                         else -> "AI CHAT"
                                                     },
                                                     style = MaterialTheme.typography.labelSmall,

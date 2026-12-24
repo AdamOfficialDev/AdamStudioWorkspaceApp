@@ -13,6 +13,7 @@ import com.adamstudio.workspace.data.model.TokenUsage
 import com.adamstudio.workspace.data.model.VirtualWorkspace
 import com.adamstudio.workspace.harness.tools.McpSchemaAdapter
 import com.adamstudio.workspace.data.remote.GeminiStreamCallbacks
+import com.adamstudio.workspace.domain.HarnessSpecAuditGuard
 import com.adamstudio.workspace.domain.ProjectMemoryEngine
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.domain.WorkspaceCheckpointStore
@@ -94,14 +95,18 @@ internal object HarnessOrchestrator {
         }
 
         val isReanimate = builderMode == BuilderMode.REANIMATE
+        val isHarnessBuilder = builderMode == BuilderMode.HARNESS_BUILDER
         val isEmergent = builderMode.usesEmergentHarness
         val daytonaActive = settings.daytonaApiKey.isNotBlank()
         if (isEmergent && !daytonaActive) {
             callbacks.onError(
-                if (isReanimate) {
-                    "Mode Reanimate (Remotion Studio) menggunakan Emergent VM. Isi DAYTONA_API_KEY di Settings > Koneksi terlebih dahulu."
-                } else {
-                    "Mode Emergent E1 berjalan eksklusif di Daytona Cloud VM. Isi DAYTONA_API_KEY di Settings > Koneksi terlebih dahulu."
+                when {
+                    isReanimate ->
+                        "Mode Reanimate (Remotion Studio) menggunakan Emergent VM. Isi DAYTONA_API_KEY di Settings > Koneksi terlebih dahulu."
+                    isHarnessBuilder ->
+                        "Mode Harness Builder menjalankan validasi & dry-run di Daytona Cloud VM. Isi DAYTONA_API_KEY di Settings > Koneksi terlebih dahulu."
+                    else ->
+                        "Mode Emergent E1 berjalan eksklusif di Daytona Cloud VM. Isi DAYTONA_API_KEY di Settings > Koneksi terlebih dahulu."
                 },
                 false,
             )
@@ -187,6 +192,13 @@ internal object HarnessOrchestrator {
             workspace = currentWorkspace,
         )
 
+        val harnessHasWebUi = isHarnessBuilder && (
+            HarnessSpecAuditGuard.hasDetectedWebUi(
+                files = currentWorkspace?.files.orEmpty(),
+                vmFileTree = currentWorkspace?.vmFileTree.orEmpty(),
+                userPrompt = latestUserPrompt,
+            ) || hasVisualTarget
+            )
         val isPureBackendTask = AgentSkillDomain.BACKEND_SECURITY in skillRouting.activeDomains &&
             AgentSkillDomain.UI_DESIGN !in skillRouting.activeDomains &&
             !hasVisualTarget && !hasImageReference
@@ -201,6 +213,7 @@ internal object HarnessOrchestrator {
             isEmergent = isEmergent,
             includeUiFeatures = includeUiPrompts,
             isReanimate = isReanimate,
+            isHarnessBuilder = isHarnessBuilder,
         )
         val codeIntelHint = GeminiSystemPrompts.buildCodeIntelHint(hasCodeIntelTools)
         val preTurnVmFailureHint = GeminiSystemPrompts.buildPreTurnVmSetupFailureHint(preTurnVmSetupFailureReason)
@@ -210,6 +223,8 @@ internal object HarnessOrchestrator {
             allowMultiStopGradients = !WorkspaceToolHelpers.isGradientForbiddenByUser(latestUserPrompt) &&
                 WorkspaceToolHelpers.isGradientRequestedByUser(latestUserPrompt),
             isReanimateMode = isReanimate,
+            isHarnessBuilderMode = isHarnessBuilder,
+            harnessHasWebUi = harnessHasWebUi,
         )
         val mcpToolBindings = McpSchemaAdapter.buildBindings(mcpConnectors)
         val mcpPromptSection = McpSchemaAdapter.buildPromptSection(mcpConnectors, mcpToolBindings)
@@ -226,6 +241,14 @@ internal object HarnessOrchestrator {
                 latestUserPrompt = latestUserPrompt,
                 extraPromptHint = extraPromptHint,
                 isReanimate = isReanimate,
+                isHarnessBuilder = isHarnessBuilder,
+                harnessHasWebUi = isHarnessBuilder && (
+                    harnessHasWebUi || HarnessSpecAuditGuard.hasDetectedWebUi(
+                        files = wsNow?.files.orEmpty(),
+                        vmFileTree = wsNow?.vmFileTree.orEmpty(),
+                        userPrompt = latestUserPrompt,
+                    )
+                    ),
                 allowReanimateShellOverride = allowReanimateShellOverride,
                 touchedNonRemotionWebUi = verificationTracker.touchedNonRemotionWebUiInRun,
                 mcpConnectors = mcpConnectors,
@@ -269,6 +292,8 @@ internal object HarnessOrchestrator {
             isReanimate = isReanimate,
             includeUiPrompts = includeUiPrompts,
             isPureQuestionOnlyTurn = isPureQuestionOnlyTurn,
+            isHarnessBuilder = isHarnessBuilder,
+            harnessHasWebUi = harnessHasWebUi,
         )
         val allUserMessagesText = messages.filter { it.role == "user" }.joinToString("\n") { it.content }
         val rawVideoHint = if (isReanimate) {
@@ -585,10 +610,13 @@ internal object HarnessOrchestrator {
                         if (lastErrHint.isNotBlank()) append(lastErrHint)
                         append(" DILARANG mengakhiri respons sebelum verifikasi (`workspace_verify_project`")
                         if (daytonaActive) {
-                            if (isReanimate) {
-                                append(" serta `sandbox_render_remotion` untuk memastikan render komposisi Remotion berhasil")
-                            } else {
-                                append(" serta check test/E2E/visual QA terkait")
+                            when {
+                                isReanimate ->
+                                    append(" serta `sandbox_render_remotion` untuk memastikan render komposisi Remotion berhasil")
+                                isHarnessBuilder && !harnessHasWebUi ->
+                                    append(" serta dry-run/test harness (`workspace_verify_project(checkType=\"test\")`) hingga lolos")
+                                else ->
+                                    append(" serta check test/E2E/visual QA terkait")
                             }
                         }
                         append(") mengembalikan hasil lolos.")

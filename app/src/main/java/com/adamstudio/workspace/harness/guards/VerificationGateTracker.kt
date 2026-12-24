@@ -125,6 +125,8 @@ internal class BehavioralVerificationTracker(
     private val allowGradients: Boolean = true,
     private val allowMultiStopGradients: Boolean = false,
     private val isReanimateMode: Boolean = false,
+    private val isHarnessBuilderMode: Boolean = false,
+    private val harnessHasWebUi: Boolean = false,
 ) {
     var wroteFilesInRun: Boolean = false
         private set
@@ -323,7 +325,7 @@ internal class BehavioralVerificationTracker(
     }
 
     private fun isWebAssetPath(rawPath: String): Boolean {
-        if (isReanimateMode) return false
+        if (isReanimateMode || (isHarnessBuilderMode && !harnessHasWebUi)) return false
         val norm = WorkspaceEngine.normalizeWorkspacePath(rawPath)
         if (!webAssetImageRegex.containsMatchIn(norm)) return false
         if (norm.startsWith("public/audio/", ignoreCase = true) ||
@@ -336,6 +338,7 @@ internal class BehavioralVerificationTracker(
     }
 
     private fun isWebUiPath(rawPath: String): Boolean {
+        if (isHarnessBuilderMode && !harnessHasWebUi) return false
         val norm = WorkspaceEngine.normalizeWorkspacePath(rawPath)
         if (!uiFileRegex.containsMatchIn(norm)) return false
         if (isReanimateMode && isRemotionScopedPath(norm)) return false
@@ -430,6 +433,19 @@ internal class BehavioralVerificationTracker(
             }
         }
     }
+
+    private fun extractAuditAndReviewBlockers(
+        selfReviewBlockers: JSONArray?,
+        harnessAuditObj: JSONObject?,
+    ): List<String> = buildList {
+        addAll(extractBlockers(selfReviewBlockers))
+        if (isHarnessBuilderMode && harnessAuditObj != null) {
+            extractBlockers(harnessAuditObj.optJSONArray("blockingIssues")).forEach { issue ->
+                val tagged = "[harnessAudit] $issue".take(180)
+                if (tagged !in this) add(tagged)
+            }
+        }
+    }.take(8)
 
     private fun extractSoftIssueSnapshot(captures: JSONArray): VisualCaptureIssueSnapshot {
         var wcag = 0
@@ -802,7 +818,7 @@ internal class BehavioralVerificationTracker(
                     path.endsWith(".html", ignoreCase = true)
             }
             val touchedWebAsset = toolName == "generate_web_asset" || subAgentGeneratedAssets.isNotEmpty()
-            if (!nextMinorOnly && (
+            if (!(isHarnessBuilderMode && !harnessHasWebUi) && !nextMinorOnly && (
                     toolName == "workspace_init_project" ||
                         touchedWebAsset ||
                         touchedStyleOrHtml ||
@@ -815,7 +831,8 @@ internal class BehavioralVerificationTracker(
         val remotionOnlyMutation = isReanimateMode &&
             touchedAllPaths.isNotEmpty() &&
             touchedAllPaths.all { isRemotionScopedPath(it) }
-        if (ok && !remotionOnlyMutation && touchesInteractiveFlow(toolName, args)) {
+        val headlessHarnessMutation = isHarnessBuilderMode && !harnessHasWebUi
+        if (ok && !remotionOnlyMutation && !headlessHarnessMutation && touchesInteractiveFlow(toolName, args)) {
             wroteInteractiveCodeInRun = true
         }
         val prevStaticOrBuildVerified = staticOrBuildVerified
@@ -904,7 +921,10 @@ internal class BehavioralVerificationTracker(
             "workspace_self_review" -> {
                 selfReviewRunInRun = true
                 needsSelfReviewReverifyInRun = false
-                val blockers = extractBlockers(result.json.optJSONArray("blockers"))
+                val blockers = extractAuditAndReviewBlockers(
+                    selfReviewBlockers = result.json.optJSONArray("blockers"),
+                    harnessAuditObj = result.json.optJSONObject("harnessAudit"),
+                )
                 _selfReviewBlockersInRun.clear()
                 _selfReviewBlockersInRun.addAll(blockers)
                 hasSelfReviewBlockers = blockers.isNotEmpty()
@@ -915,7 +935,10 @@ internal class BehavioralVerificationTracker(
                     "static" -> {
                         selfReviewRunInRun = true
                         needsSelfReviewReverifyInRun = false
-                        val blockers = extractBlockers(result.json.optJSONArray("blockers"))
+                        val blockers = extractAuditAndReviewBlockers(
+                            selfReviewBlockers = result.json.optJSONArray("blockers"),
+                            harnessAuditObj = result.json.optJSONObject("harnessAudit"),
+                        )
                         _selfReviewBlockersInRun.clear()
                         _selfReviewBlockersInRun.addAll(blockers)
                         hasSelfReviewBlockers = blockers.isNotEmpty()
@@ -926,10 +949,14 @@ internal class BehavioralVerificationTracker(
                     else -> {
                         vmBuildPassedInRun = ok && (result.json.optBoolean("vmBuildRan", false) || ct == "build")
                         val srObj = result.json.optJSONObject("selfReview")
-                        if (srObj != null) {
+                        val haObj = result.json.optJSONObject("harnessAudit")
+                        if (srObj != null || (isHarnessBuilderMode && haObj != null)) {
                             selfReviewRunInRun = true
                             needsSelfReviewReverifyInRun = false
-                            val blockers = extractBlockers(srObj.optJSONArray("blockers"))
+                            val blockers = extractAuditAndReviewBlockers(
+                                selfReviewBlockers = srObj?.optJSONArray("blockers"),
+                                harnessAuditObj = haObj,
+                            )
                             _selfReviewBlockersInRun.clear()
                             _selfReviewBlockersInRun.addAll(blockers)
                             hasSelfReviewBlockers = blockers.isNotEmpty()
@@ -1113,7 +1140,7 @@ internal class BehavioralVerificationTracker(
 
     fun hasRealTestScript(workspace: VirtualWorkspace?): Boolean {
         val files = workspace?.files ?: return false
-        return files.entries.any { (path, wf) ->
+        val hasNodeTestScript = files.entries.any { (path, wf) ->
             if (path == "package.json" || path.endsWith("/package.json")) {
                 runCatching {
                     val scripts = JSONObject(wf.content).optJSONObject("scripts") ?: return@runCatching false
@@ -1123,6 +1150,16 @@ internal class BehavioralVerificationTracker(
             } else {
                 false
             }
+        }
+        if (hasNodeTestScript) return true
+        val allPaths = files.keys + workspace.vmFileTree
+        return allPaths.any { raw ->
+            val norm = raw.trim().replace('\\', '/').trimStart('/').lowercase()
+            norm == "pytest.ini" ||
+                norm.endsWith("/pytest.ini") ||
+                norm.endsWith("_test.py") ||
+                Regex("""(^|/)tests?/test_[^/]+\.py$""").containsMatchIn(norm) ||
+                Regex("""(^|/)test_[^/]+\.py$""").containsMatchIn(norm)
         }
     }
 
@@ -1157,7 +1194,7 @@ internal class BehavioralVerificationTracker(
             missing.add("Jalankan ulang `workspace_verify_project(checkType=\"all\")` atau `workspace_verify_project(checkType=\"static\")` untuk memastikan blocker self-review sebelumnya sudah benar-benar bersih")
         }
         if (daytonaActive && hasRealTestScript(workspace) && !testPassedInRun) {
-            missing.add("Jalankan `workspace_verify_project(checkType=\"test\")` karena proyek memiliki script `test` di `package.json`")
+            missing.add("Jalankan `workspace_verify_project(checkType=\"test\")` karena proyek memiliki script `test` di `package.json` / suite uji Python")
         }
         if (e2eFailedInRun && !e2ePassedInRun) {
             val runtimeHint = if (_lastE2eDomIssuesInRun.isNotEmpty()) {

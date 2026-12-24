@@ -186,6 +186,7 @@ class StudioViewModel(
                 SidebarFilter.PINNED -> conv.pinned
                 SidebarFilter.EMERGENT -> StudioFormatUtils.convIsEmergent(conv)
                 SidebarFilter.REANIMATE -> StudioFormatUtils.convIsReanimate(conv)
+                SidebarFilter.HARNESS -> StudioFormatUtils.convIsHarnessBuilder(conv)
                 SidebarFilter.GITHUB -> StudioFormatUtils.convHasGitHub(conv)
                 SidebarFilter.CANVAS -> StudioFormatUtils.convHasCanvas(conv)
             }
@@ -239,6 +240,7 @@ class StudioViewModel(
         val pinned: Boolean,
         val isEmergent: Boolean,
         val isReanimate: Boolean,
+        val isHarnessBuilder: Boolean,
         val hasGithub: Boolean,
         val hasCanvas: Boolean,
         val tokens: Int,
@@ -255,6 +257,7 @@ class StudioViewModel(
             var pinnedCount = 0
             var emergentCount = 0
             var reanimateCount = 0
+            var harnessCount = 0
             var githubCount = 0
             var canvasCount = 0
             val activeIds = HashSet<String>(list.size * 2)
@@ -262,7 +265,18 @@ class StudioViewModel(
             list.forEach { conv ->
                 activeIds.add(conv.id)
                 val cached = convTelemetryCache[conv.id]
-                val entry = if (cached != null && cached.updatedAt == conv.updatedAt && cached.msgCount == conv.messages.size && cached.pinned == conv.pinned) {
+                val curIsEmergent = StudioFormatUtils.convIsEmergent(conv)
+                val curIsReanimate = StudioFormatUtils.convIsReanimate(conv)
+                val curIsHarnessBuilder = StudioFormatUtils.convIsHarnessBuilder(conv)
+                val entry = if (
+                    cached != null &&
+                    cached.updatedAt == conv.updatedAt &&
+                    cached.msgCount == conv.messages.size &&
+                    cached.pinned == conv.pinned &&
+                    cached.isEmergent == curIsEmergent &&
+                    cached.isReanimate == curIsReanimate &&
+                    cached.isHarnessBuilder == curIsHarnessBuilder
+                ) {
                     cached
                 } else {
                     var convTok = 0
@@ -282,6 +296,7 @@ class StudioViewModel(
                         pinned = conv.pinned,
                         isEmergent = StudioFormatUtils.convIsEmergent(conv),
                         isReanimate = StudioFormatUtils.convIsReanimate(conv),
+                        isHarnessBuilder = StudioFormatUtils.convIsHarnessBuilder(conv),
                         hasGithub = StudioFormatUtils.convHasGitHub(conv),
                         hasCanvas = StudioFormatUtils.convHasCanvas(conv),
                         tokens = convTok,
@@ -294,11 +309,23 @@ class StudioViewModel(
                 if (entry.pinned) pinnedCount += 1
                 if (entry.isEmergent) emergentCount += 1
                 if (entry.isReanimate) reanimateCount += 1
+                if (entry.isHarnessBuilder) harnessCount += 1
                 if (entry.hasGithub) githubCount += 1
                 if (entry.hasCanvas) canvasCount += 1
             }
             convTelemetryCache.keys.retainAll(activeIds)
-            WorkspaceTelemetrySummary(list.size, totalMessages, totalTokens, totalCost, pinnedCount, emergentCount, reanimateCount, githubCount, canvasCount)
+            WorkspaceTelemetrySummary(
+                totalSessions = list.size,
+                totalMessages = totalMessages,
+                totalTokens = totalTokens,
+                totalCostUsd = totalCost,
+                pinnedCount = pinnedCount,
+                emergentCount = emergentCount,
+                reanimateCount = reanimateCount,
+                harnessCount = harnessCount,
+                githubCount = githubCount,
+                canvasCount = canvasCount,
+            )
         }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, WorkspaceTelemetrySummary())
 
     private data class ArtifactCacheEntry(val contentLen: Int, val contentHash: Int, val items: List<ArtifactItem>)

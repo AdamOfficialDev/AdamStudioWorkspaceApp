@@ -26,10 +26,14 @@ internal object GenerateWebAssetTool : HarnessTool {
 
     override fun isExposed(caps: HarnessCapabilities): Boolean {
         if (!caps.isEmergent) return false
-        return !caps.isPureBackendTask || Regex(
+        val explicitAssetRequest = Regex(
             """\b(logo|svg|ikon|icon|gambar|ilustrasi|asset|favicon|avatar|hero)\b""",
             RegexOption.IGNORE_CASE,
         ).containsMatchIn(caps.effectivePrompt)
+        if (caps.isHarnessBuilder && !caps.harnessHasWebUi) {
+            return explicitAssetRequest
+        }
+        return !caps.isPureBackendTask || explicitAssetRequest
     }
 
     override fun declaration(caps: HarnessCapabilities): JSONObject = toolDecl(

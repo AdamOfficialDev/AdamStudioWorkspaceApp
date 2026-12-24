@@ -795,6 +795,16 @@ __pycache__/
             templateFiles[".gitignore"] = DEFAULT_NODE_GITIGNORE
         }
 
+        "ts-agent-harness", "python-agent-harness", "spec-only-harness" -> {
+            templateFiles.putAll(
+                HarnessStarterTemplates.buildFiles(
+                    templateId = normTemplate,
+                    title = title,
+                    slug = slug,
+                ),
+            )
+        }
+
         "remotion" -> {
             templateFiles.putAll(
                 remotionTemplateFilesMap(

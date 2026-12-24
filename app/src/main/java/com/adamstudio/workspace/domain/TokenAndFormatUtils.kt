@@ -18,6 +18,7 @@ enum class SidebarFilter(val id: String, val label: String) {
     PINNED("pinned", "Pin"),
     EMERGENT("emergent", "Emergent"),
     REANIMATE("reanimate", "Reanimate"),
+    HARNESS("harness", "Harness"),
     GITHUB("github", "GitHub"),
     CANVAS("canvas", "Canvas"),
 }
@@ -202,10 +203,12 @@ object StudioFormatUtils {
 
     fun convIsEmergent(conv: Conversation): Boolean {
         return conv.builderMode == BuilderMode.EMERGENT ||
-            (conv.workspace?.files?.isNotEmpty() == true)
+            (conv.builderMode != BuilderMode.HARNESS_BUILDER && conv.workspace?.files?.isNotEmpty() == true)
     }
 
     fun convIsReanimate(conv: Conversation): Boolean = conv.builderMode == BuilderMode.REANIMATE
+
+    fun convIsHarnessBuilder(conv: Conversation): Boolean = conv.builderMode == BuilderMode.HARNESS_BUILDER
 
     fun convHasGitHub(conv: Conversation): Boolean = conv.githubProject != null
 

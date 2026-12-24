@@ -317,7 +317,7 @@ ${artifact.content.take(12_000)}
                 )
                 nextWs = nextWs.copy(activePath = targetPath)
                 latest.copy(
-                    builderMode = if (latest.builderMode == BuilderMode.REANIMATE) BuilderMode.REANIMATE else BuilderMode.EMERGENT,
+                    builderMode = if (latest.builderMode.usesEmergentHarness) latest.builderMode else BuilderMode.EMERGENT,
                     workspace = nextWs,
                     updatedAt = System.currentTimeMillis(),
                 )

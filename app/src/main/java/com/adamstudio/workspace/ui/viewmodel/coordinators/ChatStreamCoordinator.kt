@@ -286,6 +286,7 @@ internal class ChatStreamCoordinator(
             val title = when (conv?.builderMode) {
                 BuilderMode.EMERGENT -> "Emergent Agent • ${conv.title.take(28)}"
                 BuilderMode.REANIMATE -> "Reanimate Studio • ${conv.title.take(28)}"
+                BuilderMode.HARNESS_BUILDER -> "Harness Builder • ${conv.title.take(28)}"
                 else -> "Adam Studio AI • ${(conv?.title ?: "Sesi Aktif").take(28)}"
             }
             val detail = detailHint ?: single?.statusText?.takeIf { it.isNotBlank() }

@@ -99,6 +99,7 @@ data class WorkspaceTelemetrySummary(
     val pinnedCount: Int = 0,
     val emergentCount: Int = 0,
     val reanimateCount: Int = 0,
+    val harnessCount: Int = 0,
     val githubCount: Int = 0,
     val canvasCount: Int = 0,
 )

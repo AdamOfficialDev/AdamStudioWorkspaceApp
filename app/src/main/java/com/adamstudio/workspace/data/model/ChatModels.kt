@@ -36,10 +36,13 @@ enum class BuilderMode(val id: String) {
     EMERGENT("emergent"),
 
     @SerialName("reanimate")
-    REANIMATE("reanimate");
+    REANIMATE("reanimate"),
+
+    @SerialName("harness_builder")
+    HARNESS_BUILDER("harness_builder");
 
     val usesEmergentHarness: Boolean
-        get() = this == EMERGENT || this == REANIMATE
+        get() = this == EMERGENT || this == REANIMATE || this == HARNESS_BUILDER
 }
 
 @Serializable

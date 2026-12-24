@@ -75,6 +75,7 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Psychology
@@ -219,6 +220,7 @@ fun ChatComposer(
     val targetAccent = when (builderMode) {
         BuilderMode.EMERGENT -> colors.emerald
         BuilderMode.REANIMATE -> colors.violet
+        BuilderMode.HARNESS_BUILDER -> colors.amber
         BuilderMode.CHAT -> colors.primary
     }
     val borderColor by animateColorAsState(
@@ -227,6 +229,7 @@ fun ChatComposer(
             isFocused -> targetAccent.copy(alpha = 0.60f)
             builderMode == BuilderMode.EMERGENT -> colors.emerald.copy(alpha = 0.36f)
             builderMode == BuilderMode.REANIMATE -> colors.violet.copy(alpha = 0.38f)
+            builderMode == BuilderMode.HARNESS_BUILDER -> colors.amber.copy(alpha = 0.40f)
             else -> colors.border.copy(alpha = 0.58f)
         },
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
@@ -660,6 +663,7 @@ fun ChatComposer(
                                         isStreaming -> "Kirim arahan tambahan ke agen (live steering)…"
                                         builderMode == BuilderMode.EMERGENT -> "Jelaskan aplikasi yang ingin dibangun Emergent E1…"
                                         builderMode == BuilderMode.REANIMATE -> "Deskripsikan video animasi TikTok/Reels atau Remotion…"
+                                        builderMode == BuilderMode.HARNESS_BUILDER -> "Deskripsikan agent harness, tool, guardrails, atau stack target…"
                                         else -> "Tanya $modelId…"
                                     },
                                     style = MaterialTheme.typography.bodyLarge,
@@ -816,6 +820,7 @@ fun ChatComposer(
                                             color = when (builderMode) {
                                                 BuilderMode.EMERGENT -> colors.emerald.copy(alpha = 0.14f)
                                                 BuilderMode.REANIMATE -> colors.violet.copy(alpha = 0.15f)
+                                                BuilderMode.HARNESS_BUILDER -> colors.amber.copy(alpha = 0.15f)
                                                 BuilderMode.CHAT -> colors.secondary.copy(alpha = 0.78f)
                                             },
                                             border = BorderStroke(
@@ -826,6 +831,9 @@ fun ChatComposer(
                                                     )
                                                     BuilderMode.REANIMATE -> Brush.verticalGradient(
                                                         listOf(colors.violet.copy(alpha = 0.65f), colors.violet.copy(alpha = 0.35f)),
+                                                    )
+                                                    BuilderMode.HARNESS_BUILDER -> Brush.verticalGradient(
+                                                        listOf(colors.amber.copy(alpha = 0.68f), colors.amber.copy(alpha = 0.36f)),
                                                     )
                                                     BuilderMode.CHAT -> Brush.verticalGradient(
                                                         listOf(
@@ -855,16 +863,19 @@ fun ChatComposer(
                                                     val modeTint = when (mode) {
                                                         BuilderMode.EMERGENT -> colors.emerald
                                                         BuilderMode.REANIMATE -> colors.violet
+                                                        BuilderMode.HARNESS_BUILDER -> colors.amber
                                                         BuilderMode.CHAT -> colors.foreground
                                                     }
                                                     val modeIcon = when (mode) {
                                                         BuilderMode.EMERGENT -> Icons.Filled.RocketLaunch
                                                         BuilderMode.REANIMATE -> Icons.Filled.MovieCreation
+                                                        BuilderMode.HARNESS_BUILDER -> Icons.Filled.AccountTree
                                                         BuilderMode.CHAT -> Icons.Filled.ChatBubbleOutline
                                                     }
                                                     val modeLabel = when (mode) {
                                                         BuilderMode.EMERGENT -> "E1"
                                                         BuilderMode.REANIMATE -> "Reanimate"
+                                                        BuilderMode.HARNESS_BUILDER -> "Harness"
                                                         BuilderMode.CHAT -> "Chat"
                                                     }
                                                     Row(

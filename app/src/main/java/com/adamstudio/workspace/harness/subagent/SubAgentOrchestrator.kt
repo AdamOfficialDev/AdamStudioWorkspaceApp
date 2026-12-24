@@ -191,6 +191,7 @@ internal object GeminiSubAgentRunner {
         val isWorker = role == "worker_implementer"
         val isQaOrArch = role == "qa_reviewer" || role == "architect_planner"
         val isReanimate = builderMode == BuilderMode.REANIMATE
+        val isHarnessBuilder = builderMode == BuilderMode.HARNESS_BUILDER
         val roleDirective = when (role) {
             "code_explorer" ->
                 "Kamu adalah Sub-Agent Specialist: CODE EXPLORER. Fokus memetakan arsitektur, entry point, definisi simbol (file:baris), serta alur data antar modul secara cepat dan presisi."
@@ -205,10 +206,13 @@ internal object GeminiSubAgentRunner {
                     "Kamu adalah Sub-Agent Specialist: WORKER IMPLEMENTER. Implementasikan perubahan kode secara tuntas dan bersih HANYA di dalam `scopePaths` yang diberikan (${cleanScope.joinToString(", ")}), lalu verifikasi dengan `workspace_verify_project`."
                 }
             else ->
-                if (isReanimate) {
-                    "Kamu adalah Sub-Agent Specialist: QA REVIEWER (REANIMATE/REMOTION). Periksa celah edge-case, konsistensi kontrak `src/remotion/types.ts` (`workspace_verify_project` dengan `checkType=\"static\"` maupun `\"all\"`), modul orphan, keamanan render CPU tanpa blur, serta kesiapan render MP4/audio."
-                } else {
-                    "Kamu adalah Sub-Agent Specialist: QA REVIEWER. Periksa celah edge-case, konsistensi kontrak (`workspace_verify_project` dengan `checkType=\"static\"` maupun `\"all\"`), modul orphan, error/loading state UI, serta usulkan langkah uji E2E yang konkret."
+                when {
+                    isReanimate ->
+                        "Kamu adalah Sub-Agent Specialist: QA REVIEWER (REANIMATE/REMOTION). Periksa celah edge-case, konsistensi kontrak `src/remotion/types.ts` (`workspace_verify_project` dengan `checkType=\"static\"` maupun `\"all\"`), modul orphan, keamanan render CPU tanpa blur, serta kesiapan render MP4/audio."
+                    isHarnessBuilder ->
+                        "Kamu adalah Sub-Agent Specialist: PRINCIPAL QA REVIEWER (HARNESS BUILDER). Audit hasil `harnessAudit` (`workspace_verify_project(checkType=\"static\")`), kebersihan struktur repo (`README.md`, `.gitignore`, `.env.example`, modularitas file), isolasi state per-registry/run (tanpa mutable global state bocor), batas iterasi (`maxRounds`), `DoomLoopGuard`, validasi skema (`required`/`type`/`enum`), pemisahan `readOnly`/`mutating` & `autonomyProfile`, observabilitas `durationMs`, kejujuran error (tanpa empty catch/silent fallback), paritas `AGENT_HARNESS.md`, serta cakupan 5 skenario dry-run/test."
+                    else ->
+                        "Kamu adalah Sub-Agent Specialist: QA REVIEWER. Periksa celah edge-case, konsistensi kontrak (`workspace_verify_project` dengan `checkType=\"static\"` maupun `\"all\"`), modul orphan, error/loading state UI, serta usulkan langkah uji E2E yang konkret."
                 }
         }
         val boundaryLines = if (isWorker) {
@@ -218,21 +222,29 @@ internal object GeminiSubAgentRunner {
                 if (isParallelWorker) {
                     add("- Kamu berjalan paralel bersama worker lain pada VM yang sama: tool VM bersama (`sandbox_run_command`, `sandbox_install_packages`, `sandbox_check_project`, dan `workspace_verify_project` non-static) dinonaktifkan agar tidak saling menimpa file. Cukup edit file di `scopePaths` dan jalankan `workspace_verify_project(checkType=\"static\")` bila perlu.")
                 }
-                if (isReanimate) {
-                    add("- Khusus mode Reanimate/Remotion: fokus pada komposisi/scene di `src/remotion/*`. **DILARANG** merombak `src/App.tsx`, `src/components/ClipSelectorPanel.tsx`, `src/index.css`, `src/main.tsx`, `vite.config.ts`, atau `index.html` (kecuali user meminta modifikasi web player). Pertahankan kontrak ekspor `src/remotion/types.ts`, ikuti gaya default solid-first (tanpa gradasi berwarna kecuali diminta user, maks. 2 warna sekeluarga bila diminta), animasikan hanya `transform` & `opacity` tanpa `backdropFilter`/CSS `filter: blur`/`<feGaussianBlur>`/`mixBlendMode`, ikuti `layoutMode` (`'standard'` vs `'social'`) via `src/remotion/layout.ts` dan `genreProfile` via `src/remotion/director.ts`, dan pastikan referensi `staticFile(...)` audio valid.")
-                } else {
-                    add("- Khusus modul UI/frontend: patuhi Design Contract (termasuk `visualAssetStyle` `raster` vs `svg` — jika `raster`, WAJIB panggil `generate_web_asset(format=\"raster\", targetPath=\"public/assets/<nama>.webp\", ...)` untuk foto menu/produk/kendaraan/hero dan render lewat `<img src=\"/assets/...\" />`, DILARANG menggambar makanan/produk nyata dengan `<svg>` kartun!), ciptakan UI/UX modern kekinian yang unik (anti-template, tidak kaku meniru proyek lain), gunakan warna harmonis Light/Dark Mode (gradien 2-warna halus yang elegan diperbolehkan; DILARANG gradien ramai 3+ warna/norak kecuali diminta user), DILARANG memakai HTML mentah browser untuk kontrol UI apa pun—pilih antara bespoke custom component ter-styling penuh (pakai Portal untuk dropdown agar tidak terpotong `overflow-hidden`) atau UI library yang memang tepat guna (bebas pasang paket npm modern apa saja via `sandbox_install_packages` tanpa memaksakan paket yang tidak perlu), tambahkan custom thin scrollbar + micro-interaction GPU-friendly variatif (`transform`/`opacity`/`clip-path`), responsif 360px–1440px tanpa overflow horizontal, serta 4 state UI (Loading, Empty, Error, Success).")
+                when {
+                    isReanimate -> {
+                        add("- Khusus mode Reanimate/Remotion: fokus pada komposisi/scene di `src/remotion/*`. **DILARANG** merombak `src/App.tsx`, `src/components/ClipSelectorPanel.tsx`, `src/index.css`, `src/main.tsx`, `vite.config.ts`, atau `index.html` (kecuali user meminta modifikasi web player). Pertahankan kontrak ekspor `src/remotion/types.ts`, ikuti gaya default solid-first (tanpa gradasi berwarna kecuali diminta user, maks. 2 warna sekeluarga bila diminta), animasikan hanya `transform` & `opacity` tanpa `backdropFilter`/CSS `filter: blur`/`<feGaussianBlur>`/`mixBlendMode`, ikuti `layoutMode` (`'standard'` vs `'social'`) via `src/remotion/layout.ts` dan `genreProfile` via `src/remotion/director.ts`, dan pastikan referensi `staticFile(...)` audio valid.")
+                    }
+                    isHarnessBuilder -> {
+                        add("- Khusus mode Harness Builder (Principal Agent Systems Standard): patuhi struktur modular `contracts`/`guards`/`tools`/`transport`/`loop`, isolasi state per-registry/context (hindari global mutable state bocor antar-run), batasi iterasi (`maxRounds`), pisahkan `readOnly`/`mutating` & hormati `autonomyProfile`, catat `durationMs` di trace, laporkan error secara jujur (tanpa empty catch/except atau secret hardcoded), nol placeholder `TODO`/`FIXME`/`...`, serta jaga paritas dengan `AGENT_HARNESS.md` & `README.md`.")
+                    }
+                    else -> {
+                        add("- Khusus modul UI/frontend: patuhi Design Contract (termasuk `visualAssetStyle` `raster` vs `svg` — jika `raster`, WAJIB panggil `generate_web_asset(format=\"raster\", targetPath=\"public/assets/<nama>.webp\", ...)` untuk foto menu/produk/kendaraan/hero dan render lewat `<img src=\"/assets/...\" />`, DILARANG menggambar makanan/produk nyata dengan `<svg>` kartun!), ciptakan UI/UX modern kekinian yang unik (anti-template, tidak kaku meniru proyek lain), gunakan warna harmonis Light/Dark Mode (gradien 2-warna halus yang elegan diperbolehkan; DILARANG gradien ramai 3+ warna/norak kecuali diminta user), DILARANG memakai HTML mentah browser untuk kontrol UI apa pun—pilih antara bespoke custom component ter-styling penuh (pakai Portal untuk dropdown agar tidak terpotong `overflow-hidden`) atau UI library yang memang tepat guna (bebas pasang paket npm modern apa saja via `sandbox_install_packages` tanpa memaksakan paket yang tidak perlu), tambahkan custom thin scrollbar + micro-interaction GPU-friendly variatif (`transform`/`opacity`/`clip-path`), responsif 360px–1440px tanpa overflow horizontal, serta 4 state UI (Loading, Empty, Error, Success).")
+                    }
                 }
                 add("- Selesaikan perubahan seefisien mungkin, verifikasi, lalu rangkum file yang diubah beserta hasil verifikasi.")
             }
         } else {
             val uiAuditLine = if (isQaOrArch) {
-                if (isReanimate) {
-                    listOf(
+                when {
+                    isReanimate -> listOf(
                         "- Khusus mode Reanimate/Remotion, audit apakah file shell terkunci (`src/App.tsx`, `src/components/ClipSelectorPanel.tsx`, `src/index.css`, `src/main.tsx`, `vite.config.ts`, `index.html`) tetap terjaga, kontrak ekspor `src/remotion/types.ts` utuh, `src/remotion/*` bebas `backdropFilter`/`filter: blur`/`<feGaussianBlur>`/`mixBlendMode` serta gradasi berwarna yang tidak diminta, `staticFile(...)` mengarah ke file audio yang ada di `public/`, dan `TOTAL_VIDEO_FRAMES` sinkron dengan durasi audio/voiceover.",
                     )
-                } else {
-                    listOf(
+                    isHarnessBuilder -> listOf(
+                        "- Khusus mode Harness Builder, audit standar Principal Agent Systems Engineer: kelengkapan repositori siap-GitHub (`README.md`, `.gitignore`, `.env.example`, `AGENT_HARNESS.md`), modularitas folder/file tanpa file monolitik asal-asalan, isolasi state per-registry, validasi skema (`required`/`type`/`enum`), pemisahan `readOnly`/`mutating`, penegakan `autonomyProfile`, batas iterasi `maxRounds`, `DoomLoopGuard`, observabilitas `durationMs`, bebas `catch {}`/`except: pass`, bebas secret hardcoded, dan uji 5 skenario dry-run (`completed`, schema error, `read_only`/approval denial, `doom_loop`, `max_rounds`).",
+                    )
+                    else -> listOf(
                         "- Untuk file UI/CSS, audit secara kritis apakah tampilan masih terasa generik/template atau kaku/seragam, apakah transisi tema Light/Dark dan animasinya kurang berkarakter, apakah ada kontrol UI yang masih memakai HTML bawaan browser, apakah ada gradien ramai 3+ warna/norak yang merusak kontras (gradien 2-warna halus yang harmonis boleh), apakah scrollbar OS default belum memakai custom thin scrollbar, animasi layout non-GPU, atau overflow horizontal, pastikan 4 state UI (Loading, Empty, Error, Success) tersedia, serta rekomendasikan library modern yang tepat guna atau custom component refactor bila perlu.",
                     )
                 }

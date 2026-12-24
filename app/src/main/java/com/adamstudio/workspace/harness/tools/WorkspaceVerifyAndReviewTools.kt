@@ -1,6 +1,7 @@
 package com.adamstudio.workspace.harness.tools
 
 import com.adamstudio.workspace.data.model.BuilderMode
+import com.adamstudio.workspace.domain.HarnessSpecAuditGuard
 import com.adamstudio.workspace.domain.ReanimateEditorialGuard
 import com.adamstudio.workspace.domain.WorkspaceEngine
 import com.adamstudio.workspace.domain.WorkspaceSelfReviewEngine
@@ -63,7 +64,13 @@ internal object WorkspaceVerifyProjectTool : HarnessTool {
             if (ctx.builderMode == BuilderMode.REANIMATE && ws.files.keys.any { it == "src/remotion/edl.ts" || it.endsWith("/src/remotion/edl.ts") }) {
                 json.put("editorialAudit", ReanimateEditorialGuard.auditWorkspace(ws.files).toJson())
             }
-            return AgentToolResult(report.ok, json)
+            var finalOk = report.ok
+            if (ctx.builderMode == BuilderMode.HARNESS_BUILDER) {
+                val harnessAudit = HarnessSpecAuditGuard.auditWorkspace(ws.files, ws.vmFileTree, ctx.latestUserPrompt)
+                json.put("harnessAudit", harnessAudit.toJson())
+                finalOk = finalOk && harnessAudit.ok
+            }
+            return AgentToolResult(finalOk, json)
         }
 
         val checkType = args.optString("checkType", "all").trim().lowercase().ifBlank { "all" }
@@ -80,7 +87,13 @@ internal object WorkspaceVerifyProjectTool : HarnessTool {
             if (ctx.builderMode == BuilderMode.REANIMATE && ws.files.keys.any { it == "src/remotion/edl.ts" || it.endsWith("/src/remotion/edl.ts") }) {
                 json.put("editorialAudit", ReanimateEditorialGuard.auditWorkspace(ws.files).toJson())
             }
-            return AgentToolResult(report.ok, json)
+            var finalOk = report.ok
+            if (ctx.builderMode == BuilderMode.HARNESS_BUILDER) {
+                val harnessAudit = HarnessSpecAuditGuard.auditWorkspace(ws.files, ws.vmFileTree, ctx.latestUserPrompt)
+                json.put("harnessAudit", harnessAudit.toJson())
+                finalOk = finalOk && harnessAudit.ok
+            }
+            return AgentToolResult(finalOk, json)
         }
         if (checkType in setOf("typecheck", "lint", "build", "test") || rawSubdir.isNotBlank() || customCmd.isNotBlank()) {
             var latestWs = ws
@@ -103,6 +116,14 @@ internal object WorkspaceVerifyProjectTool : HarnessTool {
                     forbidGradients = forbidGradients,
                 )
                 checkRes.json.put("selfReview", selfReview.toJson())
+            }
+            if (ctx.builderMode == BuilderMode.HARNESS_BUILDER) {
+                val harnessAudit = HarnessSpecAuditGuard.auditWorkspace(
+                    files = latestWs.files,
+                    vmFileTree = latestWs.vmFileTree,
+                    userPrompt = ctx.latestUserPrompt,
+                )
+                checkRes.json.put("harnessAudit", harnessAudit.toJson())
             }
             return checkRes
         }
@@ -238,7 +259,27 @@ internal object WorkspaceVerifyProjectTool : HarnessTool {
             }
         }
 
-        val finalOk = combinedIssues.isEmpty() && buildCheckPassed
+        val harnessAudit = if (ctx.builderMode == BuilderMode.HARNESS_BUILDER) {
+            HarnessSpecAuditGuard.auditWorkspace(
+                files = workingWs.files,
+                vmFileTree = workingWs.vmFileTree,
+                userPrompt = ctx.latestUserPrompt,
+            )
+        } else {
+            null
+        }
+        if (harnessAudit != null) {
+            reportJson.put("harnessAudit", harnessAudit.toJson())
+            reportJson.put("hasHarnessAuditBlockers", !harnessAudit.ok)
+            reportJson.put("harnessAuditBlockers", JSONArray(harnessAudit.blockingIssues.take(8)))
+            if (!harnessAudit.ok) {
+                harnessAudit.blockingIssues.forEach { msg ->
+                    combinedIssues.add("[harnessAudit] $msg")
+                }
+            }
+        }
+
+        val finalOk = combinedIssues.isEmpty() && buildCheckPassed && (harnessAudit?.ok != false)
         reportJson.put("ok", finalOk)
         reportJson.put("vmBuildRan", vmBuildRan)
         reportJson.put("issues", JSONArray(combinedIssues))

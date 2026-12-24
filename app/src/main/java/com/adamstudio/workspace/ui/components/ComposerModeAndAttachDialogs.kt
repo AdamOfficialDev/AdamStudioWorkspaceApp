@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material3.Icon
@@ -95,6 +96,7 @@ internal fun ComposerModeSelectorDialog(
             val modeAccent = when (currentMode) {
                 BuilderMode.EMERGENT -> colors.emerald
                 BuilderMode.REANIMATE -> colors.violet
+                BuilderMode.HARNESS_BUILDER -> colors.amber
                 BuilderMode.CHAT -> colors.primary
             }
             Surface(
@@ -181,6 +183,16 @@ internal fun ComposerModeSelectorDialog(
                         accent = colors.violet,
                         selected = currentMode == BuilderMode.REANIMATE,
                         onClick = { onSelectMode(BuilderMode.REANIMATE) },
+                    )
+
+                    ComposerOptionCard(
+                        icon = Icons.Filled.AccountTree,
+                        title = "Harness Builder",
+                        badge = "Agent Systems",
+                        description = "Rancang, bangun & uji agent harness runnable + spek portabel AGENT_HARNESS.md.",
+                        accent = colors.amber,
+                        selected = currentMode == BuilderMode.HARNESS_BUILDER,
+                        onClick = { onSelectMode(BuilderMode.HARNESS_BUILDER) },
                     )
                 }
             }
