@@ -1,37 +1,47 @@
-# AGENTS.md — Adam Studio Workspace Architecture & Modularity Rules
+# AGENTS.md — Adam Studio Workspace Architecture & One-Shot Verification Rules
 
 Repository instructions for AI coding agents working on **Adam Studio Workspace** (Kotlin + Jetpack Compose M3 Android app).
 
+> **Legacy Scope Rule:** Architecture and placement rules below govern **all new and modified code**. Do not rewrite unrelated legacy files just to match these rules unless explicitly requested or required by the fix.
+
 ## 1. Core Modularity Principle
-- **Organize by responsibility, not line counts:** There is no fixed line limit per file or per feature. A cohesive file (e.g., an orchestrator, coordinator, state machine, or UI tab) may be as long as its single responsibility naturally requires, and must never be artificially chopped into tiny fragments.
-- **Keep layers separated:** Split code into a dedicated module/file whenever it mixes unrelated concerns (e.g., UI + network + business logic + embedded scripts/templates), or when sub-parts are reusable or independently testable.
+- **Organize by true single responsibility:** Avoid arbitrary tiny-file fragmentation, but never create catch-all `*Helpers.kt` dumping grounds. Keep `StudioViewModel.kt` as a thin reactive `StateFlow` owner + coordinator facade; delegate orchestration to focused coordinators.
+- **Keep layers separated:** Split code whenever a file mixes unrelated concerns (UI + network + business logic + static web/script templates) or when logic should be independently testable.
 - **No duplicate `-v2` / `-old` files:** Refactor in place and remove obsolete files cleanly once their symbols are migrated.
 
 ## 2. Layer Placement Map (Strictly Enforced)
-Place new code strictly in the layer that owns it:
+Place new or refactored code strictly in the layer that owns it:
 
 - **`MainActivity.kt`**
-  - Keep strictly limited to Android lifecycle, `enableEdgeToEdge()`, SAF `ActivityResultLauncher`s, `StudioViewModel.provideFactory(...)`, and mounting `AdamStudioRootScreen`.
+  - Keep strictly limited to Android lifecycle, `enableEdgeToEdge()`, SAF `ActivityResultLauncher`s, `StudioViewModel.provideFactory(...)`, and mounting `AdamStudioRootScreen` (defined in `ui/screen/StudioRootScreen.kt`).
   - **NEVER** add Composables, modal routing, or business logic directly inside `MainActivity.kt`.
 - **UI Layer (`app/src/main/java/com/adamstudio/workspace/ui/`)**
   - Root screens & scaffolds -> `ui/screen/` (e.g. `StudioRootScreen.kt`)
   - Modals & popovers -> `ui/dialogs/` and register the dialog branch in `ui/dialogs/StudioDialogHost.kt`
   - Fullscreen/bottom sheets -> `ui/sheets/`
   - Reusable cards, controls, markdown/editor widgets -> `ui/components/`
+  - Theme/typography -> `ui/theme/`
+  - Keep user-facing UI strings, toasts, and error messages consistent with existing app copy (Indonesian unless English is explicitly used/requested for that surface).
 - **DI & ViewModel Layer (`di/` & `ui/viewmodel/`)**
-  - Register new clients, stores, repositories, or audio/platform factories in `di/AppContainer.kt` — do not instantiate singletons or OkHttp clients inside Composables or coordinators.
+  - Register new shared singletons (OkHttp clients, stores, repositories, API clients, audio/platform factories) in `di/AppContainer.kt` — never instantiate ad-hoc singletons or `OkHttpClient` instances inside Composables or coordinators.
   - **NEVER** create global `StudioViewModel*.kt` extension files.
-  - Keep `StudioViewModel.kt` as the thin reactive `StateFlow` owner and action facade. Implement new feature orchestration as a focused Coordinator class in `ui/viewmodel/coordinators/` using `StudioCoordinatorHost`, then expose concise delegating methods in `StudioViewModel.kt`.
+  - Implement feature orchestration in `ui/viewmodel/coordinators/` using `StudioCoordinatorHost`, and expose concise delegating methods in `StudioViewModel.kt`.
   - Put pure testable ViewModel helpers in `ui/viewmodel/StudioViewModelHelpers.kt`.
+- **Data Layer (`data/local/`, `data/model/`, `data/remote/`)**
+  - `data/local/`: Room entities/DAOs (`RoomDatabase.kt`), `SettingsStore.kt`, `McpConnectorStore.kt`. Preserve backward compatibility for persisted user settings/history.
+  - `data/model/`: `@Serializable` models (`ChatModels.kt`, etc.) — always provide sensible default values for newly added fields so legacy persisted JSON deserializes cleanly.
+  - `data/remote/`: API clients (`GeminiEngine.kt`, `GitHubClient.kt`, `DaytonaClient.kt`, `Daytona*Ops.kt`, `McpStreamableHttpClient.kt`, `KeyPoolCooldownManager.kt`). Keep tool-orchestration rules in `harness/`, not in remote transport ops.
 - **Domain & Templates (`domain/` & `app/src/main/resources/templates/`)**
-  - **NEVER** embed large HTML, CSS, TypeScript, TSX, or Remotion code payloads as multi-line string literals inside `.kt` files.
+  - **NEVER** embed new HTML, CSS, TypeScript, TSX, or Remotion code payloads as multi-line string literals inside `.kt` files.
   - Store static starter templates/scripts as `.tpl` files under `app/src/main/resources/templates/` and load them via `TemplateResourceLoader.load(...)` with `{{PLACEHOLDER}}` tokens.
   - Keep theme/archetype presets in `domain/WorkspaceDesignPresets.kt` and stack configs in `domain/WorkspaceStackConfigTemplates.kt`.
 - **Agent Harness (`harness/`)**
   - Add new agent tools in `harness/tools/` grouped by domain, implement `HarnessTool`, and register them in `harness/core/ToolRegistry.kt`.
   - Add execution/verification invariants in `harness/guards/` (keep blocking blockers vs non-blocking `advisoryVisualNotesInRun` clearly separated).
-  - Keep prompt instructions in `harness/prompt/SystemPromptCatalog.kt` and `SkillRouter.kt` without duplicating the same rules across multiple prompt builders.
+  - Keep prompt instructions in `harness/prompt/SystemPromptCatalog.kt` and `SkillRouter.kt` without duplicating the same rules across multiple prompt builders. Sync `REANIMATE_AGENT_HARNESS.md` if Reanimate contracts, tool schemas, or workflows change.
   - Respect Mode Reanimate (`BuilderMode.REANIMATE`) invariants: locked player shell files (`LOCKED_REANIMATE_SHELL_PATHS`) remain blocked unless explicitly overridden by the user (`allowReanimateShellOverride`), and web QA tools stay gated unless web UI outside `src/remotion/*` was touched.
+- **Audio & Background Services (`audio/` & `service/`)**
+  - Declare any required permissions in `AndroidManifest.xml` and respect foreground service/WorkManager lifecycle constraints.
 
 ## 3. Protected Files & Build Constraints
 Do **NOT** modify, weaken, or overwrite unless explicitly requested by the user:
@@ -39,24 +49,45 @@ Do **NOT** modify, weaken, or overwrite unless explicitly requested by the user:
 - `app/src/main/java/com/adamstudio/workspace/ui/viewmodel/StudioSessionRegistry.kt`
 - `debug.keystore*` and `signingConfigs` / `buildTypes` signing assignments in `app/build.gradle.kts`
 - Existing `compileSdk`, `targetSdk`, `minSdk`, AGP, or Kotlin plugin versions
+- If adding new reflection/serialization-dependent types used in release builds (`isMinifyEnabled = true`), verify `app/proguard-rules.pro` keeps what is needed.
 
-## 4. Verification Before Finishing (Mandatory — Zero-Skip, Branch-Level Audit, Full Suite)
-- **Check official docs BEFORE coding external APIs/contracts:** Whenever a feature or fix touches an external API, model ID, endpoint (e.g., `:generateContent` vs `:predict`), REST/SDK payload schema, enum/parameter limit, or library version, **always verify against official documentation first** (do NOT guess from memory or assume two model families share the same contract). Match tool schemas strictly to what the target API actually accepts.
-- **No template or happy-path-only unit tests:** For every new feature, bug fix, tool, guard invariant, coordinator flow, or template change, write real behavioral unit/Robolectric tests under `app/src/test/java/com/adamstudio/workspace/` that verify:
-  1. **Happy path & exact contract:** real URL/endpoint, HTTP headers, request JSON payload (including escaping/normalization), and parsed response/output.
-  2. **Failure & error paths:** HTTP errors (400/429/500), empty/invalid input, demo/missing-key states — prove errors are surfaced honestly with zero silent fallback masking.
-  3. **State transitions & stale-state cleanup:** test multi-step sequences (e.g., `pass → fail (different reason) → pass`, `blocker → fix → clean`, `exhausted/partial resume`), proving failure/`else`/re-run branches **never** leak stale flags, hints, counts, or error messages from an earlier call.
-  4. **All variants, aliases & execution modes:** cover every relevant branch — `READ_PARALLEL` / `WORKER_PARALLEL` / `SEQUENTIAL`, tool aliases, `checkType` / `subdir` / `command` variants, `phase` (`before` / `after` / `check`), and `BuilderMode` (`EMERGENT` / `REANIMATE`) where touched.
+## 4. One-Shot Final Verification Protocol (Mandatory — Zero Round-2 Edits)
+**Core Rule:** Treat your **first response** as if the user already asked *"write and run the final tests"*. Never hand off an implementation after a shallow smoke check and wait for a follow-up prompt to discover missing cases, broken callers, or untested UI/logic paths.
+
+### 4.1 Check Official Docs Before Coding External Contracts
+- Whenever a feature or fix touches an external API, model ID, endpoint (e.g., `:generateContent` vs `:predict`), REST/SDK payload schema, enum/parameter limit, or library version, **verify against official documentation first** (do NOT guess from memory or assume two model families share the same contract). Match tool schemas strictly to what the target API actually accepts.
+
+### 4.2 Mandatory End-to-End Behavioral Tests (Real Vertical Slice — No Shallow Mocks)
+Write or update real behavioral tests under `app/src/test/java/com/adamstudio/workspace/` for **every** bug fix, UI/UX update, logic change, or new feature. Never mock away the layer where the bug can hide:
+- **For Bug Fixes (Repro-First Discipline):** Ensure a test directly exercises the exact failure scenario reported by the user (reproducing the broken condition/edge case) and verifies the fix passes cleanly.
+- **For UI / UX Changes (`ui/`):** Write Robolectric Compose E2E tests (`createComposeRule()` wrapped in `AdamStudioTheme`) that:
+  1. Render the actual screen, dialog, sheet, or component (not just a pure helper).
+  2. Drive real user interactions (`performClick`, `performTextReplacement`, `performScrollTo`, dismiss/`BackHandler`) via `testTag` / semantic nodes.
+  3. Verify visible UI state transitions, callbacks/`StateFlow` updates, and empty/loading/error/disabled states.
+- **For Logic / ViewModel / Data / API Changes:** Test through the **real public entry point** (`StudioViewModel`, Coordinator, `Repository`, `SettingsStore`, or `HarnessOrchestrator`) down to observable outputs (`StateFlow`, Room/DataStore persistence, or real HTTP request/response using `OkHttpClient` interceptor—following `ModelSelectorEndToEndRobolectricTest.kt`).
+- **For Harness Tools, Guards, Transport, Coordinator Flows, or Persisted Schemas:** Verify all relevant dimensions:
+  1. **Happy path & exact contract:** real URL/endpoint, HTTP headers, request JSON payload (escaping/normalization), and parsed output.
+  2. **Failure & error paths:** HTTP errors (400/429/500), empty/invalid input, demo/missing-key states — errors must surface honestly with zero silent fallback masking.
+  3. **State transitions & stale-state cleanup:** multi-step sequences (`pass → fail (different reason) → pass`, `blocker → fix → clean`, partial resume) proving failure/`else`/re-run branches **never** leak stale flags, hints, counts, or error messages.
+  4. **All touched variants, aliases & execution modes:** `READ_PARALLEL` / `WORKER_PARALLEL` / `SEQUENTIAL`, tool aliases, `checkType` / `subdir` / `command` variants, `phase` (`before` / `after` / `check`), and `BuilderMode` (`EMERGENT` / `REANIMATE`).
   5. **Edge cases & backward compatibility:** missing optional fields, boundary sizes, path normalization, variant/subset asymmetry, and serialization round-trips including **legacy persisted JSON** without newly added fields.
-  6. **False-positive / regression guards:** cases that must **not** trigger a warning, block, or side effect (e.g., tiny UI icons vs large inline SVG illustrations, VM-only files vs missing refs, targeted fewer captures with unchanged issues).
+  6. **False-positive / regression guards:** cases that must **not** trigger a warning, block, or side effect.
   7. **Cross-layer wiring:** prompt/schema exposure, sub-agent tool permissions/scope isolation, staging/merge flow, and static/self-review checks.
-- **Mandatory branch-level pre-handoff audit (NEVER wait for a user "final test" prompt):** Before reporting ANY task complete, run a `grep` across `app/src/` for every symbol, field, flag, and contract you added or modified, read every owning caller/consumer (schema → handler → HTTP/storage → scheduler parallel & sequential paths → guards → resume/journal → tests), and fix **every** mismatch, missed parallel path, stale-state leak, silent fallback, or false positive **in the same pass**. If a path is intentionally not updated, state why explicitly in the final report instead of silently skipping it.
-- **Full test suite before handoff (non-negotiable):** Targeted tests (`--tests ...`) may only be used while iterating. Before declaring any code/test/template change done, claiming "ready to push", or giving a commit message, you **MUST** run the **full** `./gradlew :app:testDebugUnitTest` (never partial/targeted tests only) and verify Kotlin/Compose compilation succeeds with zero errors.
-- **Re-verify after every fix:** If the pre-handoff audit, any test, or any build step reveals a gap or failure and you edit code or tests to fix it, re-audit the affected callers and re-run the **full** `./gradlew :app:testDebugUnitTest` again until a clean green run completes with **0 failures and 0 errors** after the very last edit.
-- **Honest evidence-based reporting:** Report the actual totals parsed from `app/build/test-results/testDebugUnitTest/*.xml` (`total / passed / failed / errors / skipped`). Never say "zero bugs" or "100% ready" without having executed the full suite after your final edit; if the full suite could not be run, explicitly state that verification is incomplete and do **NOT** present the work as ready to push.
 
-## 5. Strict Change Isolation & Mandatory Pre-Edit Audit
-- **Zero unrelated edits (strictly enforced):** When the user asks to fix a specific feature, workflow, or error, **NEVER** modify, refactor, clean up, or delete files, functions, or logic that are unrelated to that exact request. Do not touch working features "while you're in there."
-- **Audit dependencies BEFORE editing:** Before making any code change, always trace and list the exact files, callers, templates, and tests directly connected to the requested feature or bug (e.g., via `grep` and reading the owning files). Only edit the minimal set of files proven necessary by that audit.
-- **Stop & confirm on cross-feature impact:** If fixing the requested issue genuinely requires changing an unrelated module, shared contract, or previously working flow, stop and explain the exact dependency and impact to the user before editing that unrelated area.
+### 4.3 Mandatory Pre-Handoff Adversarial Audit (Before Final Test Run)
+Before running your final verification build, switch into **adversarial QA mode**:
+1. Run `grep` across `app/src/` for every symbol, field, flag, UI tag, route, and contract you added or modified.
+2. Read every owning caller/consumer (UI binding → ViewModel/Coordinator → scheduler parallel & sequential paths → guards → persistence → tests).
+3. Fix **every** mismatch, missed parallel branch, stale-state leak, silent fallback, or false positive **in this same pass**. If a path is intentionally untouched, state why explicitly in your final report.
+
+### 4.4 Clean Full Test Suite & Honest Evidence-Based Reporting
+- Targeted tests (`--tests ...`) may only be used while iterating. Before declaring ANY code/test/template change done, you **MUST** run the **full** `./gradlew :app:testDebugUnitTest` (and verify Kotlin/Compose compilation succeeds with zero errors).
+- **Zero-stale-edit rule:** If your adversarial audit or test run triggers even a 1-line edit to production code or tests, re-audit affected callers and re-run the **full** `./gradlew :app:testDebugUnitTest` again after the **very last edit** until 0 failures and 0 errors.
+- **Avoid stale XML totals:** Verify totals from the current run (only counting active XML reports produced by that run under `app/build/test-results/testDebugUnitTest/*.xml`: `total / passed / failed / errors / skipped`), and state the key E2E scenarios verified. Never claim "ready" or "all passed" if the full suite did not run after your final edit.
+
+## 5. Change Isolation (Without Incomplete Fixes)
+- **Do not touch unrelated features:** Never refactor, restyle, or delete working code that has no dependency on the user's request.
+- **Audit dependencies BEFORE editing:** Trace and read the exact files, callers, templates, and tests connected to the task before editing.
+- **Mandatory in-scope resolution (reconciling Section 4 & 5):** Fixing every caller, parallel path, state reset, and UI binding broken by or coupled to the symbol/feature you changed is **required in the same turn**—never leave those for a second "final test" round. Only stop and ask the user before editing if a fix requires changing an unrelated feature's product behavior or shared public contract outside the requested scope.
+
 
