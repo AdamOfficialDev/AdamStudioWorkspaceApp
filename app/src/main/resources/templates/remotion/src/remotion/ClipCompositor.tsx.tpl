@@ -26,6 +26,7 @@ import {
   type EdlCalloutEvent,
   type EdlDocument,
   type EdlFaceBox,
+  type ResolvedEdlSegment,
   combineCssFilters,
   computeEdlCameraState,
   getActiveEdlClip,
@@ -33,11 +34,13 @@ import {
   getEdlOutroTiming,
   getEdlSegmentTimeline,
   getEdlTotalFrames,
+  isDynamicSpeedRampSegment,
   resolveColorGradeFilter,
   resolveEdlCaptionTimeMs,
   resolveEdlReframeFocus,
   resolveEdlReframeObjectFit,
-  resolveEdlSegmentPlaybackRateAtFrame,
+  resolveEdlSegmentSourceFrameOffset,
+  resolveEdlSegmentSourceTimeSec,
   resolveEdlVideoEffectsState,
   resolveEdlWideShotFaces,
   resolveEdlWideShotLayout,
@@ -230,6 +233,43 @@ function computeSpeakerPanelStyle(
   };
 }
 
+interface SpeedRampVideoFrameProps {
+  item: ResolvedEdlSegment;
+  fps: number;
+  srcUrl: string;
+  style: React.CSSProperties;
+  transparent?: boolean;
+}
+
+/**
+ * Remaps each output frame onto a monotonically non-decreasing source frame
+ * using Freeze + constant playbackRate=1 so Remotion never jumps backward
+ * during decelerating speed-ramp curves and respects outer freeze-reaction.
+ */
+const SpeedRampVideoFrame: React.FC<SpeedRampVideoFrameProps> = ({
+  item,
+  fps,
+  srcUrl,
+  style,
+  transparent = false,
+}) => {
+  const localFrame = useCurrentFrame();
+  const relSourceFrame = resolveEdlSegmentSourceFrameOffset(item, localFrame, fps);
+  return (
+    <Freeze frame={relSourceFrame}>
+      <OffthreadVideo
+        src={srcUrl}
+        trimBefore={item.trimBeforeFrames}
+        playbackRate={1}
+        volume={0}
+        muted
+        {...(transparent ? { transparent: true } : {})}
+        style={style}
+      />
+    </Freeze>
+  );
+};
+
 export const ClipCompositor: React.FC<ClipCompositorProps> = ({
   edl,
   clipId,
@@ -330,9 +370,11 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
   );
   const activeSegZoom = activeSegment?.segment.reframe?.zoom ?? 1;
   const activeLocalTimeSec = activeSegment
-    ? Math.max(0, (frame - activeSegment.fromFrame) / Math.max(1, fps)) *
-        activeSegment.playbackRate +
-      Math.max(0, activeSegment.segment.trimBeforeSec || 0)
+    ? resolveEdlSegmentSourceTimeSec(
+        activeSegment,
+        Math.max(0, frame - activeSegment.fromFrame),
+        fps,
+      )
     : 0;
   const activeSegObjectFit = activeSegment
     ? resolveEdlReframeObjectFit(activeSegment.segment.reframe, activeLocalTimeSec)
@@ -460,9 +502,11 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
                 ? seg.proxyPath
                 : seg.sourcePath;
             const localFrame = frame - item.fromFrame;
-            const localTimeSec =
-              Math.max(0, localFrame / Math.max(1, fps)) * item.playbackRate +
-              Math.max(0, seg.trimBeforeSec || 0);
+            const localTimeSec = resolveEdlSegmentSourceTimeSec(
+              item,
+              Math.max(0, localFrame),
+              fps,
+            );
             const { focusX, focusY } = resolveEdlReframeFocus(seg.reframe, localTimeSec);
             const segObjectFit = resolveEdlReframeObjectFit(seg.reframe, localTimeSec);
             const segWideLayout = resolveEdlWideShotLayout(seg.reframe, localTimeSec);
@@ -478,12 +522,9 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
               fps,
               seg.transitionDurationSec,
             );
-            const segEffectiveRate = resolveEdlSegmentPlaybackRateAtFrame(
-              item,
-              Math.max(0, localFrame),
-            );
+            const segHasSpeedRamp = isDynamicSpeedRampSegment(seg);
             const segVol =
-              muted || seg.muted || videoFxState.isFrozen || hasAnyAudioOverlap
+              muted || seg.muted || videoFxState.isFrozen || hasAnyAudioOverlap || segHasSpeedRamp
                 ? 0
                 : Math.max(0, Math.min(1, (seg.volume ?? 1) * safeMasterVol));
             const srcUrl = resolveEdlMediaSrc(mediaPath);
@@ -507,14 +548,23 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
                   ...tileStyle,
                 }}
               >
-                <OffthreadVideo
-                  src={srcUrl}
-                  trimBefore={item.trimBeforeFrames}
-                  playbackRate={segEffectiveRate}
-                  volume={panelIdx === 0 ? segVol : 0}
-                  muted={panelIdx > 0 || segVol <= 0}
-                  style={computeSpeakerPanelStyle(face, combinedVideoFilter, extraZoomCap)}
-                />
+                {segHasSpeedRamp ? (
+                  <SpeedRampVideoFrame
+                    item={item}
+                    fps={fps}
+                    srcUrl={srcUrl}
+                    style={computeSpeakerPanelStyle(face, combinedVideoFilter, extraZoomCap)}
+                  />
+                ) : (
+                  <OffthreadVideo
+                    src={srcUrl}
+                    trimBefore={item.trimBeforeFrames}
+                    playbackRate={item.playbackRate}
+                    volume={panelIdx === 0 ? segVol : 0}
+                    muted={panelIdx > 0 || segVol <= 0}
+                    style={computeSpeakerPanelStyle(face, combinedVideoFilter, extraZoomCap)}
+                  />
+                )}
               </div>
             );
             return (
@@ -650,30 +700,60 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
                             backgroundColor: surfacePalette.tileBg,
                           }}
                         >
-                          <OffthreadVideo
-                            src={srcUrl}
-                            trimBefore={item.trimBeforeFrames}
-                            playbackRate={segEffectiveRate}
-                            volume={segVol}
-                            muted={segVol <= 0}
-                            style={{
-                              width: '100%',
-                              height: 'auto',
-                              maxHeight: '100%',
-                              display: 'block',
-                              objectFit: segObjectFit,
-                              objectPosition: segObjectPosition,
-                              ...(combinedVideoFilter ? { filter: combinedVideoFilter } : {}),
-                            }}
-                          />
+                          {segHasSpeedRamp ? (
+                            <SpeedRampVideoFrame
+                              item={item}
+                              fps={fps}
+                              srcUrl={srcUrl}
+                              style={{
+                                width: '100%',
+                                height: 'auto',
+                                maxHeight: '100%',
+                                display: 'block',
+                                objectFit: segObjectFit,
+                                objectPosition: segObjectPosition,
+                                ...(combinedVideoFilter ? { filter: combinedVideoFilter } : {}),
+                              }}
+                            />
+                          ) : (
+                            <OffthreadVideo
+                              src={srcUrl}
+                              trimBefore={item.trimBeforeFrames}
+                              playbackRate={item.playbackRate}
+                              volume={segVol}
+                              muted={segVol <= 0}
+                              style={{
+                                width: '100%',
+                                height: 'auto',
+                                maxHeight: '100%',
+                                display: 'block',
+                                objectFit: segObjectFit,
+                                objectPosition: segObjectPosition,
+                                ...(combinedVideoFilter ? { filter: combinedVideoFilter } : {}),
+                              }}
+                            />
+                          )}
                         </div>
                       </div>
                     </DottedCanvasBackdrop>
+                  ) : segHasSpeedRamp ? (
+                    <SpeedRampVideoFrame
+                      item={item}
+                      fps={fps}
+                      srcUrl={srcUrl}
+                      style={{
+                        width: '100%',
+                        height: '100%',
+                        objectFit: segObjectFit,
+                        objectPosition: segObjectPosition,
+                        ...(combinedVideoFilter ? { filter: combinedVideoFilter } : {}),
+                      }}
+                    />
                   ) : (
                     <OffthreadVideo
                       src={srcUrl}
                       trimBefore={item.trimBeforeFrames}
-                      playbackRate={segEffectiveRate}
+                      playbackRate={item.playbackRate}
                       volume={segVol}
                       muted={segVol <= 0}
                       style={{
@@ -723,13 +803,12 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
                 ).trim();
                 if (!maskPath) return null;
                 const localFrame = frame - item.fromFrame;
-                const localTimeSec =
-                  Math.max(0, localFrame / Math.max(1, fps)) * item.playbackRate +
-                  Math.max(0, seg.trimBeforeSec || 0);
-                const segEffectiveRate = resolveEdlSegmentPlaybackRateAtFrame(
+                const localTimeSec = resolveEdlSegmentSourceTimeSec(
                   item,
                   Math.max(0, localFrame),
+                  fps,
                 );
+                const maskHasSpeedRamp = isDynamicSpeedRampSegment(seg);
                 const { focusX, focusY } = resolveEdlReframeFocus(seg.reframe, localTimeSec);
                 const segObjectFit = resolveEdlReframeObjectFit(seg.reframe, localTimeSec);
                 const segWideLayout = resolveEdlWideShotLayout(seg.reframe, localTimeSec);
@@ -765,15 +844,25 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
                       ...tileStyle,
                     }}
                   >
-                    <OffthreadVideo
-                      src={maskSrcUrl}
-                      trimBefore={item.trimBeforeFrames}
-                      playbackRate={segEffectiveRate}
-                      volume={0}
-                      muted
-                      transparent
-                      style={computeSpeakerPanelStyle(face, combinedVideoFilter, extraZoomCap)}
-                    />
+                    {maskHasSpeedRamp ? (
+                      <SpeedRampVideoFrame
+                        item={item}
+                        fps={fps}
+                        srcUrl={maskSrcUrl}
+                        transparent
+                        style={computeSpeakerPanelStyle(face, combinedVideoFilter, extraZoomCap)}
+                      />
+                    ) : (
+                      <OffthreadVideo
+                        src={maskSrcUrl}
+                        trimBefore={item.trimBeforeFrames}
+                        playbackRate={item.playbackRate}
+                        volume={0}
+                        muted
+                        transparent
+                        style={computeSpeakerPanelStyle(face, combinedVideoFilter, extraZoomCap)}
+                      />
+                    )}
                   </div>
                 );
                 return (
@@ -855,29 +944,61 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
                             boxSizing: 'border-box',
                           }}
                         >
-                          <OffthreadVideo
-                            src={maskSrcUrl}
-                            trimBefore={item.trimBeforeFrames}
-                            playbackRate={segEffectiveRate}
-                            volume={0}
-                            muted
-                            transparent
-                            style={{
-                              width: '100%',
-                              height: 'auto',
-                              maxHeight: '100%',
-                              display: 'block',
-                              objectFit: 'contain',
-                              objectPosition: '50% 50%',
-                              ...(combinedVideoFilter ? { filter: combinedVideoFilter } : {}),
-                            }}
-                          />
+                          {maskHasSpeedRamp ? (
+                            <SpeedRampVideoFrame
+                              item={item}
+                              fps={fps}
+                              srcUrl={maskSrcUrl}
+                              transparent
+                              style={{
+                                width: '100%',
+                                height: 'auto',
+                                maxHeight: '100%',
+                                display: 'block',
+                                objectFit: 'contain',
+                                objectPosition: '50% 50%',
+                                ...(combinedVideoFilter ? { filter: combinedVideoFilter } : {}),
+                              }}
+                            />
+                          ) : (
+                            <OffthreadVideo
+                              src={maskSrcUrl}
+                              trimBefore={item.trimBeforeFrames}
+                              playbackRate={item.playbackRate}
+                              volume={0}
+                              muted
+                              transparent
+                              style={{
+                                width: '100%',
+                                height: 'auto',
+                                maxHeight: '100%',
+                                display: 'block',
+                                objectFit: 'contain',
+                                objectPosition: '50% 50%',
+                                ...(combinedVideoFilter ? { filter: combinedVideoFilter } : {}),
+                              }}
+                            />
+                          )}
                         </div>
+                      ) : maskHasSpeedRamp ? (
+                        <SpeedRampVideoFrame
+                          item={item}
+                          fps={fps}
+                          srcUrl={maskSrcUrl}
+                          transparent
+                          style={{
+                            width: '100%',
+                            height: '100%',
+                            objectFit: segObjectFit,
+                            objectPosition: segObjectPosition,
+                            ...(combinedVideoFilter ? { filter: combinedVideoFilter } : {}),
+                          }}
+                        />
                       ) : (
                         <OffthreadVideo
                           src={maskSrcUrl}
                           trimBefore={item.trimBeforeFrames}
-                          playbackRate={segEffectiveRate}
+                          playbackRate={item.playbackRate}
                           volume={0}
                           muted
                           transparent
@@ -1408,7 +1529,9 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
       {!muted && hasAnyAudioOverlap && !videoFxState.isFrozen
         ? timeline.map((item) => {
             const seg = item.segment;
-            if (seg.muted) return null;
+            // Skip constant-rate audio on ramped segments to prevent audio/video drift;
+            // use FFmpeg cut_clip(speedFactor=...) for pitch-preserved ramped speech.
+            if (seg.muted || isDynamicSpeedRampSegment(seg)) return null;
             const win = resolveSegmentAudioWindow(item, fps, contentFrames);
             const segBaseVol = Math.max(0, Math.min(1, (seg.volume ?? 1) * safeMasterVol));
             if (segBaseVol <= 0.001) return null;

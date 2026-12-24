@@ -244,15 +244,20 @@ object ReanimateEditorialGuard {
             val segObjs = extractTopLevelObjects(segsBody)
             var total = 0.0
             for (seg in segObjs) {
-                val start = fieldNumberRegex("startSec").find(seg)?.groupValues?.getOrNull(1)?.toDoubleOrNull() ?: 0.0
-                val end = fieldNumberRegex("endSec").find(seg)?.groupValues?.getOrNull(1)?.toDoubleOrNull() ?: 0.0
                 val rate = fieldNumberRegex("playbackRate").find(seg)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
                     ?.takeIf { it > 0.05 } ?: 1.0
+                val segDuration = fieldNumberRegex("durationSec").find(seg)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+                if (segDuration != null && segDuration > 0.0) {
+                    total += segDuration / rate
+                    continue
+                }
+                val start = fieldNumberRegex("startSec").find(seg)?.groupValues?.getOrNull(1)?.toDoubleOrNull() ?: 0.0
+                val end = fieldNumberRegex("endSec").find(seg)?.groupValues?.getOrNull(1)?.toDoubleOrNull() ?: 0.0
                 if (end > start) {
                     total += (end - start) / rate
                 }
             }
-            if (total > 0.0) return total
+            if (total > 0.0 || segObjs.isNotEmpty()) return total
         }
         return fieldNumberRegex("durationSec").find(clipBlock)?.groupValues?.getOrNull(1)?.toDoubleOrNull() ?: 0.0
     }
@@ -270,6 +275,7 @@ object ReanimateEditorialGuard {
             "annotations",
             "stickers",
         )
+        val fromRx = fieldNumberRegex("fromSec")
         val startRx = fieldNumberRegex("startSec")
         val timeRx = fieldNumberRegex("timeSec")
         val atRx = fieldNumberRegex("atSec")
@@ -277,7 +283,8 @@ object ReanimateEditorialGuard {
         for (field in arrayFields) {
             val body = extractArrayBody(clipBlock, field) ?: continue
             for (obj in extractTopLevelObjects(body)) {
-                val t = startRx.find(obj)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+                val t = fromRx.find(obj)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+                    ?: startRx.find(obj)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
                     ?: timeRx.find(obj)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
                     ?: atRx.find(obj)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
                     ?: frameRx.find(obj)?.groupValues?.getOrNull(1)?.toDoubleOrNull()?.let { it / 30.0 }

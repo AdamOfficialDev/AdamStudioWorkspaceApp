@@ -27,7 +27,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 import java.nio.charset.StandardCharsets
+import kotlin.io.path.createTempDirectory
 import java.util.Base64
 
 class ReanimateFullyAdaptiveTest {
@@ -534,6 +536,9 @@ print('PY_LUT_ALL_OK')
         assertTrue(edlTs.contains("resolveSegmentAudioWindow"))
         assertTrue(edlTs.contains("resolveDynamicBgmVolumeAtFrame"))
         assertTrue(edlTs.contains("resolveEdlSegmentPlaybackRateAtFrame"))
+        assertTrue(edlTs.contains("isDynamicSpeedRampSegment"))
+        assertTrue(edlTs.contains("resolveEdlSegmentSourceFrameOffset"))
+        assertTrue(edlTs.contains("resolveEdlSegmentSourceTimeSec"))
         assertTrue(edlTs.contains("getBeatAlignedSnapTime"))
         assertTrue(edlTs.contains("speedRamp"))
         assertTrue(edlTs.contains("audioPreRollSec"))
@@ -542,11 +547,22 @@ print('PY_LUT_ALL_OK')
         assertTrue(genreOverlaysTsx.contains("surfacePalette"))
         assertTrue(compositorTsx.contains("renderMaskTile"))
         assertTrue(compositorTsx.contains("resolveSegmentAudioWindow"))
-        assertTrue(compositorTsx.contains("resolveEdlSegmentPlaybackRateAtFrame"))
+        assertTrue(compositorTsx.contains("isDynamicSpeedRampSegment"))
+        assertTrue(compositorTsx.contains("resolveEdlSegmentSourceFrameOffset"))
+        assertTrue(compositorTsx.contains("resolveEdlSegmentSourceTimeSec"))
+        assertTrue(compositorTsx.contains("SpeedRampVideoFrame"))
+        val speedRampUsages = Regex("""<SpeedRampVideoFrame\b""").findAll(compositorTsx).count()
+        assertEquals("Expected all 6 OffthreadVideo render sites (3 video + 3 mask) to route through SpeedRampVideoFrame", 6, speedRampUsages)
+        assertTrue(compositorTsx.contains("segHasSpeedRamp"))
+        assertTrue(compositorTsx.contains("if (seg.muted || isDynamicSpeedRampSegment(seg)) return null;"))
+        assertTrue(compositorTsx.contains("<Freeze frame={videoFxState.freezeFrame}>{footageNodes}</Freeze>"))
+        assertTrue(compositorTsx.contains("<Freeze frame={videoFxState.freezeFrame}>{foregroundMaskNodes}</Freeze>"))
         assertTrue(mainVideoTsx.contains("MotionMainVideo"))
         assertTrue(mainVideoTsx.contains("CTA_SCENE_DURATION"))
         assertTrue(mainVideoTsx.contains("resolveAdaptiveMotionTimeline"))
         assertTrue(mainVideoTsx.contains("resolveDynamicBgmVolumeAtFrame"))
+        assertTrue(mainVideoTsx.contains("resolveEdlCaptionTimeMs("))
+        assertTrue(mainVideoTsx.contains("overrideCurrentMs: captionTimeMs"))
 
         val forbidden = listOf("blur(", "backdropFilter", "feGaussianBlur", "mixBlendMode", "playbackRate={0}")
         ws.files.filterKeys { it.startsWith("src/remotion/") && (it.endsWith(".ts") || it.endsWith(".tsx")) }
@@ -574,6 +590,10 @@ print('PY_LUT_ALL_OK')
             "surfaceTheme",
             "resolveAdaptiveMotionTimeline",
             "speedRamp",
+            "isDynamicSpeedRampSegment",
+            "resolveEdlSegmentSourceFrameOffset",
+            "resolveEdlSegmentSourceTimeSec",
+            "resolveEdlCaptionTimeMs",
             "audioPreRollSec",
             "audioPostRollSec",
             "lookPreset",
@@ -584,6 +604,363 @@ print('PY_LUT_ALL_OK')
             "backdropFilter", // prohibition rule preserved
         ).forEach { token ->
             assertTrue("Missing '$token' in buildReanimateSkill()", skill.contains(token))
+        }
+    }
+
+    @Test
+    fun editorialGuardMatchesProductionEdlSchemaWithDurationSecAndFromSec() {
+        // 1. Multi-segment clip using production trimBeforeSec + durationSec summing to 32s with zero beats
+        val flatProdEdl = """
+            export const DEFAULT_EDL = {
+              clips: [
+                {
+                  id: 'clip_prod_flat',
+                  segments: [
+                    { id: 's1', sourcePath: 'clips/a.mp4', trimBeforeSec: 10, durationSec: 8 },
+                    { id: 's2', sourcePath: 'clips/a.mp4', trimBeforeSec: 25, durationSec: 8 },
+                    { id: 's3', sourcePath: 'clips/a.mp4', trimBeforeSec: 40, durationSec: 8 },
+                    { id: 's4', sourcePath: 'clips/a.mp4', trimBeforeSec: 60, durationSec: 8 },
+                  ],
+                },
+              ],
+            };
+        """.trimIndent()
+        val flatReport = ReanimateEditorialGuard.auditEdl(flatProdEdl)
+        assertEquals(1, flatReport.clipCount)
+        assertTrue(
+            "Expected flat_span on 32s production-schema clip, got: ${flatReport.advisories}",
+            flatReport.advisories.any { it.contains("rentang datar") },
+        )
+        assertTrue(
+            "Expected low finishing variation on 32s unpolished clip, got: ${flatReport.advisories}",
+            flatReport.advisories.any { it.contains("tanpa surfaceTheme") },
+        )
+
+        // 2. Rich 40s multi-segment clip using production fromSec on events -> score 100, zero advisories
+        val richProdEdl = """
+            export const DEFAULT_EDL = {
+              clips: [
+                {
+                  id: 'clip_prod_rich',
+                  surfaceTheme: 'editorial-ink',
+                  lookPreset: 'clean-editorial-warm',
+                  segments: [
+                    { id: 's1', sourcePath: 'clips/a.mp4', trimBeforeSec: 0, durationSec: 10, transition: 'cut' },
+                    { id: 's2', sourcePath: 'clips/a.mp4', trimBeforeSec: 15, durationSec: 10, transition: 'cut' },
+                    { id: 's3', sourcePath: 'clips/a.mp4', trimBeforeSec: 30, durationSec: 10, transition: 'wipe-left' },
+                    { id: 's4', sourcePath: 'clips/a.mp4', trimBeforeSec: 50, durationSec: 10, transition: 'cut' },
+                  ],
+                  zoomEvents: [
+                    { fromSec: 5, durationSec: 1.5, scale: 1.15 },
+                  ],
+                  sfxEvents: [
+                    { fromSec: 12, src: 'audio/sfx-whoosh.wav' },
+                    { fromSec: 22, src: 'audio/sfx-pop.wav' },
+                  ],
+                  kineticTitles: [
+                    { fromSec: 18, durationSec: 2.5, layout: 'lower-third', text: 'HOST' },
+                  ],
+                  cutaways: [
+                    { fromSec: 28, durationSec: 3.0, kind: 'steps' },
+                  ],
+                  videoEffects: [
+                    { fromSec: 35, durationSec: 1.8, kind: 'bw-dramatic' },
+                  ],
+                },
+              ],
+            };
+        """.trimIndent()
+        val richReport = ReanimateEditorialGuard.auditEdl(richProdEdl)
+        assertEquals(100, richReport.score)
+        assertTrue(
+            "Expected zero advisories on rich production-schema EDL, got: ${richReport.advisories}",
+            richReport.advisories.isEmpty(),
+        )
+
+        // 3. playbackRate scales durationSec (60s @ 3x = 20s effective -> no flat_span >= 22s)
+        val fastProdEdl = """
+            export const DEFAULT_EDL = {
+              clips: [
+                {
+                  id: 'clip_prod_fast',
+                  surfaceTheme: 'dark',
+                  segments: [
+                    { id: 's1', sourcePath: 'clips/a.mp4', trimBeforeSec: 5, durationSec: 60, playbackRate: 3 },
+                  ],
+                },
+              ],
+            };
+        """.trimIndent()
+        val fastReport = ReanimateEditorialGuard.auditEdl(fastProdEdl)
+        assertTrue(
+            "Expected no flat_span for 20s effective durationSec/playbackRate, got: ${fastReport.advisories}",
+            fastReport.advisories.none { it.contains("rentang datar") },
+        )
+
+        // 4. Zero-duration segment must NOT fall back to an unrelated nested event durationSec
+        val zeroSegEdl = """
+            export const DEFAULT_EDL = {
+              clips: [
+                {
+                  id: 'clip_zero_seg',
+                  segments: [
+                    { id: 's1', sourcePath: 'clips/a.mp4', trimBeforeSec: 0, durationSec: 0 },
+                  ],
+                  kineticTitles: [
+                    { fromSec: 1, durationSec: 30, layout: 'slam', text: 'UNRELATED' },
+                  ],
+                },
+              ],
+            };
+        """.trimIndent()
+        val zeroSegReport = ReanimateEditorialGuard.auditEdl(zeroSegEdl)
+        assertEquals(100, zeroSegReport.score)
+        assertTrue(
+            "Zero-duration segment must not borrow nested event durationSec: ${zeroSegReport.advisories}",
+            zeroSegReport.advisories.isEmpty(),
+        )
+
+        // 5. Remaining 4 event arrays (callouts, beatEffects, annotations, stickers) with fromSec + mixed legacy/prod segments
+        val remainingEventsEdl = """
+            export const DEFAULT_EDL = {
+              clips: [
+                {
+                  id: 'clip_prod_all_arrays',
+                  surfaceTheme: 'warm',
+                  segments: [
+                    { id: 's1', sourcePath: 'clips/a.mp4', trimBeforeSec: 0, durationSec: 20, transition: 'cut' },
+                    { id: 's2', sourcePath: 'clips/b.mp4', startSec: 20, endSec: 40, transition: 'cut' },
+                    { id: 's3', sourcePath: 'clips/c.mp4', trimBeforeSec: 0, durationSec: -5 },
+                  ],
+                  callouts: [{ fromSec: 8, text: 'POIN' }],
+                  beatEffects: [{ fromSec: 18, kind: 'flash-cut' }],
+                  annotations: [{ fromSec: 26, kind: 'circle' }],
+                  stickers: [{ fromSec: 34, preset: 'spark' }],
+                },
+              ],
+            };
+        """.trimIndent()
+        val remainingEventsReport = ReanimateEditorialGuard.auditEdl(remainingEventsEdl)
+        assertEquals(100, remainingEventsReport.score)
+        assertTrue(
+            "Expected zero advisories when remaining 4 event arrays use fromSec on mixed segments, got: ${remainingEventsReport.advisories}",
+            remainingEventsReport.advisories.isEmpty(),
+        )
+    }
+
+    @Test
+    fun edlRuntimeMathEnsuresMonotonicSpeedRampAndSourceTimebaseBgmDucking() {
+        val (ws, _) = WorkspaceEngine.initProjectTemplate(
+            ws = WorkspaceEngine.createEmptyWorkspace(),
+            template = "remotion",
+            projectTitle = "EDL Math Test",
+            port = 5173,
+        )
+        val edlTs = ws.files.getValue("src/remotion/edl.ts").content
+        val strippedEdlTs = edlTs
+            .lineSequence()
+            .filterNot { it.trimStart().startsWith("import ") }
+            .joinToString("\n")
+            .replace("noise2D(", "(() => 0)(")
+            .replace("interpolate(", "(() => 0)(")
+            .replace("resolveEffectiveDirectorProfile(", "(() => ({}))(")
+
+        val tempDir = createTempDirectory("edl_math_test").toFile()
+        try {
+            val edlFile = File(tempDir, "edl_under_test.ts")
+            edlFile.writeText(strippedEdlTs)
+            val runnerFile = File(tempDir, "verify_edl.mjs")
+            runnerFile.writeText(
+                """
+                import assert from 'node:assert/strict';
+                import {
+                  isDynamicSpeedRampSegment,
+                  resolveEdlSegmentSourceFrameOffset,
+                  resolveEdlSegmentSourceFrameAtFrame,
+                  resolveEdlSegmentSourceTimeSec,
+                  resolveEdlCaptionTimeMs,
+                  resolveDynamicBgmVolumeAtFrame,
+                } from './edl_under_test.ts';
+
+                const fps = 30;
+                const makeItem = (speedRamp, trimBeforeSec = 10, durationSec = 10, playbackRate = 1) => ({
+                  index: 0,
+                  segment: { id: 's1', sourcePath: 'clips/a.mp4', trimBeforeSec, durationSec, playbackRate, speedRamp },
+                  fromFrame: 0,
+                  durationInFrames: Math.max(1, Math.round((durationSec / playbackRate) * fps)),
+                  trimBeforeFrames: Math.round(trimBeforeSec * fps),
+                  playbackRate,
+                });
+
+                // 1. Dynamic speed-ramp presets produce strictly monotonic non-decreasing offsets
+                assert.equal(isDynamicSpeedRampSegment(makeItem('constant').segment), false);
+                assert.equal(isDynamicSpeedRampSegment(makeItem(undefined).segment), false);
+                for (const preset of ['punch-fast-in', 'slow-mo-reveal', 'hero-hold']) {
+                  const item = makeItem(preset, 10, 10, 1);
+                  assert.equal(isDynamicSpeedRampSegment(item.segment), true);
+                  const maxOffset = Math.round(10 * fps) - 1;
+                  assert.equal(resolveEdlSegmentSourceFrameOffset(item, 0, fps), 0);
+                  assert.equal(resolveEdlSegmentSourceFrameOffset(item, item.durationInFrames - 1, fps), maxOffset);
+                  assert.equal(resolveEdlSegmentSourceFrameAtFrame(item, 0, fps), 300);
+                  assert.equal(resolveEdlSegmentSourceFrameAtFrame(item, item.durationInFrames - 1, fps), 300 + maxOffset);
+                  let prev = -1;
+                  for (let f = 0; f < item.durationInFrames; f += 1) {
+                    const cur = resolveEdlSegmentSourceFrameOffset(item, f, fps);
+                    assert.ok(cur >= prev, preset + ' jumped backward at frame ' + f + ': ' + cur + ' < ' + prev);
+                    assert.ok(cur >= 0 && cur <= maxOffset, preset + ' out of bounds at frame ' + f + ': ' + cur);
+                    prev = cur;
+                  }
+                  const tMid = resolveEdlSegmentSourceTimeSec(item, 150, fps);
+                  const midOffset = resolveEdlSegmentSourceFrameOffset(item, 150, fps);
+                  assert.ok(Math.abs(tMid - (10 + midOffset / fps)) < 1e-6);
+                }
+
+                // 2. Constant-rate segment matches linear trimBefore + localFrame * playbackRate
+                const fastConst = makeItem('constant', 10, 10, 2);
+                assert.equal(resolveEdlSegmentSourceFrameOffset(fastConst, 0, fps), 0);
+                assert.equal(resolveEdlSegmentSourceFrameOffset(fastConst, 75, fps), 150);
+                assert.equal(resolveEdlSegmentSourceTimeSec(fastConst, 75, fps), 15);
+
+                // 3. resolveEdlCaptionTimeMs maps active + ramped + post-clip outro frames cleanly
+                const tlConst = [fastConst]; // output frames [0..149] -> source [10s..20s]
+                assert.equal(resolveEdlCaptionTimeMs(tlConst, 0, fps, 'source'), 10000);
+                assert.equal(resolveEdlCaptionTimeMs(tlConst, 75, fps, 'source'), 15000);
+                // Past clip end (frame 150, outroCta start): continues from 20000ms instead of jumping back to 5000ms
+                assert.equal(resolveEdlCaptionTimeMs(tlConst, 150, fps, 'source'), 20000);
+                assert.equal(resolveEdlCaptionTimeMs(tlConst, 180, fps, 'source'), 21000);
+
+                // Output timebase ignores source offsets
+                assert.equal(resolveEdlCaptionTimeMs(tlConst, 75, fps, 'output'), 2500);
+
+                // 4. resolveDynamicBgmVolumeAtFrame honors overrideCurrentMs for source-time ducking
+                const captions = [{ text: 'Halo', startMs: 14500, endMs: 16500 }];
+                const atFrame75Raw = resolveDynamicBgmVolumeAtFrame({
+                  frame: 75, // 2500ms output (silent in source coords)
+                  fps,
+                  baseVolume: 0.5,
+                  duckFactor: 0.25,
+                  captions,
+                  enabled: true,
+                });
+                const atFrame75Source = resolveDynamicBgmVolumeAtFrame({
+                  frame: 75,
+                  fps,
+                  baseVolume: 0.5,
+                  duckFactor: 0.25,
+                  captions,
+                  enabled: true,
+                  overrideCurrentMs: resolveEdlCaptionTimeMs(tlConst, 75, fps, 'source'), // 15000ms speech
+                });
+                const atOutroSource = resolveDynamicBgmVolumeAtFrame({
+                  frame: 180,
+                  fps,
+                  baseVolume: 0.5,
+                  duckFactor: 0.25,
+                  captions,
+                  enabled: true,
+                  overrideCurrentMs: resolveEdlCaptionTimeMs(tlConst, 180, fps, 'source'), // 21000ms silence
+                });
+                assert.ok(Math.abs(atFrame75Raw - 0.5) < 1e-6, 'without override, raw output time is silent');
+                assert.ok(Math.abs(atFrame75Source - 0.125) < 1e-6, 'with source override, speech ducks BGM');
+                assert.ok(Math.abs(atOutroSource - 0.5) < 1e-6, 'outro past clip end swells BGM cleanly');
+
+                // Ramped segment captionTimeMs uses integrated monotonic offset too
+                const tlRamp = [makeItem('punch-fast-in', 10, 10, 1)];
+                const rampMidMs = resolveEdlCaptionTimeMs(tlRamp, 150, fps, 'source');
+                const expectedRampMidMs = resolveEdlSegmentSourceTimeSec(tlRamp[0], 150, fps) * 1000;
+                assert.ok(Math.abs(rampMidMs - expectedRampMidMs) < 1e-6);
+                assert.ok(rampMidMs > 15000, 'punch-fast-in should be ahead of linear 15000ms at midpoint');
+
+                // 5. Dynamic speedRamp combined with non-1.0 base playbackRate stays monotonic and lands cleanly
+                const heroFast = makeItem('hero-hold', 12, 10, 1.5); // 200 output frames -> 300 source frames
+                const heroMaxOffset = Math.round(10 * fps) - 1;
+                assert.equal(resolveEdlSegmentSourceFrameOffset(heroFast, 0, fps), 0);
+                assert.equal(resolveEdlSegmentSourceFrameOffset(heroFast, heroFast.durationInFrames - 1, fps), heroMaxOffset);
+                let prevHero = -1;
+                for (let f = 0; f < heroFast.durationInFrames; f += 1) {
+                  const cur = resolveEdlSegmentSourceFrameOffset(heroFast, f, fps);
+                  assert.ok(cur >= prevHero, 'hero-hold 1.5x jumped backward at frame ' + f);
+                  prevHero = cur;
+                }
+
+                // 6. Boundary safety: 1-frame segment & out-of-bounds localFrame
+                const oneFrameSeg = {
+                  index: 0,
+                  segment: { id: 'one', sourcePath: 'clips/a.mp4', trimBeforeSec: 2, durationSec: 0.03, playbackRate: 1, speedRamp: 'slow-mo-reveal' },
+                  fromFrame: 0,
+                  durationInFrames: 1,
+                  trimBeforeFrames: 60,
+                  playbackRate: 1,
+                };
+                assert.equal(resolveEdlSegmentSourceFrameOffset(oneFrameSeg, 0, fps), 0);
+                assert.equal(resolveEdlSegmentSourceFrameOffset(heroFast, -5, fps), 0);
+                assert.equal(resolveEdlSegmentSourceFrameOffset(heroFast, 9999, fps), heroMaxOffset);
+
+                // 7. Multi-segment jump-cut timeline + ramped segment + outroCta:
+                //    captions before trim (3s) or in jump-cut gap / raw outro frame (10s) must NOT duck BGM.
+                const seg1 = {
+                  index: 0,
+                  segment: { id: 'seg1', sourcePath: 'clips/a.mp4', trimBeforeSec: 5, durationSec: 4, playbackRate: 1, speedRamp: 'constant' },
+                  fromFrame: 0,
+                  durationInFrames: 120,
+                  trimBeforeFrames: 150,
+                  playbackRate: 1,
+                };
+                const seg2 = {
+                  index: 1,
+                  segment: { id: 'seg2', sourcePath: 'clips/a.mp4', trimBeforeSec: 30, durationSec: 6, playbackRate: 1, speedRamp: 'slow-mo-reveal' },
+                  fromFrame: 120,
+                  durationInFrames: 180,
+                  trimBeforeFrames: 900,
+                  playbackRate: 1,
+                };
+                const multiTl = [seg1, seg2];
+                assert.equal(resolveEdlCaptionTimeMs(multiTl, 0, fps, 'source'), 5000);
+                assert.equal(resolveEdlCaptionTimeMs(multiTl, 120, fps, 'source'), 30000);
+                // Frame 300 is start of outroCta -> continues from seg2 source end (36000ms), NOT raw 10000ms
+                assert.equal(resolveEdlCaptionTimeMs(multiTl, 300, fps, 'source'), 36000);
+                assert.equal(resolveEdlCaptionTimeMs(multiTl, 330, fps, 'source'), 37000);
+
+                const strayCaptions = [
+                  { text: 'PreTrim', startMs: 3000, endMs: 4000 },
+                  { text: 'JumpGap', startMs: 10000, endMs: 12000 },
+                ];
+                const outroWithStray = resolveDynamicBgmVolumeAtFrame({
+                  frame: 300,
+                  fps,
+                  baseVolume: 0.6,
+                  duckFactor: 0.25,
+                  captions: strayCaptions,
+                  enabled: true,
+                  overrideCurrentMs: resolveEdlCaptionTimeMs(multiTl, 300, fps, 'source'),
+                });
+                assert.ok(Math.abs(outroWithStray - 0.6) < 1e-6, 'stray gap/outro captions must not duck BGM');
+
+                // Disabled dynamic ducking returns constant ducked base volume regardless of overrideCurrentMs
+                const disabledDuck = resolveDynamicBgmVolumeAtFrame({
+                  frame: 300,
+                  fps,
+                  baseVolume: 0.6,
+                  duckFactor: 0.25,
+                  captions: strayCaptions,
+                  enabled: false,
+                  overrideCurrentMs: 36000,
+                });
+                assert.ok(Math.abs(disabledDuck - 0.15) < 1e-6);
+
+                console.log('NODE_EDL_MATH_OK');
+                """.trimIndent(),
+            )
+            val proc = ProcessBuilder("node", "--experimental-strip-types", runnerFile.absolutePath)
+                .directory(tempDir)
+                .redirectErrorStream(true)
+                .start()
+            val out = proc.inputStream.bufferedReader().readText()
+            val exitCode = proc.waitFor()
+            assertEquals("Node EDL math test failed (exit $exitCode):\n$out", 0, exitCode)
+            assertTrue(out.contains("NODE_EDL_MATH_OK"))
+        } finally {
+            tempDir.deleteRecursively()
         }
     }
 }

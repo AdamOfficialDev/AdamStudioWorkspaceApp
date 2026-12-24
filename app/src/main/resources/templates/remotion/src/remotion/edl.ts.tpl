@@ -466,13 +466,21 @@ export function resolveEdlCaptionTimeMs(
   const active = timeline.find(
     (item) => clampedFrame >= item.fromFrame && clampedFrame < item.fromFrame + item.durationInFrames,
   );
-  if (!active) {
-    return (clampedFrame / safeFps) * 1000;
+  if (active) {
+    const localFrames = Math.max(0, clampedFrame - active.fromFrame);
+    return Math.max(0, resolveEdlSegmentSourceTimeSec(active, localFrames, safeFps) * 1000);
   }
-  const localFrames = Math.max(0, clampedFrame - active.fromFrame);
-  const trimBeforeSec = Math.max(0, active.segment.trimBeforeSec || 0);
-  const sourceSec = trimBeforeSec + (localFrames / safeFps) * active.playbackRate;
-  return Math.max(0, sourceSec * 1000);
+  const last = timeline[timeline.length - 1];
+  const lastEndFrame = last.fromFrame + last.durationInFrames;
+  if (clampedFrame >= lastEndFrame) {
+    const lastSourceSpanSec =
+      Number.isFinite(last.segment.durationSec) && last.segment.durationSec > 0
+        ? last.segment.durationSec
+        : (last.durationInFrames / safeFps) * last.playbackRate;
+    const lastSourceEndSec = Math.max(0, last.segment.trimBeforeSec || 0) + lastSourceSpanSec;
+    return Math.max(0, (lastSourceEndSec + (clampedFrame - lastEndFrame) / safeFps) * 1000);
+  }
+  return (clampedFrame / safeFps) * 1000;
 }
 
 export interface ResolvedEdlOutroTiming {
@@ -1223,6 +1231,7 @@ export function resolveDynamicBgmVolumeAtFrame(opts: {
   enabled?: boolean;
   attackMs?: number;
   releaseMs?: number;
+  overrideCurrentMs?: number;
 }): number {
   const base = Math.max(0, Math.min(1, opts.baseVolume));
   if (base <= 0.0005) return 0;
@@ -1231,7 +1240,10 @@ export function resolveDynamicBgmVolumeAtFrame(opts: {
     return base * duck;
   }
   const safeFps = Math.max(1, opts.fps || 30);
-  const currentMs = (Math.max(0, opts.frame) / safeFps) * 1000;
+  const currentMs =
+    typeof opts.overrideCurrentMs === 'number' && Number.isFinite(opts.overrideCurrentMs)
+      ? Math.max(0, opts.overrideCurrentMs)
+      : (Math.max(0, opts.frame) / safeFps) * 1000;
   const attackMs = Math.max(60, opts.attackMs ?? 160);
   const releaseMs = Math.max(140, opts.releaseMs ?? 420);
   const mergeGapMs = 460;
@@ -1314,6 +1326,13 @@ export function resolveSegmentSpeedRampFactor(
   }
 }
 
+export function isDynamicSpeedRampSegment(
+  segment: EdlClipSegment | null | undefined,
+): boolean {
+  const preset = segment?.speedRamp;
+  return preset === 'punch-fast-in' || preset === 'slow-mo-reveal' || preset === 'hero-hold';
+}
+
 export function resolveEdlSegmentPlaybackRateAtFrame(
   item: ResolvedEdlSegment,
   localFrame: number,
@@ -1321,6 +1340,71 @@ export function resolveEdlSegmentPlaybackRateAtFrame(
   const progress = item.durationInFrames > 1 ? localFrame / (item.durationInFrames - 1) : 0;
   const factor = resolveSegmentSpeedRampFactor(item.segment.speedRamp, progress);
   return Math.max(0.25, Math.min(4, item.playbackRate * factor));
+}
+
+/**
+ * Integrates the speed-ramp curve across a segment so source frame lookup is
+ * strictly monotonic non-decreasing (never jumps backward when playbackRate
+ * decelerates) and always lands cleanly between trimBefore and segment end.
+ */
+export function resolveEdlSegmentSourceFrameOffset(
+  item: ResolvedEdlSegment,
+  localFrame: number,
+  fps: number,
+): number {
+  const n = Math.max(1, Math.round(item.durationInFrames));
+  const safeFps = Math.max(1, fps || 30);
+  const rawLocal = Number.isFinite(localFrame) ? Math.max(0, Math.min(n - 1, Math.round(localFrame))) : 0;
+  if (n <= 1 || rawLocal <= 0) {
+    return 0;
+  }
+  const rawDurSec =
+    Number.isFinite(item.segment.durationSec) && item.segment.durationSec > 0
+      ? item.segment.durationSec
+      : (n / safeFps) * item.playbackRate;
+  const sourceSpanFrames = Math.max(0, Math.round(rawDurSec * safeFps) - 1);
+  if (sourceSpanFrames <= 0) {
+    return 0;
+  }
+  if (!isDynamicSpeedRampSegment(item.segment)) {
+    return Math.min(sourceSpanFrames, Math.max(0, Math.round(rawLocal * item.playbackRate)));
+  }
+  let totalWeight = 0;
+  let prefixWeight = 0;
+  for (let k = 0; k < n - 1; k += 1) {
+    const w = resolveEdlSegmentPlaybackRateAtFrame(item, k);
+    totalWeight += w;
+    if (k < rawLocal) {
+      prefixWeight += w;
+    }
+  }
+  if (totalWeight <= 0) {
+    return 0;
+  }
+  const normalized = Math.max(0, Math.min(1, prefixWeight / totalWeight));
+  return Math.min(sourceSpanFrames, Math.max(0, Math.round(normalized * sourceSpanFrames)));
+}
+
+export function resolveEdlSegmentSourceFrameAtFrame(
+  item: ResolvedEdlSegment,
+  localFrame: number,
+  fps: number,
+): number {
+  return Math.max(0, item.trimBeforeFrames) + resolveEdlSegmentSourceFrameOffset(item, localFrame, fps);
+}
+
+export function resolveEdlSegmentSourceTimeSec(
+  item: ResolvedEdlSegment,
+  localFrame: number,
+  fps: number,
+): number {
+  const safeFps = Math.max(1, fps || 30);
+  const trimBeforeSec = Math.max(0, item.segment.trimBeforeSec || 0);
+  if (isDynamicSpeedRampSegment(item.segment)) {
+    return trimBeforeSec + resolveEdlSegmentSourceFrameOffset(item, localFrame, safeFps) / safeFps;
+  }
+  const safeLocal = Math.max(0, Number.isFinite(localFrame) ? localFrame : 0);
+  return trimBeforeSec + (safeLocal / safeFps) * item.playbackRate;
 }
 
 /**

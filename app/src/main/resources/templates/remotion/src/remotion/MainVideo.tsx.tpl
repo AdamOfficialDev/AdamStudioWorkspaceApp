@@ -34,7 +34,9 @@ import { ClipCompositor } from './ClipCompositor';
 import {
   DEFAULT_EDL,
   getActiveEdlClip,
+  getEdlSegmentTimeline,
   resolveDynamicBgmVolumeAtFrame,
+  resolveEdlCaptionTimeMs,
   type EdlClipSpec,
 } from './edl';
 import type { CustomCutawayProps } from './MotionCutaways';
@@ -468,6 +470,7 @@ const EdlClipMainVideo: React.FC<MainVideoProps & { clip: EdlClipSpec }> = ({ cl
   const voVol = props.muted ? 0 : Math.max(0, Math.min(1, props.voiceoverVolume ?? 0.96));
   const effectiveCaptions =
     clip.captions && clip.captions.length > 0 ? clip.captions : VOICEOVER_CAPTIONS;
+  const timeline = React.useMemo(() => getEdlSegmentTimeline(clip, fps), [clip, fps]);
   const fadeInEnd = Math.min(8, Math.max(1, durationInFrames * 0.15));
   const fadeOutStart = Math.max(
     fadeInEnd + 0.01,
@@ -498,6 +501,12 @@ const EdlClipMainVideo: React.FC<MainVideoProps & { clip: EdlClipSpec }> = ({ cl
             src={staticFile(bgmSrc)}
             loop
             volume={(f) => {
+              const captionTimeMs = resolveEdlCaptionTimeMs(
+                timeline,
+                f,
+                fps,
+                clip.captionTimebase,
+              );
               const ducked = resolveDynamicBgmVolumeAtFrame({
                 frame: f,
                 fps,
@@ -505,6 +514,7 @@ const EdlClipMainVideo: React.FC<MainVideoProps & { clip: EdlClipSpec }> = ({ cl
                 duckFactor: profile.bgmDuckFactor,
                 captions: effectiveCaptions,
                 enabled: clip.enableDynamicDucking !== false,
+                overrideCurrentMs: captionTimeMs,
               });
               return (
                 ducked *
