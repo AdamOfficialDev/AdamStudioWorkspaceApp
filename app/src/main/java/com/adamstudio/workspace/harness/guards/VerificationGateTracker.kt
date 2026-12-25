@@ -333,7 +333,8 @@ internal class BehavioralVerificationTracker(
         val norm = WorkspaceEngine.normalizeWorkspacePath(rawPath)
         return norm.startsWith("src/remotion/", ignoreCase = true) ||
             norm.equals("remotion.config.ts", ignoreCase = true) ||
-            norm.startsWith("public/audio/", ignoreCase = true)
+            norm.startsWith("public/audio/", ignoreCase = true) ||
+            (isReanimateMode && norm.startsWith("public/assets/", ignoreCase = true))
     }
 
     private fun isWebAssetPath(rawPath: String): Boolean {

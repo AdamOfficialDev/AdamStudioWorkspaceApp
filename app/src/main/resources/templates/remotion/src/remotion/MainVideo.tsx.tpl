@@ -457,9 +457,23 @@ const EdlClipMainVideo: React.FC<MainVideoProps & { clip: EdlClipSpec }> = ({ cl
   const bgmSrc = (props.bgmPath ?? '').trim();
   const voPath = (props.voiceoverPath ?? VOICEOVER_AUDIO_PATH).trim();
   const hasVoiceover = voPath.length > 0;
+  const effectiveDirectorOverride =
+    props.directorOverride && clip.directorOverride
+      ? {
+          ...clip.directorOverride,
+          ...props.directorOverride,
+          springConfig:
+            props.directorOverride.springConfig || clip.directorOverride.springConfig
+              ? {
+                  ...clip.directorOverride.springConfig,
+                  ...props.directorOverride.springConfig,
+                }
+              : undefined,
+        }
+      : (props.directorOverride ?? clip.directorOverride);
   const profile = resolveEffectiveDirectorProfile(
     props.genreProfile ?? clip.genreProfile,
-    clip.directorOverride,
+    effectiveDirectorOverride,
   );
   const surfacePalette = resolveSurfacePalette(
     props.surfaceTheme ?? clip.surfaceTheme ?? profile.defaultSurfaceTheme,
@@ -486,6 +500,8 @@ const EdlClipMainVideo: React.FC<MainVideoProps & { clip: EdlClipSpec }> = ({ cl
         useProxy={Boolean(props.useProxy)}
         layoutMode={props.layoutMode ?? clip.layoutMode}
         genreProfile={props.genreProfile ?? clip.genreProfile}
+        surfaceTheme={props.surfaceTheme}
+        directorOverride={props.directorOverride}
         accentHex={props.accentHex}
         secondaryHex={props.secondaryHex}
         videoVolume={voVol}

@@ -32,6 +32,17 @@ object ReanimateEditorialGuard {
     private const val LOW_VARIATION_MIN_DURATION_SEC = 20.0
     private const val REPEAT_RUN_THRESHOLD = 3
 
+    val VALID_CUTAWAY_KINDS: Set<String> = setOf(
+        "steps",
+        "stat",
+        "compare",
+        "quote",
+        "bar-chart",
+        "visual-metaphor",
+        "ui-mockup",
+        "custom",
+    )
+
     private val CLIPS_PROP_RX = Regex("""(?:"clips"|'clips'|\bclips)\s*:\s*\[""")
     private val FIELD_STR_RX_CACHE = mutableMapOf<String, Regex>()
     private val FIELD_NUM_RX_CACHE = mutableMapOf<String, Regex>()
@@ -116,7 +127,7 @@ object ReanimateEditorialGuard {
                 val maxGap = computeMaxGapSec(durationSec, beatTimes)
                 if (maxGap >= FLAT_SPAN_THRESHOLD_SEC) {
                     advisories.add(
-                        "Klip '$clipId' memiliki rentang datar ${formatSec(maxGap)} detik tanpa beat visual/kamera/audio (ambang ${FLAT_SPAN_THRESHOLD_SEC.toInt()}s). Pertimbangkan menambah cutaway, kinetic title, zoomEvent, videoEffect, atau SFX.",
+                        "Klip '$clipId' memiliki rentang datar ${formatSec(maxGap)} detik tanpa beat visual/kamera/audio (ambang ${FLAT_SPAN_THRESHOLD_SEC.toInt()}s). Pertimbangkan menambah cutaway (steps/stat/compare/quote/bar-chart/visual-metaphor/ui-mockup), kinetic title, zoomEvent, videoEffect, atau SFX.",
                     )
                     deductions += 15
                 }

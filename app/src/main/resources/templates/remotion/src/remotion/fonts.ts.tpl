@@ -12,7 +12,8 @@ export type GenreFontRole =
   | 'podcast'
   | 'cinematic'
   | 'news'
-  | 'mono';
+  | 'mono'
+  | 'editorial-serif';
 
 const loadedFamilies: Partial<Record<GenreFontRole, string>> = {};
 
@@ -23,6 +24,7 @@ const FALLBACK_STACKS: Record<GenreFontRole, string> = {
   cinematic: 'Playfair Display, Georgia, Times New Roman, serif',
   news: 'Space Grotesk, Inter, Arial, sans-serif',
   mono: 'JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, monospace',
+  'editorial-serif': 'Playfair Display, Georgia, Times New Roman, serif',
 };
 
 function safeLoad(role: GenreFontRole, loader: () => { fontFamily: string }): string {
@@ -51,6 +53,10 @@ export function getGenreFontFamily(role?: VideoGenreProfile | GenreFontRole): st
       return safeLoad('cinematic', () =>
         loadPlayfairDisplay('normal', { weights: ['600', '700', '800'], subsets: ['latin'], ignoreTooManyRequestsWarning: true }),
       );
+    case 'editorial-serif':
+      return safeLoad('editorial-serif', () =>
+        loadPlayfairDisplay('italic', { weights: ['600', '700', '800'], subsets: ['latin'], ignoreTooManyRequestsWarning: true }),
+      );
     case 'news':
       return safeLoad('news', () =>
         loadSpaceGrotesk('normal', { weights: ['600', '700'], subsets: ['latin'], ignoreTooManyRequestsWarning: true }),
@@ -69,4 +75,8 @@ export function getGenreFontFamily(role?: VideoGenreProfile | GenreFontRole): st
         loadPlusJakartaSans('normal', { weights: ['600', '700', '800'], subsets: ['latin'], ignoreTooManyRequestsWarning: true }),
       );
   }
+}
+
+export function getSerifItalicFontFamily(): string {
+  return getGenreFontFamily('editorial-serif');
 }

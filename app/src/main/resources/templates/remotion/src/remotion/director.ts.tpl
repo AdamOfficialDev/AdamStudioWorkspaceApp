@@ -39,13 +39,17 @@ export type CaptionStyleVariant =
   | 'meme-pop'
   | 'news-bar'
   | 'cinematic-minimal'
-  | 'podcast-highlight';
+  | 'podcast-highlight'
+  | 'poster-editorial'
+  | 'saas-mixed';
 
 export type BackdropStyleVariant =
   | 'dotted-grid'
   | 'broadcast-strip'
   | 'comic-hatch'
-  | 'editorial-hairline';
+  | 'editorial-hairline'
+  | 'paper-grain'
+  | 'spotlight-v';
 
 export interface DirectorSpringConfig {
   damping: number;
@@ -85,7 +89,14 @@ export interface DirectorProfile {
   defaultSurfaceTheme: Exclude<SurfaceThemeMode, 'auto'>;
 }
 
-export type SurfaceThemeMode = 'auto' | 'dark' | 'light' | 'warm' | 'editorial-ink';
+export type SurfaceThemeMode =
+  | 'auto'
+  | 'dark'
+  | 'light'
+  | 'warm'
+  | 'editorial-ink'
+  | 'paper'
+  | 'noir-spotlight';
 
 export interface ResolvedSurfacePalette {
   mode: Exclude<SurfaceThemeMode, 'auto'>;
@@ -118,6 +129,40 @@ export function resolveSurfacePalette(
       : mode;
 
   switch (resolvedMode) {
+    case 'paper':
+      return {
+        mode: 'paper',
+        backdropBg: '#f4f1ea',
+        cardBg: 'rgba(251, 249, 244, 0.96)',
+        cardBgMuted: 'rgba(237, 232, 221, 0.92)',
+        cardBorder: 'rgba(10, 10, 10, 0.22)',
+        textPrimary: '#0a0a0a',
+        textSecondary: '#262626',
+        textMuted: '#525252',
+        captionBg: 'rgba(244, 241, 234, 0.96)',
+        captionBorder: 'rgba(10, 10, 10, 0.26)',
+        captionInactiveText: '#525252',
+        scrimColor: 'rgba(244, 241, 234, 0.78)',
+        tileBg: '#e7e2d7',
+        isLight: true,
+      };
+    case 'noir-spotlight':
+      return {
+        mode: 'noir-spotlight',
+        backdropBg: '#070a09',
+        cardBg: 'rgba(15, 20, 18, 0.95)',
+        cardBgMuted: 'rgba(10, 14, 12, 0.88)',
+        cardBorder: 'rgba(255, 255, 255, 0.16)',
+        textPrimary: '#f8fafc',
+        textSecondary: '#d4d4d8',
+        textMuted: '#a1a1aa',
+        captionBg: 'rgba(9, 13, 11, 0.90)',
+        captionBorder: 'rgba(255, 255, 255, 0.2)',
+        captionInactiveText: 'rgba(228, 228, 231, 0.74)',
+        scrimColor: 'rgba(4, 6, 5, 0.74)',
+        tileBg: '#0a0e0c',
+        isLight: false,
+      };
     case 'light':
       return {
         mode: 'light',
@@ -441,14 +486,47 @@ export function resolveAdaptiveMotionTimeline(opts: {
   };
 }
 
+export type CreativePacingDial = 'calm' | 'steady' | 'fast' | 'hyper';
+export type CreativePaletteDial =
+  | 'clean-light'
+  | 'dark-luxury'
+  | 'tri-tone-poster'
+  | 'vintage-warm'
+  | 'high-contrast';
+export type CreativeVisualLeadDial =
+  | 'speaker'
+  | 'typography'
+  | 'ui-mockup'
+  | 'metaphor-broll'
+  | 'hybrid';
+export type CreativeEmotionDial =
+  | 'comedy'
+  | 'authoritative'
+  | 'luxury'
+  | 'nostalgia'
+  | 'tension'
+  | 'educational'
+  | 'calm'
+  | 'energetic';
+
 export interface CreativeStyleArchetype {
   id: string;
+  label?: string;
   baseGenre: VideoGenreProfile;
   captionStyle: CaptionStyleVariant;
   backdropStyle: BackdropStyleVariant;
+  surfaceTheme?: Exclude<SurfaceThemeMode, 'auto'>;
+  surfaceStyle?: 'solid' | 'liquid-glass';
   accentHex: string;
   secondaryHex: string;
   fontFamily: string;
+  mixedSerifItalic?: boolean;
+  pacing?: CreativePacingDial;
+  paletteRule?: CreativePaletteDial;
+  visualLead?: CreativeVisualLeadDial;
+  emotion?: CreativeEmotionDial;
+  recommendedCutaways?: readonly string[];
+  storyboardHint?: string;
   recommendedBgmPath: string;
   recommendedLocalSfx: readonly string[];
   visualLanguage: string;
@@ -462,18 +540,29 @@ export interface CreativeStyleArchetype {
 }
 
 /**
- * Adaptive starting hints across common creator formats — free-will creative override is
- * always encouraged in `src/remotion/cutaways/` and `src/remotion/overlays/`.
+ * Adaptive Free Will starting archetypes covering the full spectrum of modern
+ * video editing styles (16 curated archetypes mapped to the 4-Dial Director
+ * matrix). The agent may pick, hybridize, or override freely in
+ * `src/remotion/cutaways/` and `src/remotion/overlays/`.
  */
 export const STYLE_ARCHETYPES: readonly CreativeStyleArchetype[] = [
   {
     id: 'comedy-podcast',
+    label: 'Comedy Podcast / Hyper-Reaction',
     baseGenre: 'podcast',
     captionStyle: 'meme-pop',
     backdropStyle: 'dotted-grid',
+    surfaceTheme: 'dark',
+    surfaceStyle: 'solid',
     accentHex: '#fbbf24',
     secondaryHex: '#f97316',
     fontFamily: 'Plus Jakarta Sans, Inter, -apple-system, BlinkMacSystemFont, sans-serif',
+    pacing: 'fast',
+    paletteRule: 'high-contrast',
+    visualLead: 'speaker',
+    emotion: 'comedy',
+    recommendedCutaways: [],
+    storyboardHint: 'Preserve setup -> laughter -> punchline; punch-in + freeze/bw-dramatic strictly on reaction beats.',
     recommendedBgmPath: 'audio/bgm-comedy-quirky.wav',
     recommendedLocalSfx: ['audio/sfx-vine-boom.wav', 'audio/sfx-record-scratch.wav', 'audio/sfx-rimshot.wav', 'audio/sfx-sad-deflate.wav'],
     visualLanguage: 'Snappy punch-in zooms, bold modern high-contrast captions, dark studio cards with amber accents, freeze-reaction beats, zero cluttered boxes.',
@@ -487,12 +576,21 @@ export const STYLE_ARCHETYPES: readonly CreativeStyleArchetype[] = [
   },
   {
     id: 'politics-news',
+    label: 'Broadcast News / Debate',
     baseGenre: 'education',
     captionStyle: 'news-bar',
     backdropStyle: 'broadcast-strip',
+    surfaceTheme: 'dark',
+    surfaceStyle: 'solid',
     accentHex: '#ef4444',
     secondaryHex: '#f8fafc',
     fontFamily: 'Space Grotesk, Inter, Arial, sans-serif',
+    pacing: 'steady',
+    paletteRule: 'high-contrast',
+    visualLead: 'hybrid',
+    emotion: 'authoritative',
+    recommendedCutaways: ['quote', 'bar-chart'],
+    storyboardHint: 'Open with breaking-ticker, introduce speakers via lower-third, back claims with quote/bar-chart cutaways.',
     recommendedBgmPath: 'audio/bgm-investigative-tension.wav',
     recommendedLocalSfx: ['audio/sfx-news-stinger.wav', 'audio/sfx-typewriter-tick.wav', 'audio/sfx-camera-shutter.wav', 'audio/sfx-sub-impact.wav'],
     visualLanguage: 'Authoritative broadcast look, crisp lower-third speaker bars, source-attributed quotes, clean data bars.',
@@ -506,12 +604,22 @@ export const STYLE_ARCHETYPES: readonly CreativeStyleArchetype[] = [
   },
   {
     id: 'motivation',
+    label: 'Motivation / Mindset',
     baseGenre: 'cinematic',
     captionStyle: 'cinematic-minimal',
     backdropStyle: 'editorial-hairline',
+    surfaceTheme: 'editorial-ink',
+    surfaceStyle: 'solid',
     accentHex: '#f59e0b',
     secondaryHex: '#fef3c7',
     fontFamily: 'Playfair Display, Georgia, Times New Roman, serif',
+    mixedSerifItalic: true,
+    pacing: 'steady',
+    paletteRule: 'dark-luxury',
+    visualLead: 'hybrid',
+    emotion: 'luxury',
+    recommendedCutaways: ['steps', 'visual-metaphor', 'stat'],
+    storyboardHint: 'Let key emotional pauses breathe; pair breakthrough lines with depth-poster behind-subject & bw-to-color-reveal.',
     recommendedBgmPath: 'audio/bgm-motivation-piano-drive.wav',
     recommendedLocalSfx: ['audio/sfx-cinematic-riser.wav', 'audio/sfx-sub-impact.wav', 'audio/sfx-heartbeat-pulse.wav', 'audio/sfx-chime.wav'],
     visualLanguage: 'Bold hero stats, split contrast headlines, dramatic mood-tint beats, dark editorial hairline cutaways.',
@@ -525,12 +633,21 @@ export const STYLE_ARCHETYPES: readonly CreativeStyleArchetype[] = [
   },
   {
     id: 'explainer-tech',
+    label: 'Tech Explainer / Structured Learning',
     baseGenre: 'education',
     captionStyle: 'edu-pill',
     backdropStyle: 'dotted-grid',
+    surfaceTheme: 'dark',
+    surfaceStyle: 'solid',
     accentHex: '#38bdf8',
     secondaryHex: '#a78bfa',
     fontFamily: 'Plus Jakarta Sans, Inter, -apple-system, BlinkMacSystemFont, sans-serif',
+    pacing: 'steady',
+    paletteRule: 'dark-luxury',
+    visualLead: 'hybrid',
+    emotion: 'educational',
+    recommendedCutaways: ['steps', 'compare', 'bar-chart', 'ui-mockup'],
+    storyboardHint: 'Anchor every concept with one clear diagram or compare card while voice keeps running smoothly.',
     recommendedBgmPath: 'audio/bgm-pulse.wav',
     recommendedLocalSfx: ['audio/sfx-pop.wav', 'audio/sfx-highlight-swish.wav', 'audio/sfx-chime.wav', 'audio/sfx-tick.wav'],
     visualLanguage: 'Structured diagrams, crisp syntax/formula cards, animated connectors, steady readable pacing.',
@@ -544,12 +661,22 @@ export const STYLE_ARCHETYPES: readonly CreativeStyleArchetype[] = [
   },
   {
     id: 'storytelling',
+    label: 'Cinematic Documentary / Storytelling',
     baseGenre: 'cinematic',
     captionStyle: 'cinematic-minimal',
     backdropStyle: 'editorial-hairline',
+    surfaceTheme: 'editorial-ink',
+    surfaceStyle: 'solid',
     accentHex: '#d97706',
     secondaryHex: '#fde68a',
     fontFamily: 'Playfair Display, Georgia, Times New Roman, serif',
+    mixedSerifItalic: true,
+    pacing: 'calm',
+    paletteRule: 'vintage-warm',
+    visualLead: 'metaphor-broll',
+    emotion: 'nostalgia',
+    recommendedCutaways: ['visual-metaphor', 'quote'],
+    storyboardHint: 'Slow Ken Burns drift, warm/sepia flashbacks on memories, ambient soundscape ducking.',
     recommendedBgmPath: 'audio/bgm-cinematic-rise.wav',
     recommendedLocalSfx: ['audio/sfx-cinematic-riser.wav', 'audio/sfx-heartbeat-pulse.wav', 'audio/sfx-whoosh.wav'],
     visualLanguage: 'Breathing space, warm/moody color grading, smooth Ken Burns drift, subtle letterbox framing.',
@@ -563,12 +690,21 @@ export const STYLE_ARCHETYPES: readonly CreativeStyleArchetype[] = [
   },
   {
     id: 'product-promo',
+    label: 'Product Promo / Commercial Launch',
     baseGenre: 'education',
     captionStyle: 'podcast-highlight',
     backdropStyle: 'dotted-grid',
+    surfaceTheme: 'dark',
+    surfaceStyle: 'liquid-glass',
     accentHex: '#6366f1',
     secondaryHex: '#06b6d4',
     fontFamily: 'Plus Jakarta Sans, Inter, -apple-system, BlinkMacSystemFont, sans-serif',
+    pacing: 'fast',
+    paletteRule: 'dark-luxury',
+    visualLead: 'ui-mockup',
+    emotion: 'energetic',
+    recommendedCutaways: ['ui-mockup', 'stat', 'compare'],
+    storyboardHint: 'Hook inside 1.5s, showcase 1 core benefit via stat/compare/ui-mockup, close with crisp CTA card.',
     recommendedBgmPath: 'audio/bgm-upbeat-pop.wav',
     recommendedLocalSfx: ['audio/sfx-camera-shutter.wav', 'audio/sfx-bass-drop.wav', 'audio/sfx-pop.wav', 'audio/sfx-chime.wav'],
     visualLanguage: 'Sharp hook within 1.5s, metric counters, crisp feature reveals, high-contrast Official AI CTA card.',
@@ -580,7 +716,307 @@ export const STYLE_ARCHETYPES: readonly CreativeStyleArchetype[] = [
     recommendedLibraries: ['@remotion/transitions', '@remotion/three', '@remotion/rive'],
     keywords: ['promo', 'produk', 'iklan', 'launch', 'diskon', 'review', 'brand', 'jualan', 'product', 'startup', 'app'],
   },
+  {
+    id: 'editorial-poster-cutout',
+    label: 'Editorial Kinetic Poster (3-Color Cutout)',
+    baseGenre: 'cinematic',
+    captionStyle: 'poster-editorial',
+    backdropStyle: 'paper-grain',
+    surfaceTheme: 'paper',
+    surfaceStyle: 'solid',
+    accentHex: '#e11d48',
+    secondaryHex: '#0a0a0a',
+    fontFamily: 'Plus Jakarta Sans, Inter, -apple-system, BlinkMacSystemFont, sans-serif',
+    pacing: 'fast',
+    paletteRule: 'tri-tone-poster',
+    visualLead: 'metaphor-broll',
+    emotion: 'authoritative',
+    recommendedCutaways: ['visual-metaphor', 'quote'],
+    storyboardHint: 'Strict 3-color rule (paper #f4f1ea, ink #0a0a0a, 1 crimson accent). Cutout B&W speaker over giant behind-subject word + circle shape, alternating with literal metaphor B-roll images per key noun.',
+    recommendedBgmPath: 'audio/bgm-motivation-piano-drive.wav',
+    recommendedLocalSfx: ['audio/sfx-whoosh.wav', 'audio/sfx-camera-shutter.wav', 'audio/sfx-sub-impact.wav', 'audio/sfx-typewriter-tick.wav'],
+    visualLanguage: 'Magazine poster aesthetic: strict paper off-white, deep black, and single crimson accent; high-contrast B&W speaker cutout behind giant depth-poster headline; literal visual-metaphor B-roll frames.',
+    recommendedMotion: 'crisp wipe/cut transitions, depth-poster with backdropShape circle/rect behind isolated subject, kinetic 2-tier editorial captions, Ken Burns metaphor cutaways.',
+    recommendedVideoEffects: ['bw-dramatic', 'black-and-white', 'bw-to-color-reveal'],
+    defaultIntroStyle: 'minimal-badge',
+    defaultOutroStyle: 'minimal-banner',
+    officialAiCtaHandle: '@adamofficialai',
+    recommendedLibraries: ['@remotion/paths', 'roughjs'],
+    keywords: ['poster', 'editorial', 'majalah', 'kinetik', 'kinetic', 'cutout', 'aneh', 'jujur', 'karakter', 'reflektif', 'kertas', 'merah', 'monokrom', 'filosofi', 'opini', 'personal branding'],
+  },
+  {
+    id: 'apple-glass-ui',
+    label: 'Apple Keynote / Glassmorphic UI',
+    baseGenre: 'education',
+    captionStyle: 'edu-pill',
+    backdropStyle: 'dotted-grid',
+    surfaceTheme: 'dark',
+    surfaceStyle: 'liquid-glass',
+    accentHex: '#38bdf8',
+    secondaryHex: '#f8fafc',
+    fontFamily: 'Inter, -apple-system, BlinkMacSystemFont, sans-serif',
+    pacing: 'steady',
+    paletteRule: 'dark-luxury',
+    visualLead: 'ui-mockup',
+    emotion: 'luxury',
+    recommendedCutaways: ['ui-mockup', 'stat', 'compare'],
+    storyboardHint: 'Translate spoken concepts into clean floating liquid-glass UI cards (poll, rating slider, mini-timeline, CTA follow click) with smooth gentle springs.',
+    recommendedBgmPath: 'audio/bgm-pulse.wav',
+    recommendedLocalSfx: ['audio/sfx-pop.wav', 'audio/sfx-chime.wav', 'audio/sfx-whoosh.wav', 'audio/sfx-tick.wav'],
+    visualLanguage: 'Clean keynote-inspired floating specular glass cards over deep navy dot-grid, crisp sans-serif hierarchy, interactive UI simulations (poll, slider, follow button).',
+    recommendedMotion: 'soft damped springs, subtle vertical float, clean wipe/fade transitions, zero chaotic shake.',
+    recommendedVideoEffects: ['bw-to-color-reveal'],
+    defaultIntroStyle: 'minimal-badge',
+    defaultOutroStyle: 'official-ai-card',
+    officialAiCtaHandle: '@adamofficialai',
+    recommendedLibraries: ['@remotion/transitions', '@remotion/paths'],
+    keywords: ['apple', 'keynote', 'glass', 'liquid glass', 'glassmorphism', 'elegan', 'iphone', 'minimalis mewah', 'ui bersih', 'gadget', 'clean ui'],
+  },
+  {
+    id: 'dark-saas-motion',
+    label: 'Dark SaaS / Bento UI Product Launch',
+    baseGenre: 'education',
+    captionStyle: 'saas-mixed',
+    backdropStyle: 'spotlight-v',
+    surfaceTheme: 'noir-spotlight',
+    surfaceStyle: 'solid',
+    accentHex: '#10b981',
+    secondaryHex: '#f8fafc',
+    fontFamily: 'Plus Jakarta Sans, Inter, -apple-system, BlinkMacSystemFont, sans-serif',
+    mixedSerifItalic: true,
+    pacing: 'fast',
+    paletteRule: 'dark-luxury',
+    visualLead: 'ui-mockup',
+    emotion: 'energetic',
+    recommendedCutaways: ['ui-mockup', 'steps', 'stat'],
+    storyboardHint: 'Pair bold sans with serif italic emphasis words; show prompt-box, multitrack mini-timeline, star rating, and rounded framed footage under subtle V-spotlight backdrop.',
+    recommendedBgmPath: 'audio/bgm-pulse.wav',
+    recommendedLocalSfx: ['audio/sfx-tick.wav', 'audio/sfx-pop.wav', 'audio/sfx-highlight-swish.wav', 'audio/sfx-whoosh.wav'],
+    visualLanguage: 'Dark charcoal + single emerald neon hairline accent, V-shaped achromatic spotlight cone, mixed sans-bold + serif-italic typography, sleek software UI mockups.',
+    recommendedMotion: 'snappy precision springs, animated prompt typing, timeline playhead sweeps, crisp star/follow micro-interactions.',
+    recommendedVideoEffects: ['glitch-snap', 'bw-to-color-reveal'],
+    defaultIntroStyle: 'headline-slam',
+    defaultOutroStyle: 'official-ai-card',
+    officialAiCtaHandle: '@adamofficialai',
+    recommendedLibraries: ['@remotion/transitions', '@remotion/paths', 'shiki'],
+    keywords: ['saas', 'linear', 'vercel', 'stripe', 'bento', 'dashboard', 'software', 'workflow', 'prompt', 'claude', 'chatgpt', 'automation', 'ai agent', 'developer', 'devtools'],
+  },
+  {
+    id: 'vox-visual-essay',
+    label: 'Visual Essay / Explainer Journalism',
+    baseGenre: 'education',
+    captionStyle: 'news-bar',
+    backdropStyle: 'paper-grain',
+    surfaceTheme: 'paper',
+    surfaceStyle: 'solid',
+    accentHex: '#d97706',
+    secondaryHex: '#0f172a',
+    fontFamily: 'Space Grotesk, Inter, Arial, sans-serif',
+    pacing: 'steady',
+    paletteRule: 'tri-tone-poster',
+    visualLead: 'metaphor-broll',
+    emotion: 'educational',
+    recommendedCutaways: ['visual-metaphor', 'bar-chart', 'quote', 'compare'],
+    storyboardHint: 'Build analytical clarity: combine highlighted documents/metaphor B-roll, annotated timelines, roughjs circles/arrows, and source-cited bar charts.',
+    recommendedBgmPath: 'audio/bgm-investigative-tension.wav',
+    recommendedLocalSfx: ['audio/sfx-typewriter-tick.wav', 'audio/sfx-highlight-swish.wav', 'audio/sfx-camera-shutter.wav', 'audio/sfx-whoosh.wav'],
+    visualLanguage: 'Journalistic visual essay: textured paper backdrop, yellow/amber marker highlights, annotated evidence cards, clean data charts, crisp source citations.',
+    recommendedMotion: 'methodical wipe transitions, hand-drawn roughjs underline/arrow reveals, calm push-ins on documents.',
+    recommendedVideoEffects: ['black-and-white', 'sepia-flashback'],
+    defaultIntroStyle: 'question-card',
+    defaultOutroStyle: 'minimal-banner',
+    officialAiCtaHandle: '@adamofficialai',
+    recommendedLibraries: ['roughjs', 'recharts', 'd3'],
+    keywords: ['vox', 'essay', 'jurnalisme', 'analisis', 'riset', 'data', 'peta', 'geopolitik', 'fakta', 'dokumen', 'penjelasan mendalam', 'investigative'],
+  },
+  {
+    id: 'dark-parallax-25d',
+    label: 'Dark 2.5D / Mystery & Business History',
+    baseGenre: 'cinematic',
+    captionStyle: 'cinematic-minimal',
+    backdropStyle: 'spotlight-v',
+    surfaceTheme: 'noir-spotlight',
+    surfaceStyle: 'solid',
+    accentHex: '#f59e0b',
+    secondaryHex: '#e2e8f0',
+    fontFamily: 'Playfair Display, Georgia, Times New Roman, serif',
+    mixedSerifItalic: true,
+    pacing: 'steady',
+    paletteRule: 'dark-luxury',
+    visualLead: 'metaphor-broll',
+    emotion: 'tension',
+    recommendedCutaways: ['visual-metaphor', 'stat', 'quote'],
+    storyboardHint: 'Use dramatic spotlight visual-metaphor frames with slow zoom push, tension-pulse vignettes, deep sub-impacts, and bold tabular metrics for turning points.',
+    recommendedBgmPath: 'audio/bgm-investigative-tension.wav',
+    recommendedLocalSfx: ['audio/sfx-cinematic-riser.wav', 'audio/sfx-sub-impact.wav', 'audio/sfx-heartbeat-pulse.wav', 'audio/sfx-whoosh.wav'],
+    visualLanguage: 'Atmospheric noir storytelling: deep charcoal shadows, amber/gold highlights, slow-zoom metaphor stills, dramatic serif numbers and turning-point chapters.',
+    recommendedMotion: 'slow parallax-style Ken Burns scaling, vignette-pulse on reveals, crisp chapter pills.',
+    recommendedVideoEffects: ['bw-dramatic', 'tension-pulse', 'red-alert'],
+    defaultIntroStyle: 'question-card',
+    defaultOutroStyle: 'minimal-banner',
+    officialAiCtaHandle: '@adamofficialai',
+    recommendedLibraries: ['@remotion/noise', '@remotion/paths'],
+    keywords: ['misteri', 'kriminal', 'true crime', 'horor', 'konspirasi', 'skandal', 'tragedi', 'jatuh', 'bangkrut', 'empire', 'magnates', 'kekayaan', 'uang', 'bisnis gelap', 'sejarah perusahaan'],
+  },
+  {
+    id: 'velocity-montage',
+    label: 'Velocity / Beat-Sync Montage',
+    baseGenre: 'meme',
+    captionStyle: 'poster-editorial',
+    backdropStyle: 'spotlight-v',
+    surfaceTheme: 'dark',
+    surfaceStyle: 'solid',
+    accentHex: '#06b6d4',
+    secondaryHex: '#f8fafc',
+    fontFamily: 'Space Grotesk, Inter, Arial, sans-serif',
+    pacing: 'hyper',
+    paletteRule: 'high-contrast',
+    visualLead: 'typography',
+    emotion: 'energetic',
+    recommendedCutaways: ['stat', 'visual-metaphor'],
+    storyboardHint: 'Run analyze_audio_beats first; snap every cut, flash-cut, and speedRamp transition onto real beatMarkersSec.',
+    recommendedBgmPath: 'audio/bgm-upbeat-pop.wav',
+    recommendedLocalSfx: ['audio/sfx-bass-drop.wav', 'audio/sfx-whoosh.wav', 'audio/sfx-sub-impact.wav', 'audio/sfx-camera-shutter.wav'],
+    visualLanguage: 'High-energy rhythmic cuts synced to audio beats, punch-fast-in/slow-mo-reveal ramps, sharp flash-cut frames, oversized kinetic words.',
+    recommendedMotion: 'tight beat-locked zoom-punch transitions, micro-shake on drops, bars-snap framing.',
+    recommendedVideoEffects: ['glitch-snap', 'bw-to-color-reveal'],
+    defaultIntroStyle: 'headline-slam',
+    defaultOutroStyle: 'subscribe-pill',
+    officialAiCtaHandle: '@adamofficialai',
+    recommendedLibraries: ['@remotion/noise', '@remotion/transitions'],
+    keywords: ['velocity', 'beat', 'montage', 'otomotif', 'mobil', 'motor', 'gym', 'fitness', 'workout', 'olahraga', 'event', 'konser', 'highlight', 'transisi cepat', 'jedag jedug'],
+  },
+  {
+    id: 'paper-collage',
+    label: 'Mixed-Media Paper Collage / Scrapbook',
+    baseGenre: 'cinematic',
+    captionStyle: 'poster-editorial',
+    backdropStyle: 'paper-grain',
+    surfaceTheme: 'paper',
+    surfaceStyle: 'solid',
+    accentHex: '#ea580c',
+    secondaryHex: '#18181b',
+    fontFamily: 'Space Grotesk, Inter, Arial, sans-serif',
+    pacing: 'fast',
+    paletteRule: 'vintage-warm',
+    visualLead: 'metaphor-broll',
+    emotion: 'nostalgia',
+    recommendedCutaways: ['visual-metaphor', 'quote'],
+    storyboardHint: 'Use stepped 12fps tactile motion on paper-frame metaphor cutaways with roughjs taped/scribbled annotations and tilted cutout frames.',
+    recommendedBgmPath: 'audio/bgm-lofi-chill.wav',
+    recommendedLocalSfx: ['audio/sfx-camera-shutter.wav', 'audio/sfx-typewriter-tick.wav', 'audio/sfx-pop.wav', 'audio/sfx-whoosh.wav'],
+    visualLanguage: 'Tactile analog zine/scrapbook look: warm paper grain, angled photo frames, hand-drawn roughjs arrows and circles, stepped stop-motion rhythm.',
+    recommendedMotion: 'stepped 12fps posterized motion for collage cutaways, playful tilt springs, camera-shutter snaps.',
+    recommendedVideoEffects: ['sepia-flashback', 'warm-nostalgia'],
+    defaultIntroStyle: 'minimal-badge',
+    defaultOutroStyle: 'minimal-banner',
+    officialAiCtaHandle: '@adamofficialai',
+    recommendedLibraries: ['roughjs', '@remotion/noise'],
+    keywords: ['kolase', 'collage', 'scrapbook', 'zine', 'stop motion', 'guntingan', 'kliping', 'analog', 'retro', 'kreatif', 'seni', 'fashion', 'art', 'musik indie'],
+  },
+  {
+    id: 'screencast-demo',
+    label: 'Screencast / Interactive App Demo',
+    baseGenre: 'education',
+    captionStyle: 'saas-mixed',
+    backdropStyle: 'dotted-grid',
+    surfaceTheme: 'dark',
+    surfaceStyle: 'liquid-glass',
+    accentHex: '#818cf8',
+    secondaryHex: '#38bdf8',
+    fontFamily: 'JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, monospace',
+    mixedSerifItalic: false,
+    pacing: 'steady',
+    paletteRule: 'dark-luxury',
+    visualLead: 'ui-mockup',
+    emotion: 'educational',
+    recommendedCutaways: ['ui-mockup', 'steps', 'compare'],
+    storyboardHint: 'Highlight UI clicks with zoomEvents focused on action areas, pair code/commands with mono styling and numbered step cutaways.',
+    recommendedBgmPath: 'audio/bgm-pulse.wav',
+    recommendedLocalSfx: ['audio/sfx-tick.wav', 'audio/sfx-pop.wav', 'audio/sfx-chime.wav', 'audio/sfx-highlight-swish.wav'],
+    visualLanguage: 'Clean developer demo look: crisp rounded app frames, monospace command accents, cursor-focused punch-ins, concise step indicators.',
+    recommendedMotion: 'smooth focus zoom into UI regions, slide transitions between steps, crisp pop ticks on clicks.',
+    recommendedVideoEffects: [],
+    defaultIntroStyle: 'question-card',
+    defaultOutroStyle: 'official-ai-card',
+    officialAiCtaHandle: '@adamofficialai',
+    recommendedLibraries: ['shiki', 'katex', 'roughjs'],
+    keywords: ['screencast', 'demo', 'screen recording', 'rekam layar', 'walkthrough', 'onboarding', 'fitur', 'ui demo', 'code demo', 'tutorial aplikasi', 'web app'],
+  },
+  {
+    id: 'minimal-talking-head',
+    label: 'Clean Minimalist Talking Head',
+    baseGenre: 'podcast',
+    captionStyle: 'podcast-highlight',
+    backdropStyle: 'editorial-hairline',
+    surfaceTheme: 'light',
+    surfaceStyle: 'solid',
+    accentHex: '#0284c7',
+    secondaryHex: '#0f172a',
+    fontFamily: 'Plus Jakarta Sans, Inter, -apple-system, BlinkMacSystemFont, sans-serif',
+    pacing: 'steady',
+    paletteRule: 'clean-light',
+    visualLead: 'speaker',
+    emotion: 'calm',
+    recommendedCutaways: ['steps', 'quote', 'compare'],
+    storyboardHint: 'Keep the speaker front and center; use crisp minimal light-surface pop-in cards and gentle jump-cuts only on dead air.',
+    recommendedBgmPath: 'audio/bgm-lofi-chill.wav',
+    recommendedLocalSfx: ['audio/sfx-pop.wav', 'audio/sfx-whoosh.wav', 'audio/sfx-chime.wav'],
+    visualLanguage: 'Bright, approachable creator aesthetic (Ali Abdaal-inspired): airy off-white cards, readable dark ink, soft accent highlights, zero visual clutter.',
+    recommendedMotion: 'gentle damped springs, subtle camera breathing, rare crisp full-screen diagram pauses.',
+    recommendedVideoEffects: [],
+    defaultIntroStyle: 'minimal-badge',
+    defaultOutroStyle: 'official-ai-card',
+    officialAiCtaHandle: '@adamofficialai',
+    recommendedLibraries: ['roughjs', '@remotion/paths'],
+    keywords: ['minimalis', 'bersih', 'clean', 'santai', 'ali abdaal', 'produktivitas', 'productivity', 'curhat ringan', 'sharing', 'talk', 'vlog ngomong', 'self improvement'],
+  },
+  {
+    id: 'calm-aesthetic',
+    label: 'Calm Slow-Living / Vintage Film',
+    baseGenre: 'cinematic',
+    captionStyle: 'cinematic-minimal',
+    backdropStyle: 'paper-grain',
+    surfaceTheme: 'warm',
+    surfaceStyle: 'solid',
+    accentHex: '#d97706',
+    secondaryHex: '#fef3c7',
+    fontFamily: 'Playfair Display, Georgia, Times New Roman, serif',
+    mixedSerifItalic: true,
+    pacing: 'calm',
+    paletteRule: 'vintage-warm',
+    visualLead: 'speaker',
+    emotion: 'calm',
+    recommendedCutaways: ['quote', 'visual-metaphor'],
+    storyboardHint: 'Minimize overlays and SFX; let natural sound, warm tones, long shots, and whisper-quiet minimal subtitles carry the mood.',
+    recommendedBgmPath: 'audio/bgm-lofi-chill.wav',
+    recommendedLocalSfx: ['audio/sfx-whoosh.wav'],
+    visualLanguage: 'Warm unhurried film tone, understated serif captions, gentle nostalgia grade, generous breathing space.',
+    recommendedMotion: 'very slow drift, soft cross-fades, zero aggressive zooms or pop SFX.',
+    recommendedVideoEffects: ['warm-nostalgia', 'sepia-flashback'],
+    defaultIntroStyle: 'minimal-badge',
+    defaultOutroStyle: 'minimal-banner',
+    officialAiCtaHandle: '@adamofficialai',
+    recommendedLibraries: ['@remotion/light-leaks'],
+    keywords: ['tenang', 'calm', 'aesthetic', 'slow living', 'kopi', 'kafe', 'kuliner', 'travel santai', 'asmr', 'hujan', 'study', 'morning routine', 'vintage', 'vhs', 'hangat', 'damai'],
+  },
 ];
+
+export interface AutoStyleDirectionBrief {
+  archetype: CreativeStyleArchetype;
+  matchedKeywords: string[];
+  pacing: CreativePacingDial;
+  paletteRule: CreativePaletteDial;
+  visualLead: CreativeVisualLeadDial;
+  emotion: CreativeEmotionDial;
+  surfaceTheme: Exclude<SurfaceThemeMode, 'auto'>;
+}
+
+function matchesKeyword(lower: string, kw: string): boolean {
+  const escaped = kw.toLowerCase().trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (!escaped) return false;
+  return new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`, 'i').test(lower);
+}
 
 export function autoDetectStyleArchetype(
   textHint: string,
@@ -592,7 +1028,10 @@ export function autoDetectStyleArchetype(
   for (const arch of STYLE_ARCHETYPES) {
     let score = 0;
     for (const kw of arch.keywords) {
-      if (lower.includes(kw)) score += 1;
+      if (matchesKeyword(lower, kw)) {
+        // Slightly reward multi-word / specific keywords (e.g. 'true crime', 'liquid glass')
+        score += kw.includes(' ') ? 2 : 1;
+      }
     }
     if (score > bestScore) {
       bestScore = score;
@@ -604,6 +1043,24 @@ export function autoDetectStyleArchetype(
     return STYLE_ARCHETYPES.find((a) => a.baseGenre === fallbackGenre) ?? STYLE_ARCHETYPES[3];
   }
   return STYLE_ARCHETYPES[3];
+}
+
+export function buildAutoStyleBrief(
+  textHint: string,
+  fallbackGenre?: VideoGenreProfile,
+): AutoStyleDirectionBrief {
+  const lower = (textHint ?? '').toLowerCase();
+  const archetype = autoDetectStyleArchetype(textHint, fallbackGenre);
+  const matchedKeywords = archetype.keywords.filter((kw) => matchesKeyword(lower, kw));
+  return {
+    archetype,
+    matchedKeywords,
+    pacing: archetype.pacing ?? 'steady',
+    paletteRule: archetype.paletteRule ?? 'dark-luxury',
+    visualLead: archetype.visualLead ?? 'hybrid',
+    emotion: archetype.emotion ?? 'educational',
+    surfaceTheme: archetype.surfaceTheme ?? 'dark',
+  };
 }
 
 export function mergeHyphenatedCaptionCues(

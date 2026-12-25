@@ -214,14 +214,18 @@ class ReanimateFreeWillMotionTest {
         // 1. buildCaptionPages accepts override and resolves effective profile
         assertTrue(directorTs.contains("override?: DirectorProfileOverride"))
         assertTrue(directorTs.contains("const profile = resolveEffectiveDirectorProfile(genre, override);"))
-        assertTrue(compTsx.contains("buildCaptionPages(effectiveCaptions, effectiveGenre, clip?.directorOverride)"))
+        assertTrue(compTsx.contains("effectiveDirectorOverride"))
+        assertTrue(compTsx.contains("clip?.directorOverride"))
+        assertTrue(compTsx.contains("buildCaptionPages(effectiveCaptions, effectiveGenre, effectiveDirectorOverride)"))
 
         // 2. computeEdlCameraState uses resolveEffectiveDirectorProfile
         assertTrue(edlTs.contains("resolveEffectiveDirectorProfile(clip?.genreProfile, clip?.directorOverride)"))
         assertFalse(edlTs.contains("getDirectorProfile(clip?.genreProfile)"))
 
-        // 3. EdlClipMainVideo uses resolveEffectiveDirectorProfile for bgmDuckFactor
-        assertTrue(mainTsx.contains("resolveEffectiveDirectorProfile(\n    props.genreProfile ?? clip.genreProfile,\n    clip.directorOverride,"))
+        // 3. EdlClipMainVideo uses resolveEffectiveDirectorProfile with merged effectiveDirectorOverride for bgmDuckFactor
+        assertTrue(mainTsx.contains("effectiveDirectorOverride"))
+        assertTrue(mainTsx.contains("clip.directorOverride"))
+        assertTrue(mainTsx.contains("resolveEffectiveDirectorProfile(\n    props.genreProfile ?? clip.genreProfile,\n    effectiveDirectorOverride,"))
         assertFalse(mainTsx.contains("getDirectorProfile(props.genreProfile ?? clip.genreProfile)"))
     }
 

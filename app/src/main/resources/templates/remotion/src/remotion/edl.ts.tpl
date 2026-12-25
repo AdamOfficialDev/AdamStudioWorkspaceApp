@@ -182,9 +182,41 @@ export type EdlCutawayKind =
   | 'compare'
   | 'quote'
   | 'bar-chart'
+  | 'visual-metaphor'
+  | 'ui-mockup'
   | 'custom';
 
 export type EdlCutawayTransition = 'cut' | 'fade' | 'wipe' | 'slide' | 'zoom';
+
+export type VisualMetaphorTreatment =
+  | 'mono-accent'
+  | 'paper-frame'
+  | 'spotlight'
+  | 'vintage'
+  | 'clean';
+
+export type VisualMetaphorFallbackGraphic =
+  | 'puzzle'
+  | 'coins'
+  | 'chess'
+  | 'book'
+  | 'mirror'
+  | 'cloud'
+  | 'flame'
+  | 'target'
+  | 'clock'
+  | 'lightning'
+  | 'scale'
+  | 'chart'
+  | 'spark'
+  | 'none';
+
+export type UiMockupVariant =
+  | 'prompt-box'
+  | 'poll'
+  | 'rating'
+  | 'mini-timeline'
+  | 'cta-follow';
 
 export interface EdlCutawayItem {
   badge?: string;
@@ -216,6 +248,24 @@ export interface EdlCutawayScene {
   transition?: EdlCutawayTransition;
   /** Optional card surface treatment: 'solid' (default) or CPU-safe specular 'liquid-glass'. */
   surfaceStyle?: 'solid' | 'liquid-glass';
+  /** Local asset path (e.g., 'assets/broll_chess.webp') or URL for visual-metaphor cutaways. */
+  imagePath?: string;
+  /** Framing treatment applied to visual-metaphor B-roll imagery or fallback graphic. */
+  treatment?: VisualMetaphorTreatment;
+  /** Procedural editorial silhouette shown when imagePath is omitted or fails to load. */
+  fallbackGraphic?: VisualMetaphorFallbackGraphic;
+  /** Optional stepped stop-motion frame rate (e.g., 12 for editorial cutout cadence). */
+  steppedFps?: number;
+  /** UI mockup card layout when kind === 'ui-mockup'. */
+  uiVariant?: UiMockupVariant;
+  /** Numeric rating value (1..5) for uiVariant === 'rating'. */
+  uiRatingValue?: number;
+  /** Social handle (e.g., '@adamofficialai') for uiVariant === 'cta-follow'. */
+  uiHandle?: string;
+  /** Simulated typed prompt text for uiVariant === 'prompt-box'. */
+  uiPromptText?: string;
+  /** Status label or badge text for ui-mockup cards (e.g., 'Rendering...', 'Verified'). */
+  uiStatusText?: string;
 }
 
 export type EdlKineticTitleLayout =
@@ -241,6 +291,10 @@ export interface EdlKineticTitle {
   layer?: 'front' | 'behind-subject';
   /** Optional card surface treatment for lower-third/chapter/stat cards. */
   surfaceStyle?: 'solid' | 'liquid-glass';
+  /** Optional geometric solid accent shape rendered behind depth-poster typography. */
+  backdropShape?: 'none' | 'circle' | 'rect';
+  /** When true, renders secondaryText using the paired italic editorial serif font. */
+  secondaryItalicSerif?: boolean;
 }
 
 export type EdlBeatEffectKind =

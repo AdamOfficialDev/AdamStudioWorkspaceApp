@@ -184,13 +184,24 @@ Daftar exact `LOCKED_REANIMATE_SHELL_PATHS` (case-insensitive):
 | `src/remotion/Root.tsx` | Deklarasi `<Composition id="MainVideo" ... />` dengan `calculateMetadata` dinamis (durasi & fps otomatis mengikuti `DEFAULT_EDL` bila non-kosong) |
 | `src/remotion/types.ts` | Kontrak tipe & default props yang dibaca otomatis oleh `src/App.tsx` dan `/api/remotion-render` |
 | `src/remotion/layout.ts` | Sumber kebenaran tunggal metrik viewport responsif (`standard` vs `social`), slot caption, & Unified Audio HUD Footer |
-| `src/remotion/director.ts` | 4 preset Director Profile + helper caption, `fitTextToWidth`, dan `buildCameraTransform` |
-| `src/remotion/edl.ts` | Kontrak Edit Decision List (EDL JSON), `DEFAULT_EDL`, resolver timeline, reframe keyframes, & kamera |
+| `src/remotion/director.ts` | 4 preset Director Profile + **16 `STYLE_ARCHETYPES`** dengan 4-Dial metadata + `buildAutoStyleBrief` + **7 gaya caption** (`edu-pill`, `meme-pop`, `news-bar`, `cinematic-minimal`, `podcast-highlight`, `poster-editorial`, `saas-mixed`) + **6 backdrop solid** (`dotted-grid`, `broadcast-strip`, `comic-hatch`, `editorial-hairline`, `paper-grain`, `spotlight-v`) + **7 `surfaceTheme`** (termasuk `paper` & `noir-spotlight`), `fitTextToWidth`, dan `buildCameraTransform` |
+| `src/remotion/fonts.ts` | Loader `@remotion/google-fonts` aman offline (`getGenreFontFamily` + pairing italic serif `getSerifItalicFontFamily()` berbasis `PlayfairDisplay`) |
+| `src/remotion/audioCatalog.ts` | Katalog 24 aset audio siap pakai di `public/audio/` (7 BGM loop + 17 SFX) |
+| `src/remotion/edl.ts` | Kontrak Edit Decision List (EDL JSON), `DEFAULT_EDL`, resolver timeline, reframe keyframes, kamera, cutaway `visual-metaphor`/`ui-mockup`, serta `depth-poster` (`backdropShape`, `secondaryItalicSerif`) |
+| `src/remotion/MotionCutaways.tsx` | Layer cutaway (`steps`, `stat`, `compare`, `quote`, `bar-chart`, **`visual-metaphor`** dengan `onError` → siluet vektor editorial fallback + `steppedFps`, **`ui-mockup`** 5 varian: `prompt-box`/`poll`/`rating`/`mini-timeline`/`cta-follow`, `custom`), `KineticTitleOverlay`, `BeatEffectOverlay`, `VideoEffectOverlay`, `IntroHookOverlay`, `OutroCtaOverlay`, dan `DottedCanvasBackdrop` (6 pola solid) |
 | `src/remotion/GenreOverlays.tsx` | `RoughAnnotationOverlay` (`roughjs` + `evolvePath`) dan `LottieOrPresetStickerOverlay` (`@remotion/lottie` / 8 preset vektor offline) |
-| `src/remotion/ClipCompositor.tsx` | Compositor `<OffthreadVideo>` untuk video mentah (multi-segmen, `trimBefore`, auto-reframe `objectPosition`, punch-in zoom, `noise2D` micro-shake, `letterbox`/`flashOnZoom`, anotasi, stiker, callout, caption, SFX) |
+| `src/remotion/ClipCompositor.tsx` | Compositor `<OffthreadVideo>` untuk video mentah (multi-segmen, `trimBefore`, auto-reframe `objectPosition`, punch-in zoom, `noise2D` micro-shake, `letterbox`/`flashOnZoom`, anotasi, stiker, callout, 7 renderer caption termasuk `poster-editorial` & `saas-mixed`, SFX) |
 | `src/remotion/captions.ts` | `WordCaptionCue[]`, `VOICEOVER_AUDIO_PATH`, `VOICEOVER_DURATION_FRAMES`, `VOICEOVER_CAPTIONS` |
 | `src/remotion/MainVideo.tsx` | Switch otomatis: `MotionMainVideo` (adegan motion graphics + Unified Audio HUD) vs `EdlClipMainVideo` (saat `DEFAULT_EDL.clips` non-kosong) |
 | `src/remotion/scenes/*.tsx` | Adegan modular (`HookScene.tsx`, `ShowcaseScene.tsx`, `CtaScene.tsx`, dll.) |
+
+### Adaptive Free Will Style Engine & Fallback Gambar AI (3-Lapis)
+- **Auto-Select Konteks-Dulu**: Saat user tidak memilih gaya editing tertentu, agen langsung membaca video/transkrip, memilih atau memadukan dari **16 `STYLE_ARCHETYPES`** (+ peta kreatif 27 gaya lintas 5 keluarga) lewat **4-Dial** (*pacing*, *paletteRule*, *visualLead*, *emotion*), menulis storyboard per-beat, dan mencatat alasan pilihan di `emergent_plan.designContract` tanpa menanyai user soal gaya.
+- **B-Roll Metafora (`generate_web_asset(format="raster")`)**: Untuk beat metafora literal (maks. 3–6 aset kunci), simpan di `public/assets/broll_<slug>.webp` dan tampilkan via cutaway `visual-metaphor`.
+- **Rantai Fallback 3-Lapis saat Generate Gambar Gagal** (dilarang berpura-pura sukses — wajib laporkan error model/API secara jujur):
+  1. Pakai aset lokal yang ada atau ekstrak frame tajam dari video sumber user via FFmpeg (`public/assets/frame_<slug>.jpg`).
+  2. Gunakan cutaway `visual-metaphor` tanpa `imagePath` rusak dengan `fallbackGraphic` siluet editorial 3-warna (`puzzle`, `coins`, `chess`, `book`, `mirror`, `cloud`, `flame`, `target`, `clock`, `lightning`, `scale`, `chart`, `spark`); runtime `<img>` juga memasang `onError` fallback otomatis agar tidak pernah tampil ikon gambar pecah.
+  3. Alihkan beat ke `depth-poster` (`backdropShape: 'circle'|'rect'`), `quote`, `stat`, `steps`, `compare`, `bar-chart`, atau `ui-mockup` + `roughjs`.
 
 ### Konfigurasi `remotion.config.ts`
 ```ts

@@ -19,9 +19,11 @@ import {
   getActiveCaptionPage,
   resolveEffectiveDirectorProfile,
   resolveSurfacePalette,
+  type DirectorProfileOverride,
   type ResolvedSurfacePalette,
+  type SurfaceThemeMode,
 } from './director';
-import { getGenreFontFamily } from './fonts';
+import { getGenreFontFamily, getSerifItalicFontFamily } from './fonts';
 import {
   type EdlCalloutEvent,
   type EdlDocument,
@@ -74,6 +76,8 @@ export interface ClipCompositorProps {
   useProxy?: boolean;
   layoutMode?: VideoLayoutMode;
   genreProfile?: VideoGenreProfile;
+  surfaceTheme?: SurfaceThemeMode;
+  directorOverride?: DirectorProfileOverride;
   accentHex?: string;
   secondaryHex?: string;
   muted?: boolean;
@@ -276,6 +280,8 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
   useProxy = false,
   layoutMode,
   genreProfile,
+  surfaceTheme,
+  directorOverride,
   accentHex = '#6366f1',
   secondaryHex = '#06b6d4',
   muted = false,
@@ -310,13 +316,34 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
     layoutMode ?? clip?.layoutMode ?? 'standard';
   const effectiveGenre: VideoGenreProfile =
     genreProfile ?? clip?.genreProfile ?? 'education';
+  const effectiveDirectorOverride = useMemo(
+    () =>
+      directorOverride && clip?.directorOverride
+        ? {
+            ...clip.directorOverride,
+            ...directorOverride,
+            springConfig:
+              directorOverride.springConfig || clip.directorOverride.springConfig
+                ? {
+                    ...clip.directorOverride.springConfig,
+                    ...directorOverride.springConfig,
+                  }
+                : undefined,
+          }
+        : (directorOverride ?? clip?.directorOverride),
+    [directorOverride, clip?.directorOverride],
+  );
   const profile = useMemo(
-    () => resolveEffectiveDirectorProfile(effectiveGenre, clip?.directorOverride),
-    [effectiveGenre, clip?.directorOverride],
+    () => resolveEffectiveDirectorProfile(effectiveGenre, effectiveDirectorOverride),
+    [effectiveGenre, effectiveDirectorOverride],
   );
   const surfacePalette = useMemo(
-    () => resolveSurfacePalette(clip?.surfaceTheme ?? profile.defaultSurfaceTheme, effectiveGenre),
-    [clip?.surfaceTheme, profile.defaultSurfaceTheme, effectiveGenre],
+    () =>
+      resolveSurfacePalette(
+        surfaceTheme ?? clip?.surfaceTheme ?? profile.defaultSurfaceTheme,
+        effectiveGenre,
+      ),
+    [surfaceTheme, clip?.surfaceTheme, profile.defaultSurfaceTheme, effectiveGenre],
   );
   const resolvedFontFamily = useMemo(() => {
     if (fontFamily && fontFamily !== DEFAULT_VIDEO_FONT_FAMILY) {
@@ -327,13 +354,19 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
     const fontRole =
       profile.captionStyle === 'news-bar'
         ? 'news'
-        : wantsComicFont
-          ? 'meme'
-          : effectiveGenre === 'meme'
-            ? 'education'
-            : effectiveGenre;
+        : profile.captionStyle === 'poster-editorial'
+          ? 'news'
+          : profile.captionStyle === 'saas-mixed'
+            ? 'podcast'
+            : wantsComicFont
+              ? 'meme'
+              : effectiveGenre === 'meme'
+                ? 'education'
+                : effectiveGenre;
     return getGenreFontFamily(fontRole) || profile.fontFamily || DEFAULT_VIDEO_FONT_FAMILY;
   }, [fontFamily, effectiveGenre, profile.captionStyle, profile.fontFamily]);
+
+  const serifItalicFontFamily = useMemo(() => getSerifItalicFontFamily(), []);
 
   const effectiveCaptions =
     clip?.captions && clip.captions.length > 0 ? clip.captions : captions;
@@ -351,9 +384,9 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
   const captionPages = useMemo(
     () =>
       hasCaptionCues
-        ? buildCaptionPages(effectiveCaptions, effectiveGenre, clip?.directorOverride)
+        ? buildCaptionPages(effectiveCaptions, effectiveGenre, effectiveDirectorOverride)
         : [],
-    [hasCaptionCues, effectiveCaptions, effectiveGenre, clip?.directorOverride],
+    [hasCaptionCues, effectiveCaptions, effectiveGenre, effectiveDirectorOverride],
   );
   const captionTimeMs = resolveEdlCaptionTimeMs(
     timeline,
@@ -1464,16 +1497,35 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
                       borderRadius: 4,
                       padding: `${Math.round(layout.captionPaddingY * 0.85)}px ${Math.round(layout.captionPaddingX * 1.25)}px`,
                     }
-                  : {
-                      maxWidth: layout.contentMaxWidth,
-                      backgroundColor: surfacePalette.captionBg,
-                      borderRadius: layout.captionRadius,
-                      padding: `${layout.captionPaddingY}px ${layout.captionPaddingX}px`,
-                      border:
-                        capStyle === 'edu-pill'
-                          ? `2px solid ${accentHex}aa`
-                          : `1.5px solid ${surfacePalette.captionBorder}`,
-                    };
+                  : capStyle === 'poster-editorial'
+                    ? {
+                        maxWidth: layout.contentMaxWidth,
+                        backgroundColor: surfacePalette.isLight ? 'rgba(244, 241, 234, 0.94)' : 'rgba(10, 10, 10, 0.92)',
+                        borderTop: `3px solid ${accentHex}`,
+                        borderBottom: `1.5px solid ${surfacePalette.isLight ? '#0a0a0a' : '#f4f1ea'}`,
+                        borderLeft: 'none',
+                        borderRight: 'none',
+                        borderRadius: 0,
+                        padding: `${Math.round(layout.captionPaddingY * 0.8)}px ${Math.round(layout.captionPaddingX * 1.2)}px`,
+                      }
+                    : capStyle === 'saas-mixed'
+                      ? {
+                          maxWidth: layout.contentMaxWidth,
+                          backgroundColor: surfacePalette.isLight ? 'rgba(255, 255, 255, 0.88)' : 'rgba(7, 10, 9, 0.86)',
+                          border: `1.5px solid ${surfacePalette.isLight ? 'rgba(15, 23, 42, 0.14)' : 'rgba(255, 255, 255, 0.18)'}`,
+                          borderRadius: Math.max(12, layout.captionRadius),
+                          padding: `${Math.round(layout.captionPaddingY * 0.85)}px ${Math.round(layout.captionPaddingX * 1.2)}px`,
+                        }
+                      : {
+                          maxWidth: layout.contentMaxWidth,
+                          backgroundColor: surfacePalette.captionBg,
+                          borderRadius: layout.captionRadius,
+                          padding: `${layout.captionPaddingY}px ${layout.captionPaddingX}px`,
+                          border:
+                            capStyle === 'edu-pill'
+                              ? `2px solid ${accentHex}aa`
+                              : `1.5px solid ${surfacePalette.captionBorder}`,
+                        };
 
         return (
           <>
@@ -1532,8 +1584,10 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
                   : captionTimeMs >= tok.fromMs && captionTimeMs <= tokEndMs;
                 const rawText = tok.text.trim();
                 if (!rawText) return null;
+                const isPosterEditorial = capStyle === 'poster-editorial';
+                const isSaasMixed = capStyle === 'saas-mixed';
                 const displayText =
-                  profile.captionUppercase || capStyle === 'meme-pop'
+                  profile.captionUppercase || capStyle === 'meme-pop' || (isPosterEditorial && !isActive)
                     ? rawText.toUpperCase()
                     : rawText;
                 const fontSize = Math.round(layout.captionFontSize);
@@ -1548,9 +1602,23 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
                     key={`${activePage.startMs}-${tIdx}`}
                     style={{
                       display: 'inline-block',
+                      fontFamily: isSaasMixed && isActive ? serifItalicFontFamily : resolvedFontFamily,
+                      fontStyle: isSaasMixed && isActive ? 'italic' : 'normal',
                       fontSize,
-                      fontWeight: profile.captionFontWeight,
-                      letterSpacing: profile.captionLetterSpacing,
+                      fontWeight: isPosterEditorial
+                        ? isActive
+                          ? 900
+                          : 700
+                        : isSaasMixed && isActive
+                          ? 700
+                          : profile.captionFontWeight,
+                      letterSpacing: isPosterEditorial
+                        ? isActive
+                          ? '-0.03em'
+                          : '0.14em'
+                        : isSaasMixed && isActive
+                          ? '0em'
+                          : profile.captionLetterSpacing,
                       lineHeight: 1.15,
                       color: eduPillHighlight
                         ? '#05070d'
@@ -1562,7 +1630,11 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
                       backgroundColor: eduPillHighlight ? activeColor : 'transparent',
                       padding: eduPillHighlight ? '2px 10px' : '0px',
                       borderRadius: eduPillHighlight ? 8 : 0,
-                      borderBottom: podcastBar ? `4px solid ${activeColor}` : 'none',
+                      borderBottom: podcastBar
+                        ? `4px solid ${activeColor}`
+                        : isPosterEditorial && isActive
+                          ? `3px solid ${activeColor}`
+                          : 'none',
                       transform: `scale(${isActive ? profile.captionActiveScale : 1})${memeTilt}`,
                       transformOrigin: 'center center',
                       textShadow:
