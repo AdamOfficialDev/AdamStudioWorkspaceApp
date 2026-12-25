@@ -554,7 +554,7 @@ class StudioViewModel(
             if (recovered > 0) showToast("Memulihkan $recovered sesi AI yang terhenti — ketuk Lanjut untuk meneruskan")
         }
         viewModelScope.launch {
-            settingsStore.settingsFlow.collect { cfg ->
+            settingsFlow.collect { cfg ->
                 if (cfg.apiKey.isNotBlank()) refreshKeyPoolStatus(probe = false) else _keyPoolSummary.value = null
             }
         }

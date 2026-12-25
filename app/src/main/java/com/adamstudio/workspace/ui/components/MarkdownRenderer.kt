@@ -48,6 +48,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 private const val ASYNC_MARKDOWN_PARSE_THRESHOLD = 4_000
+private const val STREAMING_CODE_FENCE_DEBOUNCE_MS = 80L
 private const val LARGE_STREAM_PARSE_DEBOUNCE_CHARS = 24_000
 private const val LARGE_STREAM_PARSE_DEBOUNCE_MS = 90L
 private const val HUGE_STREAM_PARSE_DEBOUNCE_CHARS = 48_000
@@ -62,6 +63,12 @@ internal fun adaptiveMarkdownParseDebounceMs(markdownLength: Int): Long = when {
     markdownLength >= LARGE_STREAM_PARSE_DEBOUNCE_CHARS -> LARGE_STREAM_PARSE_DEBOUNCE_MS
     else -> 0L
 }
+
+internal fun hasMarkdownCodeFenceMarker(markdown: String): Boolean =
+    markdown.contains("```") || markdown.contains("~~~") || markdown.contains("<pre", ignoreCase = true)
+
+internal fun shouldParseMarkdownAsync(markdown: String, isStreaming: Boolean): Boolean =
+    markdown.length >= ASYNC_MARKDOWN_PARSE_THRESHOLD || (isStreaming && hasMarkdownCodeFenceMarker(markdown))
 
 private data class MarkdownSignatureKey(
     val length: Int,
@@ -109,7 +116,8 @@ fun MarkdownRenderer(
 ) {
     val colors = LocalStudioColors.current
     val textColor = baseColor ?: colors.foreground
-    val shouldParseAsync = markdown.length >= ASYNC_MARKDOWN_PARSE_THRESHOLD
+    val hasCodeFence = remember(markdown) { hasMarkdownCodeFenceMarker(markdown) }
+    val shouldParseAsync = markdown.length >= ASYNC_MARKDOWN_PARSE_THRESHOLD || (isStreaming && hasCodeFence)
     val mdKey = if (shouldParseAsync) markdownSignatureKey(markdown, isStreaming) else null
     var lastChunks by remember(messageId) { mutableStateOf<List<RenderChunk>>(emptyList()) }
     val syncChunks = remember(shouldParseAsync, if (shouldParseAsync) "" else markdown) {
@@ -128,7 +136,8 @@ fun MarkdownRenderer(
     ) {
         if (shouldParseAsync) {
             val debounceMs = if (isStreaming && lastChunks.isNotEmpty()) {
-                adaptiveMarkdownParseDebounceMs(markdown.length)
+                val tiered = adaptiveMarkdownParseDebounceMs(markdown.length)
+                if (tiered > 0L) tiered else if (hasCodeFence) STREAMING_CODE_FENCE_DEBOUNCE_MS else 0L
             } else {
                 0L
             }

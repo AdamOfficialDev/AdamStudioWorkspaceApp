@@ -48,9 +48,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -72,6 +74,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.OffsetMapping
@@ -84,7 +87,9 @@ import androidx.compose.ui.unit.sp
 import com.adamstudio.workspace.ui.theme.JetBrainsMonoFontFamily
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
 import com.adamstudio.workspace.ui.theme.StudioColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 @Immutable
 data class IdeSyntaxTheme(
@@ -516,6 +521,32 @@ internal fun extractFirstCodeLines(code: String, maxLines: Int): String {
  * - Selectable text with syntax highlighting
  */
 internal const val MAX_WRAPPED_CODE_ROWS = 400
+private const val SYNC_HIGHLIGHT_MAX_CHARS = 1_200
+
+internal fun adaptiveCodeHighlightDebounceMs(codeLength: Int, isStreaming: Boolean): Long {
+    if (!isStreaming) return 0L
+    return when {
+        codeLength >= 8_000 -> 160L
+        codeLength >= 2_500 -> 100L
+        codeLength >= 800 -> 60L
+        else -> 0L
+    }
+}
+
+internal fun buildStreamingHighlightFallback(
+    visibleCode: String,
+    previous: AnnotatedString?,
+): AnnotatedString {
+    if (previous == null) return AnnotatedString(visibleCode)
+    if (previous.text == visibleCode) return previous
+    if (visibleCode.length > previous.length && visibleCode.startsWith(previous.text)) {
+        return buildAnnotatedString {
+            append(previous)
+            append(visibleCode, previous.length, visibleCode.length)
+        }
+    }
+    return AnnotatedString(visibleCode)
+}
 
 @Composable
 fun IdeCodeBlockCard(
@@ -563,8 +594,42 @@ fun IdeCodeBlockCard(
     }
     val visibleLineCount = if (collapsed && totalLines > previewLineCap) previewLineCap else totalLines
 
-    val highlighted = remember(visibleCode, language, syntaxTheme) {
-        highlightCode(visibleCode, language, syntaxTheme)
+    val shouldHighlightAsync = isStreaming || visibleCode.length > SYNC_HIGHLIGHT_MAX_CHARS
+    var lastHighlighted by remember(language, syntaxTheme) { mutableStateOf<AnnotatedString?>(null) }
+    val syncHighlighted = remember(shouldHighlightAsync, if (shouldHighlightAsync) "" else visibleCode, language, syntaxTheme) {
+        if (!shouldHighlightAsync) highlightCode(visibleCode, language, syntaxTheme) else null
+    }
+    val asyncHighlighted by produceState(
+        initialValue = syncHighlighted ?: buildStreamingHighlightFallback(visibleCode, lastHighlighted),
+        key1 = visibleCode,
+        key2 = Triple(language, syntaxTheme, isStreaming),
+        key3 = shouldHighlightAsync,
+    ) {
+        if (shouldHighlightAsync) {
+            val prev = lastHighlighted
+            if (prev == null || prev.text != visibleCode) {
+                value = buildStreamingHighlightFallback(visibleCode, prev)
+                val debounceMs = adaptiveCodeHighlightDebounceMs(visibleCode.length, isStreaming)
+                if (debounceMs > 0L && prev != null) {
+                    delay(debounceMs)
+                }
+                val result = runCatching {
+                    withContext(Dispatchers.Default) {
+                        highlightCode(visibleCode, language, syntaxTheme)
+                    }
+                }.getOrElse { AnnotatedString(visibleCode) }
+                lastHighlighted = result
+                value = result
+            } else {
+                value = prev
+            }
+        }
+    }
+    val highlighted = syncHighlighted ?: asyncHighlighted
+    SideEffect {
+        if (syncHighlighted != null) {
+            lastHighlighted = syncHighlighted
+        }
     }
     val lineNumbersText = remember(visibleLineCount) {
         buildLineNumbersText(visibleLineCount)
@@ -827,9 +892,31 @@ fun IdeCodeBlockCard(
             } else {
                 // Wrapped line-by-line mode keeping each line number aligned even on long wrapped lines
                 val wrappedLineList = remember(visibleCode) { visibleCode.lines() }
-                val highlightedLines = remember(wrappedLineList, language, syntaxTheme) {
-                    wrappedLineList.map { line -> highlightCode(line, language, syntaxTheme) }
+                val syncWrappedLines = remember(shouldHighlightAsync, if (shouldHighlightAsync) emptyList() else wrappedLineList, language, syntaxTheme) {
+                    if (!shouldHighlightAsync) {
+                        wrappedLineList.map { line -> highlightCode(line, language, syntaxTheme) }
+                    } else {
+                        null
+                    }
                 }
+                val asyncWrappedLines by produceState(
+                    initialValue = syncWrappedLines ?: wrappedLineList.map { AnnotatedString(it) },
+                    key1 = wrappedLineList,
+                    key2 = Triple(language, syntaxTheme, isStreaming),
+                    key3 = shouldHighlightAsync,
+                ) {
+                    if (shouldHighlightAsync) {
+                        val debounceMs = adaptiveCodeHighlightDebounceMs(visibleCode.length, isStreaming)
+                        if (debounceMs > 0L) delay(debounceMs)
+                        val result = runCatching {
+                            withContext(Dispatchers.Default) {
+                                wrappedLineList.map { line -> highlightCode(line, language, syntaxTheme) }
+                            }
+                        }.getOrElse { wrappedLineList.map { AnnotatedString(it) } }
+                        value = result
+                    }
+                }
+                val highlightedLines = syncWrappedLines ?: asyncWrappedLines
                 val gutterChars = totalLines.toString().length.coerceAtLeast(2)
                 val wrappedContent: @Composable () -> Unit = {
                     Column(

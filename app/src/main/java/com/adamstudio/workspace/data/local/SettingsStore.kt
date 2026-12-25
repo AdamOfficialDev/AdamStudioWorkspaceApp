@@ -9,13 +9,30 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.adamstudio.workspace.data.model.AppSettings
 import com.adamstudio.workspace.data.model.ModelCatalog
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 private val Context.studioDataStore: DataStore<Preferences> by preferencesDataStore(name = "adam_studio_prefs")
+
+internal val SETTINGS_JSON_KEY = stringPreferencesKey("settings_json_v3")
+internal val UNLOCK_100_CAPACITY_KEY = booleanPreferencesKey("unlock_100_capacity_v1")
+
+internal fun observeSettingsFromPreferences(
+    prefsFlow: Flow<Preferences>,
+    decodeAndDecrypt: (raw: String?, unlockedMigrated: Boolean) -> AppSettings,
+    ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+): Flow<AppSettings> = prefsFlow
+    .map { prefs -> prefs[SETTINGS_JSON_KEY] to (prefs[UNLOCK_100_CAPACITY_KEY] == true) }
+    .distinctUntilChanged()
+    .map { (raw, unlockedMigrated) -> decodeAndDecrypt(raw, unlockedMigrated) }
+    .flowOn(ioDispatcher)
 
 class SettingsStore(
     private val context: Context,
@@ -30,49 +47,52 @@ class SettingsStore(
     val isEncryptionReady: Boolean
         get() = vault.isEncryptionReady
 
-    private val KEY_SETTINGS = stringPreferencesKey("settings_json_v3")
+    private val KEY_SETTINGS = SETTINGS_JSON_KEY
     private val KEY_ACTIVE_CONV_ID = stringPreferencesKey("active_conversation_id")
     private val KEY_ACTIVE_MODEL_ID = stringPreferencesKey("active_model_id")
     private val KEY_COOLDOWNS_JSON = stringPreferencesKey("key_cooldowns_json_v1")
-    private val KEY_UNLOCK_100_V1 = booleanPreferencesKey("unlock_100_capacity_v1")
+    private val KEY_UNLOCK_100_V1 = UNLOCK_100_CAPACITY_KEY
 
-    val settingsFlow: Flow<AppSettings> = context.studioDataStore.data.map { prefs ->
-        val raw = prefs[KEY_SETTINGS]
-        val unlockedMigrated = prefs[KEY_UNLOCK_100_V1] == true
-        if (raw.isNullOrBlank()) {
-            AppSettings()
-        } else {
-            val decoded = runCatching { json.decodeFromString<AppSettings>(raw) }.getOrDefault(AppSettings())
-            val decrypted = decoded.copy(
-                apiKey = vault.decrypt(decoded.apiKey),
-                githubToken = vault.decrypt(decoded.githubToken),
-                daytonaApiKey = vault.decrypt(decoded.daytonaApiKey),
-                cloudflareTunnelToken = vault.decrypt(decoded.cloudflareTunnelToken),
+    val settingsFlow: Flow<AppSettings> = observeSettingsFromPreferences(
+        prefsFlow = context.studioDataStore.data,
+        decodeAndDecrypt = ::decodeAndDecryptSettings,
+        ioDispatcher = Dispatchers.IO,
+    )
+
+    private fun decodeAndDecryptSettings(raw: String?, unlockedMigrated: Boolean): AppSettings {
+        if (raw.isNullOrBlank()) return AppSettings()
+        val decoded = runCatching { json.decodeFromString<AppSettings>(raw) }.getOrDefault(AppSettings())
+        val decrypted = decoded.copy(
+            apiKey = vault.decrypt(decoded.apiKey),
+            githubToken = vault.decrypt(decoded.githubToken),
+            daytonaApiKey = vault.decrypt(decoded.daytonaApiKey),
+            cloudflareTunnelToken = vault.decrypt(decoded.cloudflareTunnelToken),
+            autoFallbackOnOverload = false,
+            imageModelId = ModelCatalog.normalizeModelIdInput(decoded.imageModelId)
+                .ifBlank { ModelCatalog.DEFAULT_IMAGE_MODEL_ID },
+            ttsModelId = ModelCatalog.normalizeModelIdInput(decoded.ttsModelId)
+                .ifBlank { ModelCatalog.DEFAULT_TTS_MODEL_ID },
+        )
+        return if (!unlockedMigrated) {
+            decrypted.copy(
                 autoFallbackOnOverload = false,
-                imageModelId = ModelCatalog.normalizeModelIdInput(decoded.imageModelId)
-                    .ifBlank { ModelCatalog.DEFAULT_IMAGE_MODEL_ID },
-                ttsModelId = ModelCatalog.normalizeModelIdInput(decoded.ttsModelId)
-                    .ifBlank { ModelCatalog.DEFAULT_TTS_MODEL_ID },
+                enableTieredModelRouting = false,
+                maxOutputTokens = if (decrypted.maxOutputTokens <= 24576) 65536 else decrypted.maxOutputTokens,
             )
-            if (!unlockedMigrated) {
-                decrypted.copy(
-                    autoFallbackOnOverload = false,
-                    enableTieredModelRouting = false,
-                    maxOutputTokens = if (decrypted.maxOutputTokens <= 24576) 65536 else decrypted.maxOutputTokens,
-                )
-            } else {
-                decrypted
-            }
+        } else {
+            decrypted
         }
     }
 
-    val activeConversationIdFlow: Flow<String?> = context.studioDataStore.data.map { prefs ->
-        prefs[KEY_ACTIVE_CONV_ID]
-    }
+    val activeConversationIdFlow: Flow<String?> = context.studioDataStore.data
+        .map { prefs -> prefs[KEY_ACTIVE_CONV_ID] }
+        .distinctUntilChanged()
 
-    val activeModelIdFlow: Flow<String> = context.studioDataStore.data.map { prefs ->
-        prefs[KEY_ACTIVE_MODEL_ID]?.takeIf { it.isNotBlank() } ?: ModelCatalog.DEFAULT_MODEL_ID
-    }
+    val activeModelIdFlow: Flow<String> = context.studioDataStore.data
+        .map { prefs ->
+            prefs[KEY_ACTIVE_MODEL_ID]?.takeIf { it.isNotBlank() } ?: ModelCatalog.DEFAULT_MODEL_ID
+        }
+        .distinctUntilChanged()
 
     suspend fun migratePlaintextSecretsIfNeeded() {
         val prefs = context.studioDataStore.data.first()

@@ -85,6 +85,7 @@ private data class ReasoningStepNode(
 )
 
 private val THOUGHT_PARAGRAPH_SPLIT_REGEX = Regex("\\n\\s*\\n+")
+private val THOUGHT_LINE_PREFIX_REGEX = Regex("""^(?:#{1,6}\s+|>\s*|[-*•]\s+|\d+\.\s+)""")
 private val THOUGHT_BOLD_REGEX = Regex("\\*\\*([^*]+)\\*\\*")
 private val THOUGHT_CODE_REGEX = Regex("`([^`]+)`")
 
@@ -129,14 +130,16 @@ private fun parseReasoningSteps(rawThought: String): List<ReasoningStepNode> {
     }
 }
 
-private fun extractThoughtPreviewSnippet(rawThought: String): String {
+internal fun extractThoughtPreviewSnippet(rawThought: String): String {
     return rawThought
         .lineSequence()
         .map { line ->
             line.trim()
-                .trimStart('#', '-', '*', '>', ' ')
+                .replace(THOUGHT_LINE_PREFIX_REGEX, "")
                 .replace(THOUGHT_BOLD_REGEX, "$1")
                 .replace(THOUGHT_CODE_REGEX, "$1")
+                .trimStart('#', '-', '*', '>', ' ')
+                .trimEnd('*')
                 .trim()
         }
         .firstOrNull { it.length >= 4 }
