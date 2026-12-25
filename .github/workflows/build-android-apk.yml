@@ -48,16 +48,9 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.3.1'
+          cache-disabled: true
 
-      - name: Cache Robolectric Android SDKs
-        uses: actions/cache@v4
-        with:
-          path: ~/.m2/repository/org/robolectric
-          key: ${{ runner.os }}-robolectric-${{ hashFiles('gradle/libs.versions.toml', 'app/src/test/**/*.kt') }}
-          restore-keys: |
-            ${{ runner.os }}-robolectric-
-
-      - name: Pre-warm Robolectric SDK 35 Cache
+      - name: Download Robolectric SDK 35 (Fresh Per Run)
         run: |
           VER="15-robolectric-13954326-i7"
           DEST="$HOME/.m2/repository/org/robolectric/android-all-instrumented/$VER"
@@ -107,7 +100,7 @@ jobs:
           fi
 
       - name: Run Unit Tests
-        run: gradle testDebugUnitTest --no-daemon
+        run: gradle testDebugUnitTest --no-daemon --no-build-cache --no-configuration-cache
 
       - name: Upload Unit Test Report on Failure
         if: failure()
@@ -120,7 +113,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Build Signed Release APK
-        run: gradle assembleRelease --no-daemon
+        run: gradle assembleRelease --no-daemon --no-build-cache --no-configuration-cache
 
       - name: Verify & Stage Release APK
         run: |

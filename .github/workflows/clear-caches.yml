@@ -1,0 +1,52 @@
+name: Clear All GitHub Actions Caches
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+jobs:
+  clear-caches:
+    name: Delete All Repository Caches
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Delete All Actions Caches
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          TOTAL_DELETED=0
+          for PASS in $(seq 1 50); do
+            IDS=$(gh api "repos/$REPO/actions/caches?per_page=100" --jq '.actions_caches[].id')
+            if [ -z "$IDS" ]; then
+              echo "Done! No more caches remain. Total deleted: $TOTAL_DELETED"
+              exit 0
+            fi
+
+            COUNT=$(printf '%s\n' "$IDS" | wc -l | tr -d ' ')
+            echo "Pass $PASS: deleting up to $COUNT cache(s)..."
+            DELETED_IN_PASS=0
+
+            for ID in $IDS; do
+              if gh api -X DELETE "repos/$REPO/actions/caches/$ID" >/dev/null; then
+                DELETED_IN_PASS=$((DELETED_IN_PASS + 1))
+                TOTAL_DELETED=$((TOTAL_DELETED + 1))
+              else
+                echo "Warning: failed to delete cache ID $ID"
+              fi
+            done
+
+            echo "Pass $PASS complete: deleted $DELETED_IN_PASS cache(s) (total: $TOTAL_DELETED)"
+            if [ "$DELETED_IN_PASS" -eq 0 ]; then
+              echo "Error: found caches but could not delete any. Stopping."
+              exit 1
+            fi
+          done
+
+          REMAINING=$(gh api "repos/$REPO/actions/caches?per_page=1" --jq '.total_count')
+          echo "Stopped after 50 passes. Total deleted: $TOTAL_DELETED. Remaining: $REMAINING"
+          if [ "$REMAINING" -gt 0 ]; then
+            echo "Run this workflow again to delete the remaining caches."
+          fi
