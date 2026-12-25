@@ -121,8 +121,13 @@ class RemotionChunkCheckpointStabilityTest {
         assertTrue("selectComposition must hoist fs before catch handler", normalizedCmd.indexOf("const fs = require('fs');") < normalizedCmd.indexOf("(async () => {"))
         assertFalse("remotion compositions fallback must not pass --quiet", normalizedCmd.contains("remotion compositions \"\$RENDER_SRC\" \$PROPS_ARG \$_COMMON_FLAGS --quiet"))
         assertTrue("Chunk render must check ALL_CHUNKS_HAVE_AUDIO via ffprobe", normalizedCmd.contains("ALL_CHUNKS_HAVE_AUDIO=") && normalizedCmd.contains("ffprobe"))
-        assertTrue("Chunk render must skip full audio pass when chunks have embedded audio", normalizedCmd.contains("skipping full audio pass"))
-        assertTrue("Chunk mux must re-encode audio track cleanly with AAC 192k", normalizedCmd.contains("-c:v copy -c:a aac -b:a 192k"))
+        assertTrue(
+            "Chunk render must prefer single continuous audio pass before embedded fallback",
+            normalizedCmd.contains("Rendering single continuous audio pass to avoid chunk AAC drift...") &&
+                normalizedCmd.contains("-map 0:v:0 -map 1:a:0 -c:v copy -c:a copy -shortest") &&
+                normalizedCmd.contains("WARNING: Continuous audio pass failed; falling back to embedded per-chunk audio"),
+        )
+        assertTrue("Fallback embedded chunk mux must re-encode audio track cleanly with AAC 192k", normalizedCmd.contains("-c:v copy -c:a aac -b:a 192k"))
         val chunkRenderLine = normalizedCmd.lineSequence().firstOrNull { it.contains("npx remotion render") && it.contains("SEG_FILE") }.orEmpty()
         assertTrue("Expected chunk render command line in script", chunkRenderLine.isNotEmpty())
         assertFalse("Chunk render must not hardcode --muted when muted=false", chunkRenderLine.contains("--muted"))

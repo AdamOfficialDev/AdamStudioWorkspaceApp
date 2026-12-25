@@ -11,9 +11,13 @@ import com.adamstudio.workspace.data.remote.ensureCriticalVmFilesSynced
 import com.adamstudio.workspace.data.remote.hasRemotionProjectManifest
 import com.adamstudio.workspace.data.remote.isBinaryMediaDataUri
 import com.adamstudio.workspace.data.remote.isReadOnlySandboxCommand
+import com.adamstudio.workspace.data.remote.probeVideoInSandbox
 import com.adamstudio.workspace.data.remote.renderRemotionVideoInSandbox
+import com.adamstudio.workspace.data.remote.resolveSandboxHomeDir
+import com.adamstudio.workspace.data.remote.transcribeVideoWithWhisperInSandbox
 import com.adamstudio.workspace.domain.GeneratedRemotionAudio
 import com.adamstudio.workspace.domain.RemotionAudioGenerator
+import com.adamstudio.workspace.domain.RemotionCaptionCue
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.domain.WorkspaceEngine
 import com.adamstudio.workspace.ui.viewmodel.StudioDialog
@@ -833,45 +837,72 @@ Adam Studio Cloud Shell — Perintah Lokal & VM:
         voiceText: String = "",
         voiceName: String = "Kore",
         durationSec: Double = 8.0,
+        deliveryStyle: String = "",
     ) {
         val conv = host.activeConversation.value ?: return
         val targetConvId = conv.id
         val cleanKind = kind.trim().lowercase().ifBlank { "bgm" }
+        val isVoiceover = cleanKind in setOf("voiceover", "tts", "narration")
+        val cleanDeliveryStyle = deliveryStyle.trim().takeIf { it.isNotBlank() }
         val cfg = host.settings.value
         host.scope.launch {
             try {
+                val rawScript = if (isVoiceover) voiceText.trim() else ""
+                val cleanCaptionScript = if (isVoiceover) RemotionAudioGenerator.stripInlineTtsTags(rawScript) else ""
                 val generated = withContext(Dispatchers.IO) {
                     when (cleanKind) {
                         "voiceover", "tts", "narration" -> {
-                            val script = voiceText.trim()
-                            if (script.isBlank()) error("Teks narasi voiceover tidak boleh kosong")
+                            if (rawScript.isBlank()) error("Teks narasi voiceover tidak boleh kosong")
                             val cacheDir = File(host.application.cacheDir, "remotion_tts").apply { mkdirs() }
-                            val wavBytes = if (cfg.apiKey.isNotBlank() && !cfg.demoMode) {
+                            var usedSource = "gemini-tts:$voiceName"
+                            val geminiRes = if (cfg.apiKey.isNotBlank() && !cfg.demoMode) {
                                 geminiEngine.generateVoiceoverWav(
-                                    scriptText = script,
+                                    scriptText = rawScript,
                                     voiceName = voiceName,
                                     rawApiKeys = cfg.apiKey,
                                     geminiBaseUrl = cfg.geminiBaseUrl,
                                     preferredTtsModel = cfg.ttsModelId.ifBlank { ModelCatalog.DEFAULT_TTS_MODEL_ID },
-                                ).getOrNull()?.first
+                                    deliveryStyle = cleanDeliveryStyle,
+                                )
                             } else {
                                 null
-                            } ?: ttsController.synthesizeToWavBytes(cacheDir, script)
-                                ?: error("Gagal mensintesis suara (Gemini TTS maupun TTS offline tidak tersedia)")
-
-                            val path = RemotionAudioGenerator.normalizeAudioPath(null, "voiceover", voiceName, "wav")
-                            val dur = RemotionAudioGenerator.estimateWavDurationSec(wavBytes, 24_000)
-                            val cues = RemotionAudioGenerator.buildWordCaptionCues(script, dur, wavBytes)
+                            }
+                            val (audioBytes, audioMime) = geminiRes?.getOrNull() ?: run {
+                                val offline = ttsController.synthesizeToWavBytes(
+                                    cacheDir,
+                                    cleanCaptionScript.ifBlank { rawScript },
+                                ) ?: error(
+                                    geminiRes?.exceptionOrNull()?.message
+                                        ?: "Gagal mensintesis suara (Gemini TTS maupun TTS offline tidak tersedia)",
+                                )
+                                usedSource = "android-tts:offline"
+                                offline to "audio/wav"
+                            }
+                            val lowerMime = audioMime.lowercase()
+                            val ext = when {
+                                lowerMime.contains("mpeg") || lowerMime.contains("mp3") -> "mp3"
+                                lowerMime.contains("ogg") || lowerMime.contains("opus") -> "ogg"
+                                lowerMime.contains("mp4") || lowerMime.contains("aac") || lowerMime.contains("m4a") -> "m4a"
+                                lowerMime.contains("webm") -> "webm"
+                                else -> "wav"
+                            }
+                            val path = RemotionAudioGenerator.normalizeAudioPath(null, "voiceover", voiceName, ext)
+                            val dur = RemotionAudioGenerator.estimateWavDurationSec(audioBytes, 24_000)
+                            val cues = if (dur > 0.0 && cleanCaptionScript.isNotBlank()) {
+                                RemotionAudioGenerator.buildWordCaptionCues(cleanCaptionScript, dur, audioBytes)
+                            } else {
+                                emptyList()
+                            }
                             GeneratedRemotionAudio(
                                 path = path,
                                 publicUrl = "/" + path.removePrefix("public/"),
                                 staticFileArg = RemotionAudioGenerator.toStaticFileArg(path),
-                                mimeType = "audio/wav",
-                                wavBytes = wavBytes,
-                                dataUri = RemotionAudioGenerator.buildAudioDataUri(wavBytes, "audio/wav"),
+                                mimeType = audioMime.ifBlank { "audio/wav" },
+                                wavBytes = audioBytes,
+                                dataUri = RemotionAudioGenerator.buildAudioDataUri(audioBytes, audioMime.ifBlank { "audio/wav" }),
                                 durationSec = dur,
                                 sampleRate = 24_000,
-                                source = "tts:$voiceName",
+                                source = usedSource,
                                 captions = cues,
                             )
                         }
@@ -879,17 +910,19 @@ Adam Studio Cloud Shell — Perintah Lokal & VM:
                         else -> RemotionAudioGenerator.generateBgmTrack(style = style, durationSec = durationSec)
                     }
                 }
+                var actualDurationSec = generated.durationSec
+                var finalCaptions = generated.captions
                 var captionsCreated = false
-                val audioDurationFrames = ceil(generated.durationSec * 30.0).toInt().coerceAtLeast(15)
+                var audioDurationFrames = if (actualDurationSec > 0.0) ceil(actualDurationSec * 30.0).toInt().coerceAtLeast(15) else 0
                 host.updateConversationById(targetConvId, fallback = conv) { latest ->
                     var nextWs = WorkspaceEngine.upsertWorkspaceFile(
                         latest.workspace ?: WorkspaceEngine.createEmptyWorkspace(),
                         generated.path,
                         generated.dataUri,
                     )
-                    if (generated.captions.isNotEmpty()) {
+                    if (finalCaptions.isNotEmpty()) {
                         val capTs = RemotionAudioGenerator.buildCaptionsTsFile(
-                            cues = generated.captions,
+                            cues = finalCaptions,
                             fps = 30,
                             audioPath = generated.staticFileArg,
                             durationFrames = audioDurationFrames,
@@ -910,12 +943,139 @@ Adam Studio Cloud Shell — Perintah Lokal & VM:
                     }
                     latest.copy(workspace = nextWs, updatedAt = System.currentTimeMillis())
                 }
-                if (conv.workspace?.daytonaSandboxId != null || conv.builderMode.usesEmergentHarness) {
+
+                var alignmentStatus = if (captionsCreated) "pcm-phrase-aligned" else null
+                var alignmentWarn: String? = null
+                val latestConv = host.conversations.value.find { it.id == targetConvId } ?: conv
+                val activeSbId = latestConv.workspace?.daytonaSandboxId
+                if (isVoiceover && cfg.daytonaApiKey.isNotBlank() && !activeSbId.isNullOrBlank()) {
+                    val wsSnapshot = latestConv.workspace
+                    run {
+                        val syncedResult = withContext(Dispatchers.IO) {
+                            runCatching {
+                                val runnableFiles = WorkspaceEngine.scaffoldRunnableProjectFiles(
+                                    rawFiles = wsSnapshot.files,
+                                    projectTitle = wsSnapshot.plan?.title,
+                                    port = wsSnapshot.selectedPort,
+                                )
+                                val tb = daytonaClient.resolveToolboxBaseUrl(activeSbId, cfg.daytonaApiKey, cfg.daytonaApiUrl)
+                                daytonaClient.syncFiles(
+                                    sandboxId = activeSbId,
+                                    toolboxBaseUrl = tb,
+                                    files = runnableFiles,
+                                    deletedPaths = wsSnapshot.deletedPaths,
+                                    allowEmpty = wsSnapshot.deletedPaths.isNotEmpty(),
+                                    projectId = wsSnapshot.projectId.orEmpty(),
+                                    forceFull = false,
+                                    apiKey = cfg.daytonaApiKey,
+                                    apiUrl = cfg.daytonaApiUrl,
+                                )
+                                val home = daytonaClient.resolveSandboxHomeDir(
+                                    sandboxId = activeSbId,
+                                    toolboxBaseUrl = tb,
+                                    apiKey = cfg.daytonaApiKey,
+                                    apiUrl = cfg.daytonaApiUrl,
+                                ).getOrThrow()
+                                val remoteAudioPath = "$home/adam-app/${generated.path}"
+                                if (actualDurationSec <= 0.0) {
+                                    val probe = daytonaClient.probeVideoInSandbox(
+                                        sandboxId = activeSbId,
+                                        remotePath = remoteAudioPath,
+                                        toolboxBaseUrl = tb,
+                                        apiKey = cfg.daytonaApiKey,
+                                        apiUrl = cfg.daytonaApiUrl,
+                                    ).getOrNull()
+                                    if (probe != null && probe.durationSec > 0.0) {
+                                        actualDurationSec = probe.durationSec
+                                        audioDurationFrames = ceil(actualDurationSec * 30.0).toInt().coerceAtLeast(15)
+                                        if (finalCaptions.isEmpty() && cleanCaptionScript.isNotBlank()) {
+                                            finalCaptions = RemotionAudioGenerator.buildWordCaptionCues(cleanCaptionScript, actualDurationSec, generated.wavBytes)
+                                        }
+                                    }
+                                }
+                                if (cleanCaptionScript.isNotBlank()) {
+                                    val tr = daytonaClient.transcribeVideoWithWhisperInSandbox(
+                                        sandboxId = activeSbId,
+                                        remotePath = remoteAudioPath,
+                                        modelName = "small",
+                                        language = null,
+                                        initialPrompt = cleanCaptionScript.take(220),
+                                        toolboxBaseUrl = tb,
+                                        apiKey = cfg.daytonaApiKey,
+                                        apiUrl = cfg.daytonaApiUrl,
+                                    ).getOrThrow()
+                                    if (tr.words.isEmpty()) error("Whisper tidak mendeteksi kata")
+                                    val whisperCues = tr.words.map { w ->
+                                        val sMs = (w.startSec * 1000.0).toLong().coerceAtLeast(0L)
+                                        val eMs = maxOf(sMs + 25L, (w.endSec * 1000.0).toLong())
+                                        RemotionCaptionCue(text = w.text, startMs = sMs, endMs = eMs)
+                                    }
+                                    if (actualDurationSec <= 0.0) {
+                                        val derived = maxOf(tr.durationSec, tr.words.last().endSec)
+                                        if (derived > 0.0) {
+                                            actualDurationSec = derived
+                                            audioDurationFrames = ceil(actualDurationSec * 30.0).toInt().coerceAtLeast(15)
+                                        }
+                                    }
+                                    val totalMs = maxOf(500L, if (actualDurationSec > 0.0) (actualDurationSec * 1000.0).toLong() else whisperCues.last().endMs)
+                                    RemotionAudioGenerator.alignScriptToWhisperWords(cleanCaptionScript, whisperCues, totalMs)
+                                } else {
+                                    emptyList()
+                                }
+                            }
+                        }
+                        syncedResult.onSuccess { aligned ->
+                            if (aligned.isNotEmpty()) {
+                                finalCaptions = aligned
+                                alignmentStatus = "whisper-aligned"
+                                captionsCreated = true
+                                val alignedTs = RemotionAudioGenerator.buildCaptionsTsFile(
+                                    cues = aligned,
+                                    fps = 30,
+                                    audioPath = generated.staticFileArg,
+                                    durationFrames = audioDurationFrames,
+                                )
+                                host.updateConversationById(targetConvId, fallback = latestConv) { latest ->
+                                    val nextWs = WorkspaceEngine.upsertWorkspaceFile(
+                                        latest.workspace ?: WorkspaceEngine.createEmptyWorkspace(),
+                                        "src/remotion/captions.ts",
+                                        alignedTs,
+                                    )
+                                    latest.copy(workspace = nextWs, updatedAt = System.currentTimeMillis())
+                                }
+                                scheduleDebouncedVmSync(targetConvId, delayMs = 300L)
+                            }
+                        }.onFailure { err ->
+                            alignmentWarn = "Whisper gagal (${err.message?.take(60) ?: "fallback PCM"})"
+                            if (finalCaptions.isNotEmpty() && !captionsCreated) {
+                                val fallbackTs = RemotionAudioGenerator.buildCaptionsTsFile(
+                                    cues = finalCaptions,
+                                    fps = 30,
+                                    audioPath = generated.staticFileArg,
+                                    durationFrames = audioDurationFrames,
+                                )
+                                host.updateConversationById(targetConvId, fallback = latestConv) { latest ->
+                                    val nextWs = WorkspaceEngine.upsertWorkspaceFile(
+                                        latest.workspace ?: WorkspaceEngine.createEmptyWorkspace(),
+                                        "src/remotion/captions.ts",
+                                        fallbackTs,
+                                    )
+                                    latest.copy(workspace = nextWs, updatedAt = System.currentTimeMillis())
+                                }
+                                captionsCreated = true
+                            }
+                            scheduleDebouncedVmSync(targetConvId, delayMs = 600L)
+                        }
+                    }
+                } else if (conv.workspace?.daytonaSandboxId != null || conv.builderMode.usesEmergentHarness) {
                     scheduleDebouncedVmSync(targetConvId, delayMs = 600L)
                 }
+
                 val msg = buildString {
                     append("Audio tersimpan ke ${generated.path}")
                     if (captionsCreated) append(" + src/remotion/captions.ts")
+                    if (alignmentStatus != null) append(" ($alignmentStatus)")
+                    if (alignmentWarn != null) append(" — $alignmentWarn")
                 }
                 host.showToast(msg)
             } catch (e: CancellationException) {

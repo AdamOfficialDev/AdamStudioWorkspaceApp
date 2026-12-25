@@ -278,12 +278,14 @@ class GeminiEngine(
         rawApiKeys: String,
         model: String,
         geminiBaseUrl: String = AppSettings.DEFAULT_GEMINI_BASE_URL,
+        censorProfanity: Boolean = true,
     ): Result<String> = SingleTurnAiService.transcribeWavAudio(
         runtime = runtime,
         wavBytes = wavBytes,
         rawApiKeys = rawApiKeys,
         model = model,
         geminiBaseUrl = geminiBaseUrl,
+        censorProfanity = censorProfanity,
     )
 
     suspend fun generateVoiceoverWav(
@@ -292,6 +294,8 @@ class GeminiEngine(
         rawApiKeys: String,
         geminiBaseUrl: String = AppSettings.DEFAULT_GEMINI_BASE_URL,
         preferredTtsModel: String = "",
+        deliveryStyle: String? = null,
+        speechRate: Double? = null,
     ): Result<Pair<ByteArray, String>> = SingleTurnAiService.generateVoiceoverWav(
         runtime = runtime,
         scriptText = scriptText,
@@ -299,6 +303,8 @@ class GeminiEngine(
         rawApiKeys = rawApiKeys,
         geminiBaseUrl = geminiBaseUrl,
         preferredTtsModel = preferredTtsModel,
+        deliveryStyle = deliveryStyle,
+        speechRate = speechRate,
     )
 
     suspend fun compactContextIncremental(

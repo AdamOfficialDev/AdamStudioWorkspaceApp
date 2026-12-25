@@ -170,16 +170,194 @@ object RemotionAudioGenerator {
         return header + rawPcmBytes
     }
 
-    fun estimateWavDurationSec(wavBytes: ByteArray, fallbackRate: Int = DEFAULT_SAMPLE_RATE): Double {
-        if (wavBytes.size <= 44) return 0.0
-        val bb = ByteBuffer.wrap(wavBytes, 0, 44).order(ByteOrder.LITTLE_ENDIAN)
-        val riff = String(wavBytes, 0, 4)
-        if (riff == "RIFF") {
-            val byteRate = bb.getInt(28).coerceAtLeast(fallbackRate * 2)
-            val dataLen = (wavBytes.size - 44).coerceAtLeast(0)
-            return dataLen.toDouble() / byteRate.toDouble()
+    private data class WavPcmLayout(
+        val sampleRate: Int,
+        val channels: Int,
+        val bitsPerSample: Int,
+        val blockAlign: Int,
+        val byteRate: Int,
+        val dataOffset: Int,
+        val dataSize: Int,
+    )
+
+    private val INLINE_TTS_TAG_RX = Regex("""<[a-zA-Z][a-zA-Z0-9 _-]{0,32}>""")
+
+    /**
+     * Strips Gemini TTS inline point-in-time performance tags (e.g. `<short pause>`, `<laugh>`,
+     * `<sigh>`) so they remain spoken cues for TTS without leaking into displayed captions.
+     */
+    fun stripInlineTtsTags(script: String): String =
+        script.replace(INLINE_TTS_TAG_RX, " ")
+            .replace(Regex("""\s+([,.!?;:])"""), "$1")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+
+    /**
+     * Splits long voiceover scripts on sentence, clause, then whitespace boundaries so TTS requests
+     * never silently truncate past model input limits.
+     */
+    fun splitScriptIntoTtsChunks(script: String, maxChars: Int = 1600): List<String> {
+        val clean = script.trim().replace(Regex("""\s+"""), " ")
+        if (clean.isEmpty()) return emptyList()
+        val limit = maxChars.coerceAtLeast(100)
+        if (clean.length <= limit) return listOf(clean)
+
+        val chunks = mutableListOf<String>()
+        var remaining = clean
+        while (remaining.length > limit) {
+            val window = remaining.substring(0, limit + 1)
+            val sentenceBreak = Regex("""[.!?](?:\s|$)""").findAll(window).lastOrNull()?.range?.first?.plus(1)
+            val clauseBreak = Regex("""[,;:—](?:\s|$)""").findAll(window).lastOrNull()?.range?.first?.plus(1)
+            val spaceBreak = window.lastIndexOf(' ').takeIf { it > 0 }
+            val splitAt = when {
+                sentenceBreak != null && sentenceBreak >= (limit * 0.35).toInt() -> sentenceBreak
+                clauseBreak != null && clauseBreak >= (limit * 0.35).toInt() -> clauseBreak
+                spaceBreak != null && spaceBreak >= (limit * 0.25).toInt() -> spaceBreak
+                else -> limit
+            }
+            val head = remaining.substring(0, splitAt).trim()
+            if (head.isNotEmpty()) chunks.add(head)
+            remaining = remaining.substring(splitAt).trimStart()
         }
-        return (wavBytes.size - 44).toDouble() / (fallbackRate * 2.0)
+        if (remaining.isNotEmpty()) chunks.add(remaining)
+        return chunks
+    }
+
+    fun isWavContainer(bytes: ByteArray): Boolean =
+        bytes.size > 44 && String(bytes, 0, 4) == "RIFF" && String(bytes, 8, 4) == "WAVE"
+
+    private fun parseWavPcmLayout(wavBytes: ByteArray): WavPcmLayout? {
+        if (!isWavContainer(wavBytes)) return null
+        val buf = ByteBuffer.wrap(wavBytes).order(ByteOrder.LITTLE_ENDIAN)
+        var offset = 12
+        var audioFormat = 0
+        var channels = 0
+        var sampleRate = 0
+        var byteRate = 0
+        var blockAlign = 0
+        var bitsPerSample = 0
+        var dataOffset = -1
+        var dataSize = 0
+        while (offset + 8 <= wavBytes.size) {
+            val chunkId = String(wavBytes, offset, 4)
+            val rawChunkSize = buf.getInt(offset + 4)
+            if (rawChunkSize < 0) break
+            val payloadOffset = offset + 8
+            if (chunkId == "fmt " && rawChunkSize >= 16 && payloadOffset + 16 <= wavBytes.size) {
+                audioFormat = buf.getShort(payloadOffset).toInt() and 0xFFFF
+                channels = (buf.getShort(payloadOffset + 2).toInt() and 0xFFFF).coerceIn(1, 8)
+                sampleRate = buf.getInt(payloadOffset + 4).coerceIn(8_000, 96_000)
+                byteRate = buf.getInt(payloadOffset + 8).coerceAtLeast(0)
+                blockAlign = (buf.getShort(payloadOffset + 12).toInt() and 0xFFFF).coerceIn(1, 32)
+                bitsPerSample = buf.getShort(payloadOffset + 14).toInt() and 0xFFFF
+            } else if (chunkId == "data") {
+                dataOffset = payloadOffset
+                dataSize = min(rawChunkSize, wavBytes.size - payloadOffset)
+                break
+            }
+            val nextLong = payloadOffset.toLong() + rawChunkSize.toLong() + (rawChunkSize and 1).toLong()
+            if (nextLong <= offset.toLong() || nextLong > wavBytes.size.toLong()) break
+            offset = nextLong.toInt()
+        }
+        if (audioFormat != 1 || sampleRate <= 0 || blockAlign <= 0 || bitsPerSample <= 0 || dataOffset < 0 || dataSize <= 0) {
+            return null
+        }
+        val effectiveByteRate = if (byteRate > 0) byteRate else sampleRate * blockAlign
+        return WavPcmLayout(
+            sampleRate = sampleRate,
+            channels = channels,
+            bitsPerSample = bitsPerSample,
+            blockAlign = blockAlign,
+            byteRate = effectiveByteRate,
+            dataOffset = dataOffset,
+            dataSize = dataSize,
+        )
+    }
+
+    /**
+     * Concatenates multiple 16-bit PCM WAV tracks seamlessly with an optional silence gap in ms.
+     * Resamples linearly when chunks differ in sample rate. Returns null if any chunk is not
+     * valid 16-bit PCM WAV or has mismatched channel count.
+     */
+    fun concatenateWavPcmTracks(tracks: List<ByteArray>, pauseMs: Int = 120): ByteArray? {
+        val nonEmpty = tracks.filter { it.isNotEmpty() }
+        if (nonEmpty.isEmpty()) return null
+        if (nonEmpty.size == 1) return nonEmpty.first().takeIf { parseWavPcmLayout(it) != null }
+
+        val layouts = nonEmpty.map { parseWavPcmLayout(it) ?: return null }
+        val targetRate = layouts.first().sampleRate
+        val targetChannels = layouts.first().channels
+        val targetBits = layouts.first().bitsPerSample
+        if (targetBits != 16 || layouts.any { it.channels != targetChannels || it.bitsPerSample != 16 }) {
+            return null
+        }
+
+        val outPcm = ByteArrayOutputStream()
+        val gapFrames = if (pauseMs > 0) ((targetRate.toLong() * pauseMs) / 1000L).toInt() else 0
+        val gapBytes = if (gapFrames > 0) ByteArray(gapFrames * targetChannels * 2) else ByteArray(0)
+
+        nonEmpty.forEachIndexed { idx, bytes ->
+            val layout = layouts[idx]
+            if (idx > 0 && gapBytes.isNotEmpty()) outPcm.write(gapBytes)
+            val usableSize = layout.dataSize - (layout.dataSize % layout.blockAlign)
+            if (usableSize <= 0) return@forEachIndexed
+            if (layout.sampleRate == targetRate) {
+                outPcm.write(bytes, layout.dataOffset, usableSize)
+            } else {
+                val srcFrames = usableSize / layout.blockAlign
+                val dstFrames = ((srcFrames.toLong() * targetRate) / layout.sampleRate).toInt().coerceAtLeast(1)
+                val srcBuf = ByteBuffer.wrap(bytes, layout.dataOffset, usableSize).order(ByteOrder.LITTLE_ENDIAN)
+                val dstBuf = ByteBuffer.allocate(dstFrames * targetChannels * 2).order(ByteOrder.LITTLE_ENDIAN)
+                for (df in 0 until dstFrames) {
+                    val pos = df.toDouble() * (srcFrames - 1).coerceAtLeast(0) / (dstFrames - 1).coerceAtLeast(1)
+                    val i0 = pos.toInt().coerceIn(0, srcFrames - 1)
+                    val i1 = min(i0 + 1, srcFrames - 1)
+                    val frac = pos - i0
+                    for (ch in 0 until targetChannels) {
+                        val s0 = srcBuf.getShort((i0 * targetChannels + ch) * 2).toDouble()
+                        val s1 = srcBuf.getShort((i1 * targetChannels + ch) * 2).toDouble()
+                        val sample = (s0 + (s1 - s0) * frac).roundToInt().coerceIn(-32768, 32767)
+                        dstBuf.putShort(sample.toShort())
+                    }
+                }
+                outPcm.write(dstBuf.array())
+            }
+        }
+        val pcmBytes = outPcm.toByteArray()
+        return if (pcmBytes.isEmpty()) null else wrapRawL16PcmToWav(pcmBytes, sampleRate = targetRate, channels = targetChannels)
+    }
+
+    fun estimateWavDurationSec(wavBytes: ByteArray, fallbackRate: Int = DEFAULT_SAMPLE_RATE): Double {
+        if (!isWavContainer(wavBytes)) return 0.0
+        val pcmLayout = parseWavPcmLayout(wavBytes)
+        if (pcmLayout != null && pcmLayout.byteRate > 0) {
+            return pcmLayout.dataSize.toDouble() / pcmLayout.byteRate.toDouble()
+        }
+        // Handle non-PCM RIFF/WAVE containers honestly via fmt byteRate + data chunk size.
+        val buf = ByteBuffer.wrap(wavBytes).order(ByteOrder.LITTLE_ENDIAN)
+        var offset = 12
+        var byteRate = 0
+        var dataSize = 0
+        while (offset + 8 <= wavBytes.size) {
+            val chunkId = String(wavBytes, offset, 4)
+            val rawChunkSize = buf.getInt(offset + 4)
+            if (rawChunkSize < 0) break
+            val payloadOffset = offset + 8
+            if (chunkId == "fmt " && rawChunkSize >= 16 && payloadOffset + 16 <= wavBytes.size) {
+                byteRate = buf.getInt(payloadOffset + 8).coerceAtLeast(0)
+            } else if (chunkId == "data") {
+                dataSize = min(rawChunkSize, wavBytes.size - payloadOffset)
+                break
+            }
+            val nextLong = payloadOffset.toLong() + rawChunkSize.toLong() + (rawChunkSize and 1).toLong()
+            if (nextLong <= offset.toLong() || nextLong > wavBytes.size.toLong()) break
+            offset = nextLong.toInt()
+        }
+        return if (byteRate > 0 && dataSize > 0) {
+            dataSize.toDouble() / byteRate.toDouble()
+        } else {
+            0.0
+        }
     }
 
     fun buildAudioDataUri(bytes: ByteArray, mimeType: String = "audio/wav"): String {
@@ -719,36 +897,9 @@ object RemotionAudioGenerator {
     }
 
     private fun findWavPcmLayout(wavBytes: ByteArray): Triple<Int, Int, Int>? {
-        if (wavBytes.size <= 44 || String(wavBytes, 0, 4) != "RIFF" || String(wavBytes, 8, 4) != "WAVE") {
-            return null
-        }
-        val buf = ByteBuffer.wrap(wavBytes).order(ByteOrder.LITTLE_ENDIAN)
-        var offset = 12
-        var sampleRate = 0
-        var blockAlign = 0
-        var dataOffset = -1
-        var dataSize = 0
-        while (offset + 8 <= wavBytes.size) {
-            val chunkId = String(wavBytes, offset, 4)
-            val chunkSize = buf.getInt(offset + 4).coerceAtLeast(0)
-            val payloadOffset = offset + 8
-            if (chunkId == "fmt " && chunkSize >= 16 && payloadOffset + 16 <= wavBytes.size) {
-                sampleRate = buf.getInt(payloadOffset + 4).coerceIn(8_000, 96_000)
-                blockAlign = buf.getShort(payloadOffset + 12).toInt().coerceIn(2, 8)
-            } else if (chunkId == "data") {
-                dataOffset = payloadOffset
-                dataSize = min(chunkSize, wavBytes.size - payloadOffset)
-                break
-            }
-            val next = payloadOffset + chunkSize + (chunkSize and 1)
-            if (next <= offset) break
-            offset = next
-        }
-        if (sampleRate <= 0 || blockAlign <= 0 || dataOffset < 0 || dataSize < blockAlign * 4) {
-            return null
-        }
-        // Return packed (sampleRate, blockAlign, dataOffset); caller reads available bytes from dataOffset.
-        return Triple(sampleRate, blockAlign, dataOffset)
+        val layout = parseWavPcmLayout(wavBytes) ?: return null
+        if (layout.dataSize < layout.blockAlign * 4) return null
+        return Triple(layout.sampleRate, layout.blockAlign, layout.dataOffset)
     }
 
     /**
@@ -763,9 +914,12 @@ object RemotionAudioGenerator {
     ): List<Pair<Long, Long>> {
         if (totalMs <= 0L) return emptyList()
         if (wavBytes == null) return listOf(0L to totalMs)
-        val layout = findWavPcmLayout(wavBytes) ?: return listOf(0L to totalMs)
-        val (sampleRate, blockAlign, dataOffset) = layout
-        val pcmBytes = (wavBytes.size - dataOffset).coerceAtLeast(0)
+        val layout = parseWavPcmLayout(wavBytes) ?: return listOf(0L to totalMs)
+        if (layout.bitsPerSample != 16 || layout.dataSize < layout.blockAlign * 4) return listOf(0L to totalMs)
+        val sampleRate = layout.sampleRate
+        val blockAlign = layout.blockAlign
+        val dataOffset = layout.dataOffset
+        val pcmBytes = layout.dataSize.coerceAtLeast(0)
         val totalSamples = pcmBytes / blockAlign
         val winMs = 20L
         val winSamples = max(1, (sampleRate * 0.02).roundToInt())
@@ -903,7 +1057,8 @@ object RemotionAudioGenerator {
         durationSec: Double,
         wavBytes: ByteArray? = null,
     ): List<RemotionCaptionCue> {
-        val words = text.trim().split(Regex("""\s+""")).filter { it.isNotBlank() }
+        val cleanText = stripInlineTtsTags(text)
+        val words = cleanText.split(Regex("""\s+""")).filter { it.isNotBlank() }
         if (words.isEmpty()) return emptyList()
         val totalMs = max(500L, (durationSec * 1000.0).roundToInt().toLong())
         val speechSegments = detectSpeechSegmentsMs(wavBytes, totalMs)
@@ -991,10 +1146,11 @@ object RemotionAudioGenerator {
         whisperWords: List<RemotionCaptionCue>,
         totalMs: Long,
     ): List<RemotionCaptionCue> {
-        val scriptTokens = scriptText.trim().split(Regex("""\s+""")).filter { it.isNotBlank() }
+        val cleanScript = stripInlineTtsTags(scriptText)
+        val scriptTokens = cleanScript.split(Regex("""\s+""")).filter { it.isNotBlank() }
         if (scriptTokens.isEmpty()) return normalizeMonotonicCues(whisperWords, totalMs)
         val cleanWhisper = normalizeMonotonicCues(whisperWords, totalMs)
-        if (cleanWhisper.isEmpty()) return buildWordCaptionCues(scriptText, totalMs / 1000.0)
+        if (cleanWhisper.isEmpty()) return buildWordCaptionCues(cleanScript, totalMs / 1000.0)
 
         val normS = scriptTokens.map(::normalizeAlignToken)
         val normW = cleanWhisper.map { normalizeAlignToken(it.text) }

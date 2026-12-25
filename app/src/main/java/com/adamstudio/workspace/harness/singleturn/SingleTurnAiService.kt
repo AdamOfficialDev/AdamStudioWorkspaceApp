@@ -202,6 +202,7 @@ Kembalikan hanya pesan commit-nya tanpa markdown fence.
         rawApiKeys: String,
         model: String,
         geminiBaseUrl: String = AppSettings.DEFAULT_GEMINI_BASE_URL,
+        censorProfanity: Boolean = true,
     ): Result<String> = withContext(Dispatchers.IO) {
         val keys = StudioFormatUtils.parseUniqueApiKeys(rawApiKeys)
         if (keys.isEmpty()) return@withContext Result.failure(IllegalStateException("API Key belum diisi."))
@@ -209,8 +210,18 @@ Kembalikan hanya pesan commit-nya tanpa markdown fence.
         val b64 = Base64.encodeToString(wavBytes, Base64.NO_WRAP)
         val primaryModel = ModelCatalog.normalizeModelIdInput(model).ifBlank { ModelCatalog.DEFAULT_MODEL_ID }
         val fallbackModels = listOf(primaryModel)
+        val transcribePrompt = if (censorProfanity) {
+            "Transkripkan rekaman suara berikut secara akurat dan utuh dalam bahasa Indonesia atau Inggris sesuai ucapan. " +
+                "JANGAN menghapus kata atau menggantinya dengan [censored]/[sensor]. " +
+                "Deteksi sendiri secara kontekstual (tanpa daftar kata kaku) bila ada kata kasar/umpatan dalam bahasa apa pun, " +
+                "lalu TETAP tuliskan kata tersebut dengan sensor bintang sebagian HANYA 1 sampai 2 huruf bagian tengah diganti '*' " +
+                "(contoh format: gob*ok atau go**ok), pertahankan huruf awal, huruf akhir, serta tanda bacanya, dan JANGAN menyensor seluruh huruf menjadi '***'. " +
+                "Kembalikan HANYA teks transkrip tanpa tanda kutip atau komentar."
+        } else {
+            "Transkripkan rekaman suara berikut secara akurat dalam bahasa Indonesia atau Inggris sesuai ucapan. Kembalikan HANYA teks transkrip tanpa tanda kutip atau komentar."
+        }
         val parts = JSONArray()
-            .put(JSONObject().put("text", "Transkripkan rekaman suara berikut secara akurat dalam bahasa Indonesia atau Inggris sesuai ucapan. Kembalikan HANYA teks transkrip tanpa tanda kutip atau komentar."))
+            .put(JSONObject().put("text", transcribePrompt))
             .put(JSONObject().put("inlineData", JSONObject().put("mimeType", "audio/wav").put("data", b64)))
         val payload = JSONObject()
             .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
@@ -253,6 +264,97 @@ Kembalikan hanya pesan commit-nya tanpa markdown fence.
         Result.failure(IllegalStateException("Transkripsi AI Audio gagal. Pastikan API Key valid."))
     }
 
+    private val BRACKET_CENSOR_PLACEHOLDER_REGEX = Regex(
+        """^\[+\s*(?:censored|sensor|redacted|bleep|profanity|explicit|[_*.\-\s]+)\s*]+$""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /**
+     * Deterministically masks only 1–2 internal alphanumeric characters with '*' while
+     * preserving outer letters, readability, and surrounding punctuation (zero hardcoded wordlists).
+     */
+    internal fun maskWordPartiallyPreservingPunctuation(token: String): String {
+        val trimmed = token.trim()
+        if (trimmed.isEmpty()) return trimmed
+        val letterIndices = trimmed.indices.filter { trimmed[it].isLetterOrDigit() }
+        if (trimmed.contains('*') && letterIndices.isNotEmpty()) return trimmed
+        if (letterIndices.size < 2) return trimmed
+        val chars = trimmed.toCharArray()
+        when (letterIndices.size) {
+            2, 3 -> chars[letterIndices[1]] = '*'
+            4 -> chars[letterIndices[1]] = '*'
+            5 -> chars[letterIndices[2]] = '*'
+            else -> {
+                val midRight = letterIndices.size / 2
+                chars[letterIndices[midRight - 1]] = '*'
+                chars[letterIndices[midRight]] = '*'
+            }
+        }
+        return String(chars)
+    }
+
+    private fun extractAlnumOrStarCore(token: String): String {
+        val start = token.indexOfFirst { it.isLetterOrDigit() || it == '*' }
+        if (start < 0) return ""
+        val end = token.indexOfLast { it.isLetterOrDigit() || it == '*' }
+        return token.substring(start, end + 1)
+    }
+
+    private fun isOverCensoredMatchForOriginal(repl: String, orig: String): Boolean {
+        if (orig.contains('*')) return false
+        val origCore = extractAlnumOrStarCore(orig)
+        val replCore = extractAlnumOrStarCore(repl)
+        if (origCore.count { it.isLetterOrDigit() } < 2 || replCore.length != origCore.length) return false
+        for (i in origCore.indices) {
+            val rc = replCore[i]
+            val oc = origCore[i]
+            if (rc != '*' && !rc.equals(oc, ignoreCase = true)) return false
+        }
+        return true
+    }
+
+    private fun normalizePartialCensorToken(repl: String, orig: String): String {
+        val cleanRepl = repl.trim()
+        val cleanOrig = orig.trim()
+        if (cleanRepl.isEmpty()) return ""
+        val isPureStars = cleanRepl.contains('*') && cleanRepl.none { it.isLetterOrDigit() }
+        val isBracketPlaceholder = BRACKET_CENSOR_PLACEHOLDER_REGEX.matches(cleanRepl)
+        if (isPureStars || isBracketPlaceholder) {
+            if (cleanOrig.any { it.isLetterOrDigit() }) {
+                return maskWordPartiallyPreservingPunctuation(cleanOrig)
+            }
+            return cleanRepl
+        }
+        val starCount = cleanRepl.count { it == '*' }
+        if (starCount >= 3 && isOverCensoredMatchForOriginal(cleanRepl, cleanOrig)) {
+            return maskWordPartiallyPreservingPunctuation(cleanOrig)
+        }
+        return cleanRepl
+    }
+
+    /**
+     * Prevents Gemini total-star erasure ("******") or placeholder censoring ("[censored]")
+     * by converting flagged tokens into 1–2 asterisk partial masking when original text exists.
+     */
+    internal fun normalizePartialCensorReplacement(
+        replacement: String,
+        original: String,
+    ): String {
+        val cleanRepl = replacement.trim()
+        val cleanOrig = original.trim()
+        if (cleanRepl.isEmpty()) return ""
+        if (cleanRepl.contains(' ') || cleanOrig.contains(' ')) {
+            val replTokens = cleanRepl.split(Regex("""\s+""")).filter { it.isNotEmpty() }
+            val origTokens = cleanOrig.split(Regex("""\s+""")).filter { it.isNotEmpty() }
+            if (replTokens.size > 1 && replTokens.size == origTokens.size) {
+                return replTokens.indices.joinToString(" ") { idx ->
+                    normalizePartialCensorToken(replTokens[idx], origTokens[idx])
+                }
+            }
+        }
+        return normalizePartialCensorToken(cleanRepl, cleanOrig)
+    }
+
     /**
      * Strictly applies indexed JSON caption corrections (`[{"i":0,"t":"..."}]`) onto Whisper
      * word cues while preserving original word-level timestamps and guarding against mass deletion.
@@ -260,6 +362,7 @@ Kembalikan hanya pesan commit-nya tanpa markdown fence.
     fun applyCaptionProofreadPatches(
         words: List<WhisperWord>,
         rawJsonResponse: String,
+        censorProfanity: Boolean = true,
     ): Pair<List<WhisperWord>, Int> {
         if (words.isEmpty() || rawJsonResponse.isBlank()) return words to 0
         val cleaned = rawJsonResponse
@@ -281,7 +384,12 @@ Kembalikan hanya pesan commit-nya tanpa markdown fence.
             if (!obj.has("i") || !obj.has("t")) continue
             val idx = obj.optInt("i", -1)
             if (idx !in words.indices) continue
-            val newText = obj.optString("t", "").trim()
+            val rawNewText = obj.optString("t", "").trim()
+            val newText = if (censorProfanity) {
+                normalizePartialCensorReplacement(rawNewText, words[idx].text)
+            } else {
+                rawNewText
+            }
             if (newText == words[idx].text.trim()) continue
             if (newText.isEmpty()) {
                 plannedDrops += 1
@@ -323,6 +431,7 @@ Kembalikan hanya pesan commit-nya tanpa markdown fence.
         rawApiKeys: String,
         model: String,
         geminiBaseUrl: String = AppSettings.DEFAULT_GEMINI_BASE_URL,
+        censorProfanity: Boolean = true,
     ): Result<CaptionProofreadResult> = withContext(Dispatchers.IO) {
         if (words.isEmpty()) {
             return@withContext Result.success(CaptionProofreadResult(words, 0, "Tidak ada kata untuk dikoreksi."))
@@ -351,6 +460,21 @@ Kembalikan hanya pesan commit-nya tanpa markdown fence.
         }.toString()
         val langLabel = languageHint?.trim()?.takeIf { it.isNotEmpty() } ?: "deteksi otomatis (utamanya Indonesia/Inggris)"
         val ctxNote = contextPrompt?.trim()?.takeIf { it.isNotEmpty() }?.let { "\nKonteks tambahan/nama/topik: $it" }.orEmpty()
+        val profanityRule = if (censorProfanity) {
+            """
+3. Tetap transkripkan dan/atau terjemahkan (bila konteks meminta terjemahan) seluruh ucapan secara utuh — DILARANG menghapus kata ("t": ""), melompati ucapan, atau mengganti kata dengan [censored]/[sensor]/[ __ ] hanya karena kata tersebut kasar/vulgar.
+4. DETEKSI KATA KASAR OTOMATIS OLEH GEMINI (TANPA DAFTAR KAKU): Periksa secara kontekstual setiap kata pada audio maupun daftar Whisper apakah termasuk kata kasar, umpatan, makian, atau kata tidak pantas dalam bahasa apa pun (Indonesia, bahasa daerah/gaul, Inggris, dll. — termasuk pada hasil terjemahan). Untuk setiap kata kasar tersebut, wajib kembalikan patch dengan SENSOR BINTANG SEBAGIAN (HANYA 1 sampai 2 huruf bagian tengah diganti '*', contoh format: "gob*ok" atau "go**ok"), sambil mempertahankan huruf awal, huruf akhir, dan tanda baca aslinya. Jika Whisper menulis [ __ ] atau *** padahal audio mengucapkan kata kasar, dengarkan audio lalu perbaiki menjadi bentuk kata tersensor sebagian (1–2 '*'). DILARANG mengubah seluruh huruf menjadi bintang semua (***/******) dan DILARANG menyensor kata netral/biasa.
+5. Gunakan "t": "" HANYA jika indeks tersebut jelas halusinasi/noise non-ucapan (mis. tawa/musik yang salah jadi kata).
+6. JANGAN mengubah indeks yang sudah akurat dan aman.
+7. Kembalikan HANYA JSON array berisi item yang perlu diubah: [{"i": <indeks>, "t": "<teks_koreksi>"}]. Jika semua sudah benar, kembalikan [].
+            """.trimIndent()
+        } else {
+            """
+3. Gunakan "t": "" HANYA jika indeks tersebut jelas halusinasi/noise non-ucapan (mis. tawa/musik yang salah jadi kata).
+4. JANGAN mengubah indeks yang sudah akurat.
+5. Kembalikan HANYA JSON array berisi item yang perlu diubah: [{"i": <indeks>, "t": "<teks_koreksi>"}]. Jika semua sudah benar, kembalikan [].
+            """.trimIndent()
+        }
         val instruction = """
 Kamu adalah editor subtitle/caption profesional yang sangat teliti (terutama bahasa Indonesia santai/podcast, bahasa gaul seperti gua/lo/nih/dong/banget/gokil, istilah Inggris/code-switching, dan nama orang/brand).
 
@@ -360,9 +484,7 @@ Bahasa utama: $langLabel$ctxNote
 ATURAN KETAT:
 1. Perbaiki HANYA kata yang salah dengar, salah eja, terpotong, salah tanda baca, atau salah bahasa dibanding ucapan asli di audio.
 2. Pertahankan gaya bicara asli pembicara (jangan merubah bahasa santai/gaul menjadi bahasa baku).
-3. Gunakan "t": "" HANYA jika indeks tersebut jelas halusinasi/noise non-ucapan (mis. tawa/musik yang salah jadi kata).
-4. JANGAN mengubah indeks yang sudah akurat.
-5. Kembalikan HANYA JSON array berisi item yang perlu diubah: [{"i": <indeks>, "t": "<teks_koreksi>"}]. Jika semua sudah benar, kembalikan [].
+$profanityRule
 
 DAFTAR KATA WHISPER:
 $indexedJson
@@ -414,7 +536,11 @@ $indexedJson
                 }
             }.getOrNull()
             if (rawOut != null) {
-                val (patched, count) = applyCaptionProofreadPatches(words, rawOut)
+                val (patched, count) = applyCaptionProofreadPatches(
+                    words = words,
+                    rawJsonResponse = rawOut,
+                    censorProfanity = censorProfanity,
+                )
                 return@withContext Result.success(
                     CaptionProofreadResult(
                         words = patched,
@@ -427,6 +553,26 @@ $indexedJson
         Result.failure(IllegalStateException(lastErr))
     }
 
+    private fun buildEffectiveTtsStyle(deliveryStyle: String?, speechRate: Double?): String {
+        val parts = mutableListOf<String>()
+        val cleanStyle = deliveryStyle?.trim().orEmpty()
+        if (cleanStyle.isNotEmpty()) parts.add(cleanStyle)
+        if (speechRate != null && speechRate.isFinite()) {
+            val clamped = speechRate.coerceIn(0.65, 1.6)
+            val rateHint = when {
+                clamped < 0.85 -> "slow, deliberate pace"
+                clamped < 0.95 -> "slightly relaxed, slower pace"
+                clamped > 1.25 -> "brisk, energetic fast pace"
+                clamped > 1.05 -> "slightly upbeat, conversational pace"
+                else -> ""
+            }
+            if (rateHint.isNotEmpty() && !cleanStyle.contains("pace", ignoreCase = true) && !cleanStyle.contains("tempo", ignoreCase = true)) {
+                parts.add(rateHint)
+            }
+        }
+        return parts.joinToString(", ")
+    }
+
     suspend fun generateVoiceoverWav(
         runtime: HarnessRuntime,
         scriptText: String,
@@ -434,6 +580,8 @@ $indexedJson
         rawApiKeys: String,
         geminiBaseUrl: String = AppSettings.DEFAULT_GEMINI_BASE_URL,
         preferredTtsModel: String = "",
+        deliveryStyle: String? = null,
+        speechRate: Double? = null,
     ): Result<Pair<ByteArray, String>> = withContext(Dispatchers.IO) {
         val cleanScript = scriptText.trim()
         if (cleanScript.isBlank()) {
@@ -447,37 +595,48 @@ $indexedJson
         val safeVoice = voiceName.trim().ifBlank { "Kore" }
         val targetModel = ModelCatalog.normalizeModelIdInput(preferredTtsModel)
             .ifBlank { ModelCatalog.DEFAULT_TTS_MODEL_ID }
-        val ttsModels = listOf(targetModel)
-        val payload = JSONObject()
-            .put(
-                "contents",
-                JSONArray().put(
+        val effectiveStyle = buildEffectiveTtsStyle(deliveryStyle, speechRate)
+        val chunks = RemotionAudioGenerator.splitScriptIntoTtsChunks(cleanScript, maxChars = 1600)
+        if (chunks.isEmpty()) {
+            return@withContext Result.failure(IllegalArgumentException("Teks skrip voiceover kosong."))
+        }
+
+        val chunkResults = ArrayList<Pair<ByteArray, String>>(chunks.size)
+        val endpoint = "$baseUrl/v1beta/models/${URLEncoder.encode(targetModel, "UTF-8")}:generateContent"
+        for ((chunkIdx, chunkText) in chunks.withIndex()) {
+            val textPart = JSONObject().put("text", chunkText)
+            if (effectiveStyle.isNotBlank()) {
+                textPart.put("speechMetadata", JSONObject().put("style", effectiveStyle))
+            }
+            val payload = JSONObject()
+                .put(
+                    "contents",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("role", "user")
+                            .put("parts", JSONArray().put(textPart)),
+                    ),
+                )
+                .put(
+                    "generationConfig",
                     JSONObject()
-                        .put("role", "user")
-                        .put("parts", JSONArray().put(JSONObject().put("text", cleanScript.take(1800)))),
-                ),
-            )
-            .put(
-                "generationConfig",
-                JSONObject()
-                    .put("responseModalities", JSONArray().put("AUDIO"))
-                    .put(
-                        "speechConfig",
-                        JSONObject().put(
-                            "voiceConfig",
+                        .put("responseModalities", JSONArray().put("AUDIO"))
+                        .put(
+                            "speechConfig",
                             JSONObject().put(
-                                "prebuiltVoiceConfig",
-                                JSONObject().put("voiceName", safeVoice),
+                                "voiceConfig",
+                                JSONObject().put(
+                                    "prebuiltVoiceConfig",
+                                    JSONObject().put("voiceName", safeVoice),
+                                ),
                             ),
                         ),
-                    ),
-            )
-            .toString()
+                )
+                .toString()
 
-        var lastErr = "Gemini TTS tidak mengembalikan audio."
-        for (m in ttsModels) {
-            val candidates = runtime.keyPoolManager.buildOrderedCandidates(keys, targetModel = m)
-            val endpoint = "$baseUrl/v1beta/models/${URLEncoder.encode(m, "UTF-8")}:generateContent"
+            var lastErr = "Gemini TTS tidak mengembalikan audio."
+            var chunkOut: Pair<ByteArray, String>? = null
+            val candidates = runtime.keyPoolManager.buildOrderedCandidates(keys, targetModel = targetModel)
             for (cand in candidates.take(2)) {
                 val req = Request.Builder()
                     .url(endpoint)
@@ -489,7 +648,7 @@ $indexedJson
                     runtime.quickClient.newCall(req).executeCancellable(runtime.activeCalls) { resp ->
                         val raw = resp.body?.string().orEmpty()
                         if (!resp.isSuccessful) {
-                            lastErr = "[$m] ${extractGeminiErrorMessage(raw, resp.code)}"
+                            lastErr = "[$targetModel] ${extractGeminiErrorMessage(raw, resp.code)}"
                             return@executeCancellable null
                         }
                         val parts = JSONObject(raw).optJSONArray("candidates")?.optJSONObject(0)
@@ -522,11 +681,35 @@ $indexedJson
                         }
                         null
                     }
-                }.onFailure { lastErr = "[$m] ${it.message ?: lastErr}" }.getOrNull()
-                if (out != null) return@withContext Result.success(out)
+                }.onFailure { lastErr = "[$targetModel] ${it.message ?: lastErr}" }.getOrNull()
+                if (out != null) {
+                    chunkOut = out
+                    break
+                }
             }
+            if (chunkOut == null) {
+                val errDetail = if (chunks.size > 1) {
+                    "$lastErr (bagian ${chunkIdx + 1}/${chunks.size})"
+                } else {
+                    lastErr
+                }
+                return@withContext Result.failure(IllegalStateException(errDetail))
+            }
+            chunkResults.add(chunkOut)
         }
-        Result.failure(IllegalStateException(lastErr))
+
+        if (chunkResults.size == 1) {
+            return@withContext Result.success(chunkResults.first())
+        }
+        val mergedWav = RemotionAudioGenerator.concatenateWavPcmTracks(
+            tracks = chunkResults.map { it.first },
+            pauseMs = 120,
+        ) ?: return@withContext Result.failure(
+            IllegalStateException(
+                "[$targetModel] Model TTS mengembalikan format non-PCM yang tidak dapat digabung otomatis untuk naskah panjang (${chunkResults.size} bagian).",
+            ),
+        )
+        Result.success(mergedWav to "audio/wav")
     }
 
     suspend fun compactContextIncremental(

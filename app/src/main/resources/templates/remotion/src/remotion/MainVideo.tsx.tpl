@@ -78,6 +78,7 @@ const MotionMainVideo: React.FC<MainVideoProps> = (props) => {
         genre: props.genreProfile,
         override: props.directorOverride,
         ctaFallbackFrames: CTA_SCENE_DURATION,
+        captions: VOICEOVER_CAPTIONS,
       }),
     [durationInFrames, fps, props.genreProfile, props.directorOverride],
   );

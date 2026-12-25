@@ -263,38 +263,49 @@ class StudioTtsController(context: Context) {
     suspend fun synthesizeToWavBytes(
         cacheDir: java.io.File,
         text: String,
+        speechRate: Float = 1.02f,
     ): ByteArray? = withContext(Dispatchers.IO) {
-        val clean = cleanMarkdownForTts(text)
+        val clean = cleanMarkdownForTts(com.adamstudio.workspace.domain.RemotionAudioGenerator.stripInlineTtsTags(text))
         if (clean.isBlank() || !isReady || tts == null) return@withContext null
-        val tmp = runCatching { java.io.File.createTempFile("adam_vo_", ".wav", cacheDir) }.getOrNull()
-            ?: return@withContext null
-        try {
-            val locale = detectLocale(clean)
-            tts?.language = locale
-            tts?.setSpeechRate(1.02f)
-            val uttId = "synth_${UUID.randomUUID()}"
-            val deferred = kotlinx.coroutines.CompletableDeferred<Boolean>()
-            val prevListener = object : UtteranceProgressListener() {
-                override fun onStart(utteranceId: String?) {}
-                override fun onDone(utteranceId: String?) {
-                    if (utteranceId == uttId) deferred.complete(true)
+        val chunks = com.adamstudio.workspace.domain.RemotionAudioGenerator.splitScriptIntoTtsChunks(clean, maxChars = 1400)
+        if (chunks.isEmpty()) return@withContext null
+        val locale = detectLocale(clean)
+        tts?.language = locale
+        tts?.setSpeechRate(speechRate.coerceIn(0.65f, 1.6f))
+        val chunkWavs = ArrayList<ByteArray>(chunks.size)
+        for (chunk in chunks) {
+            val tmp = runCatching { java.io.File.createTempFile("adam_vo_", ".wav", cacheDir) }.getOrNull()
+                ?: return@withContext null
+            try {
+                val uttId = "synth_${UUID.randomUUID()}"
+                val deferred = kotlinx.coroutines.CompletableDeferred<Boolean>()
+                val prevListener = object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {}
+                    override fun onDone(utteranceId: String?) {
+                        if (utteranceId == uttId) deferred.complete(true)
+                    }
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) {
+                        if (utteranceId == uttId) deferred.complete(false)
+                    }
+                    override fun onError(utteranceId: String?, errorCode: Int) {
+                        if (utteranceId == uttId) deferred.complete(false)
+                    }
                 }
-                @Deprecated("Deprecated in Java")
-                override fun onError(utteranceId: String?) {
-                    if (utteranceId == uttId) deferred.complete(false)
-                }
-                override fun onError(utteranceId: String?, errorCode: Int) {
-                    if (utteranceId == uttId) deferred.complete(false)
-                }
+                tts?.setOnUtteranceProgressListener(prevListener)
+                val resCode = tts?.synthesizeToFile(chunk, null, tmp, uttId) ?: TextToSpeech.ERROR
+                if (resCode != TextToSpeech.SUCCESS) return@withContext null
+                val ok = kotlinx.coroutines.withTimeoutOrNull(25_000L) { deferred.await() } == true
+                if (!ok || !tmp.exists() || tmp.length() <= 44L) return@withContext null
+                chunkWavs.add(tmp.readBytes())
+            } finally {
+                runCatching { tmp.delete() }
             }
-            tts?.setOnUtteranceProgressListener(prevListener)
-            val resCode = tts?.synthesizeToFile(clean.take(1500), null, tmp, uttId) ?: TextToSpeech.ERROR
-            if (resCode != TextToSpeech.SUCCESS) return@withContext null
-            val ok = kotlinx.coroutines.withTimeoutOrNull(18_000L) { deferred.await() } == true
-            if (!ok || !tmp.exists() || tmp.length() <= 44L) return@withContext null
-            tmp.readBytes()
-        } finally {
-            runCatching { tmp.delete() }
+        }
+        if (chunkWavs.size == 1) {
+            chunkWavs.first()
+        } else {
+            com.adamstudio.workspace.domain.RemotionAudioGenerator.concatenateWavPcmTracks(chunkWavs, pauseMs = 120)
         }
     }
 

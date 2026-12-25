@@ -84,6 +84,7 @@ fun RemotionRenderDialog(
         voiceText: String,
         voiceName: String,
         durationSec: Double,
+        deliveryStyle: String,
     ) -> Unit,
     onOpenRenderedMedia: (RemotionRenderArtifact) -> Unit = {},
     onDismiss: () -> Unit,
@@ -106,6 +107,7 @@ fun RemotionRenderDialog(
     var selectedBgmStyle by remember { mutableStateOf("tech-pulse") }
     var selectedSfxStyle by remember { mutableStateOf("whoosh") }
     var voiceScript by remember { mutableStateOf("Selamat datang! Ini adalah demo motion graphics Remotion dengan audio tersinkronisasi.") }
+    var voiceDeliveryStyle by remember { mutableStateOf("") }
     var selectedVoiceName by remember { mutableStateOf("Kore") }
 
     val selectedComp = compositions.find { it.id == selectedCompId } ?: compositions.first()
@@ -593,6 +595,7 @@ fun RemotionRenderDialog(
                                     "",
                                     "Kore",
                                     selectedComp.durationSeconds.coerceIn(4.0, 20.0),
+                                    "",
                                 )
                             },
                             modifier = Modifier.fillMaxWidth(),
@@ -644,7 +647,7 @@ fun RemotionRenderDialog(
                             icon = Icons.Filled.GraphicEq,
                             accent = colors.emerald,
                             onClick = {
-                                onQuickGenerateAudio("sfx", selectedSfxStyle, "", "Kore", 0.6)
+                                onQuickGenerateAudio("sfx", selectedSfxStyle, "", "Kore", 0.6, "")
                             },
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -658,6 +661,16 @@ fun RemotionRenderDialog(
                             leadingIcon = Icons.Filled.RecordVoiceOver,
                             singleLine = false,
                             accent = colors.emerald,
+                        )
+                        StudioInputField(
+                            value = voiceDeliveryStyle,
+                            onValueChange = { voiceDeliveryStyle = it },
+                            label = "Gaya Bicara / Pembawaan (opsional)",
+                            placeholder = "Mis. gaul Indonesia santai, akrab, tempo cepat...",
+                            leadingIcon = Icons.Filled.RecordVoiceOver,
+                            singleLine = true,
+                            accent = colors.emerald,
+                            inputTestTag = "voiceover_delivery_style_input",
                         )
                         StudioBalancedGrid(
                             items = listOf("Kore", "Puck", "Charon", "Fenrir", "Aoede"),
@@ -698,7 +711,7 @@ fun RemotionRenderDialog(
                             accent = colors.emerald,
                             enabled = voiceScript.isNotBlank(),
                             onClick = {
-                                onQuickGenerateAudio("voiceover", "narration", voiceScript, selectedVoiceName, 8.0)
+                                onQuickGenerateAudio("voiceover", "narration", voiceScript, selectedVoiceName, 8.0, voiceDeliveryStyle.trim())
                             },
                             modifier = Modifier.fillMaxWidth(),
                         )

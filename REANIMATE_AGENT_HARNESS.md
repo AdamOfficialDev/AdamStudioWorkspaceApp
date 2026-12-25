@@ -495,7 +495,7 @@ Helper: `getActiveEdlClip`, `getEdlSegmentTimeline`, `getEdlTotalFrames`, `compu
 2. **Pembuatan Aset Audio (`generate_remotion_audio`)**:
    - `kind: "bgm"`, `style: "tech-pulse" | "cinematic-rise" | "lofi-chill" | "upbeat-pop"`, `durationSec: 2..30` (default `8.0`).
    - `kind: "sfx"`, `style: "whoosh" | "pop" | "chime" | "bass-drop" | "tick"`, `durationSec: 0.25..2.0` (default `0.55`).
-   - `kind: "voiceover"`, `text: "..."`, `voiceName: "Kore" | "Puck" | "Charon" | "Fenrir" | "Aoede" | "Zephyr"`, `generateCaptionsTs: true`, `fps: 30` → otomatis membuat file WAV + `src/remotion/captions.ts` (`VOICEOVER_CAPTIONS`) dengan deteksi window vokal & timing per-kata.
+   - `kind: "voiceover"`, `text: "..."`, `voiceName: "Kore" | "Puck" | "Charon" | "Fenrir" | "Aoede" | "Zephyr"`, opsional `deliveryStyle` (`speechMetadata.style`), opsional `speechRate` (`0.65..1.6`), `generateCaptionsTs: true`, `fps: 30` → naskah panjang dipecah otomatis tanpa pemotongan, tag inline (`<short pause>`, `<laugh>`, dll.) dibersihkan dari captions, VM sync langsung dijalankan untuk alignment `faster-whisper` (`captionAlignment: "whisper-aligned"` atau fallback jujur + `captionAlignmentWarning`). Render chunked H.264 selalu memprioritaskan satu pass audio kontinu (`audio.m4a`) bebas drift batas chunk.
 3. **SFX `@remotion/sfx` (CC0) vs Fallback Lokal**:
    - Ekspor terverifikasi `@remotion/sfx`: `whoosh`, `whip`, `pageTurn`, `mouseClick`, `uiSwitch`, `shutterModern`, `shutterOld`, `ding`, `bruh`, `vineBoom` (memuat WAV dari CDN `https://remotion.media`).
    - Tetap pertahankan `staticFile('audio/sfx-*.wav')` / `generate_remotion_audio` sebagai fallback lokal aman bila offline.
@@ -533,7 +533,7 @@ Karena server/VM merender Chromium headless tanpa GPU fisik:
 1. **`upload_attachment(attachmentId=...)`**: Stream multipart video mentah ke `$HOME/.adam-media/`.
 2. **`probe(remotePath=..., genreProfile=...)`**: Baca metadata (`durationSec`, `width`/`height`, `rotation`, `isVfr`, `hasAudio`), `silencedetect`, dan `nonSilentSegments`.
    - Default `minSilenceSec` menurut `genreProfile`: `meme=0.20s`, `podcast=0.35s`, `education=0.45s`, `cinematic=0.90s`.
-3. **`transcribe(remotePath=..., model="base"|"tiny"|"small", startSec=..., endSec=..., writeCaptionsTs=true)`**: Timestamp per-kata via `faster-whisper` (`int8` CPU). Opsional `language`, `shiftByStartSec`, `targetCaptionsPath`.
+3. **`transcribe(remotePath=..., model="small"|"tiny"|"base"|"medium"|"large-v3-turbo", proofreadWithAi=true, censorProfanity=true, startSec=..., endSec=..., writeCaptionsTs=true)`**: Timestamp per-kata via `faster-whisper` (`int8` CPU) + koreksi audio Gemini. Dengan `censorProfanity=true` (default), Gemini mendeteksi kata kasar secara kontekstual (tanpa daftar kaku) dan tetap mentranskripkan/menerjemahkan kata tersebut sambil menyensor sebagian **1–2 huruf tengah dengan `*`** (`gob*ok` / `go**ok`). Opsional `language`, `initialPrompt`, `shiftByStartSec`, `targetCaptionsPath`.
    - **Kejujuran**: Jika Whisper gagal dipasang/dijalankan, laporkan jujur penyebabnya — **DILARANG mengarang timestamp kata palsu**.
 4. **Kurasi Klip**: Pilih 1–5 kandidat momen terbaik + `hookScore` + `hookReason` + `genreProfile` + `layoutMode` (tanya 1× bila ambigu).
 5. **`cut_clip(...)`**: Potong & normalisasi ke CFR `30fps` (`yuv420p`, `faststart`, anti-desync VFR) di `public/clips/<out>.mp4` (`normalizeLoudness=true`, `targetLufs=-14`). Gunakan `segments=[{startSec, endSec}, ...]` untuk jump-cut, atau `startSec`+`endSec`+`trimSilences=true`. Opsional `makeProxy=true` untuk proxy preview 480px (`<out>_proxy.mp4`).
@@ -588,7 +588,7 @@ Jika digunakan di luar Adam Studio, petakan tool berikut ke ekuivalen di lingkun
 | `emergent_ask_clarification` | Tanya 1× `video_layout_mode` | `type: "single"`, opsi `standard`/`social` | Ajukan pertanyaan pilihan tunggal ke user lalu tunggu balasan |
 | `emergent_plan` | Simpan kontrak desain & task | `action: "set"\|"update_task"`, `designContract`, `filesContract` | Tulis checklist/plan singkat di respon atau `PLAN.md` |
 | `workspace_init_project` | Scaffold Remotion `4.0.450` | `template: "remotion"`, `projectTitle`, `extraDependencies` | Generate struktur folder + `package.json` + starter WAV |
-| `generate_remotion_audio` | Buat WAV BGM/SFX/Voiceover TTS + `captions.ts` | `kind`, `style`, `text`, `voiceName`, `durationSec`, `targetPath`, `generateCaptionsTs`, `fps` | Skrip sintetis WAV (BGM/SFX) atau TTS API + alignment kata |
+| `generate_remotion_audio` | Buat audio BGM/SFX/Voiceover TTS + `captions.ts` | `kind`, `style`, `text`, `deliveryStyle`, `speechRate`, `voiceName`, `durationSec`, `targetPath`, `generateCaptionsTs`, `fps` | Skrip sintetis WAV (BGM/SFX) atau Gemini TTS chunked (`speechMetadata.style`) + alignment `faster-whisper` |
 | `sandbox_video_clipper` | Pipeline video mentah (8 aksi) | `action`: `list_attachments`, `upload_attachment`, `list_vm_media`, `probe`, `detect_scenes`, `track_faces`, `transcribe`, `cut_clip` | CLI `ffprobe`, `ffmpeg` (`silencedetect`, `loudnorm`, CFR 30fps), `faster-whisper`, `scenedetect`, `mediapipe` |
 | `sandbox_install_packages` | Pasang paket Tier-2 on-demand | daftar paket npm/pip | `npm install <pkg>` / `pip install <pkg>` |
 | `sandbox_start_preview` | Jalankan Web Player (`@remotion/player`) | port (default `5173`) | `npm run dev` atau `npm run studio` |
@@ -600,7 +600,7 @@ Jika digunakan di luar Adam Studio, petakan tool berikut ke ekuivalen di lingkun
 - **`probe`**: `noiseDb` (default `-32`), `minSilenceSec`, `paddingSec` (default `0.08`).
 - **`detect_scenes`**: `threshold` (`5..90`, default `27`), `minSceneLenSec` (default `0.6`).
 - **`track_faces`**: `sampleFps` (`1..10`, default `3.0`), `minConfidence` (`0.15..0.95`, default `0.5`), `emaAlpha` (`0.05..1.0`, default `0.24`), `deadzoneX` (`0..0.25`, default `0.045`), `deadzoneY` (`0..0.25`, default `0.06`), `sceneCutTimesSec` (`number[]`).
-- **`transcribe`**: `model` (`tiny|base|small`, default `base`), `language` (ISO opsional), `writeCaptionsTs`, `shiftByStartSec`, `targetCaptionsPath` (default `src/remotion/captions.ts`).
+- **`transcribe`**: `model` (`tiny|base|small|medium|large-v3-turbo`, default `small`), `language` (ISO opsional), `initialPrompt`, `proofreadWithAi` (default `true`), `censorProfanity` (default `true`, sensor parsial 1–2 `*` berbasis konteks Gemini), `writeCaptionsTs`, `shiftByStartSec`, `targetCaptionsPath` (default `src/remotion/captions.ts`).
 - **`cut_clip`**: `outputName` (di `public/clips/`), `segments` (`{startSec, endSec}[]`), `trimSilences`, `fps` (default `30`), `normalizeLoudness` (default `true`), `targetLufs` (default `-14`), `makeProxy` (default `false`), `maxWidth` (`320..3840`).
 
 ---

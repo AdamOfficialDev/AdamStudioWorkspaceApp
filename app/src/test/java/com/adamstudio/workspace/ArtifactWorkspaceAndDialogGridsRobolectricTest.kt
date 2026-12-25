@@ -270,7 +270,7 @@ class ArtifactWorkspaceAndDialogGridsRobolectricTest {
                     workspace = VirtualWorkspace(),
                     daytonaBusy = false,
                     onRender = { _, _, _, _, _, _, _ -> },
-                    onQuickGenerateAudio = { _, _, _, _, _ -> },
+                    onQuickGenerateAudio = { _, _, _, _, _, _ -> },
                     onDismiss = {},
                 )
             }

@@ -246,7 +246,6 @@ internal val DEFERRABLE_VM_SYNC_TOOLS: Set<String> = setOf(
     "workspace_patch_files",
     "workspace_delete_file",
     "generate_web_asset",
-    "generate_remotion_audio",
     "project_memory",
     "project_memory_update",
 )

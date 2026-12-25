@@ -111,7 +111,7 @@ fun WorkspacePanelSheet(
     onDeployPreviewMode: (Int, Boolean) -> Unit = { port, _ -> onDeployPreview(port) },
     onRenderRemotionMp4: () -> Unit = {},
     onRenderRemotionWithOptions: (String, String, String, Double, Boolean, String?, org.json.JSONObject?) -> Unit = { _, _, _, _, _, _, _ -> onRenderRemotionMp4() },
-    onQuickGenerateRemotionAudio: (String, String, String, String, Double) -> Unit = { _, _, _, _, _ -> },
+    onQuickGenerateRemotionAudio: (String, String, String, String, Double, String) -> Unit = { _, _, _, _, _, _ -> },
     onOpenRenderedMedia: (com.adamstudio.workspace.data.model.RemotionRenderArtifact) -> Unit = {},
     onStopSandbox: () -> Unit,
     onClearTerminal: () -> Unit,

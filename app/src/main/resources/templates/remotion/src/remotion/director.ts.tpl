@@ -440,6 +440,7 @@ export function resolveAdaptiveMotionTimeline(opts: {
   genre?: VideoGenreProfile;
   override?: DirectorProfileOverride;
   ctaFallbackFrames?: number;
+  captions?: readonly { text: string; startMs: number; endMs: number; startFrame?: number; endFrame?: number }[];
 }): AdaptiveMotionTimeline {
   const safeFps = Math.max(15, Math.round(opts.fps || 30));
   const profile = resolveEffectiveDirectorProfile(opts.genre, opts.override);
@@ -451,12 +452,83 @@ export function resolveAdaptiveMotionTimeline(opts: {
   const hookRatio = profile.id === 'meme' ? 0.28 : profile.id === 'cinematic' ? 0.32 : 0.3;
   const ctaRatio = profile.id === 'meme' ? 0.24 : 0.26;
   const paddedTotal = effectiveTotal + trFrames * 2;
-  const hookFrames = Math.max(Math.round(safeFps * 1.4), Math.round(paddedTotal * hookRatio));
-  const ctaFrames = Math.max(
-    opts.ctaFallbackFrames ?? Math.round(safeFps * 1.8),
-    Math.round(paddedTotal * ctaRatio),
-  );
-  const showcaseFrames = Math.max(Math.round(safeFps * 1.8), paddedTotal - hookFrames - ctaFrames);
+  const minHookFrames = Math.round(safeFps * 1.4);
+  const minShowcaseFrames = Math.round(safeFps * 1.8);
+  const minCtaFrames = opts.ctaFallbackFrames ?? Math.round(safeFps * 1.8);
+
+  let hookFrames = Math.max(minHookFrames, Math.round(paddedTotal * hookRatio));
+  let ctaFrames = Math.max(minCtaFrames, Math.round(paddedTotal * ctaRatio));
+  let showcaseFrames = Math.max(minShowcaseFrames, paddedTotal - hookFrames - ctaFrames);
+
+  // Snap scene cut frames onto real voiceover sentence or pause boundaries when captions exist
+  // so visual scene changes stay locked to spoken phrasing instead of cutting mid-word.
+  const cues = opts.captions ?? [];
+  if (cues.length >= 4) {
+    const boundaryFrames: number[] = [];
+    for (let i = 0; i < cues.length - 1; i++) {
+      const cur = cues[i];
+      const next = cues[i + 1];
+      const text = (cur.text || '').trim();
+      const gapMs = Math.max(0, (next.startMs || 0) - (cur.endMs || 0));
+      const isSentenceEnd = /[.!?…]$/.test(text);
+      const isClausePause = /[,;:—]$/.test(text) && gapMs >= 160;
+      const isLongPause = gapMs >= 260;
+      if (isSentenceEnd || isClausePause || isLongPause) {
+        const nextFrame = typeof next.startFrame === 'number' && Number.isFinite(next.startFrame)
+          ? Math.round(next.startFrame)
+          : Math.round(((next.startMs || 0) / 1000) * safeFps);
+        if (nextFrame > 0 && nextFrame < effectiveTotal) {
+          boundaryFrames.push(nextFrame);
+        }
+      }
+    }
+    const pickNearestBoundary = (targetFrame: number, minF: number, maxF: number): number | null => {
+      let best: number | null = null;
+      let bestDist = Infinity;
+      for (const bf of boundaryFrames) {
+        if (bf < minF || bf > maxF) continue;
+        const dist = Math.abs(bf - targetFrame);
+        if (dist < bestDist) {
+          bestDist = dist;
+          best = bf;
+        }
+      }
+      return best;
+    };
+
+    const targetHookCut = Math.max(minHookFrames - trFrames, hookFrames - trFrames);
+    const maxHookCut = Math.max(
+      minHookFrames - trFrames,
+      effectiveTotal - minShowcaseFrames - minCtaFrames + trFrames,
+    );
+    const snappedHookCut = pickNearestBoundary(
+      targetHookCut,
+      Math.max(Math.round(safeFps * 1.1), minHookFrames - trFrames),
+      maxHookCut,
+    );
+    if (snappedHookCut !== null) {
+      hookFrames = Math.max(minHookFrames, snappedHookCut + trFrames);
+    }
+
+    const hookOutputEnd = Math.max(0, hookFrames - trFrames);
+    const targetCtaStart = Math.max(
+      hookOutputEnd + Math.max(Math.round(safeFps * 1.2), minShowcaseFrames - trFrames),
+      effectiveTotal - ctaFrames + trFrames,
+    );
+    const snappedCtaStart = pickNearestBoundary(
+      targetCtaStart,
+      hookOutputEnd + Math.max(Math.round(safeFps * 1.2), minShowcaseFrames - trFrames),
+      Math.max(hookOutputEnd + 1, effectiveTotal - Math.max(Math.round(safeFps * 1.2), minCtaFrames - trFrames)),
+    );
+    if (snappedCtaStart !== null) {
+      const nextShowcaseFrames = Math.max(minShowcaseFrames, snappedCtaStart - hookOutputEnd + trFrames);
+      const nextCtaFrames = Math.max(minCtaFrames, paddedTotal - hookFrames - nextShowcaseFrames);
+      showcaseFrames = nextShowcaseFrames;
+      ctaFrames = nextCtaFrames;
+    } else {
+      showcaseFrames = Math.max(minShowcaseFrames, paddedTotal - hookFrames - ctaFrames);
+    }
+  }
 
   const hookTransition: AdaptiveMotionTimeline['hookTransition'] =
     profile.id === 'cinematic' ? 'fade' : profile.id === 'meme' ? 'slide' : 'wipe';

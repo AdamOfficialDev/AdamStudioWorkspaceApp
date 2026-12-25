@@ -571,7 +571,62 @@ export default function App() {
       ...uniqueVideoUrls.map((url) => preloadVideo(url)),
     ];
 
+    const primaryAudioUrls = Array.from(
+      new Set(
+        [editableProps.voiceoverPath, editableProps.bgmPath]
+          .map((p) => (p || '').trim())
+          .filter(Boolean)
+          .map(toMediaUrl),
+      ),
+    );
+    const waitAudioReady = (url: string): Promise<void> =>
+      new Promise((resolve) => {
+        if (typeof window === 'undefined' || typeof Audio === 'undefined') {
+          resolve();
+          return;
+        }
+        const el = new Audio();
+        let settled = false;
+        let timerId: number | null = null;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          if (timerId !== null) window.clearTimeout(timerId);
+          el.removeEventListener('canplaythrough', finish);
+          el.removeEventListener('loadeddata', finish);
+          el.removeEventListener('error', finish);
+          el.removeAttribute('src');
+          try {
+            el.load();
+          } catch {
+            // ignore teardown errors
+          }
+          resolve();
+        };
+        timerId = window.setTimeout(finish, 4500);
+        el.preload = 'auto';
+        el.addEventListener('canplaythrough', finish, { once: true });
+        el.addEventListener('loadeddata', finish, { once: true });
+        el.addEventListener('error', finish, { once: true });
+        abortController.signal.addEventListener('abort', finish, { once: true });
+        el.src = url;
+        try {
+          el.load();
+        } catch {
+          finish();
+        }
+      });
+
     setAudioReady(false);
+    const audioReadyGate =
+      primaryAudioUrls.length > 0
+        ? Promise.all(primaryAudioUrls.map(waitAudioReady))
+        : Promise.resolve();
+    audioReadyGate.then(() => {
+      if (!active) return;
+      setAudioReady(true);
+    });
+
     Promise.all(
       [...uniqueAudioUrls, ...uniqueVideoUrls].map((url) =>
         fetch(url, { headers: { Range: 'bytes=0-1' }, signal: abortController.signal })
@@ -580,7 +635,6 @@ export default function App() {
       ),
     ).then(async (probeResults) => {
       if (!active) return;
-      setAudioReady(true);
       if (uniqueVideoRawPaths.length === 0) {
         setVideoCacheStatus('idle');
         return;

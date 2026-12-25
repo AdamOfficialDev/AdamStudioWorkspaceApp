@@ -477,8 +477,8 @@ internal fun AdamStudioRootScreen(
                         onRenderRemotionWithOptions = { compId, codec, renderType, scale, muted, frameRange, propsJson ->
                             viewModel.renderRemotionVideo(compId, codec, renderType, scale, muted, frameRange, propsJson)
                         },
-                        onQuickGenerateRemotionAudio = { kind, style, voiceText, voiceName, durationSec ->
-                            viewModel.generateQuickRemotionAudio(kind, style, voiceText, voiceName, durationSec)
+                        onQuickGenerateRemotionAudio = { kind, style, voiceText, voiceName, durationSec, deliveryStyle ->
+                            viewModel.generateQuickRemotionAudio(kind, style, voiceText, voiceName, durationSec, deliveryStyle)
                         },
                         onOpenRenderedMedia = { render ->
                             val localPath = render.localFilePath?.takeIf { File(it).exists() }

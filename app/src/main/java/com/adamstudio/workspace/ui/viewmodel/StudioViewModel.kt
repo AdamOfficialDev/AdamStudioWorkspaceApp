@@ -1028,8 +1028,14 @@ class StudioViewModel(
         propsJson: org.json.JSONObject? = null,
     ) = daytonaWorkspaceCoordinator.renderRemotionVideo(compositionId, codec, renderType, scale, muted, frameRange, propsJson)
 
-    fun generateQuickRemotionAudio(kind: String, style: String, voiceText: String = "", voiceName: String = "Kore", durationSec: Double = 8.0) =
-        daytonaWorkspaceCoordinator.generateQuickRemotionAudio(kind, style, voiceText, voiceName, durationSec)
+    fun generateQuickRemotionAudio(
+        kind: String,
+        style: String,
+        voiceText: String = "",
+        voiceName: String = "Kore",
+        durationSec: Double = 8.0,
+        deliveryStyle: String = "",
+    ) = daytonaWorkspaceCoordinator.generateQuickRemotionAudio(kind, style, voiceText, voiceName, durationSec, deliveryStyle)
 
     fun stopDaytonaSandbox() = daytonaFleetCoordinator.stopDaytonaSandbox()
     fun attachDaytonaSandbox(sandboxId: String, port: Int = 5173) = daytonaFleetCoordinator.attachDaytonaSandbox(sandboxId, port)
