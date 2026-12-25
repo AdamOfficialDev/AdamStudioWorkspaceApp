@@ -133,6 +133,13 @@ internal class StreamingRunSession(
     private var pendingCheckpointJob: Job? = null
     private var stateVersion = 1L
     private var savedVersion = 0L
+    private var streamRevision = 0L
+    private var contentSnapshotDirty = true
+    private var cachedContentStr = ""
+    private var thoughtSnapshotDirty = true
+    private var cachedThoughtStr = ""
+    private var liveRoundSnapshotDirty = true
+    private var cachedLiveRoundStr = ""
     @Volatile
     private var stopRequested = false
     private var latestRunJournal: PersistedAgentRunJournal? = continueFromMsg?.runJournal
@@ -304,6 +311,7 @@ internal class StreamingRunSession(
             currentAttemptNum = attemptOffset + attempt
             if (attempt > 1) attemptBaseUsage = latestUsage
             liveRoundBuf.clear()
+            liveRoundSnapshotDirty = true
             lastRoundError = null
             roundStartedAtMs = System.currentTimeMillis()
             roundToolStartIdx = toolEvents.size
@@ -355,6 +363,7 @@ internal class StreamingRunSession(
                 roundStartedAtMs = System.currentTimeMillis()
                 roundToolStartIdx = toolEvents.size
                 liveRoundBuf.clear()
+                liveRoundSnapshotDirty = true
                 lastRoundError = null
                 stateVersion += 1
             }
@@ -367,10 +376,12 @@ internal class StreamingRunSession(
                 if (firstTokenAt == null) firstTokenAt = System.currentTimeMillis()
                 if (isBackgroundRunMode) {
                     liveRoundBuf.append(text)
+                    liveRoundSnapshotDirty = true
                     stateVersion += 1
                     liveRoundBuf.length
                 } else {
                     contentBuf.append(text)
+                    contentSnapshotDirty = true
                     stateVersion += 1
                     contentBuf.length
                 }
@@ -389,6 +400,7 @@ internal class StreamingRunSession(
             synchronized(streamLock) {
                 if (firstTokenAt == null) firstTokenAt = System.currentTimeMillis()
                 thoughtBuf.append(text)
+                thoughtSnapshotDirty = true
                 stateVersion += 1
             }
             requestSnapshotEmit(immediate = false)
@@ -574,6 +586,7 @@ internal class StreamingRunSession(
                         )
                     }
                     liveRoundBuf.clear()
+                    liveRoundSnapshotDirty = true
                     lastRoundError = null
                     roundToolStartIdx = toolEvents.size
                 } else {
@@ -581,8 +594,10 @@ internal class StreamingRunSession(
                     if (finalText.isNotBlank()) {
                         contentBuf.clear()
                         contentBuf.append(finalText)
+                        contentSnapshotDirty = true
                     }
                     liveRoundBuf.clear()
+                    liveRoundSnapshotDirty = true
                     lastRoundError = null
                 }
                 stateVersion += 1
@@ -601,7 +616,9 @@ internal class StreamingRunSession(
                     incompleteReason == null
                 ) {
                     contentBuf.append(liveRoundBuf.toString().trim())
+                    contentSnapshotDirty = true
                     liveRoundBuf.clear()
+                    liveRoundSnapshotDirty = true
                 }
                 stateVersion += 1
             }
@@ -866,6 +883,30 @@ internal class StreamingRunSession(
         }
     }
 
+    private fun snapshotContentLocked(): String {
+        if (contentSnapshotDirty) {
+            cachedContentStr = contentBuf.toString()
+            contentSnapshotDirty = false
+        }
+        return cachedContentStr
+    }
+
+    private fun snapshotThoughtLocked(): String {
+        if (thoughtSnapshotDirty) {
+            cachedThoughtStr = thoughtBuf.toString()
+            thoughtSnapshotDirty = false
+        }
+        return cachedThoughtStr
+    }
+
+    private fun snapshotLiveRoundLocked(): String {
+        if (liveRoundSnapshotDirty) {
+            cachedLiveRoundStr = liveRoundBuf.toString()
+            liveRoundSnapshotDirty = false
+        }
+        return cachedLiveRoundStr
+    }
+
     private fun pushSnapshotLocked() {
         if (stopRequested || !isStillCurrentHandle()) return
         val nowMs = System.currentTimeMillis()
@@ -873,14 +914,15 @@ internal class StreamingRunSession(
         val draftLen = liveRoundBuf.length + attemptLogs.sumOf { it.narrative.length }
         val approxOutTokens = (contentBuf.length + draftLen + thoughtBuf.length + 3) / 4
         lastEmitAtMs = nowMs
+        streamRevision += 1L
         host.sessionRegistry.updateStreamState(
             targetConvId,
             ActiveStreamState(
                 conversationId = targetConvId,
                 messageId = assistantMsgId,
                 isStreaming = true,
-                content = contentBuf.toString(),
-                thought = thoughtBuf.toString(),
+                content = snapshotContentLocked(),
+                thought = snapshotThoughtLocked(),
                 statusText = latestStatusText,
                 toolEvents = toolEvents,
                 attachments = generatedAttachments,
@@ -897,9 +939,10 @@ internal class StreamingRunSession(
                 isBackgroundRun = isBackgroundRunMode,
                 currentAttempt = currentAttemptNum,
                 currentRound = currentRoundNum,
-                liveRoundDraft = liveRoundBuf.toString(),
+                liveRoundDraft = snapshotLiveRoundLocked(),
                 attemptLogs = attemptLogs.toList(),
                 startedAtMs = startMs,
+                contentRevision = streamRevision,
             ),
         )
     }
@@ -935,6 +978,7 @@ internal class StreamingRunSession(
         val effectiveErr = errorText?.takeIf { it.isNotBlank() } ?: lastRoundError
         if (cleanNarrative.isBlank() && toolsUsed == 0 && effectiveErr.isNullOrBlank()) {
             liveRoundBuf.clear()
+            liveRoundSnapshotDirty = true
             return
         }
         val nowMs = System.currentTimeMillis()
@@ -953,6 +997,7 @@ internal class StreamingRunSession(
             ),
         )
         liveRoundBuf.clear()
+        liveRoundSnapshotDirty = true
         lastRoundError = null
         roundToolStartIdx = toolEvents.size
         stateVersion += 1

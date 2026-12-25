@@ -193,11 +193,17 @@ internal fun MarkdownCodeFenceCard(
     index: Int,
     onOpenArtifact: (ArtifactItem) -> Unit,
     isStreaming: Boolean = false,
+    precomputedTotalLines: Int? = null,
+    precomputedPreviewCode: String? = null,
+    precomputedCanOpenArtifact: Boolean? = null,
+    precomputedArtifactKind: String? = null,
 ) {
-    val canOpenArtifact = remember(language, code) {
+    val canOpenArtifact = precomputedCanOpenArtifact ?: remember(language, code) {
         ArtifactEngine.isArtifactCandidate(language, code)
     }
-    val kind = remember(language, code) { ArtifactEngine.detectArtifactKind(language, code) }
+    val kind = precomputedArtifactKind ?: remember(language, code) {
+        ArtifactEngine.detectArtifactKind(language, code)
+    }
     val previewable = kind == "reanimate" || kind == "html" || kind == "svg" || kind == "mermaid" || kind == "markdown"
 
     IdeCodeBlockCard(
@@ -206,6 +212,8 @@ internal fun MarkdownCodeFenceCard(
         canOpenArtifact = canOpenArtifact,
         previewable = previewable,
         isStreaming = isStreaming,
+        precomputedTotalLines = precomputedTotalLines,
+        precomputedPreviewCode = precomputedPreviewCode,
         onOpenArtifact = {
             onOpenArtifact(
                 ArtifactItem(

@@ -54,6 +54,16 @@ import com.adamstudio.workspace.ui.viewmodel.adaptiveStreamEmitIntervalMs
 import com.adamstudio.workspace.ui.viewmodel.coordinators.StreamSessionHandle
 import com.adamstudio.workspace.ui.viewmodel.coordinators.StudioCoordinatorHost
 import com.adamstudio.workspace.ui.viewmodel.coordinators.StreamingRunSession
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.Modifier
+import android.content.ClipboardManager
+import android.content.Context
+import com.adamstudio.workspace.di.AppContainer
+import com.adamstudio.workspace.ui.components.adaptiveMarkdownParseDebounceMs
+import com.adamstudio.workspace.ui.components.buildCodeFenceBlock
+import com.adamstudio.workspace.ui.viewmodel.StudioViewModel
 import com.adamstudio.workspace.ui.viewmodel.effectiveBufferedCharsForEmit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -164,15 +174,31 @@ class StreamingStabilityAndAnrRegressionTest {
         assertTrue(openBlocks[1] is MdBlock.Paragraph)
         val openFence = openBlocks[2] as MdBlock.CodeFence
         assertEquals("html", openFence.language)
+        assertEquals(2660, openFence.totalLines)
         assertEquals(2660, countCodeLines(openFence.code))
+        assertEquals(24, countCodeLines(openFence.previewCode))
+        assertTrue(openFence.canOpenArtifact)
+        assertEquals("html", openFence.artifactKind)
         assertFalse("Code fence normalization must convert CRLF to LF", openFence.code.contains('\r'))
 
         val closedBlocks = parseMarkdownBlocks(closedMarkdown)
         assertEquals(4, closedBlocks.size)
         val closedFence = closedBlocks[2] as MdBlock.CodeFence
+        assertEquals(2660, closedFence.totalLines)
+        assertEquals(24, countCodeLines(closedFence.previewCode))
+        assertTrue(closedFence.canOpenArtifact)
+        assertEquals("html", closedFence.artifactKind)
         assertEquals(2660, countCodeLines(closedFence.code))
         assertTrue(closedBlocks[3] is MdBlock.Paragraph)
         assertEquals("Selesai dirender.", (closedBlocks[3] as MdBlock.Paragraph).text)
+
+        // Closing fence with leading/trailing spaces must close properly; triple backticks inside text line must NOT
+        val trickyFence = "```html\n<div>```inline```</div>\n   ```   \nSesudah."
+        val trickyBlocks = parseMarkdownBlocks(trickyFence)
+        assertEquals(2, trickyBlocks.size)
+        val trickyCode = trickyBlocks[0] as MdBlock.CodeFence
+        assertEquals("<div>```inline```</div>", trickyCode.code)
+        assertEquals("Sesudah.", (trickyBlocks[1] as MdBlock.Paragraph).text)
     }
 
     @Test
@@ -199,6 +225,12 @@ class StreamingStabilityAndAnrRegressionTest {
             attemptNarrativeLength = 10_000,
         )
         assertEquals(Int.MAX_VALUE, clamped)
+
+        // Tiered adaptive Markdown parse debounce scales past 24k instead of staying capped at 90ms
+        assertEquals(0L, adaptiveMarkdownParseDebounceMs(12_000))
+        assertEquals(90L, adaptiveMarkdownParseDebounceMs(24_000))
+        assertEquals(180L, adaptiveMarkdownParseDebounceMs(48_000))
+        assertEquals(300L, adaptiveMarkdownParseDebounceMs(96_000))
     }
 
     @Test
@@ -527,7 +559,24 @@ class StreamingStabilityAndAnrRegressionTest {
                 initialConv = initialConv,
             )
 
+            val observedRevisions = mutableListOf<Long>()
+            val collectorJob = scope.launch {
+                sessionRegistry.streamStatesByConv.collect { map ->
+                    val rev = map[convId]?.contentRevision ?: 0L
+                    if (rev > 0L && observedRevisions.lastOrNull() != rev) {
+                        observedRevisions.add(rev)
+                    }
+                }
+            }
+
             session.run()
+            collectorJob.cancel()
+
+            assertTrue("Expected monotonic contentRevision updates during stream", observedRevisions.isNotEmpty())
+            assertTrue(
+                "contentRevision must increase strictly monotonically",
+                observedRevisions.zipWithNext().all { (a, b) -> b > a },
+            )
 
             // Verify persisted conversation via repository + external payload offload for large UTF-8 payload
             val persistedList = repo.conversationsFlow.first()
@@ -944,5 +993,225 @@ class StreamingStabilityAndAnrRegressionTest {
         assertTrue(deduped[0].content.contains("Versi kode html lama (31 baris)"))
         assertEquals(htmlBlock, deduped[1].content)
         assertEquals("Teks biasa tanpa fence", deduped[2].content)
+    }
+
+    @Test
+    fun ideCodeBlockCard_collapsed2660Lines_showsFullLineBadge_copiesFullCode_andExpandsCleanly() {
+        val fullHtml = (1..2660).joinToString("\n") { idx ->
+            """<div class="line-$idx">Data #$idx dengan atribut panjang="contoh-nilai-yang-sangat-lebar-$idx"></div>"""
+        }
+        val block = buildCodeFenceBlock("html", fullHtml, index = 1)
+        assertEquals(2660, block.totalLines)
+        assertEquals(24, countCodeLines(block.previewCode))
+
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val cm = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+
+        composeTestRule.setContent {
+            AdamStudioTheme {
+                IdeCodeBlockCard(
+                    language = block.language,
+                    code = block.code,
+                    canOpenArtifact = block.canOpenArtifact,
+                    previewable = true,
+                    isStreaming = true,
+                    precomputedTotalLines = block.totalLines,
+                    precomputedPreviewCode = block.previewCode,
+                    onOpenArtifact = {},
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("code_block_line_count").assertIsDisplayed()
+        composeTestRule.onNodeWithText("2660 ln").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Tampilkan semua (2660 baris)").assertIsDisplayed()
+
+        // Copy must place the FULL 2660-line code on clipboard even while collapsed
+        composeTestRule.onNodeWithText("Copy").performClick()
+        composeTestRule.waitForIdle()
+        val copied = cm.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
+        assertEquals(fullHtml.length, copied.length)
+        assertTrue(copied.contains("""class="line-2660""""))
+
+        // Expanding reveals the full code block
+        composeTestRule.onNodeWithText("Tampilkan semua (2660 baris)").performClick()
+        composeTestRule.waitForIdle()
+    }
+
+    @Test
+    fun studioRepository_offloads65kAsciiStreamingPayloadToExternalFile_andReloadsIntact() = runBlocking {
+        val dao = FakeConversationDao()
+        val repo = StudioRepository(dao, tempRoot)
+        val asciiHtml = (1..2100).joinToString("\n") { idx ->
+            """<div id="row-$idx">Ascii payload row number $idx</div>"""
+        }
+        assertTrue("Expected >= 60k chars ASCII payload, got ${asciiHtml.length}", asciiHtml.length >= 60_000)
+
+        val convId = "conv-ascii-85k"
+        val conv = Conversation(
+            id = convId,
+            title = "ASCII 85k",
+            model = ModelCatalog.DEFAULT_MODEL_ID,
+            messages = listOf(
+                ChatMessage(id = "u-1", role = "user", content = "Generate HTML"),
+                ChatMessage(id = "a-1", role = "assistant", content = "```html\n$asciiHtml\n```", isStreaming = true),
+            ),
+        )
+        repo.saveConversation(conv)
+
+        val rawEntity = dao.getByIdOnce(convId)
+        assertNotNull(rawEntity)
+        assertTrue(
+            "60KB+ ASCII conversation must offload to external file instead of inline SQLite JSON",
+            rawEntity!!.payloadJson.contains("__externalPayloadVersion"),
+        )
+
+        val reloaded = repo.conversationsFlow.first().first { it.id == convId }
+        assertTrue(reloaded.messages.last().content.contains(asciiHtml))
+    }
+
+    @Test
+    fun ideCodeBlockCard_embeddedInIntrinsicHeightParent_rendersWithoutSubcomposeException() {
+        val fullHtml = (1..2660).joinToString("\n") { idx ->
+            """<div class="node-$idx">Intrinsic parent line $idx</div>"""
+        }
+        val block = buildCodeFenceBlock("html", fullHtml, index = 1)
+
+        composeTestRule.setContent {
+            AdamStudioTheme {
+                Row(modifier = Modifier.height(IntrinsicSize.Min)) {
+                    IdeCodeBlockCard(
+                        language = block.language,
+                        code = block.code,
+                        canOpenArtifact = block.canOpenArtifact,
+                        previewable = true,
+                        isStreaming = true,
+                        precomputedTotalLines = block.totalLines,
+                        precomputedPreviewCode = block.previewCode,
+                        onOpenArtifact = {},
+                    )
+                }
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("2660 ln").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Tampilkan semua (2660 baris)").assertIsDisplayed()
+    }
+
+    @Test
+    fun studioViewModel_throttlesTelemetryAndArtifactRegexDuringLargeActiveStream_andUpdatesOnSettle() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val viewModel = StudioViewModel(app, AppContainer(app))
+        val convId = "conv-vm-throttle-e2e"
+        val userMsg = ChatMessage(id = "u-vm-1", role = "user", content = "Buat HTML besar")
+        val chunk36k = "```html\n" + (1..1050).joinToString("\n") { "<div>line-$it-padding-content</div>" } + "\n```"
+        val chunk86k = "```html\n" + (1..2660).joinToString("\n") { "<div>line-$it-padding-content</div>" } + "\n```\n\nSelesai."
+        assertTrue(chunk36k.length >= 32_000)
+        assertTrue(chunk86k.length >= 85_000)
+
+        suspend fun <T> awaitMainFlow(timeoutMs: Long = 5_000L, predicate: () -> T?): T {
+            val deadline = System.currentTimeMillis() + timeoutMs
+            while (System.currentTimeMillis() < deadline) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                predicate()?.let { return it }
+                delay(25)
+            }
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            return predicate() ?: error("Timed out awaiting StudioViewModel StateFlow update")
+        }
+
+        try {
+            val baseTime = System.currentTimeMillis()
+            val conv36k = Conversation(
+                id = convId,
+                title = "VM Throttle Test",
+                model = ModelCatalog.DEFAULT_MODEL_ID,
+                updatedAt = baseTime,
+                messages = listOf(
+                    userMsg,
+                    ChatMessage(id = "a-vm-1", role = "assistant", content = chunk36k, isStreaming = true),
+                ),
+            )
+            StudioRepository.markConversationStreaming(convId, true)
+            viewModel.repository.saveConversation(conv36k)
+            viewModel.selectConversation(convId)
+
+            val settledInitialTokens = awaitMainFlow {
+                viewModel.contextTelemetry.value.takeIf { it.tokenEstimate > 0 }?.tokenEstimate
+            }
+            val initialWorkspaceTokens = awaitMainFlow {
+                viewModel.workspaceTelemetrySummary.value.takeIf { it.totalTokens >= settledInitialTokens }?.totalTokens
+            }
+            val initialArtifacts = awaitMainFlow {
+                viewModel.activeArtifacts.value.takeIf { it.isNotEmpty() }
+            }
+            assertEquals(1, initialArtifacts.size)
+
+            // Grow streaming message from 36k to 86k while STILL streaming -> cached telemetry & artifacts should be reused
+            val conv86kStreaming = conv36k.copy(
+                updatedAt = baseTime + 2_500L,
+                messages = listOf(
+                    userMsg,
+                    ChatMessage(id = "a-vm-1", role = "assistant", content = chunk86k, isStreaming = true),
+                ),
+            )
+            viewModel.repository.saveConversation(conv86kStreaming)
+            awaitMainFlow {
+                viewModel.activeConversation.value?.takeIf {
+                    (it.messages.lastOrNull()?.content?.length ?: 0) >= 85_000
+                }
+            }
+            repeat(5) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                delay(30)
+            }
+            assertEquals(
+                "Context telemetry must reuse cached estimate while large stream is active",
+                settledInitialTokens,
+                viewModel.contextTelemetry.value.tokenEstimate,
+            )
+            assertEquals(
+                "Workspace telemetry summary must reuse cached entry while tail stream is active",
+                initialWorkspaceTokens,
+                viewModel.workspaceTelemetrySummary.value.totalTokens,
+            )
+            assertEquals(
+                "Artifact list must reuse cached extraction while large stream is active",
+                chunk36k.removePrefix("```html\n").removeSuffix("\n```"),
+                viewModel.activeArtifacts.value.first().content,
+            )
+
+            // Once stream settles (isStreaming = false), telemetry and full artifacts recompute immediately
+            StudioRepository.markConversationStreaming(convId, false)
+            val conv86kSettled = conv86kStreaming.copy(
+                updatedAt = baseTime + 3_000L,
+                messages = listOf(
+                    userMsg,
+                    ChatMessage(id = "a-vm-1", role = "assistant", content = chunk86k, isStreaming = false),
+                ),
+            )
+            viewModel.repository.saveConversation(conv86kSettled)
+            val finalTelemetry = awaitMainFlow {
+                viewModel.contextTelemetry.value.takeIf { it.tokenEstimate > settledInitialTokens }
+            }
+            assertTrue(finalTelemetry.tokenEstimate > settledInitialTokens)
+            val finalWorkspaceSummary = awaitMainFlow {
+                viewModel.workspaceTelemetrySummary.value.takeIf { it.totalTokens > initialWorkspaceTokens }
+            }
+            assertTrue(finalWorkspaceSummary.totalTokens > initialWorkspaceTokens)
+            val finalArtifacts = awaitMainFlow {
+                viewModel.activeArtifacts.value.takeIf {
+                    (it.firstOrNull()?.content?.length ?: 0) > chunk36k.length
+                }
+            }
+            assertEquals(1, finalArtifacts.size)
+            assertTrue(finalArtifacts.first().content.contains("line-2660-padding-content"))
+        } finally {
+            StudioRepository.markConversationStreaming(convId, false)
+            runCatching { viewModel.repository.deleteConversation(convId) }
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        }
     }
 }

@@ -177,17 +177,31 @@ fun ChatMessageList(
             )
         }
             .conflate()
-            .collect {
-                val totalItems = listState.layoutInfo.totalItemsCount
+            .collect { (textLen, thoughtLen, _) ->
+                val layoutInfo = listState.layoutInfo
+                val totalItems = layoutInfo.totalItemsCount
                 if (totalItems > 0) {
-                    val lastVis = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-                    if (!listState.canScrollForward || lastVis >= totalItems - 2) {
+                    val lastVisItem = layoutInfo.visibleItemsInfo.lastOrNull()
+                    val isLastItemVisible = lastVisItem != null && lastVisItem.index >= totalItems - 1
+                    val isNearBottom = !listState.canScrollForward || (lastVisItem != null && lastVisItem.index >= totalItems - 2)
+                    val needsScroll = if (isLastItemVisible) {
+                        (lastVisItem.offset + lastVisItem.size) > layoutInfo.viewportEndOffset
+                    } else {
+                        isNearBottom
+                    }
+                    if (needsScroll) {
                         runCatching {
                             listState.scrollToItem(totalItems - 1, scrollOffset = 100_000)
                         }
                     }
                 }
-                delay(140)
+                val totalChars = textLen + thoughtLen
+                val scrollDelayMs = when {
+                    totalChars >= 48_000 -> 350L
+                    totalChars >= 16_000 -> 220L
+                    else -> 140L
+                }
+                delay(scrollDelayMs)
             }
     }
 

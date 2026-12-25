@@ -50,6 +50,51 @@ import kotlinx.coroutines.withContext
 private const val ASYNC_MARKDOWN_PARSE_THRESHOLD = 4_000
 private const val LARGE_STREAM_PARSE_DEBOUNCE_CHARS = 24_000
 private const val LARGE_STREAM_PARSE_DEBOUNCE_MS = 90L
+private const val HUGE_STREAM_PARSE_DEBOUNCE_CHARS = 48_000
+private const val HUGE_STREAM_PARSE_DEBOUNCE_MS = 180L
+private const val MASSIVE_STREAM_PARSE_DEBOUNCE_CHARS = 96_000
+private const val MASSIVE_STREAM_PARSE_DEBOUNCE_MS = 300L
+private const val SIGNATURE_WINDOW_CHARS = 64
+
+internal fun adaptiveMarkdownParseDebounceMs(markdownLength: Int): Long = when {
+    markdownLength >= MASSIVE_STREAM_PARSE_DEBOUNCE_CHARS -> MASSIVE_STREAM_PARSE_DEBOUNCE_MS
+    markdownLength >= HUGE_STREAM_PARSE_DEBOUNCE_CHARS -> HUGE_STREAM_PARSE_DEBOUNCE_MS
+    markdownLength >= LARGE_STREAM_PARSE_DEBOUNCE_CHARS -> LARGE_STREAM_PARSE_DEBOUNCE_MS
+    else -> 0L
+}
+
+private data class MarkdownSignatureKey(
+    val length: Int,
+    val headHash: Int,
+    val midHash: Int,
+    val tailHash: Int,
+    val settledHash: Int,
+    val isStreaming: Boolean,
+)
+
+private fun hashWindow(text: String, start: Int, end: Int): Int {
+    var h = 1
+    for (i in start until end) {
+        h = 31 * h + text[i].code
+    }
+    return h
+}
+
+private fun markdownSignatureKey(text: String, isStreaming: Boolean): MarkdownSignatureKey {
+    val len = text.length
+    val headEnd = minOf(len, SIGNATURE_WINDOW_CHARS)
+    val tailStart = maxOf(0, len - SIGNATURE_WINDOW_CHARS)
+    val midStart = maxOf(0, (len / 2) - (SIGNATURE_WINDOW_CHARS / 2))
+    val midEnd = minOf(len, midStart + SIGNATURE_WINDOW_CHARS)
+    return MarkdownSignatureKey(
+        length = len,
+        headHash = hashWindow(text, 0, headEnd),
+        midHash = hashWindow(text, midStart, midEnd),
+        tailHash = hashWindow(text, tailStart, len),
+        settledHash = if (isStreaming) 0 else text.hashCode(),
+        isStreaming = isStreaming,
+    )
+}
 
 @Composable
 fun MarkdownRenderer(
@@ -65,8 +110,9 @@ fun MarkdownRenderer(
     val colors = LocalStudioColors.current
     val textColor = baseColor ?: colors.foreground
     val shouldParseAsync = markdown.length >= ASYNC_MARKDOWN_PARSE_THRESHOLD
+    val mdKey = if (shouldParseAsync) markdownSignatureKey(markdown, isStreaming) else null
     var lastChunks by remember(messageId) { mutableStateOf<List<RenderChunk>>(emptyList()) }
-    val syncChunks = remember(markdown, shouldParseAsync) {
+    val syncChunks = remember(shouldParseAsync, if (shouldParseAsync) "" else markdown) {
         if (!shouldParseAsync) {
             runCatching { groupBlocksIntoRenderChunks(parseMarkdownBlocks(markdown)) }
                 .getOrElse { listOf(RenderChunk.SelectableGroup(listOf(0 to MdBlock.Paragraph(markdown)))) }
@@ -77,12 +123,17 @@ fun MarkdownRenderer(
     val asyncChunks by produceState(
         initialValue = syncChunks ?: lastChunks,
         key1 = messageId,
-        key2 = if (shouldParseAsync) markdown else "",
+        key2 = mdKey,
         key3 = shouldParseAsync,
     ) {
         if (shouldParseAsync) {
-            if (isStreaming && lastChunks.isNotEmpty() && markdown.length >= LARGE_STREAM_PARSE_DEBOUNCE_CHARS) {
-                delay(LARGE_STREAM_PARSE_DEBOUNCE_MS)
+            val debounceMs = if (isStreaming && lastChunks.isNotEmpty()) {
+                adaptiveMarkdownParseDebounceMs(markdown.length)
+            } else {
+                0L
+            }
+            if (debounceMs > 0L) {
+                delay(debounceMs)
             }
             val parsed = runCatching {
                 withContext(Dispatchers.Default) {
@@ -122,6 +173,10 @@ fun MarkdownRenderer(
                         code = chunk.block.code,
                         index = chunk.block.index,
                         isStreaming = isStreaming,
+                        precomputedTotalLines = chunk.block.totalLines,
+                        precomputedPreviewCode = chunk.block.previewCode,
+                        precomputedCanOpenArtifact = chunk.block.canOpenArtifact,
+                        precomputedArtifactKind = chunk.block.artifactKind,
                         onOpenArtifact = onOpenArtifact,
                     )
                 }

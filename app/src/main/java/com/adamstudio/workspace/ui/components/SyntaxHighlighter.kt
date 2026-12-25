@@ -49,15 +49,21 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
@@ -520,6 +526,8 @@ fun IdeCodeBlockCard(
     onOpenArtifact: () -> Unit,
     modifier: Modifier = Modifier,
     isStreaming: Boolean = false,
+    precomputedTotalLines: Int? = null,
+    precomputedPreviewCode: String? = null,
 ) {
     val colors = LocalStudioColors.current
     val syntaxTheme = rememberIdeSyntaxTheme(colors)
@@ -528,9 +536,11 @@ fun IdeCodeBlockCard(
 
     var copied by remember { mutableStateOf(false) }
     var wrapLines by remember { mutableStateOf(false) }
-    val totalLines = remember(code) { countCodeLines(code) }
-    val isLongBlock = totalLines > 16
-    var collapsed by remember(totalLines > 140) { mutableStateOf(totalLines > 140) }
+    val totalLines = precomputedTotalLines ?: remember(code) { countCodeLines(code) }
+    val isLongBlock = totalLines > MEDIUM_CODE_COLLAPSE_THRESHOLD_LINES
+    var collapsed by remember(totalLines > LARGE_CODE_COLLAPSE_THRESHOLD_LINES) {
+        mutableStateOf(totalLines > LARGE_CODE_COLLAPSE_THRESHOLD_LINES)
+    }
 
     LaunchedEffect(copied) {
         if (copied) {
@@ -539,13 +549,17 @@ fun IdeCodeBlockCard(
         }
     }
 
-    val previewLineCap = if (totalLines > 140) 24 else 12
-    val visibleCode = remember(code, collapsed, totalLines, previewLineCap) {
-        if (collapsed && totalLines > previewLineCap) {
+    val previewLineCap = if (totalLines > LARGE_CODE_COLLAPSE_THRESHOLD_LINES) {
+        LARGE_CODE_PREVIEW_LINES
+    } else {
+        MEDIUM_CODE_PREVIEW_LINES
+    }
+    val visibleCode = if (collapsed && totalLines > previewLineCap) {
+        precomputedPreviewCode ?: remember(code, previewLineCap) {
             extractFirstCodeLines(code, previewLineCap)
-        } else {
-            code
         }
+    } else {
+        code
     }
     val visibleLineCount = if (collapsed && totalLines > previewLineCap) previewLineCap else totalLines
 
@@ -585,30 +599,36 @@ fun IdeCodeBlockCard(
         Column {
             // IDE Window Top Chrome
             StudioGradientHairline(accent = langDotColor, alpha = 0.5f, height = 1.dp)
+            val showWindowDots = totalLines < 1000
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(colors.cardElevated)
-                    .padding(horizontal = 11.dp, vertical = 8.dp),
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 6.dp),
                 ) {
-                    // Subtle IDE window dots
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Box(Modifier.size(7.dp).background(colors.destructive.copy(alpha = 0.72f), CircleShape))
-                        Box(Modifier.size(7.dp).background(colors.amber.copy(alpha = 0.72f), CircleShape))
-                        Box(Modifier.size(7.dp).background(colors.emerald.copy(alpha = 0.72f), CircleShape))
+                    if (showWindowDots) {
+                        // Subtle IDE window dots
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Box(Modifier.size(7.dp).background(colors.destructive.copy(alpha = 0.72f), CircleShape))
+                            Box(Modifier.size(7.dp).background(colors.amber.copy(alpha = 0.72f), CircleShape))
+                            Box(Modifier.size(7.dp).background(colors.emerald.copy(alpha = 0.72f), CircleShape))
+                        }
+                        Spacer(Modifier.width(2.dp))
                     }
-                    Spacer(Modifier.width(2.dp))
                     Surface(
                         shape = RoundedCornerShape(6.dp),
                         color = langDotColor.copy(alpha = 0.13f),
                         border = BorderStroke(1.dp, langDotColor.copy(alpha = 0.3f)),
+                        modifier = Modifier.weight(1f, fill = false),
                     ) {
                         Text(
                             text = language.uppercase(),
@@ -618,6 +638,7 @@ fun IdeCodeBlockCard(
                             fontSize = 10.sp,
                             color = langDotColor,
                             maxLines = 1,
+                            softWrap = false,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                         )
@@ -629,11 +650,13 @@ fun IdeCodeBlockCard(
                         fontSize = 10.sp,
                         color = colors.mutedForeground,
                         maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.testTag("code_block_line_count"),
                     )
                 }
 
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     // Word Wrap Toggle Pill
@@ -729,19 +752,36 @@ fun IdeCodeBlockCard(
 
             HorizontalDivider(color = colors.border.copy(alpha = 0.75f))
 
-            // Code Body with Pinned Gutter + Syntax Highlighting
+            // Code Body with Pinned Gutter + Syntax Highlighting (single-pass layout without IntrinsicSize.Min)
             val useSingleTextFallback = wrapLines && visibleLineCount > MAX_WRAPPED_CODE_ROWS
             if (!wrapLines || useSingleTextFallback) {
+                var gutterWidthPx by remember { mutableFloatStateOf(0f) }
+                val gutterBgColor = colors.cardElevated.copy(alpha = 0.48f)
+                val dividerColor = colors.border.copy(alpha = 0.65f)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(IntrinsicSize.Min),
+                        .drawBehind {
+                            if (gutterWidthPx > 0f) {
+                                drawRect(
+                                    color = gutterBgColor,
+                                    topLeft = Offset.Zero,
+                                    size = Size(gutterWidthPx, size.height),
+                                )
+                                val strokePx = 1.dp.toPx()
+                                drawLine(
+                                    color = dividerColor,
+                                    start = Offset(gutterWidthPx, 0f),
+                                    end = Offset(gutterWidthPx, size.height),
+                                    strokeWidth = strokePx,
+                                )
+                            }
+                        },
                 ) {
                     // Pinned Line-Number Gutter
                     Box(
                         modifier = Modifier
-                            .fillMaxHeight()
-                            .background(colors.cardElevated.copy(alpha = 0.48f))
+                            .onSizeChanged { gutterWidthPx = it.width.toFloat() }
                             .padding(start = 10.dp, end = 8.dp, top = 11.dp, bottom = 11.dp),
                     ) {
                         Text(
@@ -753,12 +793,7 @@ fun IdeCodeBlockCard(
                             color = colors.mutedForeground.copy(alpha = 0.52f),
                         )
                     }
-                    Box(
-                        modifier = Modifier
-                            .width(1.dp)
-                            .fillMaxHeight()
-                            .background(colors.border.copy(alpha = 0.65f)),
-                    )
+                    Spacer(Modifier.width(1.dp))
                     // Horizontally scrollable highlighted code
                     Box(
                         modifier = Modifier

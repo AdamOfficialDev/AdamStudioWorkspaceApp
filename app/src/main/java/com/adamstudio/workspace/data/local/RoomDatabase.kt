@@ -625,9 +625,9 @@ class StudioRepository(
     }
 
     companion object {
-        private const val EXTERNAL_PAYLOAD_THRESHOLD_CHARS = 180_000
-        private const val EXTERNAL_PAYLOAD_UTF8_CHECK_CHARS = 60_000
-        private const val EXTERNAL_PAYLOAD_THRESHOLD_BYTES = 240_000
+        internal const val EXTERNAL_PAYLOAD_THRESHOLD_CHARS = 60_000
+        internal const val EXTERNAL_PAYLOAD_UTF8_CHECK_CHARS = 32_000
+        internal const val EXTERNAL_PAYLOAD_THRESHOLD_BYTES = 80_000
         private val safeIdRegex = Regex("[^a-zA-Z0-9_-]")
         private val convWriteLocks = ConcurrentHashMap<String, Mutex>()
 

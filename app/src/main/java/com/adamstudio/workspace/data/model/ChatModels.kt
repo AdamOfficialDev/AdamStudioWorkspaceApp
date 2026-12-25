@@ -564,6 +564,7 @@ data class ActiveStreamState(
     val liveRoundDraft: String = "",
     val attemptLogs: List<AgentAttemptLog> = emptyList(),
     val startedAtMs: Long = 0L,
+    val contentRevision: Long = 0L,
 )
 
 @Serializable

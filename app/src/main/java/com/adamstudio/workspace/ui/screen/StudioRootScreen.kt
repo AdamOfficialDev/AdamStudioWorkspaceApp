@@ -43,6 +43,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.window.core.layout.WindowSizeClass
 import com.adamstudio.workspace.data.model.ActiveStreamState
 import com.adamstudio.workspace.data.model.ModelCatalog
+import com.adamstudio.workspace.data.model.ModelInfo
+import com.adamstudio.workspace.data.model.ThemeSkin
 import com.adamstudio.workspace.data.model.ThinkingLevel
 import com.adamstudio.workspace.domain.StudioFormatUtils
 import com.adamstudio.workspace.domain.WorkspaceEngine
@@ -58,6 +60,7 @@ import com.adamstudio.workspace.ui.sheets.AgentRunInspectorSheet
 import com.adamstudio.workspace.ui.sheets.ArtifactPanelSheet
 import com.adamstudio.workspace.ui.sheets.WorkspacePanelSheet
 import com.adamstudio.workspace.ui.theme.LocalStudioColors
+import com.adamstudio.workspace.ui.viewmodel.ContextTelemetry
 import com.adamstudio.workspace.ui.viewmodel.StudioDialog
 import com.adamstudio.workspace.ui.viewmodel.StudioViewModel
 import kotlinx.coroutines.delay
@@ -96,7 +99,6 @@ internal fun AdamStudioRootScreen(
     val activeSessionKey by viewModel.activeSessionKey.collectAsStateWithLifecycle()
     val activeStreamingConvIds by viewModel.activeStreamingConvIds.collectAsStateWithLifecycle()
     val activeModelId by viewModel.activeModelId.collectAsStateWithLifecycle()
-    val streamState by viewModel.streamState.collectAsStateWithLifecycle()
     val keyPoolSummary by viewModel.keyPoolSummary.collectAsStateWithLifecycle()
     val builderModeDraft by viewModel.builderModeDraft.collectAsStateWithLifecycle()
     val composerDraft by viewModel.composerDraft.collectAsStateWithLifecycle()
@@ -246,18 +248,13 @@ internal fun AdamStudioRootScreen(
                             .fillMaxSize()
                             .padding(innerPadding),
                     ) {
-                        val scopedStreamState = if (activeConversation?.id != null && streamState.conversationId == activeConversation?.id) {
-                            streamState
-                        } else {
-                            ActiveStreamState()
-                        }
-                        StudioHeader(
+                        StreamScopedStudioHeader(
+                            viewModel = viewModel,
                             zenMode = zenMode,
                             showDrawerButton = !showPermanentSidebar,
                             activeConversation = activeConversation,
                             currentModelInfo = currentModelInfo,
                             thinkingLevel = settings.thinkingLevel,
-                            streamState = scopedStreamState,
                             contextTelemetry = contextTelemetry,
                             artifactsCount = allArtifacts.size,
                             keyPoolSummary = keyPoolSummary,
@@ -311,16 +308,12 @@ internal fun AdamStudioRootScreen(
                                 )
                             } else {
                                 val convId = conv.id
-                                val activeWs = scopedStreamState.workspace?.takeIf { scopedStreamState.conversationId == convId }
-                                    ?: conv.workspace
-                                val activeWsFiles = activeWs?.files?.isNotEmpty() == true
-                                ChatMessageList(
+                                StreamScopedChatMessageList(
+                                    viewModel = viewModel,
                                     messages = conv.messages,
-                                    streamState = scopedStreamState,
+                                    convWorkspace = conv.workspace,
                                     playingTtsMessageId = playingTtsId,
-                                    hasWorkspaceFiles = activeWsFiles,
                                     conversationId = convId,
-                                    workspacePlan = activeWs?.plan,
                                     jumpToMessageId = jumpToMessageId,
                                     highlightedMessageId = highlightedMessageId,
                                     onJumpHandled = viewModel::clearPendingJumpMessage,
@@ -351,7 +344,7 @@ internal fun AdamStudioRootScreen(
                                 visualTarget = visualTarget,
                                 modelId = effectiveModelId,
                                 builderMode = effectiveBuilderMode,
-                                isStreaming = scopedStreamState.isStreaming,
+                                isStreaming = composerConvId != null && activeStreamingConvIds.contains(composerConvId),
                                 isRecordingAudio = isRecordingAudio,
                                 recordingSeconds = recordingSeconds,
                                 isTranscribing = isTranscribing,
@@ -438,9 +431,12 @@ internal fun AdamStudioRootScreen(
             if (workspaceSheetOpen) {
                 val wsSheetKey = activeSessionKey
                 val wsConvId = activeConversationId
-                val activeWs = streamState.workspace?.takeIf { streamState.conversationId == wsConvId }
-                    ?: activeConversation?.workspace
-                    ?: WorkspaceEngine.createEmptyWorkspace()
+                val fallbackWs = activeConversation?.workspace ?: WorkspaceEngine.createEmptyWorkspace()
+                StreamScopedWorkspaceResolver(
+                    viewModel = viewModel,
+                    wsConvId = wsConvId,
+                    fallbackWorkspace = fallbackWs,
+                ) { activeWs ->
                 key(wsSheetKey) {
                     WorkspacePanelSheet(
                         workspace = activeWs,
@@ -548,6 +544,7 @@ internal fun AdamStudioRootScreen(
                         onShowToast = viewModel::showToast,
                     )
                 }
+                }
             }
 
             // Fullscreen Background Run Inspector Sheet
@@ -555,7 +552,11 @@ internal fun AdamStudioRootScreen(
                 val inspectorKey = activeSessionKey
                 val inspectorConvId = activeConversationId
                 val targetMessage = activeConversation?.messages?.find { it.id == inspectorMsgId }
-                val liveStream = streamState.takeIf { it.conversationId == inspectorConvId && it.messageId == inspectorMsgId && it.isStreaming }
+                StreamScopedRunInspectorResolver(
+                    viewModel = viewModel,
+                    inspectorConvId = inspectorConvId,
+                    inspectorMsgId = inspectorMsgId,
+                ) { liveStream ->
                 if (targetMessage == null && liveStream == null) {
                     LaunchedEffect(inspectorKey, inspectorMsgId) {
                         viewModel.closeRunInspector(inspectorKey)
@@ -609,16 +610,16 @@ internal fun AdamStudioRootScreen(
                         )
                     }
                 }
+                }
             }
 
-            StudioDialogHost(
+            StreamScopedDialogHost(
                 activeDialog = activeDialog,
                 viewModel = viewModel,
                 settings = settings,
                 conversations = conversations,
                 activeConversation = activeConversation,
                 activeConversationId = activeConversationId,
-                streamState = streamState,
                 effectiveModelId = effectiveModelId,
                 effectiveBuilderMode = effectiveBuilderMode,
                 keyPoolSummary = keyPoolSummary,
@@ -646,4 +647,196 @@ internal fun AdamStudioRootScreen(
             onSkip = { showLaunchSplash = false },
         )
     }
+}
+
+@Composable
+private fun StreamScopedStudioHeader(
+    viewModel: StudioViewModel,
+    zenMode: Boolean,
+    showDrawerButton: Boolean,
+    activeConversation: com.adamstudio.workspace.data.model.Conversation?,
+    currentModelInfo: ModelInfo,
+    thinkingLevel: ThinkingLevel,
+    contextTelemetry: ContextTelemetry,
+    artifactsCount: Int,
+    keyPoolSummary: com.adamstudio.workspace.data.model.KeyPoolStatusSummary?,
+    activeKeyCount: Int,
+    skin: ThemeSkin,
+    demoMode: Boolean,
+    activeConnectorsCount: Int,
+    onOpenDrawer: () -> Unit,
+    onToggleZenMode: () -> Unit,
+    onRenameConversation: (String, String) -> Unit,
+    onTogglePinConversation: (String) -> Unit,
+    onExportMarkdown: () -> Unit,
+    onExportJson: () -> Unit,
+    onStopStream: () -> Unit,
+    onOpenWorkspace: () -> Unit,
+    onOpenLatestArtifact: () -> Unit,
+    onCycleSkin: () -> Unit,
+    onNewChat: () -> Unit,
+    onOpenDialog: (StudioDialog) -> Unit,
+) {
+    val streamState by viewModel.streamState.collectAsStateWithLifecycle()
+    val scopedStreamState = if (activeConversation?.id != null && streamState.conversationId == activeConversation.id) {
+        streamState
+    } else {
+        ActiveStreamState()
+    }
+    StudioHeader(
+        zenMode = zenMode,
+        showDrawerButton = showDrawerButton,
+        activeConversation = activeConversation,
+        currentModelInfo = currentModelInfo,
+        thinkingLevel = thinkingLevel,
+        streamState = scopedStreamState,
+        contextTelemetry = contextTelemetry,
+        artifactsCount = artifactsCount,
+        keyPoolSummary = keyPoolSummary,
+        activeKeyCount = activeKeyCount,
+        skin = skin,
+        demoMode = demoMode,
+        activeConnectorsCount = activeConnectorsCount,
+        onOpenDrawer = onOpenDrawer,
+        onToggleZenMode = onToggleZenMode,
+        onRenameConversation = onRenameConversation,
+        onTogglePinConversation = onTogglePinConversation,
+        onExportMarkdown = onExportMarkdown,
+        onExportJson = onExportJson,
+        onStopStream = onStopStream,
+        onOpenWorkspace = onOpenWorkspace,
+        onOpenLatestArtifact = onOpenLatestArtifact,
+        onCycleSkin = onCycleSkin,
+        onNewChat = onNewChat,
+        onOpenDialog = onOpenDialog,
+    )
+}
+
+@Composable
+private fun StreamScopedChatMessageList(
+    viewModel: StudioViewModel,
+    messages: List<com.adamstudio.workspace.data.model.ChatMessage>,
+    convWorkspace: com.adamstudio.workspace.data.model.VirtualWorkspace?,
+    playingTtsMessageId: String?,
+    conversationId: String,
+    jumpToMessageId: String?,
+    highlightedMessageId: String?,
+    onJumpHandled: () -> Unit,
+    onClearHighlight: () -> Unit,
+    onSaveImageToWorkspace: (com.adamstudio.workspace.data.model.Attachment) -> Unit,
+    onOpenArtifact: (com.adamstudio.workspace.data.model.ArtifactItem) -> Unit,
+    onOpenWorkspace: () -> Unit,
+    onOpenRunInspector: (String) -> Unit,
+    onSubmitClarification: (String, String) -> Unit,
+    onContinueMessage: (String) -> Unit,
+    onEditUserMessage: (String, String) -> Unit,
+    onRegenerateAssistant: (String) -> Unit,
+    onQuoteText: (String, Boolean) -> Unit,
+    onToggleStar: (String) -> Unit,
+    onToggleSpeak: (String, String) -> Unit,
+    onOpenDialog: (StudioDialog) -> Unit,
+) {
+    val streamState by viewModel.streamState.collectAsStateWithLifecycle()
+    val scopedStreamState = if (streamState.conversationId == conversationId) {
+        streamState
+    } else {
+        ActiveStreamState()
+    }
+    val activeWs = scopedStreamState.workspace?.takeIf { scopedStreamState.conversationId == conversationId }
+        ?: convWorkspace
+    val activeWsFiles = activeWs?.files?.isNotEmpty() == true
+    ChatMessageList(
+        messages = messages,
+        streamState = scopedStreamState,
+        playingTtsMessageId = playingTtsMessageId,
+        hasWorkspaceFiles = activeWsFiles,
+        conversationId = conversationId,
+        workspacePlan = activeWs?.plan,
+        jumpToMessageId = jumpToMessageId,
+        highlightedMessageId = highlightedMessageId,
+        onJumpHandled = onJumpHandled,
+        onClearHighlight = onClearHighlight,
+        onSaveImageToWorkspace = onSaveImageToWorkspace,
+        onOpenArtifact = onOpenArtifact,
+        onOpenWorkspace = onOpenWorkspace,
+        onOpenRunInspector = onOpenRunInspector,
+        onSubmitClarification = onSubmitClarification,
+        onContinueMessage = onContinueMessage,
+        onEditUserMessage = onEditUserMessage,
+        onRegenerateAssistant = onRegenerateAssistant,
+        onQuoteText = onQuoteText,
+        onToggleStar = onToggleStar,
+        onToggleSpeak = onToggleSpeak,
+        onOpenDialog = onOpenDialog,
+    )
+}
+
+@Composable
+private fun StreamScopedWorkspaceResolver(
+    viewModel: StudioViewModel,
+    wsConvId: String?,
+    fallbackWorkspace: com.adamstudio.workspace.data.model.VirtualWorkspace,
+    content: @Composable (com.adamstudio.workspace.data.model.VirtualWorkspace) -> Unit,
+) {
+    val streamState by viewModel.streamState.collectAsStateWithLifecycle()
+    val activeWs = streamState.workspace?.takeIf { streamState.conversationId == wsConvId } ?: fallbackWorkspace
+    content(activeWs)
+}
+
+@Composable
+private fun StreamScopedRunInspectorResolver(
+    viewModel: StudioViewModel,
+    inspectorConvId: String?,
+    inspectorMsgId: String,
+    content: @Composable (ActiveStreamState?) -> Unit,
+) {
+    val streamState by viewModel.streamState.collectAsStateWithLifecycle()
+    val liveStream = streamState.takeIf { it.conversationId == inspectorConvId && it.messageId == inspectorMsgId && it.isStreaming }
+    content(liveStream)
+}
+
+@Composable
+private fun StreamScopedDialogHost(
+    activeDialog: StudioDialog?,
+    viewModel: StudioViewModel,
+    settings: com.adamstudio.workspace.data.model.AppSettings,
+    conversations: List<com.adamstudio.workspace.data.model.Conversation>,
+    activeConversation: com.adamstudio.workspace.data.model.Conversation?,
+    activeConversationId: String?,
+    effectiveModelId: String,
+    effectiveBuilderMode: com.adamstudio.workspace.data.model.BuilderMode,
+    keyPoolSummary: com.adamstudio.workspace.data.model.KeyPoolStatusSummary?,
+    contextTelemetry: ContextTelemetry,
+    contextCompacting: Boolean,
+    contextCompactProgress: String,
+    scope: kotlinx.coroutines.CoroutineScope,
+    mcpConnectors: List<com.adamstudio.workspace.data.model.McpConnectorConfig>,
+    mcpTestingConnectorId: String?,
+    onExportBytes: (String, ByteArray) -> Unit,
+    onPickTextFileForImport: ((String) -> Unit) -> Unit,
+    onPickBackupJsonForRestore: () -> Unit,
+) {
+    if (activeDialog == null) return
+    val streamState by viewModel.streamState.collectAsStateWithLifecycle()
+    StudioDialogHost(
+        activeDialog = activeDialog,
+        viewModel = viewModel,
+        settings = settings,
+        conversations = conversations,
+        activeConversation = activeConversation,
+        activeConversationId = activeConversationId,
+        streamState = streamState,
+        effectiveModelId = effectiveModelId,
+        effectiveBuilderMode = effectiveBuilderMode,
+        keyPoolSummary = keyPoolSummary,
+        contextTelemetry = contextTelemetry,
+        contextCompacting = contextCompacting,
+        contextCompactProgress = contextCompactProgress,
+        scope = scope,
+        mcpConnectors = mcpConnectors,
+        mcpTestingConnectorId = mcpTestingConnectorId,
+        onExportBytes = onExportBytes,
+        onPickTextFileForImport = onPickTextFileForImport,
+        onPickBackupJsonForRestore = onPickBackupJsonForRestore,
+    )
 }

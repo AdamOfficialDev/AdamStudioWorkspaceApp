@@ -211,6 +211,17 @@ class StudioViewModel(
         .catch { emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
+    private data class ContextTelemetryCacheEntry(
+        val convId: String,
+        val msgCount: Int,
+        val modelId: String,
+        val cfgKey: Int,
+        val telemetry: ContextTelemetry,
+    )
+
+    @Volatile
+    private var cachedContextTelemetry: ContextTelemetryCacheEntry? = null
+
     val contextTelemetry: StateFlow<ContextTelemetry> = combine(
         activeConversation,
         settingsFlow,
@@ -218,6 +229,20 @@ class StudioViewModel(
     ) { conv, cfg, modelId ->
         val modelInfo = ModelCatalog.getModelInfo(conv?.model ?: modelId)
         val resolved = ContextManagerEngine.resolveEffectiveContextConfig(cfg, conv)
+        val isLargeActiveStream = conv != null &&
+            conv.messages.lastOrNull()?.let { it.isStreaming && it.content.length >= 32_000 } == true
+        val cfgKey = (resolved.contextMode.ordinal * 31 + resolved.recentMessages) * 31 + cfg.maxHistoryMessages
+        val prev = cachedContextTelemetry
+        if (
+            isLargeActiveStream &&
+            prev != null &&
+            prev.convId == conv.id &&
+            prev.msgCount == conv.messages.size &&
+            prev.modelId == modelInfo.id &&
+            prev.cfgKey == cfgKey
+        ) {
+            return@combine prev.telemetry
+        }
         val est = if (conv != null) {
             val effective = ContextManagerEngine.buildEffectiveApiHistory(
                 messages = conv.messages,
@@ -235,7 +260,19 @@ class StudioViewModel(
             ContextMode.SLIDING_WINDOW -> "Sliding Window (${resolved.recentMessages})"
             ContextMode.FULL -> "Full History"
         }
-        ContextTelemetry(est, modelInfo.contextLimit, pct, est > 250_000, modeLabel, conv?.compactedContext != null)
+        ContextTelemetry(est, modelInfo.contextLimit, pct, est > 250_000, modeLabel, conv?.compactedContext != null).also { result ->
+            if (conv != null) {
+                cachedContextTelemetry = ContextTelemetryCacheEntry(
+                    convId = conv.id,
+                    msgCount = conv.messages.size,
+                    modelId = modelInfo.id,
+                    cfgKey = cfgKey,
+                    telemetry = result,
+                )
+            } else {
+                cachedContextTelemetry = null
+            }
+        }
     }.flowOn(Dispatchers.Default)
         .catch { emit(ContextTelemetry()) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, ContextTelemetry())
@@ -247,6 +284,7 @@ class StudioViewModel(
         val isEmergent: Boolean,
         val isReanimate: Boolean,
         val isHarnessBuilder: Boolean,
+        val wasStreaming: Boolean,
         val hasGithub: Boolean,
         val hasCanvas: Boolean,
         val tokens: Int,
@@ -274,14 +312,26 @@ class StudioViewModel(
                 val curIsEmergent = StudioFormatUtils.convIsEmergent(conv)
                 val curIsReanimate = StudioFormatUtils.convIsReanimate(conv)
                 val curIsHarnessBuilder = StudioFormatUtils.convIsHarnessBuilder(conv)
-                val entry = if (
+                val isTailStreaming = conv.messages.lastOrNull()?.isStreaming == true
+                val canReuseStreamingEntry = isTailStreaming &&
                     cached != null &&
-                    cached.updatedAt == conv.updatedAt &&
+                    cached.wasStreaming &&
                     cached.msgCount == conv.messages.size &&
                     cached.pinned == conv.pinned &&
                     cached.isEmergent == curIsEmergent &&
                     cached.isReanimate == curIsReanimate &&
                     cached.isHarnessBuilder == curIsHarnessBuilder
+                val entry = if (
+                    canReuseStreamingEntry || (
+                        cached != null &&
+                            cached.updatedAt == conv.updatedAt &&
+                            cached.msgCount == conv.messages.size &&
+                            cached.pinned == conv.pinned &&
+                            cached.isEmergent == curIsEmergent &&
+                            cached.isReanimate == curIsReanimate &&
+                            cached.isHarnessBuilder == curIsHarnessBuilder &&
+                            cached.wasStreaming == isTailStreaming
+                        )
                 ) {
                     cached
                 } else {
@@ -300,9 +350,10 @@ class StudioViewModel(
                         updatedAt = conv.updatedAt,
                         msgCount = conv.messages.size,
                         pinned = conv.pinned,
-                        isEmergent = StudioFormatUtils.convIsEmergent(conv),
-                        isReanimate = StudioFormatUtils.convIsReanimate(conv),
-                        isHarnessBuilder = StudioFormatUtils.convIsHarnessBuilder(conv),
+                        isEmergent = curIsEmergent,
+                        isReanimate = curIsReanimate,
+                        isHarnessBuilder = curIsHarnessBuilder,
+                        wasStreaming = isTailStreaming,
                         hasGithub = StudioFormatUtils.convHasGitHub(conv),
                         hasCanvas = StudioFormatUtils.convHasCanvas(conv),
                         tokens = convTok,
@@ -336,7 +387,12 @@ class StudioViewModel(
             .catch { emit(WorkspaceTelemetrySummary()) }
             .stateIn(viewModelScope, SharingStarted.Eagerly, WorkspaceTelemetrySummary())
 
-    private data class ArtifactCacheEntry(val contentLen: Int, val contentHash: Int, val items: List<ArtifactItem>)
+    private data class ArtifactCacheEntry(
+        val contentLen: Int,
+        val contentHash: Int,
+        val isStreaming: Boolean,
+        val items: List<ArtifactItem>,
+    )
     private val messageArtifactCache = ConcurrentHashMap<String, ArtifactCacheEntry>()
 
     val activeArtifacts: StateFlow<List<ArtifactItem>> = activeConversation
@@ -346,14 +402,18 @@ class StudioViewModel(
             msgs.forEach { msg ->
                 if (msg.role == "assistant" && msg.content.contains("```")) {
                     val len = msg.content.length
-                    val hash = msg.content.hashCode()
                     val cached = messageArtifactCache[msg.id]
-                    val extracted = if (cached != null && cached.contentLen == len && cached.contentHash == hash) {
+                    val extracted = if (msg.isStreaming && len >= 24_000 && cached != null) {
                         cached.items
                     } else {
-                        ArtifactEngine.extractArtifactsFromMarkdown(msg.id, msg.content).also { items ->
-                            if (messageArtifactCache.size > 400) messageArtifactCache.clear()
-                            messageArtifactCache[msg.id] = ArtifactCacheEntry(len, hash, items)
+                        val hash = msg.content.hashCode()
+                        if (cached != null && cached.contentLen == len && cached.contentHash == hash && cached.isStreaming == msg.isStreaming) {
+                            cached.items
+                        } else {
+                            ArtifactEngine.extractArtifactsFromMarkdown(msg.id, msg.content).also { items ->
+                                if (messageArtifactCache.size > 400) messageArtifactCache.clear()
+                                messageArtifactCache[msg.id] = ArtifactCacheEntry(len, hash, msg.isStreaming, items)
+                            }
                         }
                     }
                     out.addAll(extracted)

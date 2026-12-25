@@ -1,11 +1,59 @@
 package com.adamstudio.workspace.ui.components
 
+import com.adamstudio.workspace.domain.ArtifactEngine
+
+internal const val LARGE_CODE_COLLAPSE_THRESHOLD_LINES = 140
+internal const val LARGE_CODE_PREVIEW_LINES = 24
+internal const val MEDIUM_CODE_COLLAPSE_THRESHOLD_LINES = 16
+internal const val MEDIUM_CODE_PREVIEW_LINES = 12
+
+internal fun buildCodeFenceBlock(language: String, code: String, index: Int): MdBlock.CodeFence {
+    val totalLines = countCodeLines(code)
+    val previewCap = if (totalLines > LARGE_CODE_COLLAPSE_THRESHOLD_LINES) {
+        LARGE_CODE_PREVIEW_LINES
+    } else if (totalLines > MEDIUM_CODE_COLLAPSE_THRESHOLD_LINES) {
+        MEDIUM_CODE_PREVIEW_LINES
+    } else {
+        0
+    }
+    val previewCode = if (previewCap > 0 && totalLines > previewCap) {
+        extractFirstCodeLines(code, previewCap)
+    } else {
+        code
+    }
+    val canOpenArtifact = ArtifactEngine.isArtifactCandidate(language, code)
+    val artifactKind = ArtifactEngine.detectArtifactKind(language, code)
+    return MdBlock.CodeFence(
+        language = language,
+        code = code,
+        index = index,
+        totalLines = totalLines,
+        previewCode = previewCode,
+        canOpenArtifact = canOpenArtifact,
+        artifactKind = artifactKind,
+    )
+}
+
 internal sealed interface MdBlock {
     data class Heading(val level: Int, val text: String) : MdBlock
     data class Paragraph(val text: String) : MdBlock
     data class BulletItem(val text: String, val indexLabel: String, val indentLevel: Int = 0) : MdBlock
     data class Blockquote(val text: String) : MdBlock
-    data class CodeFence(val language: String, val code: String, val index: Int) : MdBlock
+    data class CodeFence(
+        val language: String,
+        val code: String,
+        val index: Int,
+        val totalLines: Int = countCodeLines(code),
+        val previewCode: String = if (totalLines > LARGE_CODE_COLLAPSE_THRESHOLD_LINES) {
+            extractFirstCodeLines(code, LARGE_CODE_PREVIEW_LINES)
+        } else if (totalLines > MEDIUM_CODE_COLLAPSE_THRESHOLD_LINES) {
+            extractFirstCodeLines(code, MEDIUM_CODE_PREVIEW_LINES)
+        } else {
+            code
+        },
+        val canOpenArtifact: Boolean = ArtifactEngine.isArtifactCandidate(language, code),
+        val artifactKind: String = ArtifactEngine.detectArtifactKind(language, code),
+    ) : MdBlock
     data class MathBlock(val tex: String) : MdBlock
     data class Table(val headers: List<String>, val rows: List<List<String>>) : MdBlock
     data object Divider : MdBlock
@@ -83,9 +131,20 @@ private fun parseFenceHeader(trimmed: String): Pair<Char, String>? {
     return null
 }
 
-private fun isClosingFence(trimmed: String, openerChar: Char): Boolean {
-    return (openerChar == '`' && trimmed.startsWith("```") && trimmed.dropWhile { it == '`' }.isBlank()) ||
-        (openerChar == '~' && trimmed.startsWith("~~~") && trimmed.dropWhile { it == '~' }.isBlank())
+private fun isClosingFenceAt(raw: String, start: Int, end: Int, openerChar: Char): Boolean {
+    var i = start
+    while (i < end && raw[i].isWhitespace()) i++
+    var runLen = 0
+    while (i < end && raw[i] == openerChar) {
+        runLen++
+        i++
+    }
+    if (runLen < 3) return false
+    while (i < end) {
+        if (!raw[i].isWhitespace()) return false
+        i++
+    }
+    return true
 }
 
 private fun sanitizeBlockHtmlLine(line: String): String {
@@ -156,8 +215,7 @@ internal fun parseMarkdownBlocks(raw: String): List<MdBlock> {
             var afterClose = len
             while (scanPos < len) {
                 val (cEnd, cNext) = nextLineBounds(raw, scanPos)
-                val curTrimmed = raw.substring(scanPos, cEnd).trim()
-                if (isClosingFence(curTrimmed, openerChar)) {
+                if (isClosingFenceAt(raw, scanPos, cEnd, openerChar)) {
                     closedAt = scanPos
                     afterClose = cNext
                     break
@@ -183,7 +241,7 @@ internal fun parseMarkdownBlocks(raw: String): List<MdBlock> {
             }
             if (closedAt >= 0 || normalizedCode.isNotEmpty()) {
                 fenceCounter += 1
-                blocks.add(MdBlock.CodeFence(codeLang, normalizedCode, fenceCounter))
+                blocks.add(buildCodeFenceBlock(codeLang, normalizedCode, fenceCounter))
             }
             pos = afterClose
             continue
@@ -208,7 +266,7 @@ internal fun parseMarkdownBlocks(raw: String): List<MdBlock> {
                 while (pos < len) {
                     val (cEnd, cNext) = nextLineBounds(raw, pos)
                     val cur = raw.substring(pos, cEnd)
-                    val closeMatch = PRE_CLOSE_REGEX.find(cur)
+                    val closeMatch = if (cur.contains('<')) PRE_CLOSE_REGEX.find(cur) else null
                     if (closeMatch != null) {
                         val tail = cur.substring(0, closeMatch.range.first)
                         if (tail.isNotEmpty()) preLines.add(tail)
@@ -222,7 +280,7 @@ internal fun parseMarkdownBlocks(raw: String): List<MdBlock> {
             }
             fenceCounter += 1
             val decodedCode = decodeHtmlEntities(preLines.joinToString("\n"))
-            blocks.add(MdBlock.CodeFence(lang, decodedCode, fenceCounter))
+            blocks.add(buildCodeFenceBlock(lang, decodedCode, fenceCounter))
             continue
         }
 
