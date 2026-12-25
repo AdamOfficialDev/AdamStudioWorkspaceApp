@@ -42,7 +42,7 @@ import {
 import type { CustomCutawayProps } from './MotionCutaways';
 
 /**
- * Freehand custom cutaway registry — drop bespoke React/Remotion scenes in
+ * Adaptive Free Will custom cutaway registry — drop bespoke React/Remotion scenes in
  * `src/remotion/cutaways/*.tsx` and register them here so `kind: 'custom'`
  * cutaways in DEFAULT_EDL render seamlessly over continuous speaker audio.
  */

@@ -371,7 +371,7 @@ class UiCraftsmanshipHarnessTest {
     }
 
     @Test
-    fun coreEngineHarness_enforcesFreehandPerfectionismAndLibraryAdoptionAcrossAllPersonas() = runBlocking {
+    fun coreEngineHarness_enforcesFreeWillPerfectionismAndLibraryAdoptionAcrossAllPersonas() = runBlocking {
         val capturedSystems = mutableListOf<String>()
         var lastErrorMsg = ""
 
@@ -438,7 +438,7 @@ class UiCraftsmanshipHarnessTest {
             }
         }
 
-        // Even with non-designer "Executive Brief" persona, Emergent engine injects full Freehand UI/UX & library ownership
+        // Even with non-designer "Executive Brief" persona, Emergent engine injects full Adaptive Free Will UI/UX & library ownership
         val concisePreset = PersonaCatalog.PRESETS.first { it.id == "concise" }
         val existingWs = VirtualWorkspace(
             daytonaSandboxId = "sb-mock-123",
@@ -474,12 +474,14 @@ class UiCraftsmanshipHarnessTest {
         val capturedEmergentSystem = capturedSystems.lastOrNull().orEmpty()
         assertTrue("count=${capturedSystems.size}, err=$lastErrorMsg", capturedEmergentSystem.contains("AKTIF UNTUK SEMUA MODEL & SEMUA PERSONA"))
         assertTrue(capturedEmergentSystem.contains("Fit-for-Purpose Package & Native Web API Excellence"))
-        assertTrue(capturedEmergentSystem.contains("ADAPTIVE FREEHAND OWNERSHIP"))
+        assertTrue(capturedEmergentSystem.contains("ADAPTIVE FREE WILL OWNERSHIP"))
         assertTrue(capturedEmergentSystem.contains("ADAPTIVE ECOSYSTEM ADOPTION"))
-        assertTrue(capturedEmergentSystem.contains("FREEHAND PACKAGE INSTALLATION"))
+        assertTrue(capturedEmergentSystem.contains("ADAPTIVE FREE WILL PACKAGE INSTALLATION"))
         assertTrue(capturedEmergentSystem.contains("EVALUASI 2 LAPIS SAAT MELIHAT SCREENSHOT"))
-        assertTrue(capturedEmergentSystem.contains("ADAPTIVE FREEHAND"))
-        assertTrue(capturedEmergentSystem.contains("Scope Bedah vs Upgrade Freehand"))
+        assertTrue(capturedEmergentSystem.contains("ADAPTIVE FREE WILL"))
+        assertTrue(capturedEmergentSystem.contains("ROLEPLAY & MENTAL MODEL"))
+        assertTrue(capturedEmergentSystem.contains("Principal Product Architect & Perfectionist Creative Technologist"))
+        assertTrue(capturedEmergentSystem.contains("Scope Bedah vs Upgrade Free Will"))
 
         // Even with "Principal Engineer" persona in CHAT mode, UI prompt activates engine-level UI craftsmanship & library awareness
         val engineerPreset = PersonaCatalog.PRESETS.first { it.id == "engineer" }
@@ -507,11 +509,11 @@ class UiCraftsmanshipHarnessTest {
 
         val capturedChatSystem = capturedSystems.lastOrNull().orEmpty()
         assertTrue(capturedChatSystem.contains("AKTIF UNTUK SEMUA MODEL & SEMUA PERSONA"))
-        assertTrue(capturedChatSystem.contains("Adaptive Freehand UI/UX & Modern Craftsmanship"))
+        assertTrue(capturedChatSystem.contains("Adaptive Free Will UI/UX & Modern Craftsmanship"))
         assertTrue(capturedChatSystem.contains("The Smartest Web Builder"))
         assertTrue(capturedChatSystem.contains("ZERO RAW HTML CONTROLS"))
 
-        // Tool declarations & sub-agent prompts also empower freehand library installation
+        // Tool declarations & sub-agent prompts also empower Adaptive Free Will library installation
         val daytonaDecls = buildDaytonaDeclarations()
         val installPkgDecl = daytonaDecls.first { it.optString("name") == "sandbox_install_packages" }
         assertTrue(installPkgDecl.optString("description").contains("tanpa whitelist kaku"))

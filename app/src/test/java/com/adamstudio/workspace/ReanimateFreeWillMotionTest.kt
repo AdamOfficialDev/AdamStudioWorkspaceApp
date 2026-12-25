@@ -1,6 +1,7 @@
 package com.adamstudio.workspace
 
 import com.adamstudio.workspace.data.model.BuilderMode
+import com.adamstudio.workspace.data.model.PersonaCatalog
 import com.adamstudio.workspace.data.model.VirtualWorkspace
 import com.adamstudio.workspace.domain.WorkspaceEngine
 import com.adamstudio.workspace.domain.WorkspaceToolHelpers
@@ -21,13 +22,13 @@ import org.junit.Test
 import java.nio.charset.StandardCharsets
 import java.util.Base64
 
-class ReanimateFreehandMotionTest {
+class ReanimateFreeWillMotionTest {
 
     private fun scaffoldRemotionWorkspace(): VirtualWorkspace {
         val (ws, _) = WorkspaceEngine.initProjectTemplate(
             ws = WorkspaceEngine.createEmptyWorkspace(),
             template = "remotion",
-            projectTitle = "Reanimate Freehand Demo",
+            projectTitle = "Reanimate Free Will Demo",
             port = 5173,
         )
         return ws
@@ -151,9 +152,11 @@ class ReanimateFreehandMotionTest {
     }
 
     @Test
-    fun reanimatePrompts_documentFreehandDirectionHybridFfmpegAndMultiFrameQa() {
+    fun reanimatePrompts_documentFreeWillRoleplayHybridFfmpegAndMultiFrameQa() {
         val skill = GeminiSystemPrompts.buildReanimateSkill()
         listOf(
+            "ROLEPLAY & MENTAL MODEL",
+            "Creative Motion Director, Lead Video Editor & Remotion Studio Engineer",
             "MULTI-FRAME VISUAL QA",
             "2–3 titik kunci",
             "directorOverride",
@@ -167,17 +170,18 @@ class ReanimateFreehandMotionTest {
             "tpad=stop_mode=clone",
             "setpts=PTS/",
             "acompressor=",
-            "FREEHAND ECOSYSTEM",
+            "ADAPTIVE FREE WILL ECOSYSTEM",
             "sandbox_install_packages",
             "web_research",
             "recharts",
             "katex",
             "shiki",
             "@remotion/rive",
-            "100% FREEHAND",
+            "100% ADAPTIVE FREE WILL",
         ).forEach { token ->
             assertTrue("buildReanimateSkill() missing '$token'", skill.contains(token))
         }
+        assertFalse("buildReanimateSkill() should not reference freehand", skill.contains("freehand", ignoreCase = true))
 
         val routed = AgentSkillRouter.route(
             builderMode = BuilderMode.REANIMATE,
@@ -185,10 +189,18 @@ class ReanimateFreehandMotionTest {
             workspace = null,
             githubProject = null,
         )
-        assertTrue(routed.systemSection.contains("Freehand Penuh"))
+        assertTrue(routed.systemSection.contains("Adaptive Free Will Penuh"))
+        assertTrue(routed.systemSection.contains("FREE WILL HYBRID CONTRACT"))
         assertTrue(routed.systemSection.contains("CUSTOM_CUTAWAYS"))
         assertTrue(routed.systemSection.contains("directorOverride"))
         assertTrue(routed.systemSection.contains("MotionCutaways.tsx"))
+
+        val emergentPreset = PersonaCatalog.PRESETS.first { it.id == "emergent" }
+        assertTrue(emergentPreset.systemInstruction.contains("Roleplay & Mental Model"))
+        assertTrue(emergentPreset.systemInstruction.contains("Adaptive Free Will"))
+        val reanimatePreset = PersonaCatalog.PRESETS.first { it.id == "reanimate" }
+        assertTrue(reanimatePreset.systemInstruction.contains("Roleplay & Mental Model"))
+        assertTrue(reanimatePreset.systemInstruction.contains("Adaptive Free Will"))
     }
 
     @Test

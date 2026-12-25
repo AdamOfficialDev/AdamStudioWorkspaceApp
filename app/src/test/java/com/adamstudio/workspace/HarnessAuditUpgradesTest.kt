@@ -65,11 +65,15 @@ class HarnessAuditUpgradesTest {
         val fullUiPrompt = GeminiSystemPrompts.buildEmergentAgentSkill(includeUiDesignWorkflow = true)
         val streamlinedBackendPrompt = GeminiSystemPrompts.buildEmergentAgentSkill(includeUiDesignWorkflow = false)
 
-        assertTrue(fullUiPrompt.contains("THE SMARTEST WEB BUILDER (ADAPTIVE FREEHAND)"))
+        assertTrue(fullUiPrompt.contains("THE SMARTEST WEB BUILDER (ADAPTIVE FREE WILL)"))
+        assertTrue(fullUiPrompt.contains("ROLEPLAY & MENTAL MODEL"))
+        assertTrue(fullUiPrompt.contains("Principal Product Architect & Perfectionist Creative Technologist"))
         assertTrue(fullUiPrompt.contains("EVALUASI 2 LAPIS SAAT MELIHAT SCREENSHOT"))
         assertFalse(streamlinedBackendPrompt.contains("EVALUASI 2 LAPIS SAAT MELIHAT SCREENSHOT"))
         assertFalse(streamlinedBackendPrompt.contains("designContract"))
         assertTrue(streamlinedBackendPrompt.contains("STREAMLINED BACKEND/LOGIC MODE"))
+        assertTrue(streamlinedBackendPrompt.contains("ROLEPLAY & MENTAL MODEL"))
+        assertTrue(streamlinedBackendPrompt.contains("Principal Staff Backend & Systems Engineer"))
         assertTrue(streamlinedBackendPrompt.contains("WAJIB LEWATI `sandbox_capture_screenshot`"))
         assertTrue(
             "Streamlined prompt (${streamlinedBackendPrompt.length}) must be significantly shorter than full UI prompt (${fullUiPrompt.length})",
@@ -78,8 +82,8 @@ class HarnessAuditUpgradesTest {
 
         val fullUniversal = GeminiSystemPrompts.buildUniversalMasterSkill(includeUiCraft = true)
         val coreUniversal = GeminiSystemPrompts.buildUniversalMasterSkill(includeUiCraft = false)
-        assertTrue(fullUniversal.contains("Adaptive Freehand UI/UX"))
-        assertFalse(coreUniversal.contains("Adaptive Freehand UI/UX"))
+        assertTrue(fullUniversal.contains("Adaptive Free Will UI/UX"))
+        assertFalse(coreUniversal.contains("Adaptive Free Will UI/UX"))
         assertTrue(coreUniversal.contains("Zero-Placeholder Rule"))
     }
 

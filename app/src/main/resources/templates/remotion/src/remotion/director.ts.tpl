@@ -462,7 +462,7 @@ export interface CreativeStyleArchetype {
 }
 
 /**
- * Adaptive starting hints across common creator formats — freehand override is
+ * Adaptive starting hints across common creator formats — free-will creative override is
  * always encouraged in `src/remotion/cutaways/` and `src/remotion/overlays/`.
  */
 export const STYLE_ARCHETYPES: readonly CreativeStyleArchetype[] = [

@@ -99,9 +99,9 @@ Pilih mode langsung dari **Welcome Screen** (grid 2×2), **Composer**, atau **Co
 | Mode | Cocok Untuk Apa? | Cara Kerja Singkat |
 | :--- | :--- | :--- |
 | **💬 Chat** | Diskusi cepat, belajar, audit kode, diagram Mermaid, rumus LaTeX, prototype UI 1 file, & panggil tool MCP (Gmail/Sheets/Docs) | Streaming SSE langsung + Artifact Live Canvas + Grounding Google Search/URL Context + MCP tools |
-| **🛠️ Emergent (`EMERGENT`)** | Bangun website / web app multi-file dari nol, edit repo GitHub, full-stack + QA visual otomatis | Siklus otonom `Clarify → Plan → Scaffold → Multi-File Code → Verify → Visual QA (Light/Dark) → Ringkasan` |
+| **🛠️ Emergent (`EMERGENT`)** | Bangun website / web app multi-file dari nol, edit repo GitHub, full-stack + QA visual otomatis | Roleplay *Principal Product Architect & Creative Technologist* (Adaptive Free Will): `Clarify → Plan → Scaffold → Multi-File Code → Verify → Visual QA (Light/Dark) → Ringkasan` |
 | **🧩 Harness Builder (`HARNESS_BUILDER`, aksen Amber · `HRN`)** | Rancang, bangun, & uji **agent harness** siap produksi & siap-push GitHub (TypeScript, Python, atau Spec-Only) | Roleplay *Principal Agent Systems Engineer*: `Clarify Stack/Otonomi → Plan → Scaffold Modular → harnessAudit Statis → Dry-Run 5 Skenario VM → AGENT_HARNESS.md & README.md` |
-| **🎬 Reanimate (`REANIMATE`)** | Bikin video motion graphics TikTok/Reels/Shorts/Launch Reel berbasis **Remotion TSX** & **AI Video Clipper** dari video mentah | Locked Player Shell + `src/remotion/*` + audio/voiceover TTS + FFmpeg/Whisper/MediaPipe + render MP4 H.264 |
+| **🎬 Reanimate (`REANIMATE`)** | Bikin video motion graphics TikTok/Reels/Shorts/Launch Reel berbasis **Remotion TSX** & **AI Video Clipper** dari video mentah | Roleplay *Creative Motion Director & Lead Video Editor* (Adaptive Free Will): Locked Player Shell + `src/remotion/*` + audio/voiceover TTS + FFmpeg/Whisper/MediaPipe + render MP4 H.264 |
 
 ---
 
@@ -149,7 +149,7 @@ Fitur yang bikin Adam Studio benar-benar **all-in-one** layaknya workspace masa 
 ---
 
 ### 3. 🛠️ Emergent E1 — Autonomous Multi-File App Builder
-Bikin website atau aplikasi web multi-file berkelas *flagship* langsung dari prompt!
+Bikin website atau aplikasi web multi-file berkelas *flagship* langsung dari prompt dengan roleplay **Principal Product Architect & Perfectionist Creative Technologist** (berprinsip *Adaptive Free Will*—bebas memilih stack, library, & desain adaptif tanpa template kaku)!
 
 - **Siklus Otonom Terstruktur**: `Clarify → Plan → Scaffold → Build → Verify → Visual QA → Ringkasan`.
 - **Smart Clarification Card (`emergent_ask_clarification`)**: Kalau domain belum jelas atau kamu belum memilih gaya visual (**Gambar Asli / Foto AI Raster** vs **Ilustrasi Vektor SVG**), agent tanya 1× pakai kartu pilihan interaktif sebelum nulis kode besar.
@@ -214,7 +214,7 @@ Singkatnya, **agent harness** adalah **"Buku SOP + Sistem Kerja"** agar AI beker
 ---
 
 ### 5. 🎬 Reanimate Studio — Remotion Motion Graphics & AI Video Clipper
-Bikin video vertikal **9:16 TikTok / Reels / Shorts**, **16:9 launch teaser**, atau **klip otomatis dari video podcast/mentah**! (Spesifikasi portabel lengkap ada di [`REANIMATE_AGENT_HARNESS.md`](REANIMATE_AGENT_HARNESS.md).)
+Bikin video vertikal **9:16 TikTok / Reels / Shorts**, **16:9 launch teaser**, atau **klip otomatis dari video podcast/mentah** dengan roleplay **Creative Motion Director & Lead Video Editor** (berprinsip *Adaptive Free Will* pada seluruh komposisi `src/remotion/*`)! (Spesifikasi portabel lengkap ada di [`REANIMATE_AGENT_HARNESS.md`](REANIMATE_AGENT_HARNESS.md).)
 
 - **Clarify-First `layoutMode`**: Untuk proyek video baru yang belum menyebut format, agent tanya 1× mau **`standard`** (*dead-center simetris*) atau **`social`** (*safe-zone TikTok/Reels/Shorts*).
 - **Remotion 4 Interactive Web Player (`@remotion/player`)**: File shell player dikunci aman (`LOCKED_REANIMATE_SHELL_PATHS`) biar agent fokus membangun scene modular di `src/remotion/*`, `public/audio/*`, & `public/clips/*`.
