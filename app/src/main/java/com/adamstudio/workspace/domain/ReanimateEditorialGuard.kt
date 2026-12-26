@@ -29,8 +29,21 @@ object ReanimateEditorialGuard {
 
     private const val MIN_CLIP_DURATION_FOR_PACING_SEC = 12.0
     private const val FLAT_SPAN_THRESHOLD_SEC = 22.0
+    private const val FLAT_SPAN_MEME_SEC = 18.0
+    private const val FLAT_SPAN_PODCAST_SEC = 28.0
+    private const val FLAT_SPAN_CINEMATIC_SEC = 38.0
     private const val LOW_VARIATION_MIN_DURATION_SEC = 20.0
+    private const val LOW_VARIATION_CINEMATIC_MIN_DURATION_SEC = 30.0
     private const val REPEAT_RUN_THRESHOLD = 3
+
+    internal fun flatSpanThresholdForGenre(genre: String?): Double =
+        when (genre?.trim()?.lowercase(Locale.US)) {
+            "meme" -> FLAT_SPAN_MEME_SEC
+            "podcast" -> FLAT_SPAN_PODCAST_SEC
+            "cinematic" -> FLAT_SPAN_CINEMATIC_SEC
+            "education" -> FLAT_SPAN_THRESHOLD_SEC
+            else -> FLAT_SPAN_THRESHOLD_SEC
+        }
 
     val VALID_CUTAWAY_KINDS: Set<String> = setOf(
         "steps",
@@ -44,6 +57,8 @@ object ReanimateEditorialGuard {
     )
 
     private val CLIPS_PROP_RX = Regex("""(?:"clips"|'clips'|\bclips)\s*:\s*\[""")
+    private val DEFAULT_EDL_WORD_RX = Regex("""\bDEFAULT_EDL\b""")
+    private val GENRE_PROP_RX = Regex("""(?:^|[{,\n\r])\s*(?:["']?genreProfile["']?)\s*:\s*["']([^"']+)["']""")
     private val FIELD_STR_RX_CACHE = mutableMapOf<String, Regex>()
     private val FIELD_NUM_RX_CACHE = mutableMapOf<String, Regex>()
     private val ARRAY_PROP_RX_CACHE = mutableMapOf<String, Regex>()
@@ -96,11 +111,12 @@ object ReanimateEditorialGuard {
         val advisories = mutableListOf<String>()
         var deductions = 0
 
-        val clipBlocks = extractClipBlocks(edlContent)
+        val cleanedEdl = stripComments(edlContent)
+        val clipBlocks = extractClipBlocks(cleanedEdl)
 
         if (clipBlocks.isEmpty()) {
             // Legacy/minimal EDL without clips array: still run mask check safely
-            if (hasUnsyncedGridMask(edlContent, clipCompositorContent)) {
+            if (hasUnsyncedGridMask(cleanedEdl, clipCompositorContent)) {
                 advisories.add(
                     "EDL memakai foregroundMaskPath bersama layout grid-2/grid-3, tetapi ClipCompositor.tsx belum menyinkronkan mask dengan renderMaskTile.",
                 )
@@ -114,20 +130,35 @@ object ReanimateEditorialGuard {
             )
         }
 
-        val hasDocSurfaceTheme = fieldStringRegex("surfaceTheme").containsMatchIn(edlContent)
+        val docOutsideClips = extractDefaultEdlOutsideClips(cleanedEdl)
+        val hasDocSurfaceTheme = docOutsideClips != null &&
+            fieldStringRegex("surfaceTheme").containsMatchIn(docOutsideClips)
+        val docLevelGenre = docOutsideClips?.let {
+            extractTopLevelStringProperty(it, "genreProfile")
+        }?.trim()?.lowercase(Locale.US)?.takeIf { it.isNotBlank() }
 
         clipBlocks.forEachIndexed { idx, block ->
             val clipId = fieldStringRegex("id").find(block)?.groupValues?.getOrNull(1)
                 ?.takeIf { it.isNotBlank() } ?: "clip_${idx + 1}"
+            val clipGenre = extractTopLevelStringProperty(block, "genreProfile")
+                ?.trim()?.lowercase(Locale.US)?.takeIf { it.isNotBlank() }
+                ?: docLevelGenre
+            val flatSpanThreshold = flatSpanThresholdForGenre(clipGenre)
+            val lowVariationMinDur = if (clipGenre == "cinematic") {
+                LOW_VARIATION_CINEMATIC_MIN_DURATION_SEC
+            } else {
+                LOW_VARIATION_MIN_DURATION_SEC
+            }
             val durationSec = estimateClipDurationSec(block)
             val beatTimes = collectBeatTimestamps(block)
 
-            // 1. Long flat span check (skip intentional short clips < 12s)
-            if (durationSec >= FLAT_SPAN_THRESHOLD_SEC) {
+            // 1. Genre-aware long flat span check (respects deliberate stillness on cinematic/podcast)
+            if (durationSec >= flatSpanThreshold) {
                 val maxGap = computeMaxGapSec(durationSec, beatTimes)
-                if (maxGap >= FLAT_SPAN_THRESHOLD_SEC) {
+                if (maxGap >= flatSpanThreshold) {
+                    val genreLabel = clipGenre ?: "default"
                     advisories.add(
-                        "Klip '$clipId' memiliki rentang datar ${formatSec(maxGap)} detik tanpa beat visual/kamera/audio (ambang ${FLAT_SPAN_THRESHOLD_SEC.toInt()}s). Pertimbangkan menambah cutaway (steps/stat/compare/quote/bar-chart/visual-metaphor/ui-mockup), kinetic title, zoomEvent, videoEffect, atau SFX.",
+                        "Klip '$clipId' ($genreLabel) memiliki rentang datar ${formatSec(maxGap)} detik tanpa beat visual/kamera/audio (ambang ${flatSpanThreshold.toInt()}s). Tambah cutaway/kinetic title/zoomEvent/videoEffect/SFX hanya bila termotivasi oleh cerita — jika ketenangan/stillness memang disengaja untuk emosi adegan, biarkan tetap tenang.",
                     )
                     deductions += 15
                 }
@@ -166,23 +197,24 @@ object ReanimateEditorialGuard {
                 deductions += 10
             }
 
-            // 6. Low variation on long clip (no surfaceTheme, no look/colorGrade, zero beats)
-            if (durationSec >= LOW_VARIATION_MIN_DURATION_SEC) {
+            // 6. Low variation on long clip (genre-aware threshold; allows contemplative cinematic cuts)
+            if (durationSec >= lowVariationMinDur) {
                 val hasLookOrGrade = fieldStringRegex("lookPreset").containsMatchIn(block) ||
                     block.contains("colorGrade") ||
                     fieldStringRegex("surfaceTheme").containsMatchIn(block) ||
                     hasDocSurfaceTheme
                 if (!hasLookOrGrade && beatTimes.isEmpty()) {
+                    val genreLabel = clipGenre ?: "default"
                     advisories.add(
-                        "Klip '$clipId' berdurasi ${formatSec(durationSec)} detik tanpa surfaceTheme, lookPreset/colorGrade, maupun beat editorial. Tambahkan polish visual agar tidak terasa mentah.",
+                        "Klip '$clipId' ($genreLabel) berdurasi ${formatSec(durationSec)} detik tanpa surfaceTheme, lookPreset/colorGrade, maupun beat editorial. Tambahkan polish visual agar tidak terasa mentah (tetap utamakan stillness bila adegan emosional).",
                     )
                     deductions += 15
                 }
             }
         }
 
-        // 5. Unsynced multi-speaker foreground mask check
-        if (hasUnsyncedGridMask(edlContent, clipCompositorContent)) {
+        // 5. Unsynced multi-speaker foreground mask check (comment-free)
+        if (hasUnsyncedGridMask(cleanedEdl, clipCompositorContent)) {
             advisories.add(
                 "EDL memakai foregroundMaskPath bersama layout grid-2/grid-3, tetapi ClipCompositor.tsx belum menyinkronkan mask dengan renderMaskTile.",
             )
@@ -192,7 +224,7 @@ object ReanimateEditorialGuard {
         // Guard against noisy false positives on a single very short clip with no grid issue
         val maxDur = clipBlocks.maxOfOrNull { estimateClipDurationSec(it) } ?: 0.0
         if (clipBlocks.size == 1 && maxDur > 0.0 && maxDur < MIN_CLIP_DURATION_FOR_PACING_SEC &&
-            !hasUnsyncedGridMask(edlContent, clipCompositorContent)
+            !hasUnsyncedGridMask(cleanedEdl, clipCompositorContent)
         ) {
             return EditorialAuditReport(
                 clipCount = clipBlocks.size,
@@ -224,11 +256,142 @@ object ReanimateEditorialGuard {
     }
 
     private fun findDefaultEdlClipsArrayStart(src: String): Int? {
-        val defaultIdx = src.indexOf("DEFAULT_EDL")
-        val searchFrom = if (defaultIdx >= 0) defaultIdx else 0
-        val match = CLIPS_PROP_RX.find(src, searchFrom) ?: CLIPS_PROP_RX.find(src) ?: return null
+        val defaultIdx = DEFAULT_EDL_WORD_RX.find(src)?.range?.first ?: 0
+        val match = CLIPS_PROP_RX.find(src, defaultIdx) ?: CLIPS_PROP_RX.find(src) ?: return null
         val bracketIdx = src.indexOf('[', match.range.first)
         return if (bracketIdx >= 0) bracketIdx else null
+    }
+
+    /**
+     * Returns `DEFAULT_EDL` body text outside its `clips: [...]` array from comment-stripped
+     * source, so commented examples or sibling clip fields never leak across clips.
+     */
+    private fun extractDefaultEdlOutsideClips(cleaned: String): String? {
+        val defaultMatch = DEFAULT_EDL_WORD_RX.find(cleaned)
+        val searchFrom = defaultMatch?.range?.first ?: 0
+        val clipsMatch = CLIPS_PROP_RX.find(cleaned, searchFrom) ?: CLIPS_PROP_RX.find(cleaned) ?: return null
+        val anchor = cleaned.indexOf('[', clipsMatch.range.first).takeIf { it >= 0 } ?: return null
+        val arrayBody = extractBalancedContent(cleaned, anchor, '[', ']') ?: return null
+        val closeIdx = (anchor + arrayBody.length + 2).coerceAtMost(cleaned.length)
+        val docScopeStart = if (defaultMatch != null) {
+            val eqIdx = cleaned.indexOf('=', defaultMatch.range.last).takeIf { it in 0 until anchor }
+                ?: defaultMatch.range.first
+            cleaned.indexOf('{', eqIdx).takeIf { it in 0 until anchor } ?: 0
+        } else {
+            0
+        }
+        val docScopeEnd = if (defaultMatch != null && docScopeStart >= defaultMatch.range.first && cleaned[docScopeStart] == '{') {
+            val docBody = extractBalancedContent(cleaned, docScopeStart, '{', '}')
+            if (docBody != null) {
+                (docScopeStart + docBody.length + 2).coerceAtMost(cleaned.length)
+            } else {
+                cleaned.length
+            }
+        } else {
+            cleaned.length
+        }
+        return buildString {
+            if (docScopeStart < anchor) {
+                append(cleaned, docScopeStart, anchor)
+            }
+            if (closeIdx < docScopeEnd) {
+                append(cleaned, closeIdx, docScopeEnd)
+            }
+        }
+    }
+
+    /**
+     * Extracts a direct string property value at object depth 1 (ignoring nested objects,
+     * arrays, and string literals) from a comment-stripped JS/TS object snippet.
+     */
+    private fun extractTopLevelStringProperty(objSrc: String, key: String): String? {
+        val trimmed = objSrc.trim()
+        val body = if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+            extractBalancedContent(trimmed, 0, '{', '}') ?: return null
+        } else {
+            trimmed
+        }
+        var depth = 0
+        var i = 0
+        var quote: Char? = null
+        val topLevel = StringBuilder(body.length)
+        while (i < body.length) {
+            val c = body[i]
+            if (quote != null) {
+                if (depth == 0) topLevel.append(c)
+                if (c == '\\' && i + 1 < body.length) {
+                    if (depth == 0) topLevel.append(body[i + 1])
+                    i += 2
+                    continue
+                }
+                if (c == quote) {
+                    quote = null
+                }
+                i++
+                continue
+            }
+            when (c) {
+                '"', '\'', '`' -> {
+                    quote = c
+                    if (depth == 0) topLevel.append(c)
+                }
+                '{', '[' -> {
+                    depth++
+                    if (depth == 1) topLevel.append(' ')
+                }
+                '}', ']' -> {
+                    if (depth > 0) depth--
+                }
+                else -> if (depth == 0) topLevel.append(c)
+            }
+            i++
+        }
+        val rx = if (key == "genreProfile") GENRE_PROP_RX else fieldStringRegex(key)
+        return rx.find(topLevel.toString())?.groupValues?.getOrNull(1)
+    }
+
+    private fun stripComments(src: String): String {
+        val sb = StringBuilder(src.length)
+        var i = 0
+        var quote: Char? = null
+        while (i < src.length) {
+            val c = src[i]
+            if (quote != null) {
+                sb.append(c)
+                if (c == '\\' && i + 1 < src.length) {
+                    sb.append(src[i + 1])
+                    i += 2
+                    continue
+                }
+                if (c == quote) {
+                    quote = null
+                }
+                i++
+                continue
+            }
+            if (c == '/' && i + 1 < src.length) {
+                if (src[i + 1] == '/') {
+                    val nl = src.indexOf('\n', i + 2)
+                    if (nl < 0) break
+                    sb.append('\n')
+                    i = nl + 1
+                    continue
+                }
+                if (src[i + 1] == '*') {
+                    val end = src.indexOf("*/", i + 2)
+                    if (end < 0) break
+                    sb.append(' ')
+                    i = end + 2
+                    continue
+                }
+            }
+            if (c == '"' || c == '\'' || c == '`') {
+                quote = c
+            }
+            sb.append(c)
+            i++
+        }
+        return sb.toString()
     }
 
     private fun extractArrayBody(block: String, arrayField: String): String? {
