@@ -1114,8 +1114,8 @@ function startRemotionRenderJob(payload) {
         const muxArgs = allHaveAudio
           ? ['-y', '-f', 'concat', '-safe', '0', '-i', concatPath, '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', outFile]
           : audioReady
-            ? ['-y', '-f', 'concat', '-safe', '0', '-i', concatPath, '-i', audioFile, '-c:v', 'copy', '-c:a', 'copy', '-shortest', '-movflags', '+faststart', outFile]
-            : ['-y', '-f', 'concat', '-safe', '0', '-i', concatPath, '-c:v', 'copy', '-movflags', '+faststart', outFile];
+            ? ['-y', '-f', 'concat', '-safe', '0', '-i', concatPath, '-i', audioFile, '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', '-c:a', 'copy', '-shortest', '-movflags', '+faststart', outFile]
+            : ['-y', '-f', 'concat', '-safe', '0', '-i', concatPath, '-c:v', 'copy', ...(mutedFlag ? ['-an'] : []), '-movflags', '+faststart', outFile];
         const muxRes = await runRenderCli('ffmpeg', muxArgs);
         if (renderCancelRequested) { resetCancelledRenderJob(); return; }
         if (muxRes.code !== 0 || !isNonEmptyFile(outFile)) {

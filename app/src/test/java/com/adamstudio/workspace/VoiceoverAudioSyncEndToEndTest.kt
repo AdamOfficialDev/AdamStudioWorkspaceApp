@@ -386,15 +386,16 @@ class VoiceoverAudioSyncEndToEndTest {
     }
 
     @Test
-    fun chunkedRenderPrefersContinuousAudioPassAndTemplatesStayStrictSolidClean() {
+    fun chunkedRenderPrefersEmbeddedAudioAndKeepsContinuousFallbackAndSolidTemplates() {
         val daytonaOpsFile = File("src/main/java/com/adamstudio/workspace/data/remote/DaytonaRemotionOps.kt")
             .takeIf { it.exists() }
             ?: File("app/src/main/java/com/adamstudio/workspace/data/remote/DaytonaRemotionOps.kt")
         val daytonaOps = daytonaOpsFile.readText()
-        val continuousPassIdx = daytonaOps.indexOf("Rendering single continuous audio pass to avoid chunk AAC drift...")
-        val fallbackIdx = daytonaOps.indexOf("WARNING: Continuous audio pass failed; falling back to embedded per-chunk audio")
-        assertTrue("Continuous audio pass must be present", continuousPassIdx > 0)
-        assertTrue("Fallback warning must be present", fallbackIdx > continuousPassIdx)
+        val singlePassIdx = daytonaOps.indexOf("Muxing chunks with embedded audio (single-pass)...")
+        val fallbackPassIdx = daytonaOps.indexOf("Rendering continuous audio pass (missing embedded chunk audio)...")
+        assertTrue("Single-pass embedded chunk mux must be present", singlePassIdx > 0)
+        assertTrue("Continuous audio fallback must follow single-pass check", fallbackPassIdx > singlePassIdx)
+        assertTrue(daytonaOps.contains("-c:v copy -c:a aac -b:a 192k -movflags +faststart"))
         assertTrue(daytonaOps.contains("-map 0:v:0 -map 1:a:0 -c:v copy -c:a copy -shortest"))
 
         val (ws, _) = WorkspaceEngine.initProjectTemplate(

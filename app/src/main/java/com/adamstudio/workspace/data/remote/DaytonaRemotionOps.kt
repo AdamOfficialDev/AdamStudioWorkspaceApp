@@ -72,8 +72,39 @@ private val PROP_WIDTH_RX = Regex("""\bwidth\s*=\s*\{(\d+)\}""")
 private val PROP_HEIGHT_RX = Regex("""\bheight\s*=\s*\{(\d+)\}""")
 private val PROP_DURATION_RX = Regex("""\bdurationInFrames\s*=\s*\{(\d+)\}""")
 private val AUDIO_EXT_RX = Regex("""\.(?:wav|mp3|ogg|m4a|aac|flac|webm)$""", RegexOption.IGNORE_CASE)
-private val PROGRESS_LINE_RX = Regex("""(?:Chunking\s+(?:ACTIVE|SKIPPED)[^\r\n]{0,80}|Chunk\s+\d+/\d+[^\r\n]{0,60}|(?:Rendered|Encoded|Muxing|Stitching|Bundling)[^\r\n]{0,80})""", RegexOption.IGNORE_CASE)
-private val CHUNK_BADGE_RX = Regex("""(?:Chunk\s+\d+/\d+|Chunking\s+(?:ACTIVE|SKIPPED)|Muxing\s+chunks[^\r\n]{0,20})""", RegexOption.IGNORE_CASE)
+private val PROGRESS_LINE_RX = Regex("""(?:Chunking\s+(?:ACTIVE|SKIPPED)[^\r\n]{0,80}|Chunk\s+\d+/\d+[^\r\n]{0,60}|(?:Rendered|Encoded|Muxing|Stitching|Bundling|Rendering\s+continuous\s+audio|Audio\s+track\s+resumed)[^\r\n]{0,80})""", RegexOption.IGNORE_CASE)
+private val CHUNK_BADGE_RX = Regex("""(?:Chunk\s+\d+/\d+|Chunking\s+(?:ACTIVE|SKIPPED)|Rendering\s+continuous\s+audio|Audio\s+track\s+resumed|Muxing\s+(?:chunks|video-only)[^\r\n]{0,20})""", RegexOption.IGNORE_CASE)
+
+internal fun formatRemotionProgressStatus(
+    compId: String,
+    outputChunk: String,
+    previousBadge: String,
+): Pair<String, String?> {
+    val badgeMatch = CHUNK_BADGE_RX.findAll(outputChunk).lastOrNull()?.value?.trim()
+    val nextBadge = if (!badgeMatch.isNullOrBlank()) {
+        when {
+            badgeMatch.contains("SKIPPED", ignoreCase = true) -> "SKIPPED"
+            badgeMatch.contains("ACTIVE", ignoreCase = true) -> "Chunking"
+            badgeMatch.contains("continuous audio", ignoreCase = true) ||
+                badgeMatch.contains("Audio track resumed", ignoreCase = true) -> "Audio Pass"
+            badgeMatch.contains("Muxing", ignoreCase = true) -> "Audio/Mux"
+            else -> badgeMatch
+        }
+    } else {
+        previousBadge
+    }
+    val progressMatch = PROGRESS_LINE_RX.findAll(outputChunk).lastOrNull()?.value?.trim()
+    val statusText = if (!progressMatch.isNullOrBlank()) {
+        if (nextBadge.isNotBlank() && !progressMatch.contains(nextBadge, ignoreCase = true)) {
+            "Render $compId [$nextBadge]: $progressMatch"
+        } else {
+            "Render $compId: $progressMatch"
+        }
+    } else {
+        null
+    }
+    return nextBadge to statusText
+}
 
 internal fun parseExplicitCompositionFrames(
     files: Map<String, WorkspaceFile>,
@@ -708,45 +739,48 @@ console.log(crypto.createHash('sha256').update(process.argv.slice(1).join('|')).
       CUR_S="${'$'}((CUR_E + 1))"
     done
 
-    AUDIO_READY=0
-    AUDIO_FILE="${'$'}{CKPT_DIR}/audio.m4a"
-    AUDIO_DONE="${'$'}{CKPT_DIR}/audio.done"
-    if [ -z "$mutedFlag" ]; then
-      echo "Rendering single continuous audio pass to avoid chunk AAC drift..."
-      if [ -f "${'$'}AUDIO_DONE" ] && [ -s "${'$'}AUDIO_FILE" ]; then
-        AUDIO_READY=1
-        echo "Audio track resumed from checkpoint."
-      elif npx remotion render "${'$'}RENDER_SRC" "${'$'}COMP_ID" "${'$'}AUDIO_FILE" --codec=aac --image-format=none --frames="${'$'}{START_F}-${'$'}{END_F}" --overwrite ${'$'}PROPS_ARG 2>&1 && [ -s "${'$'}AUDIO_FILE" ]; then
-        printf 'ok' > "${'$'}AUDIO_DONE.tmp" && mv -f "${'$'}AUDIO_DONE.tmp" "${'$'}AUDIO_DONE"
-        AUDIO_READY=1
-      fi
+    ALL_CHUNKS_HAVE_AUDIO=0
+    if [ -z "$mutedFlag" ] && [ "${'$'}COMPLETED_CHUNKS" -gt 0 ] && command -v ffprobe >/dev/null 2>&1; then
+      ALL_CHUNKS_HAVE_AUDIO=1
+      _AUD_IDX=1
+      while [ "${'$'}_AUD_IDX" -le "${'$'}COMPLETED_CHUNKS" ]; do
+        _AUD_SEG="${'$'}{CKPT_DIR}/seg_${'$'}{_AUD_IDX}.mp4"
+        if [ ! -s "${'$'}_AUD_SEG" ] || ! ffprobe -v error -select_streams a -show_entries stream=codec_type -of csv=p=0 "${'$'}_AUD_SEG" 2>/dev/null | grep -q "audio"; then
+          ALL_CHUNKS_HAVE_AUDIO=0
+          break
+        fi
+        _AUD_IDX="${'$'}((_AUD_IDX + 1))"
+      done
     fi
 
-    if [ "${'$'}AUDIO_READY" = "1" ]; then
-      echo "Muxing chunks with continuous audio track..."
-      ffmpeg -y -f concat -safe 0 -i "${'$'}CONCAT_FILE" -i "${'$'}AUDIO_FILE" -map 0:v:0 -map 1:a:0 -c:v copy -c:a copy -shortest -movflags +faststart "out/${'$'}OUT_FILE" 2>&1
+    if [ "${'$'}ALL_CHUNKS_HAVE_AUDIO" = "1" ]; then
+      echo "Muxing chunks with embedded audio (single-pass)..."
+      ffmpeg -y -f concat -safe 0 -i "${'$'}CONCAT_FILE" -c:v copy -c:a aac -b:a 192k -movflags +faststart "out/${'$'}OUT_FILE" 2>&1
     else
-      ALL_CHUNKS_HAVE_AUDIO=0
-      if [ -z "$mutedFlag" ] && [ "${'$'}COMPLETED_CHUNKS" -gt 0 ] && command -v ffprobe >/dev/null 2>&1; then
-        ALL_CHUNKS_HAVE_AUDIO=1
-        _AUD_IDX=1
-        while [ "${'$'}_AUD_IDX" -le "${'$'}COMPLETED_CHUNKS" ]; do
-          _AUD_SEG="${'$'}{CKPT_DIR}/seg_${'$'}{_AUD_IDX}.mp4"
-          if [ ! -s "${'$'}_AUD_SEG" ] || ! ffprobe -v error -select_streams a -show_entries stream=codec_type -of csv=p=0 "${'$'}_AUD_SEG" 2>/dev/null | grep -q "audio"; then
-            ALL_CHUNKS_HAVE_AUDIO=0
-            break
-          fi
-          _AUD_IDX="${'$'}((_AUD_IDX + 1))"
-        done
+      AUDIO_READY=0
+      AUDIO_FILE="${'$'}{CKPT_DIR}/audio.m4a"
+      AUDIO_DONE="${'$'}{CKPT_DIR}/audio.done"
+      if [ -z "$mutedFlag" ]; then
+        echo "Rendering continuous audio pass (missing embedded chunk audio)..."
+        if [ -f "${'$'}AUDIO_DONE" ] && [ -s "${'$'}AUDIO_FILE" ]; then
+          AUDIO_READY=1
+          echo "Audio track resumed from checkpoint."
+        elif npx remotion render "${'$'}RENDER_SRC" "${'$'}COMP_ID" "${'$'}AUDIO_FILE" --codec=aac --image-format=none --frames="${'$'}{START_F}-${'$'}{END_F}" --overwrite ${'$'}PROPS_ARG 2>&1 && [ -s "${'$'}AUDIO_FILE" ]; then
+          printf 'ok' > "${'$'}AUDIO_DONE.tmp" && mv -f "${'$'}AUDIO_DONE.tmp" "${'$'}AUDIO_DONE"
+          AUDIO_READY=1
+        fi
       fi
-      if [ "${'$'}ALL_CHUNKS_HAVE_AUDIO" = "1" ]; then
-        echo "WARNING: Continuous audio pass failed; falling back to embedded per-chunk audio (minor AAC boundary drift possible)."
-        ffmpeg -y -f concat -safe 0 -i "${'$'}CONCAT_FILE" -c:v copy -c:a aac -b:a 192k -movflags +faststart "out/${'$'}OUT_FILE" 2>&1
+      if [ "${'$'}AUDIO_READY" = "1" ]; then
+        echo "Muxing chunks with continuous audio track..."
+        ffmpeg -y -f concat -safe 0 -i "${'$'}CONCAT_FILE" -i "${'$'}AUDIO_FILE" -map 0:v:0 -map 1:a:0 -c:v copy -c:a copy -shortest -movflags +faststart "out/${'$'}OUT_FILE" 2>&1
       else
-        if [ -z "$mutedFlag" ]; then
+        _NO_AUDIO_ARG=""
+        if [ -n "$mutedFlag" ]; then
+          _NO_AUDIO_ARG="-an"
+        else
           echo "WARNING: No audio track produced for chunked render; muxing video-only."
         fi
-        ffmpeg -y -f concat -safe 0 -i "${'$'}CONCAT_FILE" -c:v copy -movflags +faststart "out/${'$'}OUT_FILE" 2>&1
+        ffmpeg -y -f concat -safe 0 -i "${'$'}CONCAT_FILE" -c:v copy ${'$'}_NO_AUDIO_ARG -movflags +faststart "out/${'$'}OUT_FILE" 2>&1
       fi
     fi
   else
@@ -863,22 +897,9 @@ if (fs.existsSync('out/_adam_thumb.jpg')) {
                 apiKey = apiKey,
                 apiUrl = apiUrl,
                 onProgressOutput = { chunk ->
-                    val badgeMatch = CHUNK_BADGE_RX.findAll(chunk).lastOrNull()?.value?.trim()
-                    if (!badgeMatch.isNullOrBlank()) {
-                        activeChunkBadge = when {
-                            badgeMatch.contains("SKIPPED", ignoreCase = true) -> "SKIPPED"
-                            badgeMatch.contains("ACTIVE", ignoreCase = true) -> "Chunking"
-                            badgeMatch.contains("Muxing", ignoreCase = true) -> "Audio/Mux"
-                            else -> badgeMatch
-                        }
-                    }
-                    val progressMatch = PROGRESS_LINE_RX.findAll(chunk).lastOrNull()?.value?.trim()
-                    if (!progressMatch.isNullOrBlank()) {
-                        val statusText = if (activeChunkBadge.isNotBlank() && !progressMatch.contains(activeChunkBadge, ignoreCase = true)) {
-                            "Render $cleanComp [$activeChunkBadge]: $progressMatch"
-                        } else {
-                            "Render $cleanComp: $progressMatch"
-                        }
+                    val (nextBadge, statusText) = formatRemotionProgressStatus(cleanComp, chunk, activeChunkBadge)
+                    activeChunkBadge = nextBadge
+                    if (!statusText.isNullOrBlank()) {
                         onStatus(statusText)
                     }
                 },
