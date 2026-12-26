@@ -583,5 +583,92 @@ console.log('OK');
         val text = docFile.readText(StandardCharsets.UTF_8)
         assertFalse("Doc should not reference stale --jpeg-quality=95", text.contains("--jpeg-quality=95"))
         assertTrue("Doc should reference --jpeg-quality=85", text.contains("--jpeg-quality=85"))
+        assertFalse("Doc should not state old 2-color gradient rule", text.contains("Maksimal 2 warna gradasi"))
+        assertTrue("Doc should document solid-first default", text.contains("Solid-First"))
+        assertFalse(
+            "Doc should not falsely claim audio.m4a always runs first on chunked H.264",
+            text.contains("selalu memprioritaskan satu pass audio kontinu (`audio.m4a`)"),
+        )
+        listOf(
+            "ALL_CHUNKS_HAVE_AUDIO=1",
+            "audio.m4a",
+            "surfaceTheme",
+            "videoEffects",
+            "cutaways",
+            "kineticTitles",
+            "beatEffects",
+            "speedRamp",
+            "audioPreRollSec",
+            "foregroundMaskPath",
+            "lutPreset",
+            "audioFx",
+            "videoFilterPreset",
+            "lookPreset",
+            "isolate_subject",
+            "precomposite_grid",
+            "analyze_audio_beats",
+        ).forEach { token ->
+            assertTrue("REANIMATE_AGENT_HARNESS.md missing synced token '$token'", text.contains(token))
+        }
+    }
+
+    @Test
+    fun lightAndPaperThemes_useSurfacePaletteContrastAndAdaptiveOutlines() {
+        val files = scaffoldRemotionFiles()
+        val mainVideo = files.getValue("src/remotion/MainVideo.tsx")
+        val hookScene = files.getValue("src/remotion/scenes/HookScene.tsx")
+        val showcaseScene = files.getValue("src/remotion/scenes/ShowcaseScene.tsx")
+        val ctaScene = files.getValue("src/remotion/scenes/CtaScene.tsx")
+        val comp = files.getValue("src/remotion/ClipCompositor.tsx")
+        val cutaways = files.getValue("src/remotion/MotionCutaways.tsx")
+
+        // MotionMainVideo HUD & stroke adapt to surfacePalette
+        assertTrue(mainVideo.contains("color: surfacePalette.textMuted"))
+        assertTrue(mainVideo.contains("<span style={{ color: surfacePalette.textPrimary }}>{currentTimecode}</span>"))
+        assertTrue(mainVideo.contains("surfacePalette.isLight ? 'rgba(15, 23, 42, 0.14)' : 'rgba(255, 255, 255, 0.14)'"))
+        assertTrue(mainVideo.contains("buildStrokeShadow(getReadableTextColor(tokenColor, '#020617', '#ffffff'))"))
+        assertTrue(mainVideo.contains("<HookScene {...props} surfaceTheme={surfacePalette.mode} />"))
+        assertTrue(mainVideo.contains("<ShowcaseScene {...props} surfaceTheme={surfacePalette.mode} />"))
+        assertTrue(mainVideo.contains("<CtaScene {...props} surfaceTheme={surfacePalette.mode} />"))
+
+        // Scenes resolve surfacePalette instead of hardcoded dark-only text/card colors
+        assertTrue(hookScene.contains("resolveSurfacePalette("))
+        assertFalse(hookScene.contains("color: '#ffffff'"))
+        assertFalse(hookScene.contains("color: '#cbd5e1'"))
+        assertTrue(showcaseScene.contains("background: surfacePalette.cardBg"))
+        assertFalse(showcaseScene.contains("color: '#f8fafc'"))
+        assertTrue(ctaScene.contains("color: surfacePalette.textPrimary"))
+        assertTrue(ctaScene.contains("color: getReadableTextColor(accentHex)"))
+
+        // EDL caption highlight honors explicit override -> secondaryHex -> profile fallback
+        assertTrue(comp.contains("const explicitCaptionHighlight = effectiveDirectorOverride?.captionHighlightHex?.trim();"))
+        assertTrue(comp.contains("const activeColor = explicitCaptionHighlight || secondaryHex?.trim() || profile.captionHighlightHex;"))
+        assertTrue(comp.contains("getReadableTextColor(activeColor, '#05070d', '#f8fafc')"))
+        assertTrue(comp.contains("const strokeHex = getReadableTextColor(tokenColor, '#000000', '#ffffff');"))
+
+        // Execute activeColor precedence + stroke contrast rules in Node (when available)
+        if (hasTool("node", "--version")) {
+            val jsCheck = """
+const pickActive = (overrideHex, secondaryHex, profileHex) => {
+  const explicit = overrideHex && overrideHex.trim() ? overrideHex.trim() : '';
+  return explicit || (secondaryHex && secondaryHex.trim() ? secondaryHex.trim() : '') || profileHex;
+};
+const assertEq = (a, b, msg) => { if (a !== b) throw new Error(msg + ': ' + a + ' != ' + b); };
+assertEq(pickActive('#facc15', '#06b6d4', '#f59e0b'), '#facc15', 'explicit override wins');
+assertEq(pickActive(undefined, '#ec4899', '#f59e0b'), '#ec4899', 'secondaryHex beats genre default');
+assertEq(pickActive('   ', '#0a0a0a', '#38bdf8'), '#0a0a0a', 'blank override falls through to secondaryHex');
+assertEq(pickActive(undefined, '', '#38bdf8'), '#38bdf8', 'empty secondaryHex falls back to profile default');
+console.log('OK');
+""".trimIndent()
+            val proc = ProcessBuilder("node", "-e", jsCheck).redirectErrorStream(true).start()
+            val nodeOut = proc.inputStream.bufferedReader().readText()
+            assertEquals("Node activeColor test failed:\n$nodeOut", 0, proc.waitFor())
+        }
+
+        // MotionCutaways: steps connector adapts on light theme, slam outline adapts to text luminance, stat glass scales once
+        assertTrue(cutaways.contains("stroke={isLightTheme ? 'rgba(15,23,42,0.16)' : 'rgba(255,255,255,0.16)'}"))
+        assertTrue(cutaways.contains("textShadow: buildOutlineShadow(getReadableTextColor(accent, '#000000', '#ffffff'))"))
+        assertTrue(cutaways.contains("textShadow: buildOutlineShadow(getReadableTextColor(textPrimary, '#000000', '#ffffff'))"))
+        assertTrue(cutaways.contains("transform: isGlass ? undefined : `scale(${'$'}{statScale.toFixed(3)})`,"))
     }
 }

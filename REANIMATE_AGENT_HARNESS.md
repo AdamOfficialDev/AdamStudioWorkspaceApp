@@ -237,6 +237,8 @@ export interface MainVideoProps {
   aspect: AspectPreset;
   layoutMode: VideoLayoutMode;
   genreProfile: VideoGenreProfile;
+  surfaceTheme?: SurfaceThemeMode;
+  directorOverride?: DirectorProfileOverride;
   bgmPath: string;
   bgmVolume: number;
   sfxVolume: number;
@@ -435,14 +437,27 @@ export interface EdlClipSpec {
   hookReason?: string;
   genreProfile?: VideoGenreProfile;
   layoutMode?: VideoLayoutMode;
+  aspect?: AspectPreset;
+  surfaceTheme?: SurfaceThemeMode;
+  directorOverride?: DirectorProfileOverride;
+  lookPreset?: string;
+  beatMarkersSec?: number[];
+  enableDynamicDucking?: boolean;
   captions?: WordCaptionCue[];
-  segments: EdlClipSegment[];
+  segments: EdlClipSegment[]; // mendukung speedRamp ('constant'|'punch-fast-in'|'slow-mo-reveal'|'hero-hold'), J/L-cut (audioPreRollSec/audioPostRollSec), foregroundMaskPath/foregroundMaskProxyPath, colorGrade
   zoomEvents?: EdlZoomEvent[];
   sfxEvents?: EdlSfxEvent[];
   callouts?: EdlCalloutEvent[];
   annotations?: EdlAnnotationEvent[];
   stickers?: EdlStickerEvent[];
   genreEffects?: EdlGenreEffects;
+  videoEffects?: EdlVideoEffect[];
+  cutaways?: EdlCutawayScene[];
+  kineticTitles?: EdlKineticTitle[];
+  beatEffects?: EdlBeatEffect[];
+  introHook?: EdlIntroHook;
+  outroCta?: EdlOutroCta;
+  showProgressBar?: boolean;
 }
 
 export interface EdlDocument {
@@ -470,7 +485,7 @@ Helper: `getActiveEdlClip`, `getEdlSegmentTimeline`, `getEdlTotalFrames`, `compu
 
 ## 7. Standar Desain Motion Pro & Layout Responsif
 
-1. **Palet 2-Warna Harmonis**: Maksimal 2 warna gradasi (`accentHex` → `secondaryHex`). **DILARANG** gradien 3+ warna / pelangi / cyber-neon norak yang merusak kontras.
+1. **Estetika Solid-First & Palet 2-Warna Harmonis**: Default tanpa gradasi — gunakan background/kartu solid kontras tinggi + `border` tegas (scrim hitam netral tipis di atas video boleh). **DILARANG** `linear-gradient`/`radial-gradient`/`<linearGradient>`/`<radialGradient>` kecuali user eksplisit meminta — maksimal 2 warna harmonis (`accentHex` & `secondaryHex`); dilarang 3+ warna/pelangi. Di mode EDL, warna highlight caption memprioritaskan `directorOverride.captionHighlightHex` eksplisit, lalu `secondaryHex`, lalu fallback `profile.captionHighlightHex`.
 2. **Tipografi Kinetik & Anti-Overflow**:
    - Gunakan `tabular-nums` untuk angka/statistik/timecode.
    - Gunakan `fitTextToWidth()` dari `director.ts` untuk judul, badge, dan callout agar tidak pernah meluber ke luar kartu.
@@ -495,7 +510,7 @@ Helper: `getActiveEdlClip`, `getEdlSegmentTimeline`, `getEdlTotalFrames`, `compu
 2. **Pembuatan Aset Audio (`generate_remotion_audio`)**:
    - `kind: "bgm"`, `style: "tech-pulse" | "cinematic-rise" | "lofi-chill" | "upbeat-pop"`, `durationSec: 2..30` (default `8.0`).
    - `kind: "sfx"`, `style: "whoosh" | "pop" | "chime" | "bass-drop" | "tick"`, `durationSec: 0.25..2.0` (default `0.55`).
-   - `kind: "voiceover"`, `text: "..."`, `voiceName: "Kore" | "Puck" | "Charon" | "Fenrir" | "Aoede" | "Zephyr"`, opsional `deliveryStyle` (`speechMetadata.style`), opsional `speechRate` (`0.65..1.6`), `generateCaptionsTs: true`, `fps: 30` → naskah panjang dipecah otomatis tanpa pemotongan, tag inline (`<short pause>`, `<laugh>`, dll.) dibersihkan dari captions, VM sync langsung dijalankan untuk alignment `faster-whisper` (`captionAlignment: "whisper-aligned"` atau fallback jujur + `captionAlignmentWarning`). Render chunked H.264 selalu memprioritaskan satu pass audio kontinu (`audio.m4a`) bebas drift batas chunk.
+   - `kind: "voiceover"`, `text: "..."`, `voiceName: "Kore" | "Puck" | "Charon" | "Fenrir" | "Aoede" | "Zephyr"`, opsional `deliveryStyle` (`speechMetadata.style`), opsional `speechRate` (`0.65..1.6`), `generateCaptionsTs: true`, `fps: 30` → naskah panjang dipecah otomatis tanpa pemotongan, tag inline (`<short pause>`, `<laugh>`, dll.) dibersihkan dari captions, VM sync langsung dijalankan untuk alignment `faster-whisper` (`captionAlignment: "whisper-aligned"` atau fallback jujur + `captionAlignmentWarning`). Pada render chunked H.264 (`DaytonaRemotionOps.kt` & `vite.config.ts`), jika seluruh chunk sudah memiliki stream audio (`ALL_CHUNKS_HAVE_AUDIO=1` / `allHaveAudio === true`), audio digabung langsung dari chunk (`-c:v copy -c:a aac -b:a 192k`); pass audio kontinu (`audio.m4a`) dijalankan sebagai fallback bila ada chunk tanpa audio.
 3. **SFX `@remotion/sfx` (CC0) vs Fallback Lokal**:
    - Ekspor terverifikasi `@remotion/sfx`: `whoosh`, `whip`, `pageTurn`, `mouseClick`, `uiSwitch`, `shutterModern`, `shutterOld`, `ding`, `bruh`, `vineBoom` (memuat WAV dari CDN `https://remotion.media`).
    - Tetap pertahankan `staticFile('audio/sfx-*.wav')` / `generate_remotion_audio` sebagai fallback lokal aman bila offline.
@@ -521,7 +536,7 @@ Karena server/VM merender Chromium headless tanpa GPU fisik:
 - **Hindari `<CameraMotionBlur>`** untuk seluruh video; bila benar-benar dibutuhkan, batasi hanya 10–15 frame transisi hero dengan `samples={4}`–`5`.
 - **Gunakan pengganti crisp yang cepat**:
   - Kartu semi-transparan solid (`rgba(15, 23, 42, 0.90)` atau `rgba(11, 15, 28, 0.94)` + `border: '1.5px solid ...'`).
-  - Gradasi statis ringan.
+  - Surface solid kontras tinggi (dan tema terang/gelap lewat `surfacePalette`).
   - Animasikan **hanya `transform` & `opacity`**.
 
 ---
@@ -536,13 +551,15 @@ Karena server/VM merender Chromium headless tanpa GPU fisik:
 3. **`transcribe(remotePath=..., model="small"|"tiny"|"base"|"medium"|"large-v3-turbo", proofreadWithAi=true, censorProfanity=true, startSec=..., endSec=..., writeCaptionsTs=true)`**: Timestamp per-kata via `faster-whisper` (`int8` CPU) + koreksi audio Gemini. Dengan `censorProfanity=true` (default), Gemini mendeteksi kata kasar secara kontekstual (tanpa daftar kaku) dan tetap mentranskripkan/menerjemahkan kata tersebut sambil menyensor sebagian **1–2 huruf tengah dengan `*`** (`gob*ok` / `go**ok`). Opsional `language`, `initialPrompt`, `shiftByStartSec`, `targetCaptionsPath`.
    - **Kejujuran**: Jika Whisper gagal dipasang/dijalankan, laporkan jujur penyebabnya — **DILARANG mengarang timestamp kata palsu**.
 4. **Kurasi Klip**: Pilih 1–5 kandidat momen terbaik + `hookScore` + `hookReason` + `genreProfile` + `layoutMode` (tanya 1× bila ambigu).
-5. **`cut_clip(...)`**: Potong & normalisasi ke CFR `30fps` (`yuv420p`, `faststart`, anti-desync VFR) di `public/clips/<out>.mp4` (`normalizeLoudness=true`, `targetLufs=-14`). Gunakan `segments=[{startSec, endSec}, ...]` untuk jump-cut, atau `startSec`+`endSec`+`trimSilences=true`. Opsional `makeProxy=true` untuk proxy preview 480px (`<out>_proxy.mp4`).
-6. **(Opsional) Smart Framing** (khusus `16:9` → `9:16` / talking-head / multi-angle):
+5. **`cut_clip(...)`**: Potong & normalisasi ke CFR `30fps` (`yuv420p`, `faststart`, anti-desync VFR) di `public/clips/<out>.mp4` (`normalizeLoudness=true`, `targetLufs=-14`). Gunakan `segments=[{startSec, endSec}, ...]` untuk jump-cut, atau `startSec`+`endSec`+`trimSilences=true`. Opsional `makeProxy=true` untuk proxy preview 480px (`<out>_proxy.mp4`), serta preset **`lutPreset`** (12 3D LUT `.cube` + `lutIntensity` 0–1), **`audioFx`**, **`videoFilterPreset`**, dan **`lookPreset`**.
+6. **(Opsional) Smart Framing, Beat Analysis & Subject Isolation**:
    - Jalankan `detect_scenes(remotePath=...)` (`PySceneDetect`, fallback FFmpeg `select`).
-   - Lalu jalankan `track_faces(remotePath=..., sceneCutTimesSec=...)` (`MediaPipe` + EMA smoothing + deadzone + hard-cut snap).
-   - **Tips sinkronisasi**: Jalankan setelah `cut_clip` pada `public/clips/<out>.mp4` bila sudah dipotong jump-cut agar timestamp `reframe.keyframes` sejajar 1:1.
-   - **Kejujuran**: Jika deteksi gagal, laporkan jujur — **DILARANG mengarang koordinat wajah palsu**.
-7. **Isi `DEFAULT_EDL` di `src/remotion/edl.ts`**: Masukkan klip + `hookScore`, `hookReason`, `genreProfile`, `layoutMode`, `captions`, `reframe`, `annotations`, `stickers`, `genreEffects`, `callouts`, `zoomEvents`, dan `sfxEvents`.
+   - Opsional `analyze_audio_beats(remotePath=...)` → `beatMarkersSec`, BPM, dan kontur RMS untuk `beatEffects[]` / cut selaras beat.
+   - Jalankan `track_faces(remotePath=..., sceneCutTimesSec=...)` (`MediaPipe` + EMA smoothing + deadzone + hard-cut snap) untuk `reframe.keyframes` / `wideShotRanges`.
+   - Opsional `precomposite_grid(...)` untuk pra-komposit multi-speaker `grid-2`/`grid-3` dari kotak wajah `faces[]`, serta `isolate_subject(...)` (MediaPipe Selfie Segmenter → WebM alpha VP9 `yuva420p` + proxy 480px) untuk efek `layer: 'behind-subject'`.
+   - **Tips sinkronisasi**: Jalankan setelah `cut_clip` pada `public/clips/<out>.mp4` bila sudah dipotong jump-cut agar timestamp `reframe.keyframes` dan mask sejajar 1:1.
+   - **Kejujuran**: Jika deteksi/segmentasi gagal, laporkan jujur — **DILARANG mengarang koordinat wajah atau hasil mask palsu**.
+7. **Isi `DEFAULT_EDL` di `src/remotion/edl.ts`**: Masukkan klip + `hookScore`, `hookReason`, `genreProfile`, `layoutMode`, `surfaceTheme`, `directorOverride`, `lookPreset`, `beatMarkersSec`, `enableDynamicDucking`, `captions`, `reframe`, `speedRamp`, `audioPreRollSec`/`audioPostRollSec`, `foregroundMaskPath`, `videoEffects`, `cutaways`, `kineticTitles`, `beatEffects`, `introHook`, `outroCta`, `showProgressBar`, `annotations`, `stickers`, `genreEffects`, `callouts`, `zoomEvents`, dan `sfxEvents`.
    - `MainVideo.tsx`, `Root.tsx`, dan `ClipSelectorPanel` otomatis aktif tanpa perlu mengubah JSX player.
    - Untuk merender 1 klip dari chat: `sandbox_render_remotion(props={"activeClipId":"..."}, outputFileName="clip-1.mp4")`.
 
@@ -589,7 +606,7 @@ Jika digunakan di luar Adam Studio, petakan tool berikut ke ekuivalen di lingkun
 | `emergent_plan` | Simpan kontrak desain & task | `action: "set"\|"update_task"`, `designContract`, `filesContract` | Tulis checklist/plan singkat di respon atau `PLAN.md` |
 | `workspace_init_project` | Scaffold Remotion `4.0.450` | `template: "remotion"`, `projectTitle`, `extraDependencies` | Generate struktur folder + `package.json` + starter WAV |
 | `generate_remotion_audio` | Buat audio BGM/SFX/Voiceover TTS + `captions.ts` | `kind`, `style`, `text`, `deliveryStyle`, `speechRate`, `voiceName`, `durationSec`, `targetPath`, `generateCaptionsTs`, `fps` | Skrip sintetis WAV (BGM/SFX) atau Gemini TTS chunked (`speechMetadata.style`) + alignment `faster-whisper` |
-| `sandbox_video_clipper` | Pipeline video mentah (8 aksi) | `action`: `list_attachments`, `upload_attachment`, `list_vm_media`, `probe`, `detect_scenes`, `track_faces`, `transcribe`, `cut_clip` | CLI `ffprobe`, `ffmpeg` (`silencedetect`, `loudnorm`, CFR 30fps), `faster-whisper`, `scenedetect`, `mediapipe` |
+| `sandbox_video_clipper` | Pipeline video mentah (11 aksi) | `action`: `list_attachments`, `upload_attachment`, `list_vm_media`, `probe`, `detect_scenes`, `analyze_audio_beats`, `track_faces`, `precomposite_grid`, `isolate_subject`, `transcribe`, `cut_clip` | CLI `ffprobe`, `ffmpeg` (`silencedetect`, `loudnorm`, CFR 30fps, LUT `.cube`, `audioFx`), `faster-whisper`, `scenedetect`, `mediapipe` |
 | `sandbox_install_packages` | Pasang paket Tier-2 on-demand | daftar paket npm/pip | `npm install <pkg>` / `pip install <pkg>` |
 | `sandbox_start_preview` | Jalankan Web Player (`@remotion/player`) | port (default `5173`) | `npm run dev` atau `npm run studio` |
 | `workspace_verify_project` | Verifikasi TypeScript & Vite build | `checkType: "all"` | `npx tsc -p tsconfig.app.json --noEmit && npm run build` |
@@ -601,7 +618,10 @@ Jika digunakan di luar Adam Studio, petakan tool berikut ke ekuivalen di lingkun
 - **`detect_scenes`**: `threshold` (`5..90`, default `27`), `minSceneLenSec` (default `0.6`).
 - **`track_faces`**: `sampleFps` (`1..10`, default `3.0`), `minConfidence` (`0.15..0.95`, default `0.5`), `emaAlpha` (`0.05..1.0`, default `0.24`), `deadzoneX` (`0..0.25`, default `0.045`), `deadzoneY` (`0..0.25`, default `0.06`), `sceneCutTimesSec` (`number[]`).
 - **`transcribe`**: `model` (`tiny|base|small|medium|large-v3-turbo`, default `small`), `language` (ISO opsional), `initialPrompt`, `proofreadWithAi` (default `true`), `censorProfanity` (default `true`, sensor parsial 1–2 `*` berbasis konteks Gemini), `writeCaptionsTs`, `shiftByStartSec`, `targetCaptionsPath` (default `src/remotion/captions.ts`).
-- **`cut_clip`**: `outputName` (di `public/clips/`), `segments` (`{startSec, endSec}[]`), `trimSilences`, `fps` (default `30`), `normalizeLoudness` (default `true`), `targetLufs` (default `-14`), `makeProxy` (default `false`), `maxWidth` (`320..3840`).
+- **`cut_clip`**: `outputName` (di `public/clips/`), `segments` (`{startSec, endSec}[]`), `trimSilences`, `fps` (default `30`), `normalizeLoudness` (default `true`), `targetLufs` (default `-14`), `makeProxy` (default `false`), `maxWidth` (`320..3840`), `lutPreset` (12 preset `.cube`), `lutIntensity` (`0..1`), `audioFx`, `videoFilterPreset`, `lookPreset`.
+- **`analyze_audio_beats`**: analisis spectral flux onset + BPM (60–190 BPM) + kontur RMS untuk `beatMarkersSec`.
+- **`precomposite_grid`**: pra-komposit `grid-2`/`grid-3` dari kotak wajah `faces[]` untuk sumber multi-speaker.
+- **`isolate_subject`**: segmentasi foreground (MediaPipe Selfie Segmenter) ke WebM alpha VP9 `yuva420p` + proxy 480px untuk `foregroundMaskPath` / layer `behind-subject`.
 
 ---
 
@@ -615,7 +635,7 @@ Berdasarkan `VerificationGateTracker.kt`, sebelum mengklaim tugas selesai:
    - [ ] `layoutMode` sudah dikunci (`standard` simetris penuh atau `social` safe-zone portrait) — tidak bertanya ulang pada revisi.
    - [ ] Tidak ada file `LOCKED_REANIMATE_SHELL_PATHS` yang diubah tanpa izin eksplisit user.
    - [ ] Semua ekspor `src/remotion/types.ts` utuh.
-   - [ ] Maksimal 2 warna gradasi harmonis, tidak ada blur CSS/SVG/backdropFilter di `src/remotion/*`.
+   - [ ] Solid-first (default tanpa gradasi; maks. 2 warna harmonis), tidak ada blur CSS/SVG/backdropFilter di `src/remotion/*`.
    - [ ] Hanya menganimasikan `transform` & `opacity`; tidak ada hardcode koordinat HUD/caption di luar `layout.ts`.
    - [ ] Hanya 1 Unified Audio HUD bar (tidak ada duplikat waveform/`TIME` di `scenes/*.tsx`).
    - [ ] Semua `<Audio>` dibungkus `<Sequence from durationInFrames>` dengan micro-fade `volume={(f) => ...}`.

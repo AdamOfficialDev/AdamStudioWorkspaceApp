@@ -5,7 +5,7 @@ import { noise2D } from '@remotion/noise';
 import type { MainVideoProps } from '../types';
 import { VOICEOVER_CAPTIONS } from '../captions';
 import { getSceneStageStyle, getSectionStackStyle, getVideoLayoutMetrics } from '../layout';
-import { buildCameraTransform, fitTextToWidth, getDirectorProfile } from '../director';
+import { buildCameraTransform, fitTextToWidth, getDirectorProfile, resolveSurfacePalette } from '../director';
 
 export const HookScene: React.FC<MainVideoProps> = ({
   title,
@@ -15,6 +15,7 @@ export const HookScene: React.FC<MainVideoProps> = ({
   secondaryHex,
   layoutMode,
   genreProfile,
+  surfaceTheme,
   showCaptions,
 }) => {
   const frame = useCurrentFrame();
@@ -24,6 +25,10 @@ export const HookScene: React.FC<MainVideoProps> = ({
   const { baseUnit, isPortrait } = layout;
 
   const profile = getDirectorProfile(genreProfile);
+  const surfacePalette = resolveSurfacePalette(
+    surfaceTheme ?? profile.defaultSurfaceTheme,
+    genreProfile,
+  );
 
   const cameraScale = interpolate(
     frame,
@@ -97,7 +102,7 @@ export const HookScene: React.FC<MainVideoProps> = ({
             borderRadius: 999,
             border: `1.5px solid ${accentHex}88`,
             background: `${accentHex}24`,
-            color: '#e9d5ff',
+            color: surfacePalette.isLight ? surfacePalette.textPrimary : '#e9d5ff',
             fontSize: Math.round(baseUnit * 0.028),
             fontWeight: 700,
             letterSpacing: '0.14em',
@@ -118,7 +123,7 @@ export const HookScene: React.FC<MainVideoProps> = ({
             lineHeight: 1.05,
             fontWeight: 800,
             letterSpacing: '-0.035em',
-            color: '#ffffff',
+            color: surfacePalette.textPrimary,
           }}
         >
           {words.map((word, idx) => {
@@ -134,7 +139,7 @@ export const HookScene: React.FC<MainVideoProps> = ({
                 style={{
                   display: 'inline-block',
                   opacity: wordSpring,
-                  color: isHighlightWord ? secondaryHex : '#ffffff',
+                  color: isHighlightWord ? secondaryHex : surfacePalette.textPrimary,
                   transform: `translateY(${(1 - wordSpring) * Math.round(baseUnit * 0.032)}px) scale(${0.9 + wordSpring * 0.1})`,
                 }}
               >
@@ -150,7 +155,7 @@ export const HookScene: React.FC<MainVideoProps> = ({
             fontSize: Math.round(baseUnit * 0.034),
             lineHeight: 1.4,
             fontWeight: 500,
-            color: '#cbd5e1',
+            color: surfacePalette.textMuted,
             width: '100%',
             maxWidth: Math.round(layout.contentMaxWidth * 0.86),
             opacity: subOpacity,

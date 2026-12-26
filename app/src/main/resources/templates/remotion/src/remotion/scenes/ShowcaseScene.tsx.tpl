@@ -5,7 +5,7 @@ import { noise2D } from '@remotion/noise';
 import type { MainVideoProps } from '../types';
 import { VOICEOVER_CAPTIONS } from '../captions';
 import { getSceneStageStyle, getSectionStackStyle, getVideoLayoutMetrics } from '../layout';
-import { fitTextToWidth, getDirectorProfile } from '../director';
+import { fitTextToWidth, getDirectorProfile, resolveSurfacePalette } from '../director';
 
 const HIGHLIGHTS = [
   { tag: '01', label: 'Spring Physics', detail: 'Kurva gerak kinetik & 3D tilt presisi', useSecondary: false },
@@ -18,6 +18,7 @@ export const ShowcaseScene: React.FC<MainVideoProps> = ({
   secondaryHex,
   layoutMode,
   genreProfile,
+  surfaceTheme,
   showCaptions,
 }) => {
   const frame = useCurrentFrame();
@@ -26,6 +27,10 @@ export const ShowcaseScene: React.FC<MainVideoProps> = ({
   const layout = getVideoLayoutMetrics(width, height, layoutMode ?? 'standard', { hasCaptions });
   const { baseUnit, isLandscape } = layout;
   const profile = getDirectorProfile(genreProfile);
+  const surfacePalette = resolveSurfacePalette(
+    surfaceTheme ?? profile.defaultSurfaceTheme,
+    genreProfile,
+  );
 
   const headingText = 'Engineered Frame by Frame';
   const baseHeadingSize = Math.round(baseUnit * 0.056);
@@ -75,7 +80,7 @@ export const ShowcaseScene: React.FC<MainVideoProps> = ({
               fontWeight: 800,
               letterSpacing: '-0.03em',
               lineHeight: 1.1,
-              color: '#f8fafc',
+              color: surfacePalette.textPrimary,
             }}
           >
             {headingText}
@@ -129,7 +134,7 @@ export const ShowcaseScene: React.FC<MainVideoProps> = ({
                   minWidth: 0,
                   opacity: enter,
                   transform: `perspective(1100px) translateY(${(1 - enter) * Math.round(baseUnit * 0.032) + bobY}px) rotateX(${tiltX}deg) rotateY(${tiltY}deg) scale(${0.94 + enter * 0.06})`,
-                  background: 'rgba(17, 19, 30, 0.92)',
+                  background: surfacePalette.cardBg,
                   border: `1.5px solid ${cardAccent}55`,
                   borderRadius: Math.round(baseUnit * 0.024),
                   padding: Math.round(baseUnit * 0.03),
@@ -158,7 +163,7 @@ export const ShowcaseScene: React.FC<MainVideoProps> = ({
                     style={{
                       fontSize: Math.round(baseUnit * 0.034),
                       fontWeight: 700,
-                      color: '#ffffff',
+                      color: surfacePalette.textPrimary,
                     }}
                   >
                     {card.label}
@@ -167,7 +172,7 @@ export const ShowcaseScene: React.FC<MainVideoProps> = ({
                 <div
                   style={{
                     fontSize: Math.round(baseUnit * 0.025),
-                    color: '#94a3b8',
+                    color: surfacePalette.textMuted,
                     lineHeight: 1.35,
                   }}
                 >
@@ -177,7 +182,7 @@ export const ShowcaseScene: React.FC<MainVideoProps> = ({
                   style={{
                     height: Math.max(4, Math.round(baseUnit * 0.005)),
                     borderRadius: 999,
-                    background: 'rgba(255,255,255,0.08)',
+                    background: surfacePalette.isLight ? 'rgba(15, 23, 42, 0.1)' : 'rgba(255,255,255,0.08)',
                     overflow: 'hidden',
                     marginTop: Math.round(baseUnit * 0.006),
                   }}

@@ -17,6 +17,7 @@ import {
   buildCameraTransform,
   fitTextToWidth,
   getActiveCaptionPage,
+  getReadableTextColor,
   resolveEffectiveDirectorProfile,
   resolveSurfacePalette,
   type DirectorProfileOverride,
@@ -1463,7 +1464,8 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
       {/* Layer 4 — Adaptive Per-Genre Caption Styles & Multi-Camera Seam Placement */}
       {activePage ? (() => {
         const capStyle = profile.captionStyle ?? 'edu-pill';
-        const activeColor = profile.captionHighlightHex || secondaryHex;
+        const explicitCaptionHighlight = effectiveDirectorOverride?.captionHighlightHex?.trim();
+        const activeColor = explicitCaptionHighlight || secondaryHex?.trim() || profile.captionHighlightHex;
         const isGridSeamMode =
           layout.isPortrait && (activeUseGrid2 || activeUseGrid3);
         const gridSeamTopPct = activeUseGrid3 ? '51.2%' : '50%';
@@ -1614,6 +1616,14 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
                     : '';
                 const eduPillHighlight = capStyle === 'edu-pill' && isActive;
                 const podcastBar = capStyle === 'podcast-highlight' && isActive;
+                const tokenColor = eduPillHighlight
+                  ? getReadableTextColor(activeColor, '#05070d', '#f8fafc')
+                  : isActive
+                    ? activeColor
+                    : capStyle === 'cinematic-minimal'
+                      ? surfacePalette.captionInactiveText
+                      : surfacePalette.textPrimary;
+                const strokeHex = getReadableTextColor(tokenColor, '#000000', '#ffffff');
                 return (
                   <span
                     key={`${activePage.startMs}-${tIdx}`}
@@ -1637,13 +1647,7 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
                           ? '0em'
                           : profile.captionLetterSpacing,
                       lineHeight: 1.15,
-                      color: eduPillHighlight
-                        ? '#05070d'
-                        : isActive
-                          ? activeColor
-                          : capStyle === 'cinematic-minimal'
-                            ? surfacePalette.captionInactiveText
-                            : surfacePalette.textPrimary,
+                      color: tokenColor,
                       backgroundColor: eduPillHighlight ? activeColor : 'transparent',
                       padding: eduPillHighlight ? '2px 10px' : '0px',
                       borderRadius: eduPillHighlight ? 8 : 0,
@@ -1656,7 +1660,7 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
                       transformOrigin: 'center center',
                       textShadow:
                         capStyle === 'meme-pop' || profile.captionStroke
-                          ? '3px 0 0 #000000, -3px 0 0 #000000, 0 3px 0 #000000, 0 -3px 0 #000000, 3px 3px 0 #000000, -3px 3px 0 #000000, 3px -3px 0 #000000, -3px -3px 0 #000000'
+                          ? `3px 0 0 ${strokeHex}, -3px 0 0 ${strokeHex}, 0 3px 0 ${strokeHex}, 0 -3px 0 ${strokeHex}, 3px 3px 0 ${strokeHex}, -3px 3px 0 ${strokeHex}, 3px -3px 0 ${strokeHex}, -3px -3px 0 ${strokeHex}`
                           : 'none',
                     }}
                   >

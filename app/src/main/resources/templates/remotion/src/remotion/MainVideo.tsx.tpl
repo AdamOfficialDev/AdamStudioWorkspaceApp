@@ -23,6 +23,7 @@ import {
   buildCaptionPages,
   getActiveCaptionPage,
   getDirectorProfile,
+  getReadableTextColor,
   resolveAdaptiveMotionTimeline,
   resolveEffectiveDirectorProfile,
   resolveSurfacePalette,
@@ -118,9 +119,8 @@ const MotionMainVideo: React.FC<MainVideoProps> = (props) => {
     ? getActiveCaptionPage(captionPages, frame, fps)
     : null;
   const currentMs = (frame / Math.max(1, fps)) * 1000;
-  const captionTextShadow = profile.captionStroke
-    ? '3px 0 0 #020617, -3px 0 0 #020617, 0 3px 0 #020617, 0 -3px 0 #020617, 2px 2px 0 #020617, -2px 2px 0 #020617, 2px -2px 0 #020617, -2px -2px 0 #020617'
-    : undefined;
+  const buildStrokeShadow = (hex: string) =>
+    `3px 0 0 ${hex}, -3px 0 0 ${hex}, 0 3px 0 ${hex}, 0 -3px 0 ${hex}, 2px 2px 0 ${hex}, -2px 2px 0 ${hex}, 2px -2px 0 ${hex}, -2px -2px 0 ${hex}`;
 
   const currentTimecode = formatTimecode(frame, fps);
   const totalTimecode = formatTimecode(durationInFrames, fps);
@@ -238,7 +238,7 @@ const MotionMainVideo: React.FC<MainVideoProps> = (props) => {
 
       <TransitionSeries>
         <TransitionSeries.Sequence durationInFrames={adaptiveTimeline.hookFrames}>
-          <HookScene {...props} />
+          <HookScene {...props} surfaceTheme={surfacePalette.mode} />
         </TransitionSeries.Sequence>
         <TransitionSeries.Transition
           presentation={
@@ -254,7 +254,7 @@ const MotionMainVideo: React.FC<MainVideoProps> = (props) => {
           })}
         />
         <TransitionSeries.Sequence durationInFrames={adaptiveTimeline.showcaseFrames}>
-          <ShowcaseScene {...props} />
+          <ShowcaseScene {...props} surfaceTheme={surfacePalette.mode} />
         </TransitionSeries.Sequence>
         <TransitionSeries.Transition
           presentation={
@@ -270,7 +270,7 @@ const MotionMainVideo: React.FC<MainVideoProps> = (props) => {
           })}
         />
         <TransitionSeries.Sequence durationInFrames={adaptiveTimeline.ctaFrames}>
-          <CtaScene {...props} />
+          <CtaScene {...props} surfaceTheme={surfacePalette.mode} />
         </TransitionSeries.Sequence>
       </TransitionSeries>
 
@@ -322,6 +322,14 @@ const MotionMainVideo: React.FC<MainVideoProps> = (props) => {
                 const isActive = nextToken
                   ? currentMs >= token.fromMs && currentMs < tokEndMs
                   : currentMs >= token.fromMs && currentMs <= tokEndMs;
+                const tokenColor = isActive
+                  ? surfacePalette.textPrimary
+                  : profile.captionStroke
+                    ? '#f8fafc'
+                    : surfacePalette.captionInactiveText;
+                const tokenTextShadow = profile.captionStroke
+                  ? buildStrokeShadow(getReadableTextColor(tokenColor, '#020617', '#ffffff'))
+                  : undefined;
                 return (
                   <span
                     key={`${token.fromMs}-${idx}`}
@@ -332,8 +340,8 @@ const MotionMainVideo: React.FC<MainVideoProps> = (props) => {
                       letterSpacing: profile.captionLetterSpacing,
                       textTransform: profile.captionUppercase ? 'uppercase' : 'none',
                       lineHeight: 1.15,
-                      color: isActive ? surfacePalette.textPrimary : profile.captionStroke ? '#f8fafc' : surfacePalette.captionInactiveText,
-                      textShadow: captionTextShadow,
+                      color: tokenColor,
+                      textShadow: tokenTextShadow,
                       transform: `scale(${isActive ? profile.captionActiveScale : 1})`,
                     }}
                   >
@@ -414,7 +422,7 @@ const MotionMainVideo: React.FC<MainVideoProps> = (props) => {
               minWidth: 0,
               height: layout.progressHeight,
               borderRadius: 999,
-              backgroundColor: 'rgba(255, 255, 255, 0.14)',
+              backgroundColor: surfacePalette.isLight ? 'rgba(15, 23, 42, 0.14)' : 'rgba(255, 255, 255, 0.14)',
               overflow: 'hidden',
               position: 'relative',
             }}
@@ -441,10 +449,10 @@ const MotionMainVideo: React.FC<MainVideoProps> = (props) => {
               letterSpacing: '-0.01em',
               lineHeight: 1,
               whiteSpace: 'nowrap',
-              color: '#94a3b8',
+              color: surfacePalette.textMuted,
             }}
           >
-            <span style={{ color: '#f8fafc' }}>{currentTimecode}</span>
+            <span style={{ color: surfacePalette.textPrimary }}>{currentTimecode}</span>
             <span> / {totalTimecode}</span>
           </div>
         </div>

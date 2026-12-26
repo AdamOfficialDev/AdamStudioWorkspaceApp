@@ -1459,7 +1459,7 @@ export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
                   overflow: 'visible',
                 }}
               >
-                <path d={connectorPath} stroke="rgba(255,255,255,0.16)" strokeWidth="2.5" fill="none" />
+                <path d={connectorPath} stroke={isLightTheme ? 'rgba(15,23,42,0.16)' : 'rgba(255,255,255,0.16)'} strokeWidth="2.5" fill="none" />
                 <path
                   d={connectorPath}
                   stroke={accent}
@@ -1594,7 +1594,7 @@ export const CutawaySceneOverlay: React.FC<CutawaySceneOverlayProps> = ({
             lineHeight: 0.95,
             letterSpacing: '-0.04em',
             color: accent,
-            transform: `scale(${statScale.toFixed(3)})`,
+            transform: isGlass ? undefined : `scale(${statScale.toFixed(3)})`,
             textAlign: 'center',
           }}
         >
@@ -2102,7 +2102,9 @@ export const KineticTitleOverlay: React.FC<KineticTitleOverlayProps> = ({
     ? Math.max(0.6, Math.min(1.6, title.scale))
     : 1;
   const baseUnit = layout.baseUnit;
-  const outlineShadow = '0 3px 0 #000000, 3px 0 0 #000000, -3px 0 0 #000000, 0 -3px 0 #000000';
+  const buildOutlineShadow = (strokeHex: string) =>
+    `0 3px 0 ${strokeHex}, 3px 0 0 ${strokeHex}, -3px 0 0 ${strokeHex}, 0 -3px 0 ${strokeHex}`;
+  const outlineShadow = buildOutlineShadow('#000000');
 
   const justify =
     title.position === 'top'
@@ -2580,7 +2582,7 @@ export const KineticTitleOverlay: React.FC<KineticTitleOverlayProps> = ({
           textTransform: 'uppercase',
           letterSpacing: '-0.02em',
           color: accent,
-          textShadow: outlineShadow,
+          textShadow: buildOutlineShadow(getReadableTextColor(accent, '#000000', '#ffffff')),
           textAlign: 'center',
           lineHeight: 1.02,
           transform: `scale(${(interpolate(enter, [0, 1], [1.45, 1]) * userScale).toFixed(3)}) rotate(-2deg)`,
@@ -2597,7 +2599,7 @@ export const KineticTitleOverlay: React.FC<KineticTitleOverlayProps> = ({
             fontSize: Math.max(22, Math.round(baseUnit * 0.04)),
             fontWeight: 700,
             color: textPrimary,
-            textShadow: outlineShadow,
+            textShadow: buildOutlineShadow(getReadableTextColor(textPrimary, '#000000', '#ffffff')),
             textAlign: 'center',
           }}
         >

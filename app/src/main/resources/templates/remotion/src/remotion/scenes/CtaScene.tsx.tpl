@@ -5,7 +5,7 @@ import { makeCircle, makeStar } from '@remotion/shapes';
 import type { MainVideoProps } from '../types';
 import { VOICEOVER_CAPTIONS } from '../captions';
 import { getSceneStageStyle, getSectionStackStyle, getVideoLayoutMetrics } from '../layout';
-import { fitTextToWidth, getDirectorProfile } from '../director';
+import { fitTextToWidth, getDirectorProfile, getReadableTextColor, resolveSurfacePalette } from '../director';
 
 const ORBIT_CIRCLE = makeCircle({ radius: 132 });
 const ACCENT_STAR = makeStar({ points: 4, innerRadius: 4, outerRadius: 11 });
@@ -16,6 +16,7 @@ export const CtaScene: React.FC<MainVideoProps> = ({
   secondaryHex,
   layoutMode,
   genreProfile,
+  surfaceTheme,
   showCaptions,
 }) => {
   const frame = useCurrentFrame();
@@ -24,6 +25,10 @@ export const CtaScene: React.FC<MainVideoProps> = ({
   const layout = getVideoLayoutMetrics(width, height, layoutMode ?? 'standard', { hasCaptions });
   const { baseUnit } = layout;
   const profile = getDirectorProfile(genreProfile);
+  const surfacePalette = resolveSurfacePalette(
+    surfaceTheme ?? profile.defaultSurfaceTheme,
+    genreProfile,
+  );
 
   const ctaSubtitle = 'Ready for TikTok, Reels & YouTube';
   const baseSubtitleSize = Math.round(baseUnit * 0.044);
@@ -121,7 +126,7 @@ export const CtaScene: React.FC<MainVideoProps> = ({
           style={{
             fontSize: subtitleFontSize,
             fontWeight: 700,
-            color: '#f8fafc',
+            color: surfacePalette.textPrimary,
           }}
         >
           {ctaSubtitle}
@@ -132,7 +137,7 @@ export const CtaScene: React.FC<MainVideoProps> = ({
             padding: `${Math.round(baseUnit * 0.02)}px ${pillPadX}px`,
             borderRadius: 999,
             backgroundColor: accentHex,
-            color: '#ffffff',
+            color: getReadableTextColor(accentHex),
             fontSize: pillFontSize,
             fontWeight: 800,
             transform: `scale(${pillPulse})`,
