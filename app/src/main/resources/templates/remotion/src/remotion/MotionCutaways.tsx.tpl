@@ -2897,6 +2897,185 @@ export const VideoEffectOverlay: React.FC<VideoEffectOverlayProps> = ({
     );
   }
 
+  if (effect.kind === 'vhs-scanlines') {
+    const lineCount = 36;
+    const recPulse = Math.floor(localFrame / 10) % 2 === 0;
+    return (
+      <AbsoluteFill style={{ pointerEvents: 'none', opacity: fade }}>
+        {Array.from({ length: lineCount }, (_, idx) => (
+          <div
+            key={`scan-${idx}`}
+            style={{
+              position: 'absolute',
+              left: 0,
+              right: 0,
+              top: `${((idx / lineCount) * 100).toFixed(2)}%`,
+              height: 2,
+              backgroundColor: 'rgba(0, 0, 0, 0.22)',
+              opacity: strength,
+            }}
+          />
+        ))}
+        {labelText ? (
+          <div
+            style={{
+              position: 'absolute',
+              top: layout.safeTop,
+              left: layout.paddingLeft,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              padding: `${Math.round(baseUnit * 0.008)}px ${Math.round(baseUnit * 0.018)}px`,
+              borderRadius: 6,
+              backgroundColor: 'rgba(10, 10, 10, 0.78)',
+              fontFamily,
+            }}
+          >
+            <div
+              style={{
+                width: Math.max(10, Math.round(baseUnit * 0.014)),
+                height: Math.max(10, Math.round(baseUnit * 0.014)),
+                borderRadius: 9999,
+                backgroundColor: '#ef4444',
+                opacity: recPulse ? 1 : 0.25,
+              }}
+            />
+            <span
+              style={{
+                color: '#f8fafc',
+                fontSize: Math.max(15, Math.round(baseUnit * 0.022)),
+                fontWeight: 800,
+                letterSpacing: '0.12em',
+                textTransform: 'uppercase',
+              }}
+            >
+              {labelText}
+            </span>
+          </div>
+        ) : null}
+      </AbsoluteFill>
+    );
+  }
+
+  if (effect.kind === 'film-dust-flicker') {
+    const scratchX1 = 15 + ((noise2D('dust-x1', Math.floor(localFrame / 2), 0.2) + 1) * 35);
+    const scratchX2 = 55 + ((noise2D('dust-x2', Math.floor(localFrame / 3), 1.4) + 1) * 20);
+    const showScratch1 = noise2D('dust-s1', localFrame * 0.7, 0.4) > 0.15;
+    const showScratch2 = noise2D('dust-s2', localFrame * 0.9, 2.1) > 0.35;
+    const dotX = 10 + ((noise2D('dust-dx', localFrame * 1.1, 3.3) + 1) * 40);
+    const dotY = 10 + ((noise2D('dust-dy', localFrame * 1.3, 4.7) + 1) * 40);
+    return (
+      <AbsoluteFill style={{ pointerEvents: 'none', opacity: fade * strength }}>
+        {showScratch1 ? (
+          <div
+            style={{
+              position: 'absolute',
+              top: 0,
+              bottom: 0,
+              left: `${scratchX1.toFixed(1)}%`,
+              width: 1.5,
+              backgroundColor: 'rgba(248, 250, 252, 0.28)',
+            }}
+          />
+        ) : null}
+        {showScratch2 ? (
+          <div
+            style={{
+              position: 'absolute',
+              top: '12%',
+              bottom: '18%',
+              left: `${scratchX2.toFixed(1)}%`,
+              width: 1,
+              backgroundColor: 'rgba(0, 0, 0, 0.32)',
+            }}
+          />
+        ) : null}
+        <div
+          style={{
+            position: 'absolute',
+            left: `${dotX.toFixed(1)}%`,
+            top: `${dotY.toFixed(1)}%`,
+            width: Math.max(3, Math.round(baseUnit * 0.005)),
+            height: Math.max(3, Math.round(baseUnit * 0.005)),
+            borderRadius: 9999,
+            backgroundColor: 'rgba(248, 250, 252, 0.45)',
+          }}
+        />
+      </AbsoluteFill>
+    );
+  }
+
+  if (effect.kind === 'rgb-glitch-flash') {
+    const snapFrames = Math.min(6, Math.max(2, durationInFrames));
+    if (localFrame >= snapFrames) {
+      return null;
+    }
+    const snapOpacity = interpolate(localFrame, [0, snapFrames], [0.58 * strength, 0], {
+      extrapolateLeft: 'clamp',
+      extrapolateRight: 'clamp',
+    });
+    const shiftCyan = noise2D('rgb-cyan', localFrame * 1.8, 0.3) * 20 * strength;
+    const shiftMagenta = -shiftCyan;
+    const sliceY = Math.round(((localFrame * 31) % 68) + 12);
+    return (
+      <AbsoluteFill style={{ pointerEvents: 'none', opacity: snapOpacity }}>
+        <div
+          style={{
+            position: 'absolute',
+            inset: 0,
+            border: `${Math.max(5, Math.round(baseUnit * 0.01))}px solid #22d3ee`,
+            transform: `translateX(${shiftCyan.toFixed(1)}px)`,
+          }}
+        />
+        <div
+          style={{
+            position: 'absolute',
+            inset: 0,
+            border: `${Math.max(4, Math.round(baseUnit * 0.008))}px solid #f43f5e`,
+            transform: `translateX(${shiftMagenta.toFixed(1)}px)`,
+          }}
+        />
+        <div
+          style={{
+            position: 'absolute',
+            left: 0,
+            right: 0,
+            top: `${sliceY}%`,
+            height: Math.max(4, Math.round(baseUnit * 0.01)),
+            backgroundColor: localFrame % 2 === 0 ? '#22d3ee' : '#f43f5e',
+            transform: `translateX(${(shiftCyan * 0.8).toFixed(1)}px)`,
+            opacity: 0.72,
+          }}
+        />
+      </AbsoluteFill>
+    );
+  }
+
+  if (effect.kind === 'spotlight-focus') {
+    return (
+      <AbsoluteFill
+        style={{
+          pointerEvents: 'none',
+          background: `radial-gradient(circle at 50% 42%, transparent 26%, rgba(0, 0, 0, ${(0.72 * strength).toFixed(2)}) 88%)`,
+          opacity: fade,
+        }}
+      />
+    );
+  }
+
+  if (effect.kind === 'duotone-tint') {
+    const tintHex = effect.colorHex?.trim() || accentHex;
+    return (
+      <AbsoluteFill
+        style={{
+          pointerEvents: 'none',
+          backgroundColor: tintHex,
+          opacity: fade * strength * 0.34,
+        }}
+      />
+    );
+  }
+
   if (!labelText) {
     return null;
   }

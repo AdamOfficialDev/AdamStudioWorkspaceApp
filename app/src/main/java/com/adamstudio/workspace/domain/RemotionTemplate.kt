@@ -230,6 +230,7 @@ input[type='range'].studio-range::-moz-range-thumb {
     )
     out["src/remotion/layout.ts"] = TemplateResourceLoader.load("remotion/src/remotion/layout.ts.tpl")
     out["src/remotion/audioCatalog.ts"] = TemplateResourceLoader.load("remotion/src/remotion/audioCatalog.ts.tpl")
+    out["src/remotion/lutCatalog.ts"] = TemplateResourceLoader.load("remotion/src/remotion/lutCatalog.ts.tpl")
     out["src/remotion/fonts.ts"] = TemplateResourceLoader.load("remotion/src/remotion/fonts.ts.tpl")
     out["src/remotion/director.ts"] = TemplateResourceLoader.load("remotion/src/remotion/director.ts.tpl")
     out["src/remotion/edl.ts"] = TemplateResourceLoader.load("remotion/src/remotion/edl.ts.tpl")

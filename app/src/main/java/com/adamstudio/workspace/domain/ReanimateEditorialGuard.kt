@@ -139,7 +139,7 @@ object ReanimateEditorialGuard {
                 .filter { it.isNotBlank() && it != "cut" }
             findConsecutiveRun(transitions, REPEAT_RUN_THRESHOLD)?.let { (value, count) ->
                 advisories.add(
-                    "Klip '$clipId' mengulang transisi '$value' sebanyak ${count}× berturut-turut. Variasikan dengan cut/wipe/slide/zoom-punch agar ritme tidak monoton.",
+                    "Klip '$clipId' mengulang transisi '$value' sebanyak ${count}× berturut-turut. Variasikan dengan cut/wipe/slide/whip-pan-left/iris-circle/split-curtain/flash-white/glitch-slice/zoom-punch/zoom-through agar ritme tidak monoton.",
                 )
                 deductions += 10
             }

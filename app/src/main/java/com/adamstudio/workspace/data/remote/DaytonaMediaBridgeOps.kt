@@ -116,6 +116,7 @@ data class DaytonaClipCutResult(
     val proxyRelPath: String? = null,
     val proxySizeBytes: Long? = null,
     val colorGradeBaked: Boolean = false,
+    val lutApplied: Boolean = false,
 )
 
 data class VmMediaEntry(
@@ -826,6 +827,8 @@ fun buildClipCutNormalizeScript(
     videoFilterPreset: String = "none",
     lookPreset: String = "none",
     lutPath: String? = null,
+    lutPreset: String? = null,
+    lutIntensity: Double = 1.0,
     voiceCleanup: Boolean = false,
     speedFactor: Double? = null,
 ): String {
@@ -848,10 +851,19 @@ fun buildClipCutNormalizeScript(
     } else {
         ""
     }
-    val audioFxExpr = when (audioFx.trim().lowercase()) {
+    val normAudioFx = audioFx.trim().lowercase(Locale.US)
+    val audioFxExpr = when (normAudioFx) {
         "radio-eq" -> "highpass=f=340,lowpass=f=3200,acompressor=threshold=-16dB:ratio=4"
         "dramatic-echo" -> "aecho=0.8:0.85:180|360:0.35|0.18"
         "podcast-warm" -> "highpass=f=85,equalizer=f=180:width_type=h:width=120:g=3,acompressor=threshold=-18dB:ratio=3"
+        "megaphone" -> "highpass=f=500,lowpass=f=2800,acrusher=level_in=1:level_out=1:bits=8:mode=log:aa=1,acompressor=threshold=-20dB:ratio=6"
+        "hall-reverb" -> "aecho=0.8:0.88:60|140|260|420:0.42|0.30|0.20|0.12"
+        "underwater-muffled" -> "lowpass=f=480,equalizer=f=180:width_type=h:width=100:g=4"
+        "deep-voice", "chipmunk" -> "" // Resolved dynamically in Python using probed stream sample_rate
+        else -> ""
+    }
+    val audioPitchMode = when (normAudioFx) {
+        "deep-voice", "chipmunk" -> normAudioFx
         else -> ""
     }
     val voiceCleanupExpr = if (voiceCleanup) {
@@ -859,22 +871,47 @@ fun buildClipCutNormalizeScript(
     } else {
         ""
     }
-    val videoPresetExpr = when (videoFilterPreset.trim().lowercase()) {
+    val videoPresetExpr = when (videoFilterPreset.trim().lowercase(Locale.US)) {
         "bw-dramatic" -> "hue=s=0,eq=contrast=1.32:brightness=-0.04"
         "sepia-vintage" -> "colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131,eq=contrast=1.06:brightness=-0.03"
         "high-contrast-news" -> "eq=contrast=1.18:saturation=1.12:brightness=0.01"
+        "rgb-split" -> "rgbashift=rh=-5:bh=5:rv=1:bv=-1"
+        "film-grain" -> "noise=alls=14:allf=t+u"
+        "vhs-retro" -> "rgbashift=rh=-3:bh=3,eq=contrast=1.08:saturation=0.88:brightness=0.02,noise=alls=10:allf=t,drawgrid=w=0:h=4:t=1:c=black@0.20"
+        "crisp-sharpen" -> "unsharp=5:5:0.75:3:3:0.0,eq=contrast=1.06"
+        "duotone-cobalt" -> "hue=s=0,colorbalance=rs=-0.35:gs=-0.05:bs=0.45:rm=-0.15:gm=0.05:bm=0.25:rh=0.10:gh=0.12:bh=0.18,eq=contrast=1.22"
+        "duotone-crimson" -> "hue=s=0,colorbalance=rs=0.42:gs=-0.18:bs=-0.20:rm=0.22:gm=-0.08:bm=-0.10,eq=contrast=1.22"
+        "dreamy-soft" -> "curves=master='0/0.06 0.5/0.56 1/0.97',eq=saturation=0.92:contrast=0.96,colorbalance=rh=0.05:gh=0.02:bh=-0.02"
         else -> ""
     }
-    val lookPresetExpr = when (lookPreset.trim().lowercase()) {
+    val lookPresetExpr = when (lookPreset.trim().lowercase(Locale.US)) {
         "teal-orange-subtle" -> "colorbalance=rs=-0.04:gs=0.0:bs=0.06:rh=0.06:gh=0.01:bh=-0.05,eq=contrast=1.08:saturation=1.06"
         "clean-editorial-warm" -> "colorbalance=rs=0.04:gs=0.015:bs=-0.03:rm=0.02:bm=-0.02,eq=contrast=1.05:saturation=1.04:brightness=0.01"
         "crisp-tech-cool" -> "colorbalance=rs=-0.03:gs=0.01:bs=0.05:rh=-0.01:bh=0.03,eq=contrast=1.10:saturation=1.03"
         "film-matte" -> "curves=master='0/0.05 0.25/0.24 0.75/0.78 1/0.95',eq=contrast=1.02:saturation=0.90"
+        "golden-hour-glow" -> "colorbalance=rs=0.05:gs=0.02:bs=-0.04:rm=0.04:gm=0.01:bm=-0.05:rh=0.08:gh=0.02:bh=-0.07,eq=contrast=1.05:saturation=1.10"
+        "moody-emerald" -> "colorbalance=rs=-0.05:gs=0.04:bs=0.03:rm=-0.02:gm=0.03:bm=0.01:rh=0.02:gh=0.01:bh=-0.02,eq=contrast=1.14:saturation=0.88"
+        "warm-sepia-matte" -> "colorbalance=rs=0.06:gs=0.02:bs=-0.05:rm=0.03:gm=0.01:bm=-0.03,curves=master='0/0.06 0.5/0.52 1/0.94',eq=saturation=0.72"
+        "high-fashion-bw" -> "hue=s=0,curves=master='0/0.02 0.22/0.14 0.5/0.52 0.8/0.88 1/0.99',eq=contrast=1.18"
         else -> ""
     }
-    val cleanLutB64 = lutPath?.trim()?.takeIf { it.isNotEmpty() }
-        ?.let { Base64.getEncoder().encodeToString(it.toByteArray(StandardCharsets.UTF_8)) }
-        .orEmpty()
+    val resolvedBuiltinLutSpec = com.adamstudio.workspace.domain.RemotionLutCatalog.findPreset(lutPreset)
+        ?: com.adamstudio.workspace.domain.RemotionLutCatalog.findPreset(
+            lutPath?.takeIf { it.trim().lowercase(Locale.US).startsWith(com.adamstudio.workspace.domain.RemotionLutCatalog.BUILTIN_PREFIX) },
+        )
+    val safeLutIntensity = lutIntensity.takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: 1.0
+    val cleanLutSpecB64 = resolvedBuiltinLutSpec?.let { spec ->
+        Base64.getEncoder().encodeToString(
+            com.adamstudio.workspace.domain.RemotionLutCatalog.toParamsJson(spec).toByteArray(StandardCharsets.UTF_8),
+        )
+    }.orEmpty()
+    val cleanLutB64 = if (resolvedBuiltinLutSpec != null && lutPath?.trim()?.lowercase(Locale.US)?.startsWith(com.adamstudio.workspace.domain.RemotionLutCatalog.BUILTIN_PREFIX) == true) {
+        ""
+    } else {
+        lutPath?.trim()?.takeIf { it.isNotEmpty() }
+            ?.let { Base64.getEncoder().encodeToString(it.toByteArray(StandardCharsets.UTF_8)) }
+            .orEmpty()
+    }
     val safeSpeed = speedFactor?.takeIf { it.isFinite() }?.coerceIn(0.25, 4.0) ?: 1.0
     val applySpeed = kotlin.math.abs(safeSpeed - 1.0) > 0.01
     val speedVideoExpr = if (applySpeed) {
@@ -911,11 +948,14 @@ export ADAM_TARGET_LUFS='${fmtDouble(clampedLufs, 1)}'
 export ADAM_MAKE_PROXY='${if (makeProxy && cleanProxyB64.isNotBlank()) "1" else "0"}'
 export ADAM_MAX_WIDTH='$clampedMaxW'
 export ADAM_EQ_FILTER='$eqExpr'
-export ADAM_VIDEO_PRESET_FILTER='$videoPresetExpr'
+export ADAM_VIDEO_PRESET_FILTER="$videoPresetExpr"
 export ADAM_LOOK_FILTER="$lookPresetExpr"
 export ADAM_LUT_B64='$cleanLutB64'
+export ADAM_LUT_SPEC_B64='$cleanLutSpecB64'
+export ADAM_LUT_INTENSITY='${fmtDouble(safeLutIntensity, 3)}'
 export ADAM_VOICE_CLEANUP_FILTER='$voiceCleanupExpr'
 export ADAM_AUDIO_FX_FILTER='$audioFxExpr'
+export ADAM_AUDIO_PITCH_MODE='$audioPitchMode'
 export ADAM_SPEED_VIDEO_FILTER='$speedVideoExpr'
 export ADAM_SPEED_AUDIO_FILTER='$speedAudioExpr'
 python3 - <<'PYEOF'
@@ -953,13 +993,75 @@ eq_filter = os.environ.get('ADAM_EQ_FILTER', '').strip()
 vpreset_filter = os.environ.get('ADAM_VIDEO_PRESET_FILTER', '').strip()
 look_filter = os.environ.get('ADAM_LOOK_FILTER', '').strip()
 lut_b64 = os.environ.get('ADAM_LUT_B64', '').strip()
+lut_spec_b64 = os.environ.get('ADAM_LUT_SPEC_B64', '').strip()
+lut_intensity = max(0.0, min(1.0, float(os.environ.get('ADAM_LUT_INTENSITY', '1.0') or '1.0')))
 voice_cleanup_filter = os.environ.get('ADAM_VOICE_CLEANUP_FILTER', '').strip()
 afx_filter = os.environ.get('ADAM_AUDIO_FX_FILTER', '').strip()
+audio_pitch_mode = os.environ.get('ADAM_AUDIO_PITCH_MODE', '').strip()
 speed_v_filter = os.environ.get('ADAM_SPEED_VIDEO_FILTER', '').strip()
 speed_a_filter = os.environ.get('ADAM_SPEED_AUDIO_FILTER', '').strip()
 
+def _clamp01(v):
+    return 0.0 if v < 0.0 else (1.0 if v > 1.0 else v)
+
+def _scurve(x, strength):
+    if strength <= 0.0:
+        return x
+    s = x * x * (3.0 - 2.0 * x)
+    return x * (1.0 - strength) + s * strength
+
+def generate_builtin_cube(spec, intensity=1.0, size=17):
+    c = float(spec.get('contrast', 1.0))
+    sat = 0.0 if spec.get('monochrome') else float(spec.get('saturation', 1.0))
+    lr, lg, lb = [float(x) for x in spec.get('lift', [0, 0, 0])]
+    gr, gg, gb = [max(0.2, min(4.0, float(x))) for x in spec.get('gamma', [1, 1, 1])]
+    kr, kg, kb = [float(x) for x in spec.get('gain', [1, 1, 1])]
+    b_floor = float(spec.get('blackFloor', 0.0))
+    w_ceil = float(spec.get('whiteCeil', 1.0))
+    span = max(0.1, w_ceil - b_floor)
+    sc = float(spec.get('sCurve', 0.0))
+    title = str(spec.get('label', spec.get('id', 'Adam LUT'))).replace('"', "'")
+    lines = [
+        f'TITLE "{title}"',
+        f'LUT_3D_SIZE {size}',
+        'DOMAIN_MIN 0.0 0.0 0.0',
+        'DOMAIN_MAX 1.0 1.0 1.0',
+    ]
+    denom = float(size - 1)
+    for bi in range(size):
+        b_in = bi / denom
+        for gi in range(size):
+            g_in = gi / denom
+            for ri in range(size):
+                r_in = ri / denom
+                r = _clamp01((r_in - 0.5) * c + 0.5 + lr)
+                g = _clamp01((g_in - 0.5) * c + 0.5 + lg)
+                b = _clamp01((b_in - 0.5) * c + 0.5 + lb)
+                r = _clamp01((r ** (1.0 / gr)) * kr)
+                g = _clamp01((g ** (1.0 / gg)) * kg)
+                b = _clamp01((b ** (1.0 / gb)) * kb)
+                r = _scurve(r, sc)
+                g = _scurve(g, sc)
+                b = _scurve(b, sc)
+                luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
+                r = luma + (r - luma) * sat
+                g = luma + (g - luma) * sat
+                b = luma + (b - luma) * sat
+                r = _clamp01(b_floor + _clamp01(r) * span)
+                g = _clamp01(b_floor + _clamp01(g) * span)
+                b = _clamp01(b_floor + _clamp01(b) * span)
+                rf = _clamp01(r_in * (1.0 - intensity) + r * intensity)
+                gf = _clamp01(g_in * (1.0 - intensity) + g * intensity)
+                bf = _clamp01(b_in * (1.0 - intensity) + b * intensity)
+                lines.append(f'{rf:.6f} {gf:.6f} {bf:.6f}')
+    fd_lut, path_lut = tempfile.mkstemp(prefix='adam_lut_', suffix='.cube')
+    with os.fdopen(fd_lut, 'w', encoding='utf-8') as lf:
+        lf.write('\n'.join(lines) + '\n')
+    return path_lut
+
 lut_filter = ''
 lut_applied = False
+temp_lut_path = ''
 if lut_b64:
     raw_lut = base64.b64decode(lut_b64).decode('utf-8').strip()
     if '\x00' in raw_lut or '..' in raw_lut.replace('\\', '/').split('/'):
@@ -984,6 +1086,8 @@ if lut_b64:
         sys.exit(1)
     esc_lut = cand_lut.replace('\\', '\\\\').replace(':', '\\:').replace("'", "\\'")
     lut_filter = f"lut3d=file='{esc_lut}'"
+    lut_applied = True
+elif lut_spec_b64:
     lut_applied = True
 
 if not os.path.isfile(src):
@@ -1050,23 +1154,43 @@ else:
         fc_lines.append(f'{vs}concat=n={len(clean_segs)}:v=1:a=0[vc]')
         v_in, a_in = '[vc]', ''
 
-scale_expr = f"scale='trunc(min({max_width},iw)/2)*2':-2" if max_width > 0 else "scale=trunc(iw/2)*2:trunc(ih/2)*2"
-pre_fps_part = f"{speed_v_filter}," if speed_v_filter else ""
-v_filters = [f for f in (vpreset_filter, look_filter, lut_filter, eq_filter) if f]
-eq_part = ("," + ",".join(v_filters)) if v_filters else ""
-fc_lines.append(f'{v_in}{pre_fps_part}fps={fps},{scale_expr}{eq_part},format=yuv420p[vout]')
-if has_audio:
-    a_filters = [f for f in (voice_cleanup_filter, afx_filter, speed_a_filter) if f]
-    if norm_loud:
-        a_filters.append(f'loudnorm=I={target_lufs}:TP=-1.5:LRA=11')
-    a_filters.append('aresample=48000,aformat=channel_layouts=stereo|mono')
-    fc_lines.append(f'{a_in}' + ','.join(a_filters) + '[aout]')
-
-fd, fc_path = tempfile.mkstemp(prefix='adam_fc_', suffix='.txt')
-with os.fdopen(fd, 'w', encoding='utf-8') as f:
-    f.write(';\n'.join(fc_lines))
-
+fc_path = ''
 try:
+    if not lut_filter and lut_spec_b64:
+        lut_spec = json.loads(base64.b64decode(lut_spec_b64).decode('utf-8'))
+        temp_lut_path = generate_builtin_cube(lut_spec, intensity=lut_intensity, size=17)
+        esc_lut = temp_lut_path.replace('\\', '\\\\').replace(':', '\\:').replace("'", "\\'")
+        lut_filter = f"lut3d=file='{esc_lut}'"
+
+    scale_expr = f"scale='trunc(min({max_width},iw)/2)*2':-2" if max_width > 0 else "scale=trunc(iw/2)*2:trunc(ih/2)*2"
+    pre_fps_part = f"{speed_v_filter}," if speed_v_filter else ""
+    v_filters = [f for f in (vpreset_filter, look_filter, lut_filter, eq_filter) if f]
+    eq_part = ("," + ",".join(v_filters)) if v_filters else ""
+    fc_lines.append(f'{v_in}{pre_fps_part}fps={fps},{scale_expr}{eq_part},format=yuv420p[vout]')
+    if has_audio:
+        pitch_filter = ''
+        if audio_pitch_mode in ('deep-voice', 'chipmunk'):
+            a_stream = next((s for s in streams if s.get('codec_type') == 'audio'), None) or {}
+            try:
+                in_sr = int(a_stream.get('sample_rate') or 48000)
+            except Exception:
+                in_sr = 48000
+            if in_sr < 8000 or in_sr > 192000:
+                in_sr = 48000
+            if audio_pitch_mode == 'deep-voice':
+                pitch_filter = f'asetrate={int(round(in_sr * 0.80))},aresample={in_sr},atempo=1.2500'
+            else:
+                pitch_filter = f'asetrate={int(round(in_sr * 1.32))},aresample={in_sr},atempo=0.7576'
+        a_filters = [f for f in (voice_cleanup_filter, afx_filter, pitch_filter, speed_a_filter) if f]
+        if norm_loud:
+            a_filters.append(f'loudnorm=I={target_lufs}:TP=-1.5:LRA=11')
+        a_filters.append('aresample=48000,aformat=channel_layouts=stereo|mono')
+        fc_lines.append(f'{a_in}' + ','.join(a_filters) + '[aout]')
+
+    fd, fc_path = tempfile.mkstemp(prefix='adam_fc_', suffix='.txt')
+    with os.fdopen(fd, 'w', encoding='utf-8') as f:
+        f.write(';\n'.join(fc_lines))
+
     cmd = ['ffmpeg', '-y', '-v', 'error']
     if seek_start > 0.0:
         cmd += ['-ss', f'{seek_start:.3f}', '-t', f'{seek_dur:.3f}']
@@ -1137,16 +1261,18 @@ try:
         'proxyRelPath': proxy_rel if proxy_size is not None else None,
         'proxySizeBytes': proxy_size,
         'colorGradeBaked': bool(eq_filter or vpreset_filter or look_filter or lut_applied),
+        'lutApplied': bool(lut_applied),
     }
     print('$CLIP_START_MARKER')
     print(json.dumps(res, ensure_ascii=False))
     print('$CLIP_END_MARKER')
 finally:
-    if os.path.exists(fc_path):
-        try:
-            os.remove(fc_path)
-        except Exception:
-            pass
+    for _tmp in (fc_path, temp_lut_path):
+        if _tmp and os.path.exists(_tmp):
+            try:
+                os.remove(_tmp)
+            except Exception:
+                pass
 PYEOF
 """.trimIndent()
 }
@@ -1318,6 +1444,7 @@ fun parseClipCutOutput(raw: String): Result<DaytonaClipCutResult> {
             proxyRelPath = proxyRel,
             proxySizeBytes = proxySize,
             colorGradeBaked = obj.optBoolean("colorGradeBaked", false),
+            lutApplied = obj.optBoolean("lutApplied", false),
         )
     }
 }
@@ -1763,6 +1890,8 @@ suspend fun DaytonaClient.cutAndNormalizeClipInSandbox(
     videoFilterPreset: String = "none",
     lookPreset: String = "none",
     lutPath: String? = null,
+    lutPreset: String? = null,
+    lutIntensity: Double = 1.0,
     voiceCleanup: Boolean = false,
     speedFactor: Double? = null,
     apiKey: String,
@@ -1806,6 +1935,8 @@ suspend fun DaytonaClient.cutAndNormalizeClipInSandbox(
         videoFilterPreset = videoFilterPreset,
         lookPreset = lookPreset,
         lutPath = lutPath,
+        lutPreset = lutPreset,
+        lutIntensity = lutIntensity,
         voiceCleanup = voiceCleanup,
         speedFactor = speedFactor,
     )

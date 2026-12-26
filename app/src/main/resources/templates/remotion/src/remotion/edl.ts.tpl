@@ -47,8 +47,17 @@ export type EdlSegmentTransition =
   | 'cut'
   | 'fade'
   | 'wipe-left'
+  | 'wipe-right'
   | 'slide-up'
-  | 'zoom-punch';
+  | 'slide-left'
+  | 'slide-right'
+  | 'zoom-punch'
+  | 'zoom-through'
+  | 'whip-pan-left'
+  | 'iris-circle'
+  | 'split-curtain'
+  | 'flash-white'
+  | 'glitch-slice';
 
 export type EdlSpeedRampPreset =
   | 'constant'
@@ -321,7 +330,12 @@ export type EdlVideoEffectKind =
   | 'warm-nostalgia'
   | 'red-alert'
   | 'tension-pulse'
-  | 'glitch-snap';
+  | 'glitch-snap'
+  | 'vhs-scanlines'
+  | 'film-dust-flicker'
+  | 'rgb-glitch-flash'
+  | 'spotlight-focus'
+  | 'duotone-tint';
 
 export interface EdlVideoEffect {
   id: string;
@@ -1121,6 +1135,42 @@ export function resolveEdlVideoEffectsState(
         }
         break;
       }
+      case 'vhs-scanlines': {
+        filters.push(`saturate(${(1 - 0.18 * strength).toFixed(2)})`);
+        filters.push(`contrast(${(1 + 0.10 * strength).toFixed(2)})`);
+        filters.push(`brightness(${(1 + 0.02 * strength).toFixed(2)})`);
+        break;
+      }
+      case 'film-dust-flicker': {
+        const flicker = 1 + noise2D('edl-film-flicker', local * 0.85, i * 0.3) * 0.06 * strength;
+        filters.push(`contrast(${(1 + 0.08 * strength).toFixed(2)})`);
+        filters.push(`brightness(${flicker.toFixed(3)})`);
+        filters.push(`sepia(${(0.18 * strength).toFixed(2)})`);
+        break;
+      }
+      case 'rgb-glitch-flash': {
+        if (local < Math.min(6, Math.max(2, durF))) {
+          const jitter = noise2D('edl-rgb-glitch-x', local * 1.9, i * 0.5) * 18 * strength;
+          offsetX += jitter;
+          const hue = Math.round(noise2D('edl-rgb-glitch-h', local * 1.5, i) * 55 * strength);
+          filters.push(`contrast(${(1 + 0.34 * strength).toFixed(2)})`);
+          filters.push(`saturate(${(1 + 0.28 * strength).toFixed(2)})`);
+          if (Math.abs(hue) > 3) {
+            filters.push(`hue-rotate(${hue}deg)`);
+          }
+        }
+        break;
+      }
+      case 'spotlight-focus': {
+        cameraScaleBoost = Math.max(cameraScaleBoost, 1 + 0.04 * strength);
+        filters.push(`contrast(${(1 + 0.10 * strength).toFixed(2)})`);
+        break;
+      }
+      case 'duotone-tint': {
+        filters.push(`grayscale(${(0.82 * strength).toFixed(2)})`);
+        filters.push(`contrast(${(1 + 0.20 * strength).toFixed(2)})`);
+        break;
+      }
       default:
         break;
     }
@@ -1169,19 +1219,125 @@ export function resolveSegmentTransitionVisual(
         transform: 'none',
         clipPath: `inset(0 ${((1 - p) * 100).toFixed(1)}% 0 0)`,
       };
+    case 'wipe-right':
+      return {
+        opacity: 1,
+        transform: 'none',
+        clipPath: `inset(0 0 0 ${((1 - p) * 100).toFixed(1)}%)`,
+      };
     case 'slide-up':
       return {
         opacity: 0.3 + 0.7 * p,
         transform: `translateY(${((1 - p) * 6).toFixed(2)}%)`,
       };
+    case 'slide-left':
+      return {
+        opacity: 0.35 + 0.65 * p,
+        transform: `translateX(${((1 - p) * 100).toFixed(2)}%)`,
+      };
+    case 'slide-right':
+      return {
+        opacity: 0.35 + 0.65 * p,
+        transform: `translateX(${(-(1 - p) * 100).toFixed(2)}%)`,
+      };
+    case 'whip-pan-left': {
+      const eased = 1 - Math.pow(1 - p, 3);
+      return {
+        opacity: Math.min(1, p * 1.8),
+        transform: `translateX(${((1 - eased) * 100).toFixed(2)}%) scale(${(1.06 - 0.06 * eased).toFixed(3)})`,
+      };
+    }
+    case 'iris-circle': {
+      const eased = 1 - Math.pow(1 - p, 2);
+      const radiusPct = (eased * 76).toFixed(1);
+      return {
+        opacity: 1,
+        transform: 'none',
+        clipPath: `circle(${radiusPct}% at 50% 50%)`,
+      };
+    }
+    case 'split-curtain': {
+      const eased = 1 - Math.pow(1 - p, 2.2);
+      const insetPct = ((1 - eased) * 50).toFixed(1);
+      return {
+        opacity: 1,
+        transform: 'none',
+        clipPath: `inset(0 ${insetPct}% 0 ${insetPct}%)`,
+      };
+    }
     case 'zoom-punch':
       return {
         opacity: Math.min(1, p * 1.4),
         transform: `scale(${(1.12 - 0.12 * p).toFixed(3)})`,
       };
+    case 'zoom-through': {
+      const eased = 1 - Math.pow(1 - p, 2.4);
+      return {
+        opacity: Math.min(1, p * 1.5),
+        transform: `scale(${(0.84 + 0.16 * eased).toFixed(3)})`,
+      };
+    }
+    case 'flash-white':
+      return {
+        opacity: Math.min(1, p * 2.2),
+        transform: `scale(${(1.04 - 0.04 * p).toFixed(3)})`,
+      };
+    case 'glitch-slice': {
+      if (localFrame >= Math.min(5, trFrames)) {
+        return { opacity: 1, transform: 'none' };
+      }
+      const step = localFrame % 3;
+      const offsetPct = step === 0 ? -4.5 : step === 1 ? 4.2 : -1.8;
+      const topClip = step === 1 ? 18 : 0;
+      const botClip = step === 0 ? 18 : 0;
+      return {
+        opacity: 0.92 + 0.08 * p,
+        transform: `translateX(${offsetPct.toFixed(1)}%) scale(1.05)`,
+        clipPath: `inset(${topClip}% 0 ${botClip}% 0)`,
+      };
+    }
     default:
       return { opacity: 1, transform: 'none' };
   }
+}
+
+export interface SegmentTransitionFlash {
+  color: string;
+  opacity: number;
+}
+
+export function resolveSegmentTransitionFlash(
+  transition: EdlSegmentTransition | undefined,
+  localFrame: number,
+  durationInFrames: number,
+  fps: number,
+  transitionDurationSec = 0.28,
+): SegmentTransitionFlash | null {
+  const kind = transition ?? 'cut';
+  if (durationInFrames <= 2) return null;
+  const safeFps = Math.max(1, fps || 30);
+  const trFrames = Math.max(2, Math.min(Math.floor(durationInFrames * 0.45), Math.round(transitionDurationSec * safeFps)));
+  if (localFrame < 0 || localFrame >= trFrames) return null;
+  if (kind === 'flash-white') {
+    const flashLen = Math.max(3, Math.min(trFrames, 6));
+    if (localFrame >= flashLen) return null;
+    const opacity = interpolate(localFrame, [0, 1, flashLen], [0.88, 0.95, 0], {
+      extrapolateLeft: 'clamp',
+      extrapolateRight: 'clamp',
+    });
+    return opacity > 0.02 ? { color: '#ffffff', opacity } : null;
+  }
+  if (kind === 'glitch-slice') {
+    const flashLen = Math.min(4, trFrames);
+    if (localFrame >= flashLen) return null;
+    const color = localFrame % 2 === 0 ? '#22d3ee' : '#f43f5e';
+    const opacity = interpolate(localFrame, [0, flashLen], [0.34, 0], {
+      extrapolateLeft: 'clamp',
+      extrapolateRight: 'clamp',
+    });
+    return opacity > 0.02 ? { color, opacity } : null;
+  }
+  return null;
 }
 
 export interface CutawayEnvelopeVisual {

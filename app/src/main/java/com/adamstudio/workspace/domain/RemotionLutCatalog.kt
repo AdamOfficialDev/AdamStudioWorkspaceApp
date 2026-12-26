@@ -1,0 +1,362 @@
+package com.adamstudio.workspace.domain
+
+import java.util.Locale
+import kotlin.math.pow
+
+/**
+ * Single source of truth for built-in CPU-safe Reanimate 3D LUT (.cube) presets,
+ * FFmpeg visual FX presets, color looks, and audio FX presets.
+ *
+ * All LUTs are generated deterministically as valid Adobe IRIDAS `.cube` files
+ * (17×17×17 by default) with intensity blending baked directly into the table so
+ * FFmpeg applies them in a single fast `lut3d` pass on CPU VMs.
+ */
+data class RemotionLutPresetSpec(
+    val id: String,
+    val label: String,
+    val mood: String,
+    val genres: List<String>,
+    val contrast: Double = 1.0,
+    val saturation: Double = 1.0,
+    val liftR: Double = 0.0,
+    val liftG: Double = 0.0,
+    val liftB: Double = 0.0,
+    val gammaR: Double = 1.0,
+    val gammaG: Double = 1.0,
+    val gammaB: Double = 1.0,
+    val gainR: Double = 1.0,
+    val gainG: Double = 1.0,
+    val gainB: Double = 1.0,
+    val blackFloor: Double = 0.0,
+    val whiteCeil: Double = 1.0,
+    val sCurve: Double = 0.0,
+    val monochrome: Boolean = false,
+)
+
+object RemotionLutCatalog {
+    const val DEFAULT_CUBE_SIZE: Int = 17
+    const val BUILTIN_PREFIX: String = "builtin:"
+
+    val PRESETS: List<RemotionLutPresetSpec> = listOf(
+        RemotionLutPresetSpec(
+            id = "kodak-2383",
+            label = "Kodak 2383 Print",
+            mood = "Rich cinematic film print with warm highlights and anchored shadows",
+            genres = listOf("cinematic", "storytelling", "motivation"),
+            contrast = 1.08,
+            saturation = 1.08,
+            liftR = -0.02, liftG = 0.0, liftB = 0.025,
+            gammaR = 1.02, gammaG = 1.0, gammaB = 0.96,
+            gainR = 1.04, gainG = 1.01, gainB = 0.94,
+            blackFloor = 0.02, whiteCeil = 0.97,
+            sCurve = 0.28,
+        ),
+        RemotionLutPresetSpec(
+            id = "fuji-eternal",
+            label = "Fuji Eterna Soft",
+            mood = "Gentle cyan-emerald shadows and flattering soft skin tones",
+            genres = listOf("documentary", "podcast", "calm-aesthetic"),
+            contrast = 1.0,
+            saturation = 0.92,
+            liftR = -0.015, liftG = 0.018, liftB = 0.022,
+            gammaR = 1.01, gammaG = 1.02, gammaB = 0.99,
+            gainR = 1.01, gainG = 1.0, gainB = 0.96,
+            blackFloor = 0.045, whiteCeil = 0.95,
+            sCurve = 0.14,
+        ),
+        RemotionLutPresetSpec(
+            id = "teal-orange-cinema",
+            label = "Teal & Orange Cinema",
+            mood = "Blockbuster teal shadows balanced against warm amber highlights",
+            genres = listOf("cinematic", "product-promo", "velocity-montage"),
+            contrast = 1.12,
+            saturation = 1.12,
+            liftR = -0.055, liftG = 0.01, liftB = 0.065,
+            gammaR = 1.02, gammaG = 0.99, gammaB = 0.97,
+            gainR = 1.08, gainG = 1.01, gainB = 0.90,
+            blackFloor = 0.015, whiteCeil = 0.98,
+            sCurve = 0.30,
+        ),
+        RemotionLutPresetSpec(
+            id = "moody-noir",
+            label = "Moody Noir Ink",
+            mood = "Deep crushed shadows, cool slate mids, dramatic contrast",
+            genres = listOf("politics-news", "debate", "cinematic"),
+            contrast = 1.24,
+            saturation = 0.28,
+            liftR = -0.03, liftG = -0.01, liftB = 0.025,
+            gammaR = 0.94, gammaG = 0.96, gammaB = 1.0,
+            gainR = 0.98, gainG = 0.99, gainB = 1.03,
+            blackFloor = 0.0, whiteCeil = 0.96,
+            sCurve = 0.42,
+        ),
+        RemotionLutPresetSpec(
+            id = "golden-hour",
+            label = "Golden Hour Glow",
+            mood = "Warm sunset amber lift with gentle nostalgic fade",
+            genres = listOf("storytelling", "lifestyle", "motivation"),
+            contrast = 1.04,
+            saturation = 1.10,
+            liftR = 0.025, liftG = 0.01, liftB = -0.02,
+            gammaR = 1.06, gammaG = 1.01, gammaB = 0.90,
+            gainR = 1.09, gainG = 1.02, gainB = 0.88,
+            blackFloor = 0.03, whiteCeil = 0.97,
+            sCurve = 0.16,
+        ),
+        RemotionLutPresetSpec(
+            id = "warm-documentary",
+            label = "Warm Documentary",
+            mood = "Balanced editorial warmth with authentic skin tones",
+            genres = listOf("education", "podcast", "vox-visual-essay"),
+            contrast = 1.06,
+            saturation = 1.02,
+            liftR = 0.015, liftG = 0.006, liftB = -0.015,
+            gammaR = 1.03, gammaG = 1.01, gammaB = 0.96,
+            gainR = 1.03, gainG = 1.01, gainB = 0.96,
+            blackFloor = 0.02, whiteCeil = 0.98,
+            sCurve = 0.18,
+        ),
+        RemotionLutPresetSpec(
+            id = "clean-saas-crisp",
+            label = "Clean SaaS Crisp",
+            mood = "Neutral bright whites, subtle cool precision, sharp midtones",
+            genres = listOf("explainer-tech", "dark-saas-motion", "screencast-demo"),
+            contrast = 1.10,
+            saturation = 1.04,
+            liftR = -0.012, liftG = 0.0, liftB = 0.02,
+            gammaR = 0.99, gammaG = 1.0, gammaB = 1.02,
+            gainR = 1.0, gainG = 1.01, gainB = 1.03,
+            blackFloor = 0.005, whiteCeil = 0.995,
+            sCurve = 0.15,
+        ),
+        RemotionLutPresetSpec(
+            id = "vintage-polaroid",
+            label = "Vintage Polaroid",
+            mood = "Faded creamy blacks, nostalgic yellow-warm highlights",
+            genres = listOf("meme", "paper-collage", "storytelling"),
+            contrast = 0.94,
+            saturation = 0.84,
+            liftR = 0.035, liftG = 0.03, liftB = 0.015,
+            gammaR = 1.04, gammaG = 1.02, gammaB = 0.93,
+            gainR = 1.02, gainG = 0.99, gainB = 0.89,
+            blackFloor = 0.075, whiteCeil = 0.93,
+            sCurve = 0.10,
+        ),
+        RemotionLutPresetSpec(
+            id = "cyber-cool-night",
+            label = "Cyber Cool Night",
+            mood = "Deep electric blue-cyan shadows with crisp high contrast",
+            genres = listOf("dark-parallax-25d", "product-promo", "explainer-tech"),
+            contrast = 1.16,
+            saturation = 1.14,
+            liftR = -0.045, liftG = 0.01, liftB = 0.08,
+            gammaR = 0.95, gammaG = 1.0, gammaB = 1.07,
+            gainR = 0.98, gainG = 1.02, gainB = 1.09,
+            blackFloor = 0.0, whiteCeil = 0.99,
+            sCurve = 0.26,
+        ),
+        RemotionLutPresetSpec(
+            id = "editorial-matte",
+            label = "Editorial Matte",
+            mood = "Magazine matte tone curve with restrained greens and crisp ink",
+            genres = listOf("editorial-poster-cutout", "vox-visual-essay", "podcast"),
+            contrast = 1.04,
+            saturation = 0.86,
+            liftR = 0.01, liftG = 0.01, liftB = 0.012,
+            gammaR = 1.01, gammaG = 0.99, gammaB = 0.98,
+            gainR = 1.02, gainG = 1.0, gainB = 0.97,
+            blackFloor = 0.06, whiteCeil = 0.94,
+            sCurve = 0.20,
+        ),
+        RemotionLutPresetSpec(
+            id = "horror-desat-cold",
+            label = "Cold Suspense",
+            mood = "Desaturated steel teal-green shadows for tension and news",
+            genres = listOf("politics-news", "debate", "investigative"),
+            contrast = 1.18,
+            saturation = 0.62,
+            liftR = -0.035, liftG = 0.012, liftB = 0.03,
+            gammaR = 0.92, gammaG = 0.99, gammaB = 1.03,
+            gainR = 0.92, gainG = 0.98, gainB = 1.01,
+            blackFloor = 0.01, whiteCeil = 0.94,
+            sCurve = 0.34,
+        ),
+        RemotionLutPresetSpec(
+            id = "bleach-bypass",
+            label = "Bleach Bypass",
+            mood = "Gritty high-contrast silver retention with muted saturation",
+            genres = listOf("cinematic", "motivation", "politics-news"),
+            contrast = 1.28,
+            saturation = 0.48,
+            liftR = -0.01, liftG = -0.01, liftB = 0.0,
+            gammaR = 0.96, gammaG = 0.97, gammaB = 0.98,
+            gainR = 1.05, gainG = 1.05, gainB = 1.04,
+            blackFloor = 0.015, whiteCeil = 0.98,
+            sCurve = 0.45,
+        ),
+    )
+
+    val SUPPORTED_LUT_IDS: List<String> = PRESETS.map { it.id }
+
+    val SUPPORTED_VIDEO_FILTER_PRESETS: List<String> = listOf(
+        "none",
+        "bw-dramatic",
+        "sepia-vintage",
+        "high-contrast-news",
+        "rgb-split",
+        "film-grain",
+        "vhs-retro",
+        "crisp-sharpen",
+        "duotone-cobalt",
+        "duotone-crimson",
+        "dreamy-soft",
+    )
+
+    val SUPPORTED_LOOK_PRESETS: List<String> = listOf(
+        "none",
+        "teal-orange-subtle",
+        "clean-editorial-warm",
+        "crisp-tech-cool",
+        "film-matte",
+        "golden-hour-glow",
+        "moody-emerald",
+        "warm-sepia-matte",
+        "high-fashion-bw",
+    )
+
+    val SUPPORTED_AUDIO_FX_PRESETS: List<String> = listOf(
+        "none",
+        "radio-eq",
+        "dramatic-echo",
+        "podcast-warm",
+        "deep-voice",
+        "chipmunk",
+        "megaphone",
+        "hall-reverb",
+        "underwater-muffled",
+    )
+
+    fun findPreset(rawId: String?): RemotionLutPresetSpec? {
+        val clean = normalizeLutId(rawId) ?: return null
+        return PRESETS.firstOrNull { it.id == clean }
+    }
+
+    fun normalizeLutId(raw: String?): String? {
+        val trimmed = raw?.trim()?.lowercase(Locale.US)?.takeIf { it.isNotEmpty() } ?: return null
+        val stripped = when {
+            trimmed.startsWith(BUILTIN_PREFIX) -> trimmed.removePrefix(BUILTIN_PREFIX)
+            trimmed.startsWith("public/luts/") && trimmed.endsWith(".cube") ->
+                trimmed.removePrefix("public/luts/").removeSuffix(".cube")
+            trimmed.startsWith("luts/") && trimmed.endsWith(".cube") ->
+                trimmed.removePrefix("luts/").removeSuffix(".cube")
+            else -> trimmed
+        }.trim()
+        return stripped.takeIf { id -> PRESETS.any { it.id == id } }
+    }
+
+    fun toParamsJson(preset: RemotionLutPresetSpec): String {
+        return org.json.JSONObject()
+            .put("id", preset.id)
+            .put("label", preset.label)
+            .put("contrast", preset.contrast)
+            .put("saturation", preset.saturation)
+            .put("lift", org.json.JSONArray(listOf(preset.liftR, preset.liftG, preset.liftB)))
+            .put("gamma", org.json.JSONArray(listOf(preset.gammaR, preset.gammaG, preset.gammaB)))
+            .put("gain", org.json.JSONArray(listOf(preset.gainR, preset.gainG, preset.gainB)))
+            .put("blackFloor", preset.blackFloor)
+            .put("whiteCeil", preset.whiteCeil)
+            .put("sCurve", preset.sCurve)
+            .put("monochrome", preset.monochrome)
+            .toString()
+    }
+
+    private fun clamp01(v: Double): Double = v.coerceIn(0.0, 1.0)
+
+    private fun applySCurve(x: Double, strength: Double): Double {
+        if (strength <= 0.0) return x
+        val s = x * x * (3.0 - 2.0 * x)
+        return x * (1.0 - strength) + s * strength
+    }
+
+    fun gradeRgb(
+        rIn: Double,
+        gIn: Double,
+        bIn: Double,
+        preset: RemotionLutPresetSpec,
+        intensity: Double = 1.0,
+    ): Triple<Double, Double, Double> {
+        val mix = intensity.coerceIn(0.0, 1.0)
+        var r = clamp01(rIn)
+        var g = clamp01(gIn)
+        var b = clamp01(bIn)
+
+        // Contrast around 0.5 pivot
+        r = (r - 0.5) * preset.contrast + 0.5
+        g = (g - 0.5) * preset.contrast + 0.5
+        b = (b - 0.5) * preset.contrast + 0.5
+
+        // Lift / Gamma / Gain
+        r = clamp01(r + preset.liftR)
+        g = clamp01(g + preset.liftG)
+        b = clamp01(b + preset.liftB)
+
+        r = r.pow(1.0 / preset.gammaR.coerceIn(0.2, 4.0)) * preset.gainR
+        g = g.pow(1.0 / preset.gammaG.coerceIn(0.2, 4.0)) * preset.gainG
+        b = b.pow(1.0 / preset.gammaB.coerceIn(0.2, 4.0)) * preset.gainB
+
+        r = clamp01(r)
+        g = clamp01(g)
+        b = clamp01(b)
+
+        // S-curve contrast shaping
+        r = applySCurve(r, preset.sCurve)
+        g = applySCurve(g, preset.sCurve)
+        b = applySCurve(b, preset.sCurve)
+
+        // Saturation / Monochrome
+        val luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
+        val sat = if (preset.monochrome) 0.0 else preset.saturation
+        r = luma + (r - luma) * sat
+        g = luma + (g - luma) * sat
+        b = luma + (b - luma) * sat
+
+        // Floor / ceiling matte range
+        val span = (preset.whiteCeil - preset.blackFloor).coerceAtLeast(0.1)
+        r = clamp01(preset.blackFloor + clamp01(r) * span)
+        g = clamp01(preset.blackFloor + clamp01(g) * span)
+        b = clamp01(preset.blackFloor + clamp01(b) * span)
+
+        // Blend with original by intensity
+        return Triple(
+            clamp01(rIn * (1.0 - mix) + r * mix),
+            clamp01(gIn * (1.0 - mix) + g * mix),
+            clamp01(bIn * (1.0 - mix) + b * mix),
+        )
+    }
+
+    fun generateCubeContent(
+        preset: RemotionLutPresetSpec,
+        size: Int = DEFAULT_CUBE_SIZE,
+        intensity: Double = 1.0,
+    ): String {
+        val safeSize = size.coerceIn(5, 33)
+        val sb = StringBuilder(safeSize * safeSize * safeSize * 28 + 128)
+        sb.append("TITLE \"").append(preset.label).append("\"\n")
+        sb.append("LUT_3D_SIZE ").append(safeSize).append('\n')
+        sb.append("DOMAIN_MIN 0.0 0.0 0.0\n")
+        sb.append("DOMAIN_MAX 1.0 1.0 1.0\n")
+        val denom = (safeSize - 1).toDouble()
+        for (bi in 0 until safeSize) {
+            val bIn = bi / denom
+            for (gi in 0 until safeSize) {
+                val gIn = gi / denom
+                for (ri in 0 until safeSize) {
+                    val rIn = ri / denom
+                    val (r, g, b) = gradeRgb(rIn, gIn, bIn, preset, intensity)
+                    sb.append(String.format(Locale.US, "%.6f %.6f %.6f\n", r, g, b))
+                }
+            }
+        }
+        return sb.toString()
+    }
+}

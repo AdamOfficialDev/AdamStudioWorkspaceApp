@@ -47,6 +47,7 @@ import {
   resolveEdlWideShotFaces,
   resolveEdlWideShotLayout,
   resolveSegmentAudioWindow,
+  resolveSegmentTransitionFlash,
   resolveSegmentTransitionVisual,
 } from './edl';
 import {
@@ -806,6 +807,13 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
               fps,
               seg.transitionDurationSec,
             );
+            const segTransitionFlash = resolveSegmentTransitionFlash(
+              seg.transition,
+              Math.max(0, localFrame),
+              item.durationInFrames,
+              fps,
+              seg.transitionDurationSec,
+            );
             const segHasSpeedRamp = isDynamicSpeedRampSegment(seg);
             const segVol =
               muted || seg.muted || videoFxState.isFrozen || hasAnyAudioOverlap || segHasSpeedRamp
@@ -882,6 +890,15 @@ export const ClipCompositor: React.FC<ClipCompositorProps> = ({
                     }}
                   >
                     {renderSegmentMediaContent(item, srcUrl, localTimeSec, segVol, segKey)}
+                    {segTransitionFlash ? (
+                      <AbsoluteFill
+                        style={{
+                          backgroundColor: segTransitionFlash.color,
+                          opacity: segTransitionFlash.opacity,
+                          pointerEvents: 'none',
+                        }}
+                      />
+                    ) : null}
                   </AbsoluteFill>
                 </Sequence>
               </React.Fragment>
