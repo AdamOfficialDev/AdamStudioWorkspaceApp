@@ -175,6 +175,7 @@ internal object HarnessOrchestrator {
             githubProject = githubProject,
             hasVisualTarget = hasVisualTarget,
             hasImageReference = hasImageReference,
+            deduplicatePrimaryWorkflow = true,
         )
 
         val wsAfterSetup = currentWorkspace

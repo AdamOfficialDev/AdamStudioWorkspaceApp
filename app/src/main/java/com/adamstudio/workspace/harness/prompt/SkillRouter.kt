@@ -52,6 +52,7 @@ internal object AgentSkillRouter {
         githubProject: GitHubProjectContext?,
         hasVisualTarget: Boolean = false,
         hasImageReference: Boolean = false,
+        deduplicatePrimaryWorkflow: Boolean = false,
     ): SkillRoutingResult {
         val prompt = latestUserPrompt.trim()
         val allPaths = buildSet {
@@ -131,14 +132,16 @@ internal object AgentSkillRouter {
         }
 
         val header = "[MODULAR ENGINEERING SKILLS AKTIF: ${domains.joinToString(" + ") { it.label }}]"
+        val dedupUiWithPrimary = deduplicatePrimaryWorkflow &&
+            (builderMode == BuilderMode.REANIMATE || builderMode == BuilderMode.EMERGENT)
         val sections = buildList {
             add(header)
             if (AgentSkillDomain.HARNESS_ARCHITECTURE in domains) add(buildHarnessArchitectureSkill())
             if (AgentSkillDomain.TOOL_SCHEMA_CONTRACTS in domains) add(buildToolSchemaContractsSkill())
             if (AgentSkillDomain.HARNESS_GUARDS_SECURITY in domains) add(buildHarnessGuardsSecuritySkill())
             if (AgentSkillDomain.PORTABLE_SPEC in domains) add(buildPortableSpecSkill())
-            if (AgentSkillDomain.UI_DESIGN in domains) add(buildUiDesignSkill(builderMode))
-            if (AgentSkillDomain.FRONTEND_MODULAR in domains) add(buildFrontendModularitySkill(builderMode))
+            if (AgentSkillDomain.UI_DESIGN in domains) add(buildUiDesignSkill(builderMode, deduplicatePrimary = dedupUiWithPrimary))
+            if (AgentSkillDomain.FRONTEND_MODULAR in domains) add(buildFrontendModularitySkill(builderMode, deduplicatePrimary = dedupUiWithPrimary))
             if (AgentSkillDomain.BACKEND_SECURITY in domains) add(buildBackendSecuritySkill())
             if (AgentSkillDomain.SURGICAL_DEBUG in domains) add(buildSurgicalDebugSkill())
         }
@@ -164,8 +167,20 @@ internal object AgentSkillRouter {
             buildFrontendModularitySkill(builderMode),
         ).joinToString("\n\n")
 
-    private fun buildUiDesignSkill(builderMode: BuilderMode): String {
+    private fun buildUiDesignSkill(
+        builderMode: BuilderMode,
+        deduplicatePrimary: Boolean = false,
+    ): String {
         if (builderMode == BuilderMode.REANIMATE) {
+            if (deduplicatePrimary) {
+                return listOf(
+                    "## SKILL: REMOTION LAYOUT HYGIENE (DELTA — melengkapi workflow Reanimate di atas)",
+                    "- **Mode `'standard'` vs `'social'`**: `'standard'` wajib simetris penuh (`paddingLeft === paddingRight`) di semua rasio; `'social'` memberi safe-zone kanan/bawah khusus portrait (`9:16`/`4:5`) dengan header, konten, caption, dan footer HUD pada satu sumbu kiri-kanan.",
+                    "- **Vertical centering adaptif**: 1 section wajib dead-center di dalam `safeTop..safeBottom`; 2–3+ section bungkus dalam flex-column terpusat dengan `gap` berbasis `baseUnit` (dilarang hardcode koordinat pixel kecil seperti `left: 28`, `bottom: 34`, `height: 26`).",
+                    "- **Footer HUD tunggal (anti-duplikasi)**: pertahankan satu bar Unified Audio HUD di `MainVideo.tsx`; dilarang menambahkan teks `TIME` atau waveform kedua di `src/remotion/scenes/*.tsx`.",
+                    "- **Fisika gerak**: gunakan `spring({ damping: 14, stiffness: 160, mass: 0.9 })` + `interpolate(..., { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' })`, ukuran responsif terhadap `useVideoConfig()`.",
+                ).joinToString("\n")
+            }
             return listOf(
                 "## SKILL: MOTION DESIGN CRAFTSMANSHIP & LOCKED REMOTION STUDIO SHELL",
                 "- STUDIO TEMPLATE TERKUNCI (DILARANG MENULIS ULANG `src/App.tsx`): Template web player di `src/App.tsx`, `src/main.tsx`, `src/index.css`, dan `index.html` sudah dibangun permanen (modern mobile-first, 60fps zero-lag, Light/Dark mode instan, kontrol rasio, Safe Zone, palet 2-warna, mixer audio/caption, timeline scene, & download MP4). **DILARANG keras menulis ulang, merombak, atau mendesain ulang `src/App.tsx` atau `src/index.css` untuk video baru** (kecuali user secara eksplisit meminta modifikasi UI halaman web player-nya). Fokuskan 100% kode dan waktu eksekusi pada video Remotion di `src/remotion/*`, audio, dan `sandbox_render_remotion`!",
@@ -178,6 +193,16 @@ internal object AgentSkillRouter {
                 "  • **Footer HUD tunggal (anti-duplikasi)**: pertahankan satu bar Unified Audio HUD di `MainVideo.tsx` (spektrum waveform + progress bar `flex: 1` + timecode `MM:SS / MM:SS` `tabular-nums`, lebar sejajar kolom konten utama). **DILARANG** menambahkan teks `TIME` atau waveform kedua yang terpisah/duplikat di dalam `src/remotion/scenes/*.tsx`.",
                 "- PRO MOTION PACK, 16 ARCHETYPES & AUTO-STYLE BRIEF: Pilih `genreProfile` (`'education'`, `'meme'`, `'podcast'`, `'cinematic'`) di `DEFAULT_VIDEO_PROPS` dan konsumsi `getDirectorProfile` / `autoDetectStyleArchetype` / `buildAutoStyleBrief` dari `src/remotion/director.ts` (16 `STYLE_ARCHETYPES` + 4-Dial creative metadata; **7 gaya caption adaptif**: `edu-pill`, `meme-pop`, `news-bar`, `cinematic-minimal`, `podcast-highlight`, `poster-editorial`, `saas-mixed`; **6 backdrop solid genre**: `dotted-grid`, `broadcast-strip`, `comic-hatch`, `editorial-hairline`, `paper-grain`, `spotlight-v`; `surfaceTheme` termasuk `paper` & `noir-spotlight`; pairing `@remotion/google-fonts` aman termasuk `getSerifItalicFontFamily()` di `src/remotion/fonts.ts`; selalu pakai `fitTextToWidth` anti-overflow, `buildCaptionPages` dari `@remotion/captions`, `buildCameraTransform` dari `@remotion/animation-utils`, dan true `<Freeze>` untuk `freeze-reaction`). Bila user tidak menentukan gaya, **langsung auto-select sesuai konteks video tanpa bertanya gaya** dan catat storyboard per-beat. Untuk B-roll metafora via `generate_web_asset(format=\"raster\")`, bila gagal **laporkan jujur** lalu jalankan fallback 3-lapis (snapshot frame FFmpeg -> `visual-metaphor` `fallbackGraphic` -> pivot ke `depth-poster`/`quote`/`stat`/`ui-mockup` + `roughjs`). Untuk visual khusus genre, gunakan `roughjs` & `@remotion/lottie` bawaan via `src/remotion/GenreOverlays.tsx`, serta paket Tier-2 on-demand bila relevan (`shiki`/`katex`/`@remotion/rive`/`@remotion/three`).",
                 "- DESAIN AUDIO & SUBTITLE TERPADU (24 ASET SIAP PAKAI): Template sudah membundel 7 BGM genre + 17 SFX di `public/audio/` (`src/remotion/audioCatalog.ts`) — langsung pasang via `<Audio src={staticFile(...)} />` tanpa buang ronde generate satu per satu! Gunakan `generate_remotion_audio` hanya untuk durasi BGM custom/voiceover tambahan, serta sinkronkan caption per-kata dari `src/remotion/captions.ts`.",
+            ).joinToString("\n")
+        }
+        if (deduplicatePrimary && builderMode == BuilderMode.EMERGENT) {
+            return listOf(
+                "## SKILL: UI & DESIGN CRAFTSMANSHIP (DELTA — ADAPTIVE FREE WILL OWNERSHIP & ADAPTIVE ECOSYSTEM ADOPTION)",
+                "- ANTI-STAGNANT & ANTI-TEMPLATE MANIFESTO (arketipe visual domain, jangan didaur ulang): **Editorial/Studio** (serif+sans ekspresif, asimetris, whitespace lega, `lenis`/CSS `view()`), **Precision SaaS/AI** (hairline 1px, spotlight 2-warna halus, `tabular-nums`, keyboard-first), **Warm Organic/UMKM/Culinary** (earthy hangat, foto proporsional, alur belanja/reservasi cepat), **Swiss Grid/Brutalist** (tipografi bold, garis tegas, micro-snap).",
+                "- Token CSS tema (`--bg`, `--surface`, `--surface-elevated`, `--ink`, `--ink-muted`, `--accent`, `--accent-soft`, `--border`, `--ring`) & pilih `designArchetype` saat `workspace_init_project` (`editorial-serif`, `precision-saas`, `warm-organic`, `swiss-grid`, `fintech-dark`, `playful-consumer`). Ikon sesuai karakter (`lucide-react`, `@phosphor-icons/react`, `@tabler/icons-react`, `hugeicons-react`, atau SVG custom).",
+                "- Bespoke `src/components/ui/` untuk kontrol inti; pakai library npm hanya bila kompleks/relevan (mis. `@base-ui/react`, `react-aria-components`, `@radix-ui/*`, `recharts`/`echarts`, `motion`/`gsap`/`lenis`, `three`, `tiptap`, `embla-carousel-react`). Variasikan transisi Light/Dark tiap proyek (radial `startViewTransition` clip-path, directional wipe, instant architectural snap, atau CSS variable crossfade).",
+                "- Popover/dropdown di container `overflow-hidden`: pakai `createPortal(..., document.body)` / Floating / native `popover` API dengan `role=\"listbox\"`, keyboard `ArrowUp`/`ArrowDown`/`Enter`/`Escape`, dan click-outside close. Tambah `overflow-x: clip` (sticky aman), `min-h-[44px]`, `touch-action: manipulation`, `-webkit-tap-highlight-color: transparent`, `focus-visible` ring, `content-visibility: auto`, dan hormati `prefers-reduced-motion: reduce`.",
+                "- Wajib 4 state UI (Loading, Empty, Error, Success); semua `<img>` punya `alt`, `aspect-*`, `object-cover`/`object-contain`, dan `fetchPriority=\"high\"` untuk hero.",
             ).joinToString("\n")
         }
         val chatArtifactNote = when (builderMode) {
@@ -206,8 +231,15 @@ internal object AgentSkillRouter {
         ).joinToString("\n")
     }
 
-    private fun buildFrontendModularitySkill(builderMode: BuilderMode = BuilderMode.EMERGENT): String {
+    private fun buildFrontendModularitySkill(
+        builderMode: BuilderMode = BuilderMode.EMERGENT,
+        deduplicatePrimary: Boolean = false,
+    ): String {
         if (builderMode == BuilderMode.REANIMATE) {
+            if (deduplicatePrimary) {
+                return "## SKILL: REMOTION MODULARITY (DELTA)\n" +
+                    "- Bebas buat `src/remotion/cutaways/*.tsx` (daftarkan ke `CUSTOM_CUTAWAYS` di `MainVideo.tsx`) dan `src/remotion/overlays/*.tsx`; seluruh kontrak ekspor `src/remotion/types.ts` & shell player terkunci sudah dirinci di atas."
+            }
             return listOf(
                 "## SKILL: REMOTION COMPOSITION MODULARITY & FREE WILL HYBRID CONTRACT",
                 "- Pertahankan Halaman Studio Terkunci: Hanya shell player (`src/App.tsx`, `src/components/ClipSelectorPanel.tsx`, `src/index.css`, `src/main.tsx`, `vite.config.ts`, `index.html`) yang dikunci otomatis oleh runtime kecuali user meminta ubah tampilan web player.",
